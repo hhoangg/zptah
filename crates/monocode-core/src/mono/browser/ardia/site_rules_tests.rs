@@ -354,6 +354,37 @@ fn a_mono_can_set_the_adapters_own_default_over_a_different_global_one() {
 }
 
 #[test]
+fn private_list_reads_carry_a_warning_and_public_ones_do_not() {
+    use crate::mono::browser::sites::rules::read_warning;
+    let reg = Registry::bundled();
+    let warned = [
+        "linkedin.connections",
+        "instagram.saved",
+        "reddit.saved",
+        "reddit.upvoted",
+        "twitter.bookmarks",
+    ];
+    for command in warned {
+        let adapter = reg
+            .get(command)
+            .unwrap_or_else(|| panic!("{command} is bundled"));
+        assert!(!adapter.default_on, "{command} ships off");
+        assert!(
+            read_warning(command).is_some_and(|w| w.starts_with("Private:")),
+            "{command}"
+        );
+    }
+    for command in [
+        "hn.top",
+        "linkedin.profile",
+        "reddit.thread",
+        "twitter.search",
+    ] {
+        assert!(read_warning(command).is_none(), "{command}");
+    }
+}
+
+#[test]
 fn normalize_drops_unknown_commands_channels_and_bad_options() {
     let mut rules = SiteRules {
         reads_off: true,

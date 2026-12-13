@@ -1184,6 +1184,25 @@ fn a_global_default_change_refreshes_the_option_field_of_a_mono_that_follows_it(
 }
 
 #[gpui::test]
+fn a_private_list_read_shows_a_warning_on_the_mono_page(cx: &mut TestAppContext) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    for command in [
+        "linkedin.connections",
+        "reddit.upvoted",
+        "twitter.bookmarks",
+    ] {
+        let id = leak(format!("mono-sites-warning-{command}"));
+        assert!(page.on(id), "{id}");
+    }
+    for command in ["linkedin.profile", "hn.top"] {
+        let id = leak(format!("mono-sites-warning-{command}"));
+        assert!(!page.on(id), "{id}");
+    }
+}
+
+#[gpui::test]
 fn check_runs_site_check_and_the_health_shows_ok_changed_or_not_checked(cx: &mut TestAppContext) {
     let _reset = ResetGlobal;
     let mut page = open(cx);

@@ -729,6 +729,13 @@ impl Monos {
                 0.9,
             ));
         }
+        if let Some(warning) = rules::read_warning(&command) {
+            details = details.child(note(
+                SharedString::from(format!("{prefix}-warning-{command}")),
+                warning,
+                0.9,
+            ));
+        }
         let details = details.child(note(
             SharedString::from(format!("{prefix}-health-{command}")),
             format!("Health: {health}"),
