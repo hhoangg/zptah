@@ -124,7 +124,7 @@ impl Conversation {
         }
         self.attach_account(cx);
         let mut settings = self.settings.clone();
-        settings.environment.extend(self.app_environment.clone());
+        self.extend_launch_environment(&mut settings, kind, cx);
         settings.disable_claude_hooks = cx
             .try_global::<crate::prefs::Preferences>()
             .is_some_and(|preferences| !preferences.claude_hooks);
