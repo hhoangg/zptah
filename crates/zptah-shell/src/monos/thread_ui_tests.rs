@@ -964,3 +964,93 @@ fn a_post_with_replies_keeps_its_summary_row_while_another_thread_is_open(cx: &m
         .unwrap();
     assert_eq!(stored.reply_count, 2);
 }
+
+#[gpui::test]
+fn a_post_made_in_this_session_keeps_its_summary_row_after_another_thread_opens(
+    cx: &mut TestAppContext,
+) {
+    use super::thread_tests::{finish, nth, submit, thread_id};
+    use crate::conversation::MonoDraftSubmitted;
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    // An older thread whose turn failed.
+    submit(&s, &mono, "old", cx);
+    let (old, old_view) = nth(&s, &mono, 0, cx);
+    let old_thread = thread_id(&s, old, cx).unwrap();
+    old_view.update(cx, |v, _| {
+        v.set_busy_for_test(false);
+        v.set_status_for_test("Something broke");
+    });
+    s.manager.update(cx, |m, cx| m.thread_changed(old, cx));
+    cx.run_until_parked();
+    reload(&s, &mono, cx);
+    panel(&s, &mono, cx);
+    let visual = &mut VisualTestContext::from_window(s.window.into(), cx);
+    cx_motion(visual);
+    visual.run_until_parked();
+    // A new post from the channel composer, shown on the page while its turn answers twice.
+    let submitted = old_view.read_with(visual, |v, _| MonoDraftSubmitted {
+        text: "hello".into(),
+        attachments: Vec::new(),
+        harness: v.summary.provider.clone(),
+        model: v.mono_model(),
+        effort: v.settings.effort.clone(),
+        access: v.settings.access,
+        account: v.settings.account.id.clone(),
+    });
+    let new_thread = s
+        .manager
+        .update(visual, |m, cx| m.submit_draft(&mono, submitted, cx))
+        .unwrap();
+    visual.run_until_parked();
+    s.manager
+        .update(visual, |m, cx| m.show_thread(&new_thread, None, cx));
+    visual.run_until_parked();
+    let (new, new_view) = s
+        .manager
+        .read_with(visual, |m, _| m.views_of(&mono))
+        .into_iter()
+        .find(|(session, _)| *session != old)
+        .unwrap();
+    finish(&s, &mono, new, &new_view, visual);
+    for text in ["first answer", "second answer"] {
+        new_view
+            .update(visual, |v, cx| v.mono_post("assistant", text.into(), cx))
+            .unwrap();
+        visual.run_until_parked();
+    }
+    s.manager.update(visual, |m, cx| m.thread_changed(new, cx));
+    visual.run_until_parked();
+    let row_of = |visual: &mut VisualTestContext, id: &str| {
+        s.manager
+            .read_with(visual, |m, _| m.channel_rows(&mono))
+            .into_iter()
+            .find(|t| t.id == id)
+            .unwrap()
+    };
+    let before = row_of(visual, &new_thread);
+    assert_eq!((before.reply_count, before.status), (2, ThreadStatus::Done));
+    // The view has no rows while its history is not read (just loaded or let go); a change then
+    // must not take that for "no replies".
+    new_view.update(visual, |v, cx| v.mono_drop_history_for_test(cx));
+    s.manager.update(visual, |m, cx| m.thread_changed(new, cx));
+    visual.run_until_parked();
+    let blind = row_of(visual, &new_thread);
+    assert_eq!((blind.reply_count, blind.status), (2, ThreadStatus::Done));
+    // The owner opens the older failed thread: the new one's view is let go.
+    s.manager.update(visual, |m, _| m.keep_idle_threads = false);
+    s.manager
+        .update(visual, |m, cx| m.show_thread(&old_thread, None, cx));
+    visual.run_until_parked();
+    visual.run_until_parked();
+    let loaded = s
+        .manager
+        .read_with(visual, |m, _| m.views_of(&mono))
+        .iter()
+        .any(|(session, _)| *session == new);
+    assert!(!loaded, "the idle thread was unloaded");
+    let after = row_of(visual, &new_thread);
+    assert_eq!((after.reply_count, after.status), (2, ThreadStatus::Done));
+    let selector: &'static str = Box::leak(format!("thread-row-{new_thread}").into_boxed_str());
+    assert!(visual.debug_bounds(selector).is_some(), "its row is drawn");
+}
