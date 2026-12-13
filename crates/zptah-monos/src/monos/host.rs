@@ -1096,7 +1096,7 @@ impl Monos {
         &mut self,
         call: Call,
         mono: Mono,
-        intent: mono::autonomy::Intent,
+        mut intent: mono::autonomy::Intent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1107,8 +1107,16 @@ impl Monos {
             .running
             .get(&call.session)
             .is_some_and(|run| run.habit == mono::playbook::NIGHTLY_ID);
+        // A Mono action's turn runs at most at its task category's level; the call belongs to
+        // that category unless the Mono names one itself (which can only lower it further).
+        let quick = self.quick_turn_for(&mono, call.session);
         let autonomy_now = if nightly {
             mono::playbook::nightly_autonomy()
+        } else if let Some(turn) = &quick {
+            if intent.task.is_none() {
+                intent.task = Some(turn.category.clone());
+            }
+            mono::quick_actions::capped(&mono.autonomy, turn.level)
         } else {
             mono.autonomy.clone()
         };

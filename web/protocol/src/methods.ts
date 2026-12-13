@@ -555,6 +555,22 @@ export const MonoAutonomySchema = z.looseObject({
 });
 export type MonoAutonomy = z.infer<typeof MonoAutonomySchema>;
 
+/**
+ * A Mono action (`mono::quick_actions`): a one-click button the user defined on the desktop. `level` is the level its
+ * task category caps the turn at (absent without a category); `unavailable` says why it cannot run (its category was
+ * removed). Run it with `mono.runAction`.
+ */
+export const MonoQuickActionSchema = z.looseObject({
+  id: z.string(),
+  name: z.string(),
+  prompt: z.string(),
+  category: z.string().nullable().optional(),
+  level: MonoAutonomyLevelSchema.nullable().optional(),
+  levelLabel: z.string().nullable().optional(),
+  unavailable: z.string().nullable().optional(),
+});
+export type MonoQuickAction = z.infer<typeof MonoQuickActionSchema>;
+
 export const MonoProfileResultSchema = z.looseObject({
   resetFiles: z.object({ label: z.string(), supported: z.boolean(), note: z.string().optional() }).optional().catch(undefined),
   // The heartbeat (0 = off) and the intervals the desktop offers, and whether other Monos may message this one.
@@ -564,6 +580,8 @@ export const MonoProfileResultSchema = z.looseObject({
   autonomy: MonoAutonomySchema.optional().catch(undefined),
   // Whether the opt-in nightly check (a habit with id `nightly-check`) is on. Set on the desktop only.
   nightlyCheck: z.boolean().optional().catch(undefined),
+  // The Mono's actions, defined on the desktop. Absent on an older desktop.
+  quickActions: z.array(MonoQuickActionSchema).optional().catch(undefined),
   browser: MonoBrowserStatusSchema.optional().catch(undefined),
 });
 export type MonoProfileResult = z.infer<typeof MonoProfileResultSchema>;
@@ -1203,6 +1221,13 @@ export const METHODS = {
       limit: z.number().int().positive().max(200).optional(),
     }),
     result: MonoActionLogSchema,
+  }),
+  // Runs one of a selected Mono's actions: its prompt goes to the Mono's chat as the user's message.
+  "mono.runAction": method({
+    class: "control",
+    transport: "app",
+    params: z.object({ monoId: z.string().min(1).max(256), actionId: z.string().min(1).max(64) }),
+    result: z.looseObject({ queued: z.literal(true), messageId: z.string() }),
   }),
   "mono.create": method({ class: "control", transport: "app", params: Empty, result: z.looseObject({ monoId: z.string() }) }),
   "mono.update": method({

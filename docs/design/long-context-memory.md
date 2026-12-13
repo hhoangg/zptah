@@ -59,6 +59,9 @@ Autonomy levels and the audit trail are implemented; see [`docs/native/mono-auto
 Playbooks and the nightly check are implemented; see [`docs/native/mono-playbook.md`](../native/mono-playbook.md). One
 playbook per Mono (the process it owns) rather than one per habit, and the nightly check also reviews PRs, sessions and
 token use, held at Observe at the gate.
+Mono actions are implemented as user-defined one-click buttons (name, prompt template, task category); see
+[`docs/native/mono-actions.md`](../native/mono-actions.md). Typed, schema-validated commands with card output remain a
+later step.
 The trail is its own append-only table (`mono_actions_log`); approvals reuse the browser approval queue rather than a
 separate `approvals` table.
 

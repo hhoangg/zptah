@@ -1,0 +1,258 @@
+//! Mono actions (`mono::quick_actions`): one click sends the action's prompt to the Mono's chat as
+//! the user's message, the gate caps that turn at the action's task category, a removed category
+//! refuses the run, Settings > Actions defines them and the Overview and a paired device run them.
+use super::tests::{Setup, call, setup};
+use super::workflows_ui::tests::click;
+use super::*;
+use gpui::{TestAppContext, VisualTestContext};
+use monocode_core::mono::autonomy::{Level, TaskCategory};
+use monocode_core::mono::quick_actions::QuickAction;
+use serde_json::json;
+
+fn habit() -> serde_json::Value {
+    json!({"name":"Digest","instructions":"Summarize changes","schedule":{"kind":"daily","time":"09:00"}})
+}
+
+/// A Mono at Act with a "VPS upgrades" category at Propose and one action in it; its chat holds
+/// what it is sent instead of starting a provider.
+fn with_action(s: &Setup, category: &str, cx: &mut TestAppContext) {
+    let id = s.id.clone();
+    let category = category.to_owned();
+    s.manager.update(cx, |m, cx| {
+        m.set_autonomy(
+            &id,
+            |a| {
+                a.tasks = vec![TaskCategory {
+                    name: "VPS upgrades".into(),
+                    level: Level::Propose,
+                }]
+            },
+            cx,
+        );
+        m.roster.get_mut(&id).unwrap().quick_actions = vec![QuickAction {
+            id: "qa1".into(),
+            name: "Upgrade".into(),
+            prompt: "Upgrade the VPS on {{date}} for {{mono}}".into(),
+            category: Some(category),
+        }];
+        m.chats[&id].update(cx, |v, _| {
+            v.busy = true;
+            v.test_hold_launches();
+        });
+    });
+    cx.run_until_parked();
+}
+
+/// The text of message `message`, moved from the outbox to in flight as `dispatch` would.
+fn put_in_flight(s: &Setup, message: &str, cx: &mut TestAppContext) -> String {
+    s.manager.update(cx, |m, _| {
+        if let Some(sent) = m.inflight.get(&s.id).filter(|sent| sent.id == message) {
+            return sent.text.clone();
+        }
+        let outbox = &mut m.roster.get_mut(&s.id).unwrap().outbox;
+        let index = outbox.iter().position(|q| q.id == message).unwrap();
+        let sent = outbox.remove(index);
+        let text = sent.text.clone();
+        m.inflight.insert(s.id.clone(), sent);
+        text
+    })
+}
+
+#[gpui::test]
+fn a_mono_action_runs_its_prompt_in_the_chat_capped_at_its_category(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    // The card waits on a thread of its own.
+    cx.executor().allow_parking();
+    with_action(&s, "VPS upgrades", cx);
+    let message = s
+        .manager
+        .update(cx, |m, cx| m.run_quick_action(&s.id, "qa1", cx))
+        .unwrap();
+    let text = put_in_flight(&s, &message, cx);
+    assert!(
+        text.starts_with("[Action: Upgrade] Autonomy for this turn: Propose (VPS upgrades)."),
+        "{text}"
+    );
+    assert!(!text.contains("{{"), "placeholders are filled in: {text}");
+
+    // The Mono runs at Act, but this turn asks first, and the call belongs to the category.
+    let reply = call(&s, "qa-add", "habits.add", habit(), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply["status"], "waitingForApproval");
+    assert!(habits::load(&s.root, &s.id).unwrap().is_empty());
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if !log_rows(&s).is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let rows = log_rows(&s);
+    let waiting = rows.iter().find(|e| e.action == "habits.add").unwrap();
+    assert_eq!(waiting.level, Level::Propose);
+    assert_eq!(waiting.task.as_deref(), Some("VPS upgrades"));
+
+    // Once the turn is over, the Mono's own level applies again.
+    s.manager.update(cx, |m, _| {
+        m.inflight.remove(&s.id);
+    });
+    let reply = call(&s, "after-add", "habits.add", habit(), cx)
+        .try_recv()
+        .unwrap();
+    assert!(reply.is_ok(), "{reply:?}");
+    assert_eq!(habits::load(&s.root, &s.id).unwrap().len(), 1);
+}
+
+#[gpui::test]
+fn a_mono_action_whose_category_was_removed_does_not_run(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    with_action(&s, "Gone", cx);
+    let before = s
+        .manager
+        .read_with(cx, |m, _| m.roster.get(&s.id).unwrap().outbox.len());
+    let error = s
+        .manager
+        .update(cx, |m, cx| m.run_quick_action(&s.id, "qa1", cx))
+        .unwrap_err();
+    assert!(error.contains("was removed"), "{error}");
+    let unknown = s
+        .manager
+        .update(cx, |m, cx| m.run_quick_action(&s.id, "qa-missing", cx))
+        .unwrap_err();
+    assert!(unknown.contains("no longer exists"), "{unknown}");
+    s.manager.read_with(cx, |m, _| {
+        assert_eq!(m.roster.get(&s.id).unwrap().outbox.len(), before);
+        assert!(m.quick_turns.is_empty());
+    });
+}
+
+#[gpui::test]
+fn a_paired_device_runs_an_action_and_sees_it_in_the_profile(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    with_action(&s, "VPS upgrades", cx);
+    let reply = s
+        .manager
+        .update(cx, |m, cx| {
+            m.mobile_run_action(&s.id, &json!({"actionId": "qa1"}), cx)
+        })
+        .unwrap();
+    assert_eq!(reply["queued"], true);
+    let message = reply["messageId"].as_str().unwrap().to_owned();
+    assert!(put_in_flight(&s, &message, cx).starts_with("[Action: Upgrade]"));
+    assert!(
+        s.manager
+            .update(cx, |m, cx| m.mobile_run_action(&s.id, &json!({}), cx))
+            .is_err()
+    );
+    let profile = s
+        .manager
+        .update(cx, |m, cx| m.mobile_profile(&s.id, &[], cx))
+        .unwrap();
+    let actions = profile["quickActions"].as_array().unwrap();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0]["name"], "Upgrade");
+    assert_eq!(actions[0]["level"], "propose");
+}
+
+#[gpui::test]
+fn the_actions_page_adds_edits_and_removes_an_action_and_the_overview_runs_it(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    with_action(&s, "VPS upgrades", cx);
+    s.manager.update(cx, |m, _| {
+        m.roster.get_mut(&s.id).unwrap().quick_actions.clear();
+    });
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let mut visual = VisualTestContext::from_window(s.window.into(), cx);
+    click(&mut visual, "mono-settings-Actions");
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("mono-quick-actions-page").is_some());
+
+    // A new action in the category.
+    let fill = |visual: &mut VisualTestContext, name: &str, prompt: &str| {
+        s.manager.update(visual, |m, cx| {
+            for (key, text) in [("quick-action-name", name), ("quick-action-prompt", prompt)] {
+                m.fields[key].update(cx, |f, cx| f.set_text(text.to_owned(), cx));
+            }
+        });
+    };
+    fill(&mut visual, "Upgrade", "Upgrade the VPS");
+    click(&mut visual, "quick-action-category-1");
+    click(&mut visual, "quick-action-save");
+    visual.run_until_parked();
+    let saved = s.manager.read_with(&visual, |m, _| {
+        m.roster.get(&s.id).unwrap().quick_actions.clone()
+    });
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].name, "Upgrade");
+    assert_eq!(saved[0].category.as_deref(), Some("VPS upgrades"));
+
+    // An empty name is refused and nothing changes.
+    fill(&mut visual, " ", "x");
+    click(&mut visual, "quick-action-save");
+    visual.run_until_parked();
+    s.manager.read_with(&visual, |m, _| {
+        assert_eq!(m.roster.get(&s.id).unwrap().quick_actions.len(), 1)
+    });
+
+    // Edit it: renamed, no category.
+    visual.refresh().unwrap();
+    click(&mut visual, "quick-action-edit-0");
+    fill(&mut visual, "Upgrade now", "Upgrade the VPS today");
+    click(&mut visual, "quick-action-category-0");
+    click(&mut visual, "quick-action-save");
+    visual.run_until_parked();
+    let edited = s.manager.read_with(&visual, |m, _| {
+        m.roster.get(&s.id).unwrap().quick_actions.clone()
+    });
+    assert_eq!(edited.len(), 1);
+    assert_eq!(edited[0].id, saved[0].id);
+    assert_eq!(edited[0].name, "Upgrade now");
+    assert_eq!(edited[0].category, None);
+
+    // The Overview runs it with one click.
+    s.manager.update(&mut visual, |m, cx| {
+        m.settings = None;
+        cx.notify();
+    });
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    click(&mut visual, "quick-action-run-0");
+    visual.run_until_parked();
+    s.manager.read_with(&visual, |m, _| {
+        let mono = m.roster.get(&s.id).unwrap();
+        let sent = mono
+            .outbox
+            .iter()
+            .chain(m.inflight.get(&s.id))
+            .any(|q| q.text == "[Action: Upgrade now]\n\nUpgrade the VPS today");
+        assert!(sent, "{:?}", mono.outbox);
+    });
+
+    // Removed from the settings page.
+    s.manager.update(&mut visual, |m, cx| {
+        m.settings = Some(SettingsSection::Actions);
+        cx.notify();
+    });
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    click(&mut visual, "quick-action-remove-0");
+    visual.run_until_parked();
+    s.manager.read_with(&visual, |m, _| {
+        assert!(m.roster.get(&s.id).unwrap().quick_actions.is_empty())
+    });
+}
+
+fn log_rows(s: &Setup) -> Vec<monocode_core::mono::action_log::Entry> {
+    let filter = monocode_core::mono::action_log::Filter {
+        limit: 50,
+        ..Default::default()
+    };
+    locked(&s.store)
+        .unwrap()
+        .mono_actions(&s.id, &filter)
+        .unwrap()
+}

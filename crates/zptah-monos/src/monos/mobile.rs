@@ -178,6 +178,7 @@ impl Monos {
             "acceptPeerMessages": mono.accept_peer_messages,
             "autonomy": mono.autonomy.to_remote(),
             "nightlyCheck": mono::playbook::nightly_on(&habits),
+            "quickActions": mono::quick_actions::to_remote(&mono.quick_actions, &mono.autonomy),
             "browser": browser::status::remote_status(mono.browser.as_ref(), &audit),
             "colors": monocode_core::mono::COLORS_MONO.iter().map(|c| format!("#{c:06x}")).collect::<Vec<_>>(),
             "mascots": MASCOTS,
@@ -516,6 +517,22 @@ impl Monos {
             }
             result
         })
+    }
+
+    /// `mono.runAction {monoId, actionId}`: sends one of the Mono's actions to its chat.
+    pub fn mobile_run_action(
+        &mut self,
+        id: &str,
+        params: &Value,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, String> {
+        let action = params
+            .get("actionId")
+            .and_then(Value::as_str)
+            .filter(|a| !a.is_empty() && a.len() <= 64)
+            .ok_or("actionId must be one of the Mono's actions")?;
+        let message = self.run_quick_action(id, action, cx)?;
+        Ok(json!({ "queued": true, "messageId": message }))
     }
 
     /// `mono.actionLog`: the Mono's audit trail, newest first, filtered by `{class?, outcome?,

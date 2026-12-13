@@ -53,6 +53,7 @@ pub mod peer_overview;
 pub mod peer_primary;
 mod peer_queue;
 mod playbook_ui;
+mod quick_actions_ui;
 pub mod reset;
 pub mod scheduler;
 mod search;
@@ -143,6 +144,13 @@ pub struct OverviewChrome {
     tab: OverviewTab,
     routed: bool,
     counts: (usize, usize, usize, usize, usize),
+}
+/// A Mono action's turn: see [`Monos::quick_turns`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuickTurn {
+    pub mono: String,
+    pub category: String,
+    pub level: monocode_core::mono::autonomy::Level,
 }
 pub struct RunningHabit {
     pub mono: String,
@@ -383,6 +391,13 @@ pub struct Monos {
     /// The audit row of each running call that changes something, written when it finishes
     /// (`mono::action_log`).
     audit_drafts: HashMap<(i64, String), monocode_core::mono::action_log::Entry>,
+    /// The Mono actions sent to a Mono's chat, by the id of their message: the task category
+    /// and the level that cap the turn while that message is in flight (`mono::quick_actions`).
+    pub quick_turns: HashMap<String, QuickTurn>,
+    quick_error: Option<String>,
+    /// Settings > Actions: the action being edited (`None`: a new one) and its category.
+    quick_editing: Option<String>,
+    quick_category: Option<String>,
     /// What the workflows.* actions and the workflow runner tell each other. The actions read
     /// `is_running` and call `request_check_now`, which rings the waker `start_workflow_checks`
     /// installed, so a `run`, `stop` or `resumeRun` request is acted on at once; the runner calls
@@ -911,6 +926,10 @@ impl Monos {
             app_results: HashMap::new(),
             app_pending: HashSet::new(),
             audit_drafts: HashMap::new(),
+            quick_turns: HashMap::new(),
+            quick_editing: None,
+            quick_error: None,
+            quick_category: None,
             workflow_signals: signals.clone(),
             workflows: crate::workflows::WorkflowRunner::new(signals),
             workflows_entity: None,
@@ -1144,6 +1163,16 @@ impl Monos {
         attachments: Vec<String>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        self.send_as_user(id, text, attachments, cx).map(|_| ())
+    }
+    /// Queues `text` in Mono `id`'s chat as the user's message; the id of the message.
+    pub(crate) fn send_as_user(
+        &mut self,
+        id: &str,
+        text: String,
+        attachments: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
         if self.roster.get(id).is_none() {
             return Err("Mono is no longer available".into());
         }
@@ -1155,8 +1184,8 @@ impl Monos {
         }
         self.retry_held(id);
         self.ensure_chat(id, cx);
-        self.enqueue(id, text, attachments, false, cx);
-        Ok(())
+        self.enqueue(id, text, attachments, false, cx)
+            .ok_or_else(|| "Mono is no longer available".into())
     }
     /// Clears the error of the user's failed messages, which hold back every later one (see
     /// `next_message`), as Retry does. Failed reports do not hold anything back and keep theirs.
@@ -1880,6 +1909,13 @@ impl Monos {
                     (false, true) => mono::peers::Outcome::Stopped,
                     (false, false) => mono::peers::Outcome::Failed,
                 };
+                // A Mono action put back after a failure keeps its cap when it is sent again.
+                // (The turn is dropped either way; it comes back only under the new id.)
+                if let Some(turn) = self.quick_turns.remove(&sent_id)
+                    && let Some(again) = &requeued
+                {
+                    self.quick_turns.insert(again.clone(), turn);
+                }
                 self.peer_turn_finished(id, &sent_id, requeued.as_deref(), outcome, cx);
             }
             self.check_completions(cx);
