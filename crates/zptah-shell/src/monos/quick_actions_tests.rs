@@ -13,8 +13,8 @@ fn habit() -> serde_json::Value {
     json!({"name":"Digest","instructions":"Summarize changes","schedule":{"kind":"daily","time":"09:00"}})
 }
 
-/// A Mono at Act with a "VPS upgrades" category at Propose and one action in it; its chat holds
-/// what it is sent instead of starting a provider.
+/// A Mono at Act with a "VPS upgrades" category at Propose and one action in it; its chat, idle,
+/// records what it is sent instead of starting a provider.
 fn with_action(s: &Setup, category: &str, cx: &mut TestAppContext) {
     let id = s.id.clone();
     let category = category.to_owned();
@@ -36,7 +36,6 @@ fn with_action(s: &Setup, category: &str, cx: &mut TestAppContext) {
             category: Some(category),
         }];
         m.chats[&id].update(cx, |v, _| {
-            v.busy = true;
             v.test_hold_launches();
         });
     });
@@ -73,6 +72,18 @@ fn a_mono_action_runs_its_prompt_in_the_chat_capped_at_its_category(cx: &mut Tes
         text.starts_with("[Action: Upgrade] Autonomy for this turn: Propose (VPS upgrades)."),
         "{text}"
     );
+    // The cap is saved with the Mono, so it holds after a restart.
+    s.manager.read_with(cx, |m, _| {
+        let saved = serde_json::to_value(m.roster.get(&s.id).unwrap()).unwrap();
+        assert_eq!(saved["quickTurns"][0]["message"], message.as_str());
+        assert_eq!(saved["quickTurns"][0]["level"], "propose");
+    });
+    // A second click while that turn runs would join it at the Mono's own levels: refused.
+    let busy = s
+        .manager
+        .update(cx, |m, cx| m.run_quick_action(&s.id, "qa1", cx))
+        .unwrap_err();
+    assert_eq!(busy, monocode_core::mono::quick_actions::BUSY);
     assert!(!text.contains("{{"), "placeholders are filled in: {text}");
 
     // The Mono runs at Act, but this turn asks first, and the call belongs to the category.
@@ -124,7 +135,7 @@ fn a_mono_action_whose_category_was_removed_does_not_run(cx: &mut TestAppContext
     assert!(unknown.contains("no longer exists"), "{unknown}");
     s.manager.read_with(cx, |m, _| {
         assert_eq!(m.roster.get(&s.id).unwrap().outbox.len(), before);
-        assert!(m.quick_turns.is_empty());
+        assert!(m.roster.get(&s.id).unwrap().quick_turns.is_empty());
     });
 }
 

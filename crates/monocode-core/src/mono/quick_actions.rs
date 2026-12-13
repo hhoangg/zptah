@@ -29,6 +29,25 @@ pub struct QuickAction {
     pub category: Option<String>,
 }
 
+/// A Mono action's message, queued or in flight in the Mono's chat: the level that caps its turn.
+/// Saved with the Mono, so the cap holds after a restart and when a failed message is sent again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Turn {
+    /// The id of the chat message (`Message::id`).
+    pub message: String,
+    pub category: String,
+    pub level: Level,
+}
+
+/// The most turns a Mono keeps; older ones are of messages long gone.
+pub const MAX_TURNS: usize = 32;
+
+/// Why an action does not run while the Mono's chat is busy: a message sent into a running turn
+/// would join that turn, which runs at the Mono's own levels.
+pub const BUSY: &str =
+    "The Mono is busy. Run the action when its chat is idle (nothing running or waiting to be sent).";
+
 /// A checked action: a one-line name, a non-empty prompt, and a category the Mono has.
 pub fn check(
     name: &str,

@@ -128,6 +128,9 @@ pub struct Mono {
     /// (`quick_actions`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub quick_actions: Vec<quick_actions::QuickAction>,
+    /// The Mono actions queued or running in its chat, with the level that caps each turn.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quick_turns: Vec<quick_actions::Turn>,
     /// Messages from other Monos queued or being handled, so a reply can go back.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub peer_inbox: Vec<peers::PeerMessage>,
@@ -275,6 +278,7 @@ impl Default for Mono {
             compact_window: None,
             autonomy: autonomy::Autonomy::default(),
             quick_actions: Vec::new(),
+            quick_turns: Vec::new(),
             peer_inbox: Vec::new(),
         }
     }

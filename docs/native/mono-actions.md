@@ -28,8 +28,9 @@ roster). The PWA cannot define or change them.
 - **PWA.** The Mono profile lists them under Actions, with their category and level. Run calls `mono.runAction`
   (Control). A read-only device sees the list without Run.
 
-A run queues the expanded prompt in the Mono's chat as the user's message, exactly like a message the user typed
-(the same outbox, so it waits behind a running turn). The message starts with `[Action: <name>]`, and when the action
+A run queues the expanded prompt in the Mono's chat as the user's message, through the same outbox as a message the
+user typed. It runs only when the chat is idle: a message sent into a running turn would join that turn, which runs at
+the Mono's own levels, so a click while the Mono works is refused with "The Mono is busy". The message starts with `[Action: <name>]`, and when the action
 has a category it also says the cap, for example `Autonomy for this turn: Propose (VPS upgrades).`
 
 ## Autonomy
@@ -44,7 +45,8 @@ log shows it. The Mono can name another category, which can only lower the level
 - An action with no category runs at the Mono's own levels.
 - An action whose category was removed from Autonomy does not run. The desktop and the PWA say so, and nothing is
   sent.
-- The cap ends with the turn. A message put back after a failure keeps it when it is sent again.
+- The cap ends with the turn. It is saved with the Mono (`quickTurns` in the roster, by message id), so it still holds
+  after a restart and when a failed message is put back and sent again.
 
 The cap covers what the app gates (the app actions of `mono::autonomy`). The browser keeps its own trust level, which
 the Browser class already caps.

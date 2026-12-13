@@ -26,6 +26,12 @@ impl Monos {
             .cloned()
             .ok_or("This action no longer exists")?;
         let cap = quick_actions::cap(&quick, &mono.autonomy)?;
+        let busy = !mono.outbox.is_empty()
+            || self.inflight.contains_key(id)
+            || self.chats.get(id).is_some_and(|chat| chat.read(cx).busy);
+        if busy {
+            return Err(quick_actions::BUSY.into());
+        }
         let now = chrono::Local::now();
         let prompt = quick_actions::expand(
             &quick.prompt,
@@ -34,29 +40,34 @@ impl Monos {
             &now.format("%H:%M").to_string(),
         );
         let text = quick_actions::message(&quick, &prompt, cap);
-        let message = self.send_as_user(id, text, Vec::new(), cx)?;
-        if let (Some(level), Some(category)) = (cap, quick.category) {
-            self.quick_turns.insert(
-                message.clone(),
-                QuickTurn {
-                    mono: id.to_owned(),
-                    category,
-                    level,
-                },
-            );
+        // The turn is recorded before the message can be sent, so it is capped from the start.
+        let message = monocode_core::mono::new_id();
+        if let (Some(level), Some(category), Some(mono)) =
+            (cap, quick.category, self.roster.get_mut(id))
+        {
+            mono.quick_turns.push(quick_actions::Turn {
+                message: message.clone(),
+                category,
+                level,
+            });
+            let over = mono
+                .quick_turns
+                .len()
+                .saturating_sub(quick_actions::MAX_TURNS);
+            mono.quick_turns.drain(..over);
         }
-        Ok(message)
+        self.send_as_user_with(id, message, text, Vec::new(), cx)
     }
 
     /// The Mono action whose message is in flight in `mono`'s chat, when `session` is that chat.
-    pub(crate) fn quick_turn_for(&self, mono: &Mono, session: i64) -> Option<QuickTurn> {
+    pub(crate) fn quick_turn_for(&self, mono: &Mono, session: i64) -> Option<quick_actions::Turn> {
         if mono.session_id != Some(session) {
             return None;
         }
         let sent = self.inflight.get(&mono.id)?;
-        self.quick_turns
-            .get(&sent.id)
-            .filter(|turn| turn.mono == mono.id)
+        mono.quick_turns
+            .iter()
+            .find(|turn| turn.message == sent.id)
             .cloned()
     }
 

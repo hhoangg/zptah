@@ -145,13 +145,6 @@ pub struct OverviewChrome {
     routed: bool,
     counts: (usize, usize, usize, usize, usize),
 }
-/// A Mono action's turn: see [`Monos::quick_turns`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct QuickTurn {
-    pub mono: String,
-    pub category: String,
-    pub level: monocode_core::mono::autonomy::Level,
-}
 pub struct RunningHabit {
     pub mono: String,
     pub habit: String,
@@ -391,9 +384,6 @@ pub struct Monos {
     /// The audit row of each running call that changes something, written when it finishes
     /// (`mono::action_log`).
     audit_drafts: HashMap<(i64, String), monocode_core::mono::action_log::Entry>,
-    /// The Mono actions sent to a Mono's chat, by the id of their message: the task category
-    /// and the level that cap the turn while that message is in flight (`mono::quick_actions`).
-    pub quick_turns: HashMap<String, QuickTurn>,
     quick_error: Option<String>,
     /// Settings > Actions: the action being edited (`None`: a new one) and its category.
     quick_editing: Option<String>,
@@ -926,7 +916,6 @@ impl Monos {
             app_results: HashMap::new(),
             app_pending: HashSet::new(),
             audit_drafts: HashMap::new(),
-            quick_turns: HashMap::new(),
             quick_editing: None,
             quick_error: None,
             quick_category: None,
@@ -1173,6 +1162,17 @@ impl Monos {
         attachments: Vec<String>,
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
+        self.send_as_user_with(id, mono::new_id(), text, attachments, cx)
+    }
+    /// [`Self::send_as_user`] under a message id the caller chose.
+    pub(crate) fn send_as_user_with(
+        &mut self,
+        id: &str,
+        message_id: String,
+        text: String,
+        attachments: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
         if self.roster.get(id).is_none() {
             return Err("Mono is no longer available".into());
         }
@@ -1184,7 +1184,7 @@ impl Monos {
         }
         self.retry_held(id);
         self.ensure_chat(id, cx);
-        self.enqueue(id, text, attachments, false, cx)
+        self.enqueue_with(id, message_id, text, attachments, false, cx)
             .ok_or_else(|| "Mono is no longer available".into())
     }
     /// Clears the error of the user's failed messages, which hold back every later one (see
@@ -1909,12 +1909,17 @@ impl Monos {
                     (false, true) => mono::peers::Outcome::Stopped,
                     (false, false) => mono::peers::Outcome::Failed,
                 };
-                // A Mono action put back after a failure keeps its cap when it is sent again.
-                // (The turn is dropped either way; it comes back only under the new id.)
-                if let Some(turn) = self.quick_turns.remove(&sent_id)
-                    && let Some(again) = &requeued
+                // A Mono action's turn ends with its message; one put back after a failure keeps
+                // its cap, under the id it is sent again with.
+                if let Some(mono) = self.roster.get_mut(id)
+                    && let Some(index) = mono.quick_turns.iter().position(|t| t.message == sent_id)
                 {
-                    self.quick_turns.insert(again.clone(), turn);
+                    let mut turn = mono.quick_turns.remove(index);
+                    if let Some(again) = &requeued {
+                        turn.message = again.clone();
+                        mono.quick_turns.push(turn);
+                    }
+                    self.save(cx);
                 }
                 self.peer_turn_finished(id, &sent_id, requeued.as_deref(), outcome, cx);
             }

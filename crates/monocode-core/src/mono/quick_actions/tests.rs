@@ -133,4 +133,15 @@ fn a_mono_saved_without_actions_reads_and_saves_without_them() {
     assert!(mono.quick_actions.is_empty());
     let saved = serde_json::to_value(&mono).unwrap();
     assert!(saved.get("quickActions").is_none());
+    assert!(saved.get("quickTurns").is_none());
+    // A turn round-trips, so its cap survives a restart.
+    let mut mono = mono;
+    mono.quick_turns.push(Turn {
+        message: "m1".into(),
+        category: "VPS upgrades".into(),
+        level: Level::Propose,
+    });
+    let back: crate::mono::Mono =
+        serde_json::from_value(serde_json::to_value(&mono).unwrap()).unwrap();
+    assert_eq!(back.quick_turns, mono.quick_turns);
 }
