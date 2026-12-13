@@ -203,6 +203,7 @@ fn the_prompt_and_help_describe_each_delivery_and_habit_reporting() {
         memory_hash: String::new(),
         memory_path: String::new(),
         checkpoint: String::new(),
+        board: String::new(),
         topics: Vec::new(),
     };
     let context = context(&mono, &files, std::path::Path::new("/bin/app"), false, None);
@@ -258,6 +259,7 @@ fn the_prompt_and_help_describe_workflows() {
         memory_hash: String::new(),
         memory_path: String::new(),
         checkpoint: String::new(),
+        board: String::new(),
         topics: Vec::new(),
     };
     let context = context(&mono, &files, std::path::Path::new("/bin/app"), false, None);
@@ -365,6 +367,7 @@ fn context_shows_how_to_delegate_without_running_help() {
         memory_hash: String::new(),
         memory_path: String::new(),
         checkpoint: String::new(),
+        board: String::new(),
         topics: Vec::new(),
     };
     let executable = std::path::Path::new("/Applications/zptah.app/monocode");
@@ -592,6 +595,7 @@ fn rules_live_in_instructions_and_the_context_only_repeats_them_when_not_in_syst
         memory_hash: String::new(),
         memory_path: String::new(),
         checkpoint: String::new(),
+        board: String::new(),
         topics: Vec::new(),
     };
     let path = std::path::Path::new("/bin/app");
@@ -1050,6 +1054,7 @@ fn the_context_block_carries_the_checkpoint_only_when_there_is_one() {
         memory_hash: String::new(),
         memory_path: String::new(),
         checkpoint: String::new(),
+        board: String::new(),
         topics: Vec::new(),
     };
     let exe = std::path::Path::new("/bin/app");
@@ -1068,4 +1073,77 @@ fn the_context_block_carries_the_checkpoint_only_when_there_is_one() {
     assert!(with.contains("likes tea"));
     // The same file gives the same block, so the hash-gated re-send stays quiet on normal turns.
     assert_eq!(with, context(&mono, &files, exe, true, None));
+}
+
+#[test]
+fn the_board_tools_are_app_actions_with_their_own_inputs() {
+    for name in ["board.list", "board.add", "board.update", "board.done"] {
+        assert!(
+            bridge::HELP.contains(&format!("{name} {{")),
+            "help lacks {name}"
+        );
+        // An Operator session (no Mono) has no board.
+        assert!(
+            crate::app_access::validate_operator(name, &serde_json::json!({})).is_err(),
+            "{name} must need a Mono"
+        );
+    }
+    // Flags and lists pass validation; `board::handle` checks their types.
+    assert!(api::validate("board.list", &serde_json::json!({"all": true, "limit": 5})).is_ok());
+    assert!(api::validate(
+        "board.add",
+        &serde_json::json!({"title": "x", "links": ["https://a"], "waitingOn": "user"})
+    )
+    .is_ok());
+    assert!(api::validate(
+        "board.add",
+        &serde_json::json!({"title": "x", "mono": "m2"})
+    )
+    .is_err());
+    assert!(api::validate("board.done", &serde_json::json!({"id": "t1", "state": "x"})).is_err());
+    // The rules name the board and keep it apart from memory.
+    let rules = instructions(
+        &Roster::default().create(vec!["/p".into()]).clone(),
+        std::path::Path::new("/bin/app"),
+    );
+    assert!(
+        rules.contains("board.add") && rules.contains("never copy board items"),
+        "{rules}"
+    );
+}
+
+#[test]
+fn the_context_block_carries_the_board_after_the_checkpoint() {
+    let mut roster = Roster::default();
+    let mono = roster.create(vec!["/p".into()]).clone();
+    let mut files = files::AgentFiles {
+        id: mono.id.clone(),
+        dir: String::new(),
+        soul: None,
+        soul_hash: String::new(),
+        memory: String::new(),
+        memory_hash: String::new(),
+        memory_path: String::new(),
+        checkpoint: "## Next step\nship".into(),
+        board: String::new(),
+        topics: Vec::new(),
+    };
+    let exe = std::path::Path::new("/bin/app");
+    assert!(!context(&mono, &files, exe, true, None).contains("<board>"));
+    let item = board::Item {
+        id: "t1".into(),
+        mono_id: mono.id.clone(),
+        title: "PR #3 waiting for CI".into(),
+        state: board::State::Waiting,
+        waiting_on: Some("CI".into()),
+        ..Default::default()
+    };
+    files.board = board::section(&[item]);
+    let with = context(&mono, &files, exe, true, None);
+    assert!(
+        with.contains("[waiting on CI] PR #3 waiting for CI"),
+        "{with}"
+    );
+    assert!(with.find("</checkpoint>").unwrap() < with.find("<board>").unwrap());
+    assert!(with.find("</board>").unwrap() < with.find("</monocode_context>").unwrap());
 }

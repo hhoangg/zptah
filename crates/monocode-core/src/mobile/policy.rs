@@ -488,6 +488,10 @@ pub const METHODS: &[Entry] = &[
     app("mono.delete", Class::Denied),
     app("mono.create", Class::Control),
     app("mono.file", Class::Read),
+    // A Mono's task board (`mono::board`): reading is a read; marking done, reopening,
+    // reprioritizing, deleting an item or leaving the Mono a note is Control, as the user.
+    app("mono.board", Class::Read),
+    app("mono.boardUpdate", Class::Control),
     app("mono.emoji", Class::Read),
     app("mono.saveFile", Class::Denied),
     // A Mono's open browser approval cards (`mono::browser::trust::remote`). Listing is a read;

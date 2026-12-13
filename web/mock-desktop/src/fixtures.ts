@@ -164,6 +164,20 @@ export const CHIEF_FIXTURE_RELAY_TEXT = "Run the parser tests and report";
 
 /** The conversations of Monos and of the Chief are not coding sessions: they stay out of the session lists. */
 /** What the mock answers for a Mono's browser settings: off, one known profile, raising not allowed. */
+/** A small task board: one item waiting for the user, one waiting on CI, one closed. */
+const mockMonoBoard = () => {
+  const at = 1_783_684_800_000;
+  return {
+    items: [
+      { id: "t0000000001", title: "Pick the database for the cache", state: "waiting" as const, priority: "high" as const, waitingOn: "user", needsUser: true, checkDue: false, links: [], notes: [], createdAt: at, updatedAt: at },
+      { id: "t0000000002", title: "PR #12 waiting for CI", state: "waiting" as const, priority: "normal" as const, waitingOn: "CI", checkAt: "2026-07-11", needsUser: false, checkDue: false, links: ["https://example.com/pr/12"], notes: [], createdAt: at, updatedAt: at },
+      { id: "t0000000003", title: "Release notes drafted", state: "done" as const, priority: "normal" as const, needsUser: false, checkDue: false, links: [], notes: [], createdAt: at, updatedAt: at, closedAt: at },
+    ],
+    open: 2,
+    closed: 1,
+  };
+};
+
 const mockBrowserSettings = (monoId: string) => ({
   monoId,
   setting: { enabled: false, profileId: "", profileName: "", trust: "act" as const, blockedOrigins: [], allowedOrigins: [] },
@@ -1465,6 +1479,8 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
     return { hash: p.hash, mime: "image/png", encoding: "base64", data: MONO_EMOJI_PNG_BASE64 };
   },
   "mono.file": (p) => ({ text: `Example ${p.file} text.`, hash: "example-hash-0001" }),
+  "mono.board": () => mockMonoBoard(),
+  "mono.boardUpdate": () => mockMonoBoard(),
   "mono.create": () => ({ monoId: "mono-created" }),
   "mono.update": () => ({}),
   "mono.saveFile": () => ({ hash: "example-hash-0002" }),

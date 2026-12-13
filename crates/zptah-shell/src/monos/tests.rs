@@ -7793,3 +7793,120 @@ fn the_completion_report_leads_with_how_the_goal_ended(cx: &mut TestAppContext) 
         "[Goal met: PR opened, CI green]\nProse"
     );
 }
+
+#[gpui::test]
+fn the_mono_tasks_tab_shows_the_board_and_the_user_edits_it(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.update(input::bind);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    // The Mono keeps its board through its app tool.
+    let added = call(
+        &s,
+        "board-1",
+        "board.add",
+        json!({"title": "PR #12 waiting for CI", "waitingOn": "CI"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let ci = added["item"]["id"].as_str().unwrap().to_owned();
+    let decide = call(
+        &s,
+        "board-2",
+        "board.add",
+        json!({"title": "Pick a database", "waitingOn": "user"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap()["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    s.window
+        .update(cx, |shell, _, cx| {
+            shell.workspace.right_panel_width = 400.;
+            s.manager.update(cx, |m, cx| {
+                m.settings = None;
+                cx.notify();
+            })
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    let tab = visual.debug_bounds("mono-overview-Board").unwrap();
+    visual.simulate_click(tab.center(), Default::default());
+    visual.run_until_parked();
+    assert!(
+        s.manager
+            .read_with(visual, |m, _| m.overview_tab == OverviewTab::Board)
+    );
+    // What waits for the user is pinned above the rest.
+    let first = visual
+        .debug_bounds(Box::leak(format!("mono-board-{decide}").into_boxed_str()))
+        .unwrap();
+    let second = visual
+        .debug_bounds(Box::leak(format!("mono-board-{ci}").into_boxed_str()))
+        .unwrap();
+    assert!(first.top() < second.top());
+    // The user marks the CI item done: the store records it as the user's change.
+    let done = visual
+        .debug_bounds(Box::leak(format!("mono-board-done-{ci}").into_boxed_str()))
+        .unwrap();
+    visual.simulate_click(done.center(), Default::default());
+    visual.run_until_parked();
+    let item = s
+        .store
+        .lock()
+        .unwrap()
+        .mono_board_item(&ci)
+        .unwrap()
+        .unwrap();
+    assert_eq!(item.state, mono::board::State::Done);
+    let events = s.store.lock().unwrap().mono_board_events(&ci).unwrap();
+    assert_eq!(events.last().unwrap().by, mono::board::By::User);
+    // The closed item leaves the open list.
+    assert!(
+        visual
+            .debug_bounds(Box::leak(format!("mono-board-{ci}").into_boxed_str()))
+            .is_none()
+    );
+    // A note for the Mono, typed in the row's editor.
+    let note = visual
+        .debug_bounds(Box::leak(
+            format!("mono-board-note-{decide}").into_boxed_str(),
+        ))
+        .unwrap();
+    visual.simulate_click(note.center(), Default::default());
+    visual.run_until_parked();
+    visual.simulate_input("Use Postgres");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    let item = s
+        .store
+        .lock()
+        .unwrap()
+        .mono_board_item(&decide)
+        .unwrap()
+        .unwrap();
+    let last = item.notes.last().expect("the note was saved");
+    assert_eq!(
+        (last.by, last.body.as_str()),
+        (mono::board::By::User, "Use Postgres")
+    );
+    // The Mono reads it back as the user's words.
+    let caller = mono::board::Caller {
+        mono_id: s.id.clone(),
+        in_run: false,
+    };
+    let listed = mono::board::handle(
+        &s.store.lock().unwrap(),
+        &caller,
+        "board.list",
+        &json!({}),
+        monocode_core::time::now_ms(),
+    )
+    .unwrap();
+    assert_eq!(listed["items"][0]["notes"][0]["by"], "user");
+}
