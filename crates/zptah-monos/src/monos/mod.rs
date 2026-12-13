@@ -350,6 +350,14 @@ pub struct Monos {
     compactions_seen: HashMap<String, usize>,
     /// Monos whose Compact now is under way, and which step it is at.
     compacts: HashMap<String, checkpoint_flow::CompactPhase>,
+    /// Per Mono, which Compact now run is under way (its token). The 60 s timer of an earlier
+    /// run does nothing to a later one.
+    compact_runs: HashMap<String, u64>,
+    /// The token the next Compact now run gets.
+    compact_run_seq: u64,
+    /// Monos whose Compact now found the chat busy once the wait was over: the compaction
+    /// starts when the chat is idle.
+    compact_deferred: HashSet<String>,
     /// Each chat's provider, model and account as last seen: a change retries the user's
     /// failed messages on the new route (see `route_observed`).
     pub routes: HashMap<String, crate::conversation::MonoRoute>,
@@ -876,6 +884,9 @@ impl Monos {
             checkpoint_seen: HashMap::new(),
             compactions_seen: HashMap::new(),
             compacts: HashMap::new(),
+            compact_runs: HashMap::new(),
+            compact_run_seq: 0,
+            compact_deferred: HashSet::new(),
             routes: HashMap::new(),
             peer: peer_primary::PeerPrimary::load(&store_for_peers),
             peer_push: peer_exec::PeerPushState::default(),

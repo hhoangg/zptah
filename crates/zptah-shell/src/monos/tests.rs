@@ -1607,6 +1607,88 @@ fn a_failed_checkpoint_turn_does_not_make_compact_now_wait_and_the_app_writes_it
     assert!(text.contains("nothing waiting for input"), "{text}");
 }
 #[gpui::test]
+fn compact_now_waits_for_a_busy_chat_and_compacts_when_the_turn_ends(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    let chat = visual.update(|_, cx| s.manager.read(cx).chat().unwrap());
+    // A turn (the checkpoint turn, or a user turn queued ahead of it) is still running.
+    chat.update(visual, |view, _| view.busy = true);
+    chat.update(visual, |_, cx| {
+        cx.emit(crate::conversation::CompactRequested)
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        visual.update(|_, cx| s.manager.read(cx).compact_phase(&s.id)),
+        Some("checkpoint")
+    );
+    // The wait is over while the chat is still busy: the step moves on, but the chat cannot
+    // compact yet, so nothing is dropped and nothing ends.
+    visual.update(|_, cx| {
+        s.manager
+            .update(cx, |m, cx| m.run_pending_compact(&s.id, true, cx))
+    });
+    visual.run_until_parked();
+    let (phase, chat_phase, waits) = visual.update(|_, cx| {
+        (
+            s.manager.read(cx).compact_phase(&s.id),
+            chat.read(cx).compact_phase(),
+            s.manager.read(cx).compact_waits_for_turn(&s.id),
+        )
+    });
+    assert_eq!(phase, Some("compacting"));
+    assert_eq!(chat_phase, Some("Compacting…"));
+    assert!(
+        waits,
+        "the compaction waits for the turn instead of being lost"
+    );
+    // The turn ends: the compaction is started now (this chat has no provider session, so
+    // `/compact` refuses and the step ends there).
+    chat.update(visual, |view, _| view.busy = false);
+    visual.update(|_, cx| s.manager.update(cx, |m, cx| m.chat_changed(&s.id, cx)));
+    visual.run_until_parked();
+    let (phase, chat_phase, waits) = visual.update(|_, cx| {
+        (
+            s.manager.read(cx).compact_phase(&s.id),
+            chat.read(cx).compact_phase(),
+            s.manager.read(cx).compact_waits_for_turn(&s.id),
+        )
+    });
+    assert_eq!((phase, chat_phase, waits), (None, None, false));
+}
+#[gpui::test]
+fn the_timer_of_an_earlier_compact_now_does_not_force_a_later_one(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    let chat = visual.update(|_, cx| s.manager.read(cx).chat().unwrap());
+    let phase = |visual: &mut gpui::VisualTestContext| {
+        visual.update(|_, cx| s.manager.read(cx).compact_phase(&s.id))
+    };
+    // First run: the checkpoint turn fails at once, so it ends well within the minute.
+    chat.update(visual, |_, cx| {
+        cx.emit(crate::conversation::CompactRequested)
+    });
+    visual.run_until_parked();
+    assert_eq!(phase(visual), None);
+    visual.executor().advance_clock(Duration::from_secs(30));
+    // Second run, held at the checkpoint step by a running turn.
+    chat.update(visual, |view, _| view.busy = true);
+    chat.update(visual, |_, cx| {
+        cx.emit(crate::conversation::CompactRequested)
+    });
+    visual.run_until_parked();
+    assert_eq!(phase(visual), Some("checkpoint"));
+    // The first run's minute is over, the second run's is not: it keeps waiting.
+    visual.executor().advance_clock(Duration::from_secs(31));
+    visual.run_until_parked();
+    assert_eq!(phase(visual), Some("checkpoint"));
+    // Its own minute ends: now it moves on.
+    visual.executor().advance_clock(Duration::from_secs(30));
+    visual.run_until_parked();
+    assert_eq!(phase(visual), Some("compacting"));
+}
+#[gpui::test]
 fn chat_composer_matches_the_session_box_and_opens_the_model_list(cx: &mut TestAppContext) {
     let s = setup(cx);
     cx.update(|cx| cx.set_reduce_motion(true));

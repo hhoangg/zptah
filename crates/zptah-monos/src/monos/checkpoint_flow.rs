@@ -221,19 +221,30 @@ impl Monos {
             .or_default()
             .mark_asked();
         self.queue_checkpoint_request(id, cx);
+        // The timer belongs to this run: a later Compact now has its own token, so the timer of
+        // an earlier, finished run cannot force it.
+        self.compact_run_seq += 1;
+        let token = self.compact_run_seq;
+        self.compact_runs.insert(id.to_owned(), token);
         let id = id.to_owned();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(WAIT).await;
-            let _ = this.update(cx, |this, cx| this.run_pending_compact(&id, true, cx));
+            let _ = this.update(cx, |this, cx| this.compact_wait_over(&id, token, cx));
         })
         .detach();
         Ok(())
     }
     fn set_compact_phase(&mut self, id: &str, phase: Option<CompactPhase>, cx: &mut Context<Self>) {
         match phase {
-            Some(phase) => self.compacts.insert(id.to_owned(), phase),
-            None => self.compacts.remove(id),
-        };
+            Some(phase) => {
+                self.compacts.insert(id.to_owned(), phase);
+            }
+            None => {
+                self.compacts.remove(id);
+                self.compact_runs.remove(id);
+                self.compact_deferred.remove(id);
+            }
+        }
         if let Some(view) = self.chats.get(id) {
             view.update(cx, |view, cx| {
                 view.set_compact_phase(phase.map(CompactPhase::label), cx)
@@ -244,6 +255,18 @@ impl Monos {
     /// The step Compact now is at, for the card a paired device draws.
     pub fn compact_phase(&self, id: &str) -> Option<&'static str> {
         self.compacts.get(id).map(|phase| phase.wire())
+    }
+    /// Compact now is past its wait but a turn still runs in the chat, so the compaction starts
+    /// when that turn ends.
+    pub fn compact_waits_for_turn(&self, id: &str) -> bool {
+        self.compact_deferred.contains(id)
+    }
+    /// The wait of the run `token` is over. A run that ended already, or was replaced by a later
+    /// one, ignores the timer.
+    pub fn compact_wait_over(&mut self, id: &str, token: u64, cx: &mut Context<Self>) {
+        if self.compact_runs.get(id) == Some(&token) {
+            self.run_pending_compact(id, true, cx);
+        }
     }
     /// Compacts the chat of a Mono whose Compact now waits, once the checkpoint request left
     /// the outbox and the turn it started ended or failed (`force`: the wait is over).
@@ -271,27 +294,37 @@ impl Monos {
         // is written.
         self.set_compact_phase(id, Some(CompactPhase::Compacting), cx);
         let chat = id.to_owned();
-        self.save_checkpoint_fallback(
-            id,
-            move |this, cx| {
-                let Some(view) = this.chats.get(&chat).cloned() else {
-                    return this.set_compact_phase(&chat, None, cx);
-                };
-                view.update(cx, |view, cx| view.compact_now(cx));
-                // Not started (the chat says why): there is no turn to wait for.
-                if !view.read(cx).busy {
-                    this.set_compact_phase(&chat, None, cx);
-                }
-            },
-            cx,
-        );
+        self.save_checkpoint_fallback(id, move |this, cx| this.start_compaction(&chat, cx), cx);
     }
-    /// The compaction turn ended: the status goes away.
+    /// Runs `/compact` on the chat, or, when a turn is still running (the checkpoint turn, or a
+    /// user turn queued ahead of it), keeps the step at `Compacting…` and does it as soon as the
+    /// chat is idle (`compact_finished`): the chat refuses to compact while it is busy.
+    fn start_compaction(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(view) = self.chats.get(id).cloned() else {
+            return self.set_compact_phase(id, None, cx);
+        };
+        if view.read(cx).busy {
+            self.compact_deferred.insert(id.to_owned());
+            return;
+        }
+        self.compact_deferred.remove(id);
+        view.update(cx, |view, cx| view.compact_now(cx));
+        // Not started (the chat says why): there is no turn to wait for.
+        if !view.read(cx).busy {
+            self.set_compact_phase(id, None, cx);
+        }
+    }
+    /// The chat is idle: the compaction turn ended and the status goes away, or the turn that
+    /// held Compact now back ended and the compaction starts.
     pub(super) fn compact_finished(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.compacts.get(id) == Some(&CompactPhase::Compacting)
             && self.chats.get(id).is_some_and(|v| !v.read(cx).busy)
         {
-            self.set_compact_phase(id, None, cx);
+            if self.compact_deferred.contains(id) {
+                self.start_compaction(id, cx);
+            } else {
+                self.set_compact_phase(id, None, cx);
+            }
         }
     }
 }
