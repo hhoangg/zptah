@@ -77,7 +77,11 @@ verified with real Ardia in a local session before any release (section 17).
 - **`browser_upload` is conditional** (`gate.rs:226-228`, `B:68-71`, `AU/uploads.rs:26`). Unknown
   tool names are refused by name: "is not an available browser tool" (`gate.rs:223-225`).
 - **The shell is closed by a guard, not a boundary.** `SHELL_DENY = "Bash(ardia:*)"` (`B:34`) is
-  added to Claude's disallowed list (`B:521`). Codex is only told not to. `BD/ardia/shell.rs:1-4,37`
+  added to Claude's disallowed list (`B:521`). A Codex Mono declines approval requests for it and,
+  in every access mode, interrupts a turn that starts one (Codex announces a command before it asks):
+  the decline is the real block, and in full access the interrupt is best effort, the command may
+  complete first
+  (`provider.rs`, `codex_stops_ardia`). `BD/ardia/shell.rs:1-4,37`
   flags a shell command that runs `ardia` in the audit.
 - **What the gate checks per act:** a fresh scoped read (`AU/act.rs:491-560`, `act_tool`;
   `AU/fresh.rs`), the shared classifier (`BD/risk/`, `TrustState::evaluate`), origin rules before
@@ -249,6 +253,11 @@ Rules behind the table:
   always-ask reasons.
 
 ### 5.1 "Always allow in this session" (owner decision O1)
+
+> **Status (2026-12-09): not built.** The phase 1 code (`trust/session_grants.rs`) was removed:
+> no card ever offered the box, because the run origin of condition 4 was never wired. Every
+> card offers only Allow once, Allow in this conversation (where allowed) and Don't allow. Build
+> this section again from scratch together with the run origin.
 
 Some always-ask tools get asked many times in a row (several resizes to the same size, the same
 route, the same unknown command, clicks inside one canvas). The card of those tools carries a

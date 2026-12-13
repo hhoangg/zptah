@@ -548,8 +548,7 @@ fn a_walk_waits_only_for_the_request_that_started_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_live_change_with_a_session_never_resets_the_search_list(cx: &mut TestAppContext) {
-    use crate::monos::channel::SEARCH_RUNS;
-    use std::sync::atomic::Ordering;
+    use crate::monos::channel::search_runs;
     let (s, mono) = make(cx, ChatType::Threads);
     settled(&s, cx);
     seed_rows(&s, &mono, 150, |_, _| {});
@@ -571,7 +570,7 @@ fn a_live_change_with_a_session_never_resets_the_search_list(cx: &mut TestAppCon
     };
     let before_hits = hits(cx);
     assert_eq!(before_hits.len(), 150, "two pages are loaded");
-    let before = SEARCH_RUNS.load(Ordering::SeqCst);
+    let before = search_runs(&mono);
     for (status, activity) in [
         (ThreadStatus::Done, Some(10_000)),
         (ThreadStatus::Running, Some(10_001)),
@@ -583,7 +582,7 @@ fn a_live_change_with_a_session_never_resets_the_search_list(cx: &mut TestAppCon
         cx.run_until_parked();
     }
     assert_eq!(
-        SEARCH_RUNS.load(Ordering::SeqCst) - before,
+        search_runs(&mono) - before,
         0,
         "the index pass of the thread does not search again"
     );

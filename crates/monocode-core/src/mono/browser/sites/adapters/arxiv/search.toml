@@ -1,0 +1,39 @@
+schema = 1
+command = "arxiv.search"
+version = "1.0.0"
+summary = "arXiv papers matching a search: title, authors, abstract, categories"
+origins = ["export.arxiv.org"]
+login = "none"
+channel = ["public"]
+required = ["id", "title"]
+
+[limit]
+default = 10
+max = 50
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,200}'
+description = "Words to search for in all fields"
+
+[public]
+kind = "http"
+format = "atom"
+url = "https://export.arxiv.org/api/query?search_query=all:{query}&start=0&max_results={limit}"
+select = "$[*]"
+map = { abstract = "$.summary" }
+
+[fields]
+id = "string"
+title = "string"
+authors = "list"
+abstract = "text"
+categories = "list"
+published = "datetime"
+updated = "datetime"
+link = "url"
+
+[check]
+args = { query = "transformer" }
+min_count = 3
+required = ["id", "title", "authors"]

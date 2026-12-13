@@ -428,6 +428,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "entrypoint sdk-cli label usage limit 5-hour window rate experimental",
     ),
     (
+        "compact-window",
+        Section::Advanced,
+        "Claude auto-compact window",
+        "context compact compaction 400k 1m threshold tokens meter",
+    ),
+    (
         "idle-agents",
         Section::Advanced,
         "Keep idle agents ready",
@@ -724,6 +730,7 @@ mod tests {
             ("claude-hooks", Section::Advanced),
             ("claude-entrypoint", Section::Advanced),
             ("idle-agents", Section::Advanced),
+            ("compact-window", Section::Advanced),
             ("wayland-window-decorations", Section::Advanced),
             ("project-notifications", Section::General),
             ("github", Section::Integrations),

@@ -1,7 +1,7 @@
 // F-75: create a Mono, made in one go as a messaging app makes a contact: its look picked here (name, one of 10
 // mascots, one of 9 colours), then Create runs `mono.create` and `mono.update` with that look and opens the
 // chat. Control devices only and only when the desktop advertises `monoTools`: the caller (MonoHome) does not
-// mount it otherwise. When the desktop allows browser setup from the web, "Use the browser" adds a step after Create
+// mount it otherwise. When the desktop offers browser setup (`monoBrowserSetup`), "Use the browser" adds a step after Create
 // that chooses a profile and turns the browser on with a passkey (MonoBrowserSetup.tsx).
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";

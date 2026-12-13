@@ -1,0 +1,37 @@
+schema = 1
+command = "github.trending"
+version = "1.0.0"
+summary = "Trending GitHub repositories (the github.com/trending page, which has no API)"
+origins = ["github.com"]
+login = "none"
+channel = ["browser"]
+required = ["name"]
+
+[limit]
+default = 25
+max = 25
+
+[args.since]
+type = "string"
+pattern = 'daily|weekly|monthly'
+required = false
+default = "daily"
+description = "daily, weekly or monthly (default daily)"
+
+[browser]
+open = "https://github.com/trending?since={since}"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- link "(?P<name>[A-Za-z0-9_.-]+ / [A-Za-z0-9_.-]+)" \[ref=e\d+\]\n(?:[ \t]*- paragraph[^\n]*\n[ \t]*- StaticText "(?P<description>[^"\n]*)"\n)?(?:[^\n]*\n){0,12}?[ \t]*- StaticText "(?P<stars_today>[\d,]+) stars? (?:today|this week|this month)"'
+
+[fields]
+name = "string"
+description = "text"
+stars_today = "int"
+
+[detect]
+waf = { text = ["Whoa there!", "abuse detection"] }
+
+[check]
+args = { since = "daily" }
+min_count = 3
+required = ["name", "stars_today"]

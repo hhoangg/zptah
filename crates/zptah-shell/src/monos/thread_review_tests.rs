@@ -6,14 +6,13 @@ use super::tests::Setup;
 use super::thread_tests::{finish, make, nth, seed_rows, views};
 use super::thread_ui_tests::{counts_loaded, cx_motion, panel, reload, route, settled, started};
 use super::*;
-use crate::monos::channel::{ChannelChip, SEARCH_RUNS};
+use crate::monos::channel::{ChannelChip, search_runs};
 use crate::monos::channel_ui::Slot;
 use gpui::{TestAppContext, VisualTestContext};
 use monocode_core::mono::{
     ChatType,
     threads::{self as core_threads, MonoThread, ThreadSource, ThreadStatus},
 };
-use std::sync::atomic::Ordering;
 
 fn report(s: &Setup, mono: &str, text: &str, cx: &mut TestAppContext) -> String {
     s.manager.update(cx, |m, cx| {
@@ -203,14 +202,14 @@ fn a_newer_keystroke_skips_the_search_it_replaced_before_it_reads_the_store(
     let (s, mono) = make(cx, ChatType::Threads);
     seed_rows(&s, &mono, 5, |_, _| {});
     reload(&s, &mono, cx);
-    let before = SEARCH_RUNS.load(Ordering::SeqCst);
+    let before = search_runs(&mono);
     for text in ["t", "th", "thr", "thre"] {
         s.manager
             .update(cx, |m, cx| m.set_channel_search(&mono, text, cx));
     }
     cx.run_until_parked();
     assert_eq!(
-        SEARCH_RUNS.load(Ordering::SeqCst) - before,
+        search_runs(&mono) - before,
         1,
         "only the last keystroke reached the store"
     );
@@ -235,7 +234,7 @@ fn a_live_change_outside_the_hits_neither_reruns_the_search_nor_empties_the_list
     let hits =
         |cx: &mut TestAppContext| s.manager.read_with(cx, |m, _| m.channel_hits(&mono)).len();
     assert_eq!(hits(cx), 2);
-    let before = SEARCH_RUNS.load(Ordering::SeqCst);
+    let before = search_runs(&mono);
     s.manager.update(cx, |m, cx| {
         m.channel_live_for_test(&mono, "t0003", ThreadStatus::Done, Some(500), cx)
     });
@@ -243,7 +242,7 @@ fn a_live_change_outside_the_hits_neither_reruns_the_search_nor_empties_the_list
     cx.run_until_parked();
     assert_eq!(hits(cx), 2);
     assert_eq!(
-        SEARCH_RUNS.load(Ordering::SeqCst) - before,
+        search_runs(&mono) - before,
         0,
         "a change outside the hits does not search again"
     );

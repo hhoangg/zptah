@@ -14,6 +14,7 @@ import { AddToFolderDialog } from "@/features/sessions/SessionFolderDialogs";
 import { useUsageLimitActions } from "@/features/models/hooks";
 import { assertFitsRequest, toWire } from "./attachments";
 import { Composer } from "./Composer";
+import { SessionContextMeter } from "./SessionContextMeter";
 import { readChatDraft, writeChatDraft } from "./chatDraft";
 import { useSlashController } from "./slash/useSlashController";
 import { useRequestControl } from "./useRequestControl";
@@ -74,17 +75,21 @@ export function SessionComposer({ desktopId, sessionId, projectId, session, busy
   };
 
   const toolbar = (
-    <ModelControls
-      conversationId={sessionId}
-      projectId={projectId}
-      defaultModelId={defaultModelId}
-      disabled={readOnly}
-      busy={busy}
-      onError={setConfigError}
-      onSwitchAccount={() => {
-        if (projectId) void navigate({ to: "/d/$desktopId/p/$projectId/new", params: { desktopId, projectId } });
-      }}
-    />
+    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+      <ModelControls
+        conversationId={sessionId}
+        projectId={projectId}
+        defaultModelId={defaultModelId}
+        disabled={readOnly}
+        busy={busy}
+        onError={setConfigError}
+        onSwitchAccount={() => {
+          if (projectId) void navigate({ to: "/d/$desktopId/p/$projectId/new", params: { desktopId, projectId } });
+        }}
+      />
+      {/* Only a session the desktop reports usage for: an older desktop, or one that has not opened it, shows none. */}
+      <SessionContextMeter desktopId={desktopId} sessionId={sessionId} session={session} busy={busy} readOnly={readOnly} offline={!ready} slash={slash} />
+    </div>
   );
 
   return (

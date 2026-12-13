@@ -274,6 +274,26 @@ mod tests {
         );
     }
     #[test]
+    fn a_claude_session_sends_a_project_command_as_typed() {
+        // Claude expands `/ship` itself: zptah must not inline the command file as well.
+        let root =
+            std::env::temp_dir().join(format!("monocode-claude-command-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let commands = root.join(".claude/commands");
+        std::fs::create_dir_all(&commands).unwrap();
+        std::fs::write(commands.join("ship.md"), "Ship $ARGUMENTS now.").unwrap();
+        let prompt = prepare_prompt(
+            Kind::Claude,
+            "/ship go",
+            root.to_str().unwrap(),
+            &[],
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(prompt, "/ship go");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
     fn pi_command_probe_never_starts_or_resumes_a_user_prompt() {
         for kind in [Kind::Pi, Kind::Omp] {
             let mut protocol = Protocol::new(Request {

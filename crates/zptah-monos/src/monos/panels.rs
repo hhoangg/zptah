@@ -24,6 +24,7 @@ pub enum SettingsSection {
     Memory,
     Emoji,
     Browser,
+    SiteAdapters,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -1566,6 +1567,7 @@ impl Monos {
             SettingsSection::Memory => self.memory_page(mono, window, cx),
             SettingsSection::Emoji => self.emoji_page(mono, window, cx),
             SettingsSection::Browser => self.browser_page(mono, window, cx),
+            SettingsSection::SiteAdapters => self.browser_sites_page(mono, cx),
         };
         self.bind_settings_blurs(window, cx);
         let weak = cx.weak_entity();
@@ -1575,6 +1577,7 @@ impl Monos {
             (SettingsSection::Memory, "Memory", "sticky-note"),
             (SettingsSection::Emoji, "Emoji", "smile"),
             (SettingsSection::Browser, "Browser", "globe"),
+            (SettingsSection::SiteAdapters, "Site adapters", "globe"),
         ]
         .map(|(tab, label, glyph)| {
             NavItem::new(
@@ -1585,14 +1588,27 @@ impl Monos {
                     this.save_open_file(cx);
                     this.settings = Some(tab);
                     this.note_settings_model(cx);
-                    if tab == SettingsSection::Browser {
+                    if matches!(
+                        tab,
+                        SettingsSection::Browser | SettingsSection::SiteAdapters
+                    ) {
                         this.browser_refresh(cx);
                     }
                     window.focus(&this.settings_focus, cx);
                     cx.notify();
                 }),
             )
-            .beta((tab == SettingsSection::Browser).then_some("browser-tab"))
+            .beta(
+                matches!(
+                    tab,
+                    SettingsSection::Browser | SettingsSection::SiteAdapters
+                )
+                .then_some(if tab == SettingsSection::Browser {
+                    "browser-tab"
+                } else {
+                    "site-adapters-tab"
+                }),
+            )
         });
         Some(
             SectionedDialog::new(
@@ -1813,6 +1829,8 @@ impl Monos {
                     div().id("mono-heartbeat-resume").debug_selector(||"mono-heartbeat-resume".into()).role(Role::Button).aria_label("Resume heartbeat").flex().items_center().px_3().py_1p5().rounded_md().text_size(px(12.)).border_1().border_color(content(0.1)).text_color(content(0.85)).hover(|s|s.bg(content(0.05))).child("Resume")
                         .on_click(cx.listener(|this,_,_,cx|this.resume_heartbeat(cx))).into_any_element())
                     .border_t_1().border_color(content(0.04)))))
+            .child(heading("Context",None))
+            .child(card().child(setting("Claude auto-compact window",Some("Where Claude Code compacts this Mono's conversation: near 400K tokens or only near the full 1M window. Default follows Settings > Advanced. It applies on the next turn."),self.compact_window_choices(mono,cx))))
             // A Threads Mono has no reset: each thread is compacted instead (5.4).
             .when(mono.chat_type==ChatType::Single,|d|d.child(heading("Conversation",None))
             .child(card().child(setting("Reset conversation",Some("Clear all messages and start fresh. Its soul, memory and habits stay."),
@@ -1832,6 +1850,53 @@ impl Monos {
             self.save(cx);
             cx.notify();
         }
+    }
+    fn compact_window_choices(&self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
+        use monocode_core::context::CompactWindow;
+        let current = mono.compact_window;
+        div()
+            .flex()
+            .gap_1()
+            .children(
+                [
+                    (None, "Default"),
+                    (Some(CompactWindow::Standard), "400K"),
+                    (Some(CompactWindow::Full), "1M"),
+                ]
+                .into_iter()
+                .map(|(choice, label)| {
+                    let selected = current == choice;
+                    div()
+                        .id((
+                            "mono-compact-window",
+                            choice.map_or(0, |c| c.tokens() as usize),
+                        ))
+                        .role(Role::Button)
+                        .aria_label(label)
+                        .aria_selected(selected)
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .text_size(px(12.))
+                        .border_1()
+                        .border_color(content(if selected { 0.2 } else { 0.06 }))
+                        .when(selected, |d| d.bg(content(0.08)).text_color(content(1.)))
+                        .when(!selected, |d| {
+                            d.text_color(content(0.55)).hover(|s| s.bg(content(0.05)))
+                        })
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(id) = this.active.clone()
+                                && let Some(m) = this.roster.get_mut(&id)
+                            {
+                                m.compact_window = choice;
+                                this.save(cx);
+                                cx.notify();
+                            }
+                        }))
+                }),
+            )
+            .into_any_element()
     }
     fn heartbeat_intervals(&self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
         let enabled = mono.heartbeat_minutes > 0;

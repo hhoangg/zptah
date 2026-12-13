@@ -30,6 +30,7 @@ import { Notice } from "@/ui/Notice";
 import { setMonoAccent, useMonoAccent } from "./monoAccent";
 import { MONO_MASCOT_NAMES, MONO_NAME_MAX, MONO_SWATCHES, MONO_SWATCH_NAMES } from "./monoLook";
 import { MonoBrowserSection } from "./MonoBrowserSetup";
+import { useMonoFullAccess } from "./MonoFullAccess";
 import { MonoMascot } from "./MonoMascot";
 import { BACK_LINK_CLASS, BackIcon, Group, MonoPage } from "./MonoPage";
 import { MonoRemoteSettings } from "./MonoRemoteSettings";
@@ -75,6 +76,7 @@ function Editor({ desktopId, monoId, mono, projects }: { desktopId: string; mono
   const [error, setError] = useState<string | null>(null);
   const [look, setLook] = useState({ mascot: mono.mascot ?? "ghost", color: safeHexColor(mono.color, MONO_SWATCHES[0]) });
   const [assigned, setAssigned] = useState<readonly string[]>(mono.projectIds ?? []);
+  const fullAccess = useMonoFullAccess(desktopId, monoId, setError);
 
   // `mutateAsync`, not the callbacks of `mutate`: those are dropped once the screen is gone, and the name is
   // saved as the page closes, so the catalog would stay stale and reopening would show the old value.
@@ -173,7 +175,8 @@ function Editor({ desktopId, monoId, mono, projects }: { desktopId: string; mono
 
       <Group title="Model">
         <div className="px-1 py-2">
-          <ModelControls conversationId={`mono:${monoId}`} onError={setError} showStatus />
+          <ModelControls conversationId={`mono:${monoId}`} onError={setError} showStatus onFullAccess={fullAccess.offer} />
+          {fullAccess.dialog}
         </div>
       </Group>
 

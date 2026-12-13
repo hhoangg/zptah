@@ -335,8 +335,8 @@ fn the_prompt_block_says_browsing_never_needs_approval_and_risky_acts_ask() {
             "only before a payment",
             "changing a password, two-step verification or account recovery",
             "taking over the user's own open tab",
-            "sending a form again",
-            "saving a flow with `flow_save`",
+            "saving a flow with `flow_save` and sending a form again",
+            "sending a form again on a page that looks like an order, checkout, payment, booking, purchase, banking or account-security page",
             "`adopt_active` asks the user, even at Full auto",
         ] {
             assert!(auto.contains(needle), "uploads={uploads}: {needle}\n{auto}");
@@ -675,8 +675,11 @@ fn the_levels_have_clear_names_ids_and_distinct_explanations() {
         "A payment, a card number, a banking or payment site",
         "a change to a password, two-step verification or account recovery",
         "taking over your own open browser tab",
-        "sending a form again by reloading or going back",
-        "saving a flow",
+        "deleting and saving a new flow run without asking you",
+        "replacing a saved flow",
+        "sending a form again (reloading, or going back or forward onto the page a form answered) unless that page looks like an order, checkout, payment, booking or purchase",
+        "sending a form again on an order, checkout, payment, booking, purchase, banking or account-security page",
+        "every save is logged",
         "a browser rule you wrote to be asked",
         "a suspected prompt injection, or data taken from another site",
         "still ask you, every time",
@@ -688,8 +691,9 @@ fn the_levels_have_clear_names_ids_and_distinct_explanations() {
     for needle in [
         "two-step verification",
         "your own open tab",
-        "sending a form again",
-        "saving a flow",
+        "replacing a saved flow",
+        "saving a flow or sending a form again",
+        "sending a form again on an order, checkout, payment, booking, purchase, banking or account-security page",
         "banking sites",
     ] {
         assert!(BrowserLevel::FULL_AUTO_WARNING.contains(needle), "{needle}");
