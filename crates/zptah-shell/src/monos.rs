@@ -99,6 +99,8 @@ mod peer_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]
+mod thread_choice_tests;
+#[cfg(test)]
 mod thread_fix_tests;
 #[cfg(test)]
 mod thread_review_tests;

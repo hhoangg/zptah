@@ -937,6 +937,7 @@ impl Monos {
             today: Default::default(),
         };
         this.load_thread_counts();
+        this.load_reply_picks(cx);
         this.prefill_thread_sessions(cx);
         this.watch_emoji_library(cx);
         this.sweep_asks(cx);
@@ -1217,7 +1218,14 @@ impl Monos {
             .routes
             .insert(session, route.clone())
             .is_some_and(|before| before != route);
-        if (changed && self.retry_held(id)) || failed {
+        // A Threads thread keeps its failed message until the user clicks Retry: picking another
+        // account there only changes the route.
+        let threads = self
+            .roster
+            .get(id)
+            .is_some_and(|m| m.chat_type == ChatType::Threads);
+        let retried = changed && !threads && self.retry_held(id);
+        if retried || failed {
             self.save(cx);
             self.configure_chat(id, cx);
         }
@@ -1380,7 +1388,8 @@ impl Monos {
     pub fn ensure_thread(&mut self, mono: &str, thread: &str, cx: &mut Context<Self>) {
         self.open_thread(mono, threads::OpenThread::Thread(thread.into()), cx);
     }
-    /// A session for a chat of a Mono: Auto access and low effort, as a Mono's chat always had.
+    /// A session for a chat of a Mono: Auto access and low effort, as a Mono's chat always had,
+    /// unless `defaults` name others.
     fn create_chat_session(
         db: &monocode_core::store::Store,
         prefs: &crate::prefs::Preferences,
@@ -1406,7 +1415,8 @@ impl Monos {
         // and hands heavy work to background sessions. Only new chats get
         // this; existing Monos keep whatever effort they already have.
         let settings = Settings {
-            access: AccessMode::Auto,
+            // A Threads Mono's own access (a clone of a Single Mono has none: Auto as ever).
+            access: chosen.access.unwrap_or(AccessMode::Auto),
             model: chosen
                 .model
                 .clone()
@@ -1446,7 +1456,11 @@ impl Monos {
         // The composer's choice is used by this call or by no call: it never waits in the map
         // after an early return (the thread is loaded, loading, or its Mono is gone).
         let choice = match &open {
-            threads::OpenThread::Thread(thread) => self.threads.choices.remove(thread),
+            threads::OpenThread::Thread(thread) => self
+                .threads
+                .choices
+                .remove(thread)
+                .or_else(|| self.reply_pick(thread)),
             threads::OpenThread::Single => None,
         };
         // A reset is deleting the conversation this would open; it makes the
@@ -1502,6 +1516,7 @@ impl Monos {
                         return Ok::<_, String>(threads::Loaded {
                             summary,
                             settings: None,
+                            account: None,
                             delivered,
                             row,
                         });
@@ -1510,6 +1525,7 @@ impl Monos {
                     Ok(threads::Loaded {
                         summary,
                         settings: Some(settings),
+                        account: None,
                         delivered: Vec::new(),
                         row: None,
                     })
@@ -1530,6 +1546,7 @@ impl Monos {
                         return Ok(threads::Loaded {
                             summary,
                             settings: None,
+                            account: None,
                             delivered,
                             row: Some(row),
                         });
@@ -1538,16 +1555,14 @@ impl Monos {
                         || row.root_excerpt.chars().take(60).collect(),
                         |f| f.title.clone(),
                     );
-                    let (summary, mut settings) = Self::create_chat_session(
+                    // A new thread starts with what its composer shows, else with the Mono's own
+                    // values as they are now, and keeps them from then on.
+                    let (summary, settings) = Self::create_chat_session(
                         &db,
                         &prefs,
                         &title,
                         choice.as_ref().map(|c| c.defaults()).or(defaults.clone()).as_ref(),
                     )?;
-                    if let Some(choice) = &choice {
-                        settings.access = choice.access;
-                        db.configure_agent(summary.id, &summary.provider, &settings)?;
-                    }
                     // A report thread's first reply: the report goes first, with its run info and
                     // its cards, so the provider reads it as context (6).
                     if let Some((seed, cards)) = row.seed() {
@@ -1563,6 +1578,11 @@ impl Monos {
                     Ok(threads::Loaded {
                         summary,
                         settings: Some(settings),
+                        // The composer's account, else the Mono's own.
+                        account: choice
+                            .as_ref()
+                            .and_then(|c| c.account.clone())
+                            .or_else(|| defaults.as_ref().and_then(|d| d.account.clone())),
                         delivered: Vec::new(),
                         row: Some(row),
                     })
@@ -1615,6 +1635,7 @@ impl Monos {
         let threads::Loaded {
             summary,
             settings,
+            account,
             delivered,
             row,
         } = loaded;
@@ -1640,10 +1661,15 @@ impl Monos {
         }
         mono.outbox.retain(|q| !delivered.contains(&q.id));
         // The clone's chat settings are used for its first session only.
-        let account_choice = (single && settings.is_some())
-            .then(|| mono.chat_defaults.take())
-            .flatten()
-            .and_then(|d| d.account);
+        let account_choice = if single {
+            (settings.is_some())
+                .then(|| mono.chat_defaults.take())
+                .flatten()
+                .and_then(|d| d.account)
+        } else {
+            // A thread's session starts on the account its composer or its Mono chose.
+            account
+        };
         let seen = mono.seen_rows;
         let thread_id = row.as_ref().map(|r| r.id.clone());
         // A new thread stores its row with its session, and a report that got its session now
@@ -1663,6 +1689,8 @@ impl Monos {
                     thread: row.id.clone(),
                     session,
                 });
+                // The session is made: the pick of its reply composer is not kept any more.
+                self.forget_reply_pick(&row.id, cx);
             }
         }
         let mut live_row = row.clone();
@@ -1686,7 +1714,8 @@ impl Monos {
         // The account a clone's source used, when this machine still has it.
         let account_profile = account_choice.and_then(|id| {
             let center = crate::accounts::get(cx)?.read(cx);
-            center.book.exists(kind?, &id).then(|| center.profile(&id))
+            (!single && id == monocode_core::accounts::DEFAULT || center.book.exists(kind?, &id))
+                .then(|| center.profile(&id))
         });
         let root = self.root.clone();
         let env = self
@@ -1704,6 +1733,8 @@ impl Monos {
             if let Some(mono) = context {
                 view.configure_mono(mono, root, env, cx);
             }
+            // A Threads Mono's thread picks its account in its composer (the model picker).
+            view.set_account_row(!single, cx);
             if let Some(mut settings) = settings {
                 // A new chat was saved without an account. Keep the one
                 // Conversation::new chose (the project's choice, else the
@@ -1770,8 +1801,16 @@ impl Monos {
                     );
                 } else {
                     if let Some(mono) = this.roster.get_mut(&source) {
-                        for message in &mut mono.outbox {
-                            message.error = None;
+                        // Only this thread's messages: another thread's failure waits for its own Retry.
+                        let own: Vec<bool> = mono
+                            .outbox
+                            .iter()
+                            .map(|q| threads::belongs(mono, thread.as_deref(), q))
+                            .collect();
+                        for (message, own) in mono.outbox.iter_mut().zip(own) {
+                            if own {
+                                message.error = None;
+                            }
                         }
                     }
                     this.save(cx);
@@ -1810,6 +1849,8 @@ impl Monos {
                     this.overview_tab = OverviewTab::Activity;
                     cx.notify();
                 }
+                // The conversation opens its account list itself.
+                crate::transcript::MonoResponseAction::SwitchAccount => {}
             },
         ));
         let source = id.clone();

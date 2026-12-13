@@ -188,6 +188,31 @@ fn only_a_claude_session_missing_from_its_account_home_counts_as_gone() {
 }
 
 #[test]
+fn a_thread_that_switches_account_finds_its_session_gone_under_the_new_one() {
+    // The thread's own account switch leaves its provider session where it was: under the
+    // account it moves to the session is not found, and the turn continues from a summary.
+    let fixture = Fixture::new("switched");
+    let none = std::collections::HashMap::new();
+    let (old, new) = (
+        monocode_core::accounts::Profile::new("old", &fixture.0),
+        monocode_core::accounts::Profile::new("new", &fixture.0),
+    );
+    for (account, files) in [(&old, [OLD, OTHER]), (&new, [OTHER, OTHER])] {
+        let project = account
+            .home(Kind::Claude)
+            .unwrap()
+            .join("projects")
+            .join("-repo");
+        std::fs::create_dir_all(&project).unwrap();
+        for id in files {
+            std::fs::write(project.join(format!("{id}.jsonl")), "{}\n").unwrap();
+        }
+    }
+    assert!(!provider_session_gone("claude", &old, &none, "/repo", OLD));
+    assert!(provider_session_gone("claude", &new, &none, "/repo", OLD));
+}
+
+#[test]
 fn the_config_dir_of_the_sessions_environment_decides_where_claude_keeps_its_sessions() {
     let fixture = Fixture::new("config-dir");
     let default = monocode_core::accounts::Profile::default();

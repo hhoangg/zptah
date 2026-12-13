@@ -67,7 +67,7 @@ use crate::{
     theme::*,
     transcript::TranscriptView,
 };
-pub use accounts::{UsageResumed, auto_resume_tooltip};
+pub use accounts::{Choice, ChoiceChanged, UsageResumed, auto_resume_tooltip};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, Focusable, MouseButton, Role, SharedString,
     StyleRefinement, Subscription, Window, canvas, div, prelude::*, px,
@@ -80,7 +80,7 @@ pub use mobile::{
 pub use mono::QueueChanged as MonoQueueChanged;
 pub use mono::Submitted as MonoSubmitted;
 pub use mono::{FollowUpStatus, TurnEnd, WorkflowTurn};
-pub use mono::{MonoRoute, mono_greeting};
+pub use mono::{MonoRoute, mono_access_menu, mono_greeting};
 pub use mono_composer::{MonoComposer, MonoComposerMode, MonoDraftSubmitted};
 use monocode_core::{
     agent::{AccessMode, Approval, Control, Decision, Settings},
@@ -147,6 +147,8 @@ enum ComposerMenu {
     Recent,
     Access,
     Account,
+    /// A Mono thread's own account list, opened by the Switch account of a failed message.
+    ThreadAccount,
     Workspace,
     /// A Mono's model setting pill: 0 is effort, then each model control.
     Setting(usize),
@@ -2464,12 +2466,27 @@ impl Conversation {
             }
             return;
         }
+        if let Some(id) = id.strip_prefix("thread-account:") {
+            if let Some(center) = crate::accounts::get(cx) {
+                let kind = Kind::from_id(&self.summary.provider);
+                if id == monocode_core::accounts::DEFAULT || center.read(cx).book.exists(kind, id) {
+                    let profile = center.read(cx).profile(id);
+                    self.mono_pick_account(profile, cx);
+                }
+            }
+            return;
+        }
         if let Some(id) = id.strip_prefix("usage-account:") {
             if let Some(center) = crate::accounts::get(cx) {
                 let kind = Kind::from_id(&self.summary.provider);
                 if center.read(cx).book.exists(kind, id) {
                     let profile = center.read(cx).profile(id);
-                    self.switch_account(profile, cx);
+                    if self.mono_ui.account_row {
+                        // A Threads Mono's thread: the pick lifts the hold, Retry runs it.
+                        self.mono_pick_account(profile, cx);
+                    } else {
+                        self.switch_account(profile, cx);
+                    }
                 }
             }
             return;
@@ -2480,6 +2497,7 @@ impl Conversation {
         if let Some(mode) = id.strip_prefix("access:") {
             self.settings.access = AccessMode::from_id(mode);
             remember_access(self.settings.access, cx);
+            cx.emit(ChoiceChanged(Choice::Access));
         } else if let Some(effort) = id.strip_prefix("effort:") {
             self.set_effort_choice(effort, cx);
         } else if let Some(tier) = id.strip_prefix("tier:") {
@@ -2550,6 +2568,7 @@ impl Conversation {
             .model_settings
             .retain(|key, _| !is_effort_key(key));
         self.settings.effort = (!effort.is_empty()).then(|| effort.to_owned());
+        cx.emit(ChoiceChanged(Choice::Effort));
         let provider = self.summary.provider.clone();
         if cx.has_global::<crate::prefs::Preferences>() {
             cx.update_global::<crate::prefs::Preferences, _>(|prefs, _| {
@@ -2805,6 +2824,7 @@ impl Conversation {
         }
         self.refresh_catalog(cx);
         self.save_settings(cx);
+        cx.emit(ChoiceChanged(Choice::Model));
         cx.emit(SessionChanged);
         true
     }
@@ -2818,6 +2838,7 @@ impl Conversation {
             ComposerMenu::Model | ComposerMenu::Recent => &self.model_anchor,
             ComposerMenu::Access => &self.access_anchor,
             ComposerMenu::Account => &self.account_anchor,
+            ComposerMenu::ThreadAccount => &self.model_anchor,
             ComposerMenu::Workspace => &self.workspace_anchor,
             ComposerMenu::GitActions => &self.git_action_anchor,
             ComposerMenu::Setting(ix) => self
@@ -2833,10 +2854,13 @@ impl Conversation {
         cx.notify();
     }
     fn toggle_menu(&mut self, kind: ComposerMenu, window: &mut Window, cx: &mut Context<Self>) {
+        // With the controls beside the model, the pill opens the model list at once, unless the
+        // picker also offers a Mono thread's account.
         if kind == ComposerMenu::Model
             && cx
                 .try_global::<crate::prefs::Preferences>()
                 .is_some_and(|p| p.model_controls == "beside")
+            && self.account_row_items(cx).is_empty()
         {
             self.toggle_mono_models(window, cx);
             return;
@@ -2993,6 +3017,18 @@ impl Conversation {
                     .unwrap_or_default();
                 ("Switch account", items, 250., MenuStyle::Explorer)
             }
+            ComposerMenu::ThreadAccount => {
+                let items = self
+                    .mono_account_rows(cx)
+                    .into_iter()
+                    .map(|(id, label, current)| {
+                        MenuAction::new(format!("thread-account:{id}"), label)
+                            .checked(current)
+                            .into()
+                    })
+                    .collect();
+                ("Switch account", items, 250., MenuStyle::Explorer)
+            }
             ComposerMenu::Workspace => {
                 let picker = cx.new(|cx| {
                     GitPicker::new(
@@ -3132,14 +3168,14 @@ impl Conversation {
                     },
                 ));
                 let focus = list.read(cx).search_focus(cx);
-                let mut items = if cx
+                // A Mono thread's account is the first row; the rest are the model's options.
+                let mut items = self.account_row_items(cx);
+                if cx
                     .try_global::<crate::prefs::Preferences>()
                     .is_none_or(|p| p.model_controls != "beside")
                 {
-                    self.mono_model_options()
-                } else {
-                    Vec::new()
-                };
+                    items.extend(self.mono_model_options());
+                }
                 items.push(
                     MenuAction::new("model", "Model")
                         .value_image(provider.id())
@@ -3393,9 +3429,13 @@ impl Conversation {
                     .when(matches!(open.kind, ComposerMenu::CloudField(_)), |p| {
                         p.align(Align::End)
                     })
-                    .when(open.kind == ComposerMenu::Account, |p| {
-                        p.width(250.).max_height(260.)
-                    })
+                    .when(
+                        matches!(
+                            open.kind,
+                            ComposerMenu::Account | ComposerMenu::ThreadAccount
+                        ),
+                        |p| p.width(250.).max_height(260.),
+                    )
             })
             .into_iter()
             .collect();

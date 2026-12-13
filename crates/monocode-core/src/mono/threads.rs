@@ -564,6 +564,14 @@ pub fn delete_mono_rows(conn: &Connection, mono_id: &str) -> Result<Vec<i64>, St
     Ok(sessions)
 }
 
+/// The ids of every thread row of a Mono.
+pub fn thread_ids_of(conn: &Connection, mono_id: &str) -> Result<Vec<String>, String> {
+    let mut stmt = sql(conn.prepare("SELECT id FROM mono_threads WHERE mono_id=?1"))?;
+    let rows = sql(stmt.query_map([mono_id], |row| row.get::<_, String>(0)))?
+        .collect::<rusqlite::Result<Vec<_>>>();
+    sql(rows)
+}
+
 /// The sessions of every thread of a Mono.
 pub fn sessions_of(conn: &Connection, mono_id: &str) -> Result<Vec<i64>, String> {
     let mut stmt = sql(conn.prepare(

@@ -141,7 +141,13 @@ pub struct Mono {
     pub peer_inbox: Vec<peers::PeerMessage>,
 }
 
-/// The chat settings a Mono's first session starts with (see `Mono::chat_defaults`).
+/// The chat settings of a Mono: the model, effort, access and account its chats start with.
+///
+/// A Single Mono (a clone) uses them for its first session only. A Threads Mono keeps them for
+/// good as its own values, edited in its settings page and in the channel's composer. A new
+/// thread (a message, a report or a run) starts with the values as they are at that moment and
+/// keeps them from then on: a pick inside a thread changes that thread only, and a change of the
+/// Mono's values never reaches an existing thread, idle or running.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ChatDefaults {
@@ -150,6 +156,10 @@ pub struct ChatDefaults {
     pub effort: Option<String>,
     /// The id of a provider account, never a label or token.
     pub account: Option<String>,
+    /// What a new thread may do without asking. Unset: Auto, as a Mono's chat always started.
+    /// Rosters saved before the field existed load without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access: Option<crate::agent::AccessMode>,
 }
 
 /// What a Mono's sessions start with when it names no provider, model,

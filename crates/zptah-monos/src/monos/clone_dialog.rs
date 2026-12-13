@@ -97,6 +97,10 @@ impl Monos {
 
     /// The source's chat settings as they are now, for the clone's `chat_defaults`.
     fn live_chat_defaults(&self, id: &str, cx: &App) -> Option<ChatDefaults> {
+        // A Threads source keeps its chat settings on the Mono itself.
+        if self.is_threads(id) {
+            return self.roster.get(id)?.chat_defaults.clone();
+        }
         let chat = self.single_chat(id)?.read(cx);
         let account = chat.settings.account.id.clone();
         Some(ChatDefaults {
@@ -104,6 +108,7 @@ impl Monos {
             model: chat.settings.model.clone(),
             effort: chat.settings.effort.clone(),
             account: (account != monocode_core::accounts::DEFAULT).then_some(account),
+            access: None,
         })
     }
 

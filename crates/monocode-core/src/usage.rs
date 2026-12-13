@@ -118,6 +118,23 @@ impl Limit {
                 .is_some_and(|at| now >= at.saturating_add(30_000))
     }
 }
+
+/// Whether a failed turn's reason is about the account it ran on rather than the message: the
+/// organization refused it (`oauth_org_not_allowed`), its sign-in is missing or expired, or its
+/// usage limit is reached. Another account may succeed where this one failed. `reason` is the
+/// status line of the failed turn, so only the provider's own wording matches: a bare
+/// "Unauthorized" or "Authentication failed" (an MCP server, git) says nothing about the account.
+pub fn is_account_failure(reason: &str) -> bool {
+    static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let pattern = PATTERN.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)oauth_org_not_allowed|organization (?:is |has |has been |was )?(?:not allowed|disabled|disallowed)|(?:not allowed|disabled|disallowed) (?:for|in) (?:this|your) organization|(?:organization|account|plan|subscription) does not have access|not (?:logged|signed) in|log ?in required|sign[ -]?in required|please (?:log|sign) ?in|^\W*failed to authenticate|^\W*authentication required|^\W*not authenticated|authentication_error|invalid authentication credentials|^\W*api error: 40[13]\b|invalid (?:api key|x-api-key|credentials)|invalid_api_key|token (?:has )?(?:expired|been revoked)|oauth token revoked|run /login|credentials (?:expired|missing)|account (?:was )?(?:removed|disabled|suspended)|access token could not be refreshed|refresh token (?:has expired|was (?:already used|revoked))",
+        )
+        .unwrap()
+    });
+    Limit::from_error(reason).is_some() || pattern.is_match(reason)
+}
+
 /// What an armed limit is waiting for before it resumes by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutoResume {
@@ -626,6 +643,47 @@ mod tests {
         assert!(Limit::from_error("You've hit your session limit · resets 5:30pm").is_some());
         assert!(Limit::from_error("429: rate limit exceeded, retry in 3 seconds").is_none());
         assert!(Limit::from_error("Network timeout").is_none());
+    }
+    #[test]
+    fn an_account_failure_is_told_from_one_about_the_message() {
+        for reason in [
+            "oauth_org_not_allowed",
+            "Your organization is not allowed to use this client",
+            "Not logged in - please run /login",
+            "Failed to authenticate. API Error: 401 {\"type\":\"authentication_error\"}",
+            "API Error: 403 {\"error\":{\"message\":\"OAuth authentication is currently not allowed for this organization.\"}}",
+            "Your organization does not have access to Claude.",
+            "Your access token could not be refreshed because your refresh token has expired.",
+            "Your access token could not be refreshed because your refresh token was already used.",
+            "Your access token could not be refreshed because your refresh token was revoked.",
+            "Your access token could not be refreshed because you have since logged out or signed in to another account.",
+            "Your access token could not be refreshed. Please log out and sign in again.",
+            "Invalid API key",
+            "Authentication required",
+            "Not authenticated",
+            "Your organization has disabled this client",
+            "You've hit your session limit · resets 5:30pm",
+            "usage_limit_reached",
+            "OAuth token revoked · Please run /login",
+            "Credit balance is too low",
+        ] {
+            assert!(is_account_failure(reason), "{reason}");
+        }
+        for reason in [
+            "Codex exited",
+            "Network timeout",
+            "429: rate limit exceeded, retry in 3 seconds",
+            "File not found: a.rs",
+            "MCP tool failed: Unauthorized",
+            "MCP server github: Authentication required",
+            "gh: not authenticated",
+            "Retrying: failed to authenticate with MCP server x",
+            "git: Authentication failed for 'https://github.com/a/b.git'",
+            "Updated the organization chart",
+            "Wrote notes about the organization of the repo",
+        ] {
+            assert!(!is_account_failure(reason), "{reason}");
+        }
     }
     #[test]
     fn auto_resume_state_names_what_an_armed_limit_waits_for() {
