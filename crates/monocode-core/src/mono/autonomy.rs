@@ -359,21 +359,58 @@ fn force_push_pattern() -> &'static Regex {
     })
 }
 
+/// Whether the ask at `at` is negated: the word right before it (skipping small filler words such
+/// as "to", "ever" or "the") is a negation, within its clause. "Do not merge", "never force-push"
+/// and "đừng merge" are negated; "there are no conflicts, merge PR #3" is not, because the
+/// negation belongs to another clause.
 fn negated(text: &str, at: usize) -> bool {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let negation = RE.get_or_init(|| {
-        Regex::new(r"(?i)\b(?:not|never|don't|dont|do not|without|no|avoid|không|đừng|chưa)\b")
-            .expect("negation pattern")
-    });
-    // The words just before the match, within its sentence or line.
-    let start = text[..at]
-        .rfind(['.', '\n', '!', '?', ';'])
-        .map_or(0, |i| i + 1)
-        .max(at.saturating_sub(40));
-    let start = (start..=at)
-        .find(|i| text.is_char_boundary(*i))
-        .unwrap_or(at);
-    negation.is_match(&text[start..at])
+    const NEGATIONS: [&str; 18] = [
+        "not",
+        "never",
+        "don't",
+        "dont",
+        "no",
+        "without",
+        "avoid",
+        "doesn't",
+        "shouldn't",
+        "mustn't",
+        "won't",
+        "cannot",
+        "can't",
+        "không",
+        "đừng",
+        "chưa",
+        "nor",
+        "neither",
+    ];
+    const FILLERS: [&str; 16] = [
+        "to", "ever", "yet", "the", "this", "that", "it", "please", "just", "you", "we", "i",
+        "should", "must", "will", "now",
+    ];
+    let clause = &text[..at];
+    let clause = match clause.rfind(['.', '\n', '!', '?', ';', ':', ',', '—']) {
+        Some(i) => {
+            let mut rest = clause[i..].chars();
+            rest.next();
+            rest.as_str()
+        }
+        None => clause,
+    };
+    let words: Vec<String> = clause
+        .split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’')
+                .replace('’', "'")
+                .to_lowercase()
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    words
+        .iter()
+        .rev()
+        .find(|w| !FILLERS.contains(&w.as_str()))
+        .is_some_and(|w| NEGATIONS.contains(&w.as_str()))
 }
 
 /// The first hard rule `text` asks to break: an affirmative ask to merge a pull request or to
@@ -404,9 +441,21 @@ pub fn hard_rule(action: &str, input: &Value) -> Option<&'static HardRule> {
     if action == "projects.add" {
         return Some(&NO_WIDENING);
     }
+    // A workflow's steps start sessions outside the gate, so every text of its definition counts.
+    if matches!(
+        action,
+        "workflows.add" | "workflows.update" | "workflows.import"
+    ) {
+        let mut texts = Vec::new();
+        strings(input, &mut texts);
+        return texts.into_iter().find_map(rule_in_text);
+    }
     let text_fields: &[&str] = match action {
-        "sessions.start" | "sessions.send" | "sessions.draft" => &["prompt"],
-        "sessions.answer" => &["text"],
+        "sessions.start" => &["prompt", "goal"],
+        "sessions.send" | "sessions.draft" => &["prompt"],
+        // `pendingRequest` is the permission prompt or question the answer replies to, which the
+        // app adds before the gate: approving "gh pr merge" is merging.
+        "sessions.answer" => &["text", "pendingRequest"],
         "terminals.open" => &["command"],
         "terminals.send" => &["text"],
         "monos.send" => &["message"],
@@ -416,6 +465,16 @@ pub fn hard_rule(action: &str, input: &Value) -> Option<&'static HardRule> {
         .iter()
         .filter_map(|field| input[*field].as_str())
         .find_map(rule_in_text)
+}
+
+/// Every string in `value`, nested ones included.
+fn strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
+    match value {
+        Value::String(text) => out.push(text),
+        Value::Array(items) => items.iter().for_each(|v| strings(v, out)),
+        Value::Object(map) => map.values().for_each(|v| strings(v, out)),
+        _ => {}
+    }
 }
 
 // ---- Settings ----
@@ -764,8 +823,13 @@ pub fn waiting_reply(card_id: &str, ask: &Ask) -> Value {
 
 // ---- The approval card ----
 
+/// `text` on one line, secrets masked, at most `max` characters. Masked before it is cut, so a
+/// token cut at the edge cannot slip past the patterns that need its full length.
 fn clip(text: &str, max: usize) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = super::memory::redact_output(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if flat.chars().count() <= max {
         flat
     } else {
@@ -888,6 +952,10 @@ pub const CARD_SESSION: i64 = 0;
 pub const CARD_SITE: &str = "zptah";
 /// How long a card waits for the owner before nothing is done.
 pub const CARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// The most autonomy cards a Mono may have open at once; each waits on a thread of its own.
+pub const MAX_OPEN_CARDS: usize = 8;
+/// Why a call is refused when that many wait.
+pub const TOO_MANY_CARDS: &str = "Autonomy: too many approval cards are already waiting for the owner. Nothing was done; wait for their answers before asking again.";
 
 /// The approval card of a call that asks: drawn by the app from this record, answered only by
 /// the owner (in the Mono's chat or from a paired device). Secrets in the details are masked.

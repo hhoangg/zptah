@@ -1114,11 +1114,43 @@ impl Monos {
         } else {
             Caller::Chat
         };
-        match autonomy::decide(&call.action, &call.input, &mono.autonomy, &intent, caller) {
+        let gate_input = self.gate_input(&call, cx);
+        match autonomy::decide(&call.action, &gate_input, &mono.autonomy, &intent, caller) {
             Decision::Allow => self.app_call_ready(call, mono, window, cx),
             Decision::Refuse(reason) => self.finish_call(call, Err(reason), cx),
             Decision::Ask(ask) => self.autonomy_ask(call, mono, ask, intent, cx),
         }
+    }
+    /// What the gate checks the hard rules against: the call's input and, for `sessions.answer`,
+    /// the request it answers (`pendingRequest`), so approving a session's "gh pr merge" prompt
+    /// or answering its "Merge the PR?" question asks the owner like merging does.
+    fn gate_input(&self, call: &Call, cx: &App) -> Value {
+        use mono::needs_input::Pending;
+        let mut input = call.input.clone();
+        if call.action != "sessions.answer" {
+            return input;
+        }
+        let Some(pending) = id(&call.input, "sessionId")
+            .ok()
+            .and_then(|session| self.owner.mono_session_entity(session, cx))
+            .and_then(|view| view.read(cx).mono_pending_input(cx))
+        else {
+            return input;
+        };
+        let text = match pending {
+            // Only an approval needs checking; a denial changes nothing.
+            Pending::Approval(a) if call.input["approve"] == true => {
+                format!("{}\n{}", a.title, a.detail)
+            }
+            Pending::Approval(_) => return input,
+            Pending::Question(_) if call.input["skip"] == true => return input,
+            Pending::Question(q) => std::iter::once(q.title)
+                .chain(q.items.into_iter().map(|item| item.prompt))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        };
+        input["pendingRequest"] = Value::String(text);
+        input
     }
     /// The refusals of `app_call_ready` that do not depend on when the call runs (the Chief's
     /// chat, a session the Mono may not manage): checked before a card opens, and again when the
@@ -1151,6 +1183,15 @@ impl Monos {
         use mono::autonomy;
         use mono::browser::trust::approval::{self, Outcome, UserAnswer};
         let queue = approval::queue_for(&mono.id);
+        let open = queue
+            .pending()
+            .iter()
+            .filter(|c| c.session_id == autonomy::CARD_SESSION)
+            .count();
+        if open >= autonomy::MAX_OPEN_CARDS {
+            self.finish_call(call, Err(autonomy::TOO_MANY_CARDS.into()), cx);
+            return;
+        }
         if !queue.has_listener() {
             let reason = "Autonomy: this needs the owner's approval, but no approval card can be shown right now. Nothing was done; ask the owner in your reply.";
             self.finish_call(call, Err(reason.into()), cx);

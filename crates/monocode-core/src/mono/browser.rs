@@ -689,7 +689,9 @@ fn attach_ardia(
         output_dir: Some(dir.clone()),
         database: Some(database.clone()),
         act: Some(gate::ActConfig {
-            level: browser.trust,
+            // Capped by the Mono's autonomy from the first attach, as `policy_for` is: a new gate
+            // falls back to this level until a policy change reaches it.
+            level: super::autonomy::browser_cap(browser.trust, &ctx.mono.autonomy),
             rules: rules.active,
             store: Some(store.clone()),
             mono_label: ctx.mono.label(),
