@@ -81,6 +81,7 @@ pub(super) const APP_METHODS: &[&str] = &[
     "session.rename",
     "session.delete",
     "session.archive",
+    "sessions.handoff",
     "folder.create",
     "folder.rename",
     "folder.move",

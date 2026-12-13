@@ -169,6 +169,39 @@ describe("Mono header (F-70)", () => {
   });
 });
 
+describe("Compact now in a Mono chat", () => {
+  const withPhase = (phase: string) => {
+    const handler = FIXTURE_HANDLERS["workspace.list"] as (p: never, c: never) => { monos: Record<string, unknown>[] };
+    (FIXTURE_HANDLERS as Record<string, unknown>)["workspace.list"] = ((p: never, c: never) => {
+      const list = handler(p, c);
+      return { ...list, monos: list.monos.map((mono) => ({ ...mono, compactPhase: phase })) };
+    }) as never;
+  };
+
+  it("sends the compact command for mono:<id> and keeps the desktop's own reasons", async () => {
+    const user = userEvent.setup();
+    mount(`/monos/${MONO}`);
+    await user.click(await screen.findByRole("button", { name: "Compact now" }));
+    await waitFor(() => expect(link.desktop.world.commandRuns).toEqual([{ conversationId: `mono:${MONO}`, command: "compact" }]));
+  });
+
+  it.each([
+    ["checkpoint", "Saving checkpoint…"],
+    ["compacting", "Compacting…"],
+  ])("shows the %s step and no button while it runs", async (phase, text) => {
+    withPhase(phase);
+    mount(`/monos/${MONO}`);
+    expect(await screen.findByTestId("mono-compact-phase")).toHaveTextContent(text);
+    expect(screen.queryByRole("button", { name: "Compact now" })).toBeNull();
+  });
+
+  it("offers nothing to a read-only device", async () => {
+    mount(`/monos/${MONO}`, { permission: "read" });
+    await screen.findByTestId("read-only-chip");
+    expect(screen.queryByRole("button", { name: "Compact now" })).toBeNull();
+  });
+});
+
 describe("Mono home (F-13)", () => {
   it("lists the Monos newest first with a context menu that resets but never deletes", async () => {
     mount("/monos");
