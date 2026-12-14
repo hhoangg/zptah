@@ -440,16 +440,12 @@ pub const SHOWN_CLOSED: usize = 50;
 /// The board as the user's app and the PWA show it: every open item, then the newest closed
 /// ones, in board order.
 pub fn user_view(store: &Store, mono_id: &str, now: u64) -> Result<Value, String> {
-    let mut items = store.mono_board_items(mono_id, true)?;
+    let (mut items, closed) = store.mono_board_view(mono_id, SHOWN_CLOSED)?;
     sort(&mut items);
     let open = items.iter().filter(|i| i.open()).count();
     let now = local_minute(now);
-    let shown: Vec<Value> = items
-        .iter()
-        .take(open + SHOWN_CLOSED)
-        .map(|item| listed(item, &now))
-        .collect();
-    Ok(json!({ "items": shown, "open": open, "closed": items.len() - open }))
+    let shown: Vec<Value> = items.iter().map(|item| listed(item, &now)).collect();
+    Ok(json!({ "items": shown, "open": open, "closed": closed }))
 }
 
 /// Who calls a `board.*` action: the Mono, and whether this is one of its habit runs (or its
@@ -544,6 +540,7 @@ pub fn handle(
                     "The board already holds {MAX_OPEN} open items: close or drop finished ones first"
                 ));
             }
+            let note = note(input)?;
             let change = Change::Created {
                 title,
                 state,
@@ -555,7 +552,7 @@ pub fn handle(
             };
             let id = new_id();
             let mut item = store.mono_board_append(&event(&id, caller, by, now, change))?;
-            if let Some(body) = note(input)? {
+            if let Some(body) = note {
                 item = store.mono_board_append(&event(
                     &id,
                     caller,

@@ -348,6 +348,17 @@ export const MonoBrowserTicketResponse = SelectionTicketResponse;
 export const DesktopMonoBrowserTicketBody = z.object({ ticket: z.string().min(1).max(256), monoId: z.string().min(1).max(256) });
 /** `POST /api/desktop/grants/:deviceId/mono-reset-ticket`: the desktop verifies (and consumes) a ticket the web sent over E2E with `mono.reset`. */
 export const DesktopMonoResetTicketBody = z.object({ ticket: z.string().min(1).max(256), monoId: z.string().min(1).max(256) });
+/**
+ * `POST /api/desktops/:id/grants/:deviceId/approve-ticket`: a confirmed device (`:deviceId`) asks to confirm or deny a pending device of
+ * the same desktop. `confirm` needs a fresh passkey re-auth (60 s); `deny` needs the signed-in session. The ticket is bound to the user,
+ * desktop, deciding device, pending device and decision.
+ */
+export const ApproveDecision = z.enum(["confirm", "deny"]);
+export const ApproveTicketBody = z.object({ targetDeviceId: Id, decision: ApproveDecision });
+/** Same shape as a selection ticket: single use, 60 s. */
+export const ApproveTicketResponse = SelectionTicketResponse;
+/** `POST /api/desktop/grants/:deviceId/approve-ticket`: the desktop verifies (and consumes) a ticket the web sent over E2E with `device.confirm` or `device.deny`. */
+export const DesktopApproveTicketBody = z.object({ ticket: z.string().min(1).max(256), targetDeviceId: Id, decision: ApproveDecision });
 /** The desktop reports what it applied. `revoked` calls `room.revoke` for the device. */
 export const DesktopGrantStateBody = z.object({ state: GrantState, permission: Permission.optional() });
 
@@ -662,6 +673,8 @@ export const API_ROUTES: readonly ApiRoute[] = [
   r({ method: "POST", path: "/api/desktops/:id/grants/:deviceId/terminal-ticket", auth: "fresh", module: "grants", owner: true, request: { params: desktopDeviceParams, body: TerminalTicketBody }, response: TerminalTicketResponse }),
   r({ method: "POST", path: "/api/desktop/grants/:deviceId/terminal-ticket", auth: "token:grants", module: "grants", request: { params: deviceIdParam, body: DesktopTerminalTicketBody }, response: Ok }),
   r({ method: "POST", path: "/api/desktops/:id/grants/:deviceId/mono-reset-ticket", auth: "fresh", module: "grants", owner: true, request: { params: desktopDeviceParams, body: MonoResetTicketBody }, response: MonoResetTicketResponse }),
+  r({ method: "POST", path: "/api/desktops/:id/grants/:deviceId/approve-ticket", auth: "session", module: "grants", owner: true, freshWhen: 'body.decision === "confirm"', request: { params: desktopDeviceParams, body: ApproveTicketBody }, response: ApproveTicketResponse }),
+  r({ method: "POST", path: "/api/desktop/grants/:deviceId/approve-ticket", auth: "token:grants", module: "grants", request: { params: deviceIdParam, body: DesktopApproveTicketBody }, response: Ok }),
   r({ method: "POST", path: "/api/desktop/grants/:deviceId/mono-reset-ticket", auth: "token:grants", module: "grants", request: { params: deviceIdParam, body: DesktopMonoResetTicketBody }, response: Ok }),
   r({ method: "POST", path: "/api/desktops/:id/grants/:deviceId/mono-browser-ticket", auth: "fresh", module: "grants", owner: true, request: { params: desktopDeviceParams, body: MonoBrowserTicketBody }, response: MonoBrowserTicketResponse }),
   r({ method: "POST", path: "/api/desktop/grants/:deviceId/mono-browser-ticket", auth: "token:grants", module: "grants", request: { params: deviceIdParam, body: DesktopMonoBrowserTicketBody }, response: Ok }),

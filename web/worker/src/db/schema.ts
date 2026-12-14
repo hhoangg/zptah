@@ -432,6 +432,40 @@ export const monoResetTickets = sqliteTable(
   ],
 );
 
+/** Single-use proof that lets a confirmed web device approve (fresh passkey re-auth) or deny a pending device of a desktop (0012). */
+export const deviceApproveTickets = sqliteTable(
+  "device_approve_tickets",
+  {
+    /** SHA-256 hex of the ticket; the ticket itself is never stored. */
+    tokenHash: text("token_hash").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    desktopId: text("desktop_id")
+      .notNull()
+      .references(() => desktops.id, { onDelete: "cascade" }),
+    /** The confirmed device that decides. */
+    deviceId: text("device_id")
+      .notNull()
+      .references(() => devices.id, { onDelete: "cascade" }),
+    /** The pending device that is decided on. */
+    targetDeviceId: text("target_device_id")
+      .notNull()
+      .references(() => devices.id, { onDelete: "cascade" }),
+    decision: text("decision", { enum: ["confirm", "deny"] }).notNull(),
+    createdAt: integer("created_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+    usedAt: integer("used_at"),
+  },
+  (t) => [
+    index("device_approve_tickets_user_id_idx").on(t.userId),
+    index("device_approve_tickets_desktop_id_idx").on(t.desktopId),
+    index("device_approve_tickets_device_id_idx").on(t.deviceId),
+    index("device_approve_tickets_target_device_id_idx").on(t.targetDeviceId),
+    index("device_approve_tickets_expires_at_idx").on(t.expiresAt),
+  ],
+);
+
 /** Single-use proof of a fresh passkey re-auth that lets a web device raise a Mono's browser settings on a desktop, bound to one Mono (0011). */
 export const monoBrowserTickets = sqliteTable(
   "mono_browser_tickets",
@@ -615,6 +649,7 @@ export const TABLES = {
   terminalTickets,
   monoResetTickets,
   monoBrowserTickets,
+  deviceApproveTickets,
   pushSubscriptions,
   pushPrefs,
   pairingRequests,

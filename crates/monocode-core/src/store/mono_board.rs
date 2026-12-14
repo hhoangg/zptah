@@ -71,6 +71,44 @@ impl Store {
         Ok(items)
     }
 
+    /// What the user's board shows: every open item and at most `closed_limit` of the newest
+    /// closed ones (by last change), read in SQL so a long history is not loaded. Also the
+    /// number of closed items the Mono has, deleted ones left out. Unsorted.
+    pub fn mono_board_view(
+        &self,
+        mono_id: &str,
+        closed_limit: usize,
+    ) -> Result<(Vec<Item>, usize), String> {
+        if !self.mono_board_ready()? {
+            return Ok((Vec::new(), 0));
+        }
+        const NOT_DELETED: &str = "COALESCE(json_extract(json, '$.deleted'), 0) = 0";
+        let mut items = self.mono_board_items(mono_id, false)?;
+        let closed: i64 = self
+            .conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM mono_task_state WHERE mono_id = ?1 AND open = 0 AND {NOT_DELETED}"),
+                [mono_id],
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT json FROM mono_task_state WHERE mono_id = ?1 AND open = 0 AND {NOT_DELETED} ORDER BY updated_at DESC, task_id LIMIT ?2"
+            ))
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map(params![mono_id, closed_limit as i64], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(sql)?;
+        for row in rows {
+            items.push(serde_json::from_str(&row.map_err(sql)?).map_err(|e| e.to_string())?);
+        }
+        Ok((items, usize::try_from(closed).unwrap_or(0)))
+    }
+
     /// One item from the cache, deleted or not.
     pub fn mono_board_item(&self, id: &str) -> Result<Option<Item>, String> {
         if !self.mono_board_ready()? {

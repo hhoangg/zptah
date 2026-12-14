@@ -56,6 +56,8 @@ export const LIMITS = {
   "terminal-ticket": { limit: 20, windowSeconds: 600 },
   /** `mono-reset-ticket`: per signed-in user, counted in the handler (the user is known only after auth). */
   "mono-reset-ticket": { limit: 10, windowSeconds: 600 },
+  /** `approve-ticket`: per signed-in user, counted in the handler (the user is known only after auth). Confirm and deny share it. */
+  "approve-ticket": { limit: 20, windowSeconds: 600 },
   /** `mono-browser-ticket`: per signed-in user, counted in the handler (the user is known only after auth). */
   "mono-browser-ticket": { limit: 10, windowSeconds: 600 },
   /**

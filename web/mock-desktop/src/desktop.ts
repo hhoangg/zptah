@@ -126,6 +126,7 @@ function requiredCapability(method: MethodName): string | undefined {
   if (method.startsWith("commands.")) return "slashCommands";
   if (method === "mono.emoji") return "monoEmoji";
   if (method === "mono.reset") return "monoReset";
+  if (method === "device.confirm" || method === "device.deny") return "deviceApproval";
   if (method === "mono.browserSettings" || method === "mono.browserUpdate") return "monoBrowser";
   if (method === "visual.dispatch") return "visualControls";
   if (method.startsWith("workflows.")) return "workflows";

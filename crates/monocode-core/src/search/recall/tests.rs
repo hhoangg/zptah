@@ -57,6 +57,30 @@ fn snippets_center_on_the_match_keep_case_and_mask_secrets() {
 }
 
 #[test]
+fn a_window_edge_never_splits_a_secret() {
+    let key = format!(
+        "-----BEGIN {} KEY-----\n{}\n-----END {} KEY-----",
+        "PRIVATE",
+        "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7".repeat(3),
+        "PRIVATE"
+    );
+    let token = concat!("gh", "p_", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    // The match sits far enough after each secret that the window starts inside it.
+    let after = format!("{} the deploy finished", "z ".repeat(40));
+    for secret in [
+        key,
+        format!("DB_PASSWORD=hunter2hunter2 token={token}"),
+        token.to_string(),
+    ] {
+        let pad = "w ".repeat(60);
+        let s = snippet(&format!("{pad}{secret} {after}"), &["deploy".into()]);
+        assert!(!s.contains("MIIEvQ"), "{s}");
+        assert!(!s.contains("hunter2"), "{s}");
+        assert!(!s.contains("bbbbbbbbbbbb"), "{s}");
+    }
+}
+
+#[test]
 fn title_tags_count_words_across_titles() {
     let tags = title_tags(
         [
