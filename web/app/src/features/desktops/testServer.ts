@@ -221,6 +221,22 @@ export function createFakeServer(options: FakeServerOptions = {}): FakeServer {
           server.tickets.push(ticket);
           return json(200, { ticket, expiresAt: 1_900_000_000 });
         }
+        if (parts.length === 6 && parts[5] === "approve-ticket" && method === "POST") {
+          // Like the real route: confirm is fresh, deny is not; the deciding device must be confirmed here, never the target itself,
+          // and the target must still wait. Another answer is 403 `forbidden` or 404 `not_found`.
+          const { targetDeviceId, decision } = body as { targetDeviceId: string; decision: "confirm" | "deny" };
+          if (decision === "confirm") {
+            const blocked = gate();
+            if (blocked) return blocked;
+          }
+          const approver = list.find((item) => item.deviceId === parts[4]);
+          if (!approver || approver.state !== "confirmed" || targetDeviceId === parts[4]) return error(403, "forbidden");
+          const waiting = list.find((item) => item.deviceId === targetDeviceId);
+          if (!waiting || waiting.state !== "pending") return error(404, "not_found");
+          const ticket = `ticket-${server.tickets.length + 1}`;
+          server.tickets.push(ticket);
+          return json(200, { ticket, expiresAt: 1_900_000_000 });
+        }
         if (parts.length === 5 && method === "PUT") {
           const current = list.find((item) => item.deviceId === parts[4]);
           if (!current) return error(404, "not_found");

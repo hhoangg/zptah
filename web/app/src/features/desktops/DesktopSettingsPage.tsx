@@ -188,7 +188,7 @@ function DesktopSettings({ desktop }: { desktop: DesktopDirectory }) {
       </SettingsCard>
       <DesktopUpdateSection id="desktop-update" desktopId={id} link={link} status={status} pending={!deviceKnown} />
       <CloudSettingsSection id="desktop-cloud" desktopId={id} link={link} pending={!deviceKnown} />
-      <DesktopAccessCard desktopId={id} name={name} />
+      <DesktopAccessCard desktopId={id} name={name} link={link} />
       <DesktopPeersCard desktopId={id} name={name} />
       <SettingsCard id="desktop-troubleshoot" className={SETTINGS_ANCHOR} title="Troubleshoot">
         <SettingsRow

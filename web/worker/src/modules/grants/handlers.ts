@@ -5,6 +5,9 @@ import type { Handler } from "hono";
 import {
   DesktopGrantStateBody,
   DesktopSelectionTicketBody,
+  ApproveTicketBody,
+  ApproveTicketResponse,
+  DesktopApproveTicketBody,
   DesktopMonoResetTicketBody,
   DesktopTerminalTicketBody,
   MonoResetTicketBody,
@@ -479,5 +482,86 @@ export const consumeMonoBrowserTicket: Handler<AppEnv> = async (c) => {
   const used = await c.env.DB.prepare(CONSUME_MONO_BROWSER_TICKET_SQL).bind(now, await sha256Hex(body.data.ticket), auth.desktopId, deviceId, body.data.monoId).run();
   if (used.meta.changes !== 1) return apiError(c, 404, "not_found", "Ticket not found");
   await auditStatement(c.env, { action: "mono.browser.ticket.consumed", actorKind: "desktop", actorUserId: auth.userId, targetType: "grant", targetId: deviceId, meta: { deviceId, desktopId: auth.desktopId } }).run();
+  return c.json({ ok: true as const });
+};
+
+/** Lifetime of a device approval ticket, seconds. It is sent to the desktop right after it is minted. */
+export const APPROVE_TICKET_TTL_SECONDS = 60;
+/** How recent the passkey re-auth must be to mint a `confirm` ticket, seconds (same rule as a selection ticket). */
+export const APPROVE_TICKET_REAUTH_SECONDS = 60;
+/** The deciding device: the caller's own, not forgotten, and confirmed on this desktop with any permission. */
+export const APPROVER_GRANT_SQL =
+  "SELECT 1 AS ok FROM device_grants g JOIN devices dv ON dv.id = g.device_id WHERE g.desktop_id = ? AND g.device_id = ? AND dv.user_id = ? AND dv.revoked_at IS NULL AND g.state = 'confirmed'";
+/** The device decided on: the caller's own, not forgotten, and still waiting for confirmation on this desktop. */
+export const PENDING_TARGET_SQL =
+  "SELECT 1 AS ok FROM device_grants g JOIN devices dv ON dv.id = g.device_id WHERE g.desktop_id = ? AND g.device_id = ? AND dv.user_id = ? AND dv.revoked_at IS NULL AND g.state = 'pending'";
+export const INSERT_APPROVE_TICKET_SQL =
+  "INSERT INTO device_approve_tickets (token_hash, user_id, desktop_id, device_id, target_device_id, decision, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+/**
+ * Single use: only one caller changes the row, only for the desktop, deciding device, pending device and decision it
+ * was made for, and only while the deciding device is still confirmed and the target still pending and not forgotten.
+ */
+export const CONSUME_APPROVE_TICKET_SQL =
+  "UPDATE device_approve_tickets SET used_at = ?1 WHERE token_hash = ?2 AND desktop_id = ?3 AND device_id = ?4 AND target_device_id = ?5 AND decision = ?6 AND used_at IS NULL AND expires_at >= ?1 " +
+  "AND EXISTS (SELECT 1 FROM device_grants g JOIN devices dv ON dv.id = g.device_id WHERE g.desktop_id = device_approve_tickets.desktop_id AND g.device_id = device_approve_tickets.device_id AND dv.revoked_at IS NULL AND g.state = 'confirmed') " +
+  "AND EXISTS (SELECT 1 FROM device_grants g JOIN devices dv ON dv.id = g.device_id WHERE g.desktop_id = device_approve_tickets.desktop_id AND g.device_id = device_approve_tickets.target_device_id AND dv.revoked_at IS NULL AND g.state = 'pending')";
+
+/**
+ * `POST /api/desktops/:id/grants/:deviceId/approve-ticket {targetDeviceId, decision}` (`freshWhen` confirm): a
+ * single-use ticket with which the confirmed device `:deviceId` confirms or denies the pending device
+ * `targetDeviceId` of the same desktop. The desktop stays the authority: it spends the ticket and applies the
+ * decision itself, so it can still revoke. `confirm` needs a passkey re-auth within the last minute; `deny` needs the
+ * session only. The deciding device must belong to the caller and be confirmed here (any permission), it can never
+ * be the pending device, and the pending device must belong to the caller too (another account's device is 404).
+ * Only the SHA-256 is stored. 20 per user per 10 minutes, counted here because the user is known only after auth.
+ */
+export const createApproveTicket: Handler<AppEnv> = async (c) => {
+  const { user, session } = requireAuth(c);
+  const desktopId = c.req.param("id") ?? "";
+  const deviceId = c.req.param("deviceId") ?? "";
+  const body = ApproveTicketBody.safeParse(await c.req.json().catch(() => null));
+  if (!body.success) return apiError(c, 400, "invalid", "Invalid approval ticket request");
+  const { targetDeviceId, decision } = body.data;
+  if (decision === "confirm" && (session.reauthAt === null || session.reauthAt < nowSeconds() - APPROVE_TICKET_REAUTH_SECONDS)) return apiError(c, 403, "fresh_required", "Re-authentication required");
+  if (!(await ownsDesktop(c, desktopId, user.id))) return notFound(c);
+  if ((await c.env.DB.prepare(APPROVER_GRANT_SQL).bind(desktopId, deviceId, user.id).first()) === null) return apiError(c, 403, "forbidden", "This device is not confirmed on this desktop");
+  if (targetDeviceId === deviceId) return apiError(c, 403, "forbidden", "A device cannot decide on itself");
+  if ((await c.env.DB.prepare(PENDING_TARGET_SQL).bind(desktopId, targetDeviceId, user.id).first()) === null) return notFound(c, "Pending device");
+
+  // The user id is hashed (salted) so it never appears in `rate_limits`; the breach audit names the user as actor.
+  const limit = await consume(c.env, rateLimitKey("approve-ticket", "user", await identifierHash(c.env, "user", user.id)), LIMITS["approve-ticket"].limit, LIMITS["approve-ticket"].windowSeconds);
+  if (!limit.ok) {
+    if (limit.firstBreach) await auditBreach(c, "approve-ticket", LIMITS["approve-ticket"], user.id);
+    c.header("Retry-After", String(limit.retryAfter));
+    return apiError(c, 429, "rate_limited", "Too many requests");
+  }
+
+  const ticket = randomToken(32);
+  const now = nowSeconds();
+  const expiresAt = now + APPROVE_TICKET_TTL_SECONDS;
+  await c.env.DB.batch([
+    c.env.DB.prepare(INSERT_APPROVE_TICKET_SQL).bind(await sha256Hex(ticket), user.id, desktopId, deviceId, targetDeviceId, decision, now, expiresAt),
+    auditStatement(c.env, { action: "device.approve.ticket", actorUserId: user.id, targetType: "grant", targetId: targetDeviceId, meta: { deviceId, targetDeviceId, desktopId, decision } }),
+  ]);
+  return respond(c, ApproveTicketResponse, { ticket, expiresAt });
+};
+
+/**
+ * `POST /api/desktop/grants/:deviceId/approve-ticket {ticket, targetDeviceId, decision}` (token `grants`): the desktop
+ * asks whether a ticket the web sent with `device.confirm` or `device.deny` is valid for this desktop, deciding device,
+ * pending device and decision, and consumes it. 200 once; any failure is 404. Refusals are not audited here: a desktop
+ * token could otherwise turn them into a D1 write flood, and the desktop records its own refusal.
+ */
+export const consumeApproveTicket: Handler<AppEnv> = async (c) => {
+  const auth = await requireDesktopToken(c, "grants");
+  if (auth instanceof Response) return auth;
+  const deviceId = c.req.param("deviceId") ?? "";
+  const body = DesktopApproveTicketBody.safeParse(await c.req.json().catch(() => null));
+  if (!body.success) return apiError(c, 400, "invalid", "Invalid ticket");
+  const { ticket, targetDeviceId, decision } = body.data;
+  const now = nowSeconds();
+  const used = await c.env.DB.prepare(CONSUME_APPROVE_TICKET_SQL).bind(now, await sha256Hex(ticket), auth.desktopId, deviceId, targetDeviceId, decision).run();
+  if (used.meta.changes !== 1) return apiError(c, 404, "not_found", "Ticket not found");
+  await auditStatement(c.env, { action: "device.approve.ticket.consumed", actorKind: "desktop", actorUserId: auth.userId, targetType: "grant", targetId: targetDeviceId, meta: { deviceId, targetDeviceId, desktopId: auth.desktopId, decision } }).run();
   return c.json({ ok: true as const });
 };
