@@ -1,0 +1,4 @@
+{
+  "channel": "public",
+  "url": "https://api.semanticscholar.org/graph/v1/paper/search?query=parser&limit=10&fields=paperId,title,year,authors,citationCount,externalIds,url"
+}

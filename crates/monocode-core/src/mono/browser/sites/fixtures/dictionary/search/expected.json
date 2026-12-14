@@ -1,0 +1,20 @@
+[
+  {
+    "part_of_speech": "verb",
+    "definition": "To analyse a string of symbols according to the rules of a grammar.",
+    "example": "The compiler parses the source file before checking types.",
+    "synonyms": [
+      "analyse",
+      "break down"
+    ],
+    "antonyms": []
+  },
+  {
+    "part_of_speech": "noun",
+    "definition": "An act of parsing.",
+    "synonyms": [],
+    "antonyms": [
+      "generate"
+    ]
+  }
+]
