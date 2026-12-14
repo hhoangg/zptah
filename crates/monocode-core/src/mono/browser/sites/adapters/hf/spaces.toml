@@ -1,0 +1,41 @@
+schema = 1
+command = "hf.spaces"
+version = "1.0.0"
+summary = "Search Hugging Face Spaces (demo apps): id, SDK, likes, creation date and tags"
+origins = ["huggingface.co"]
+login = "none"
+channel = ["public"]
+required = ["id"]
+
+[limit]
+default = 10
+max = 50
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,200}'
+description = "What to search for in Space names, such as chat or diffusion"
+
+[args.sort]
+type = "string"
+pattern = 'likes|trendingScore|createdAt|lastModified'
+default = "likes"
+description = "likes, trendingScore, createdAt or lastModified"
+
+[public]
+kind = "http"
+url = "https://huggingface.co/api/spaces?search={query}&sort={sort}&direction=-1&limit={limit}"
+select = "$[*]"
+map = { created = "$.createdAt" }
+
+[fields]
+id = "string"
+sdk = "string"
+likes = "int"
+created = "datetime"
+tags = "list"
+
+[check]
+args = { query = "chat" }
+min_count = 3
+required = ["id", "likes"]

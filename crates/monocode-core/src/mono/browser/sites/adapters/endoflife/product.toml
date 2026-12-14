@@ -1,0 +1,40 @@
+schema = 1
+command = "endoflife.product"
+version = "1.0.0"
+summary = "Release cycles of a product on endoflife.date, newest first: latest release, LTS, support and end-of-life dates"
+origins = ["endoflife.date"]
+login = "none"
+channel = ["public"]
+required = ["cycle"]
+
+[limit]
+default = 10
+max = 50
+
+[args.product]
+type = "string"
+pattern = '[a-z0-9][a-z0-9._+-]{0,63}'
+description = "The endoflife.date product, such as nodejs, python or ubuntu"
+
+[public]
+kind = "http"
+url = "https://endoflife.date/api/v1/products/{product}/"
+select = "$.result.releases[*]"
+map = { cycle = "$.name", released = "$.releaseDate", latest = "$.latest.name", latest_date = "$.latest.date", lts = "$.isLts", maintained = "$.isMaintained", eol = "$.isEol", eol_from = "$.eolFrom", support_until = "$.eoasFrom" }
+
+[fields]
+cycle = "string"
+label = "string"
+released = "datetime"
+latest = "string"
+latest_date = "datetime"
+lts = "bool"
+maintained = "bool"
+eol = "bool"
+eol_from = "datetime"
+support_until = "datetime"
+
+[check]
+args = { product = "nodejs" }
+min_count = 3
+required = ["cycle", "latest"]
