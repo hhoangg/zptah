@@ -286,7 +286,8 @@ enum Marker {
 /// notes under it. The caller adds `on_click` when the row is enabled; a disabled row is dimmed
 /// and shows no pointer.
 fn option_row(
-    id: &'static str,
+    id: ElementId,
+    selector: String,
     marker: Marker,
     on: bool,
     disabled: bool,
@@ -321,7 +322,7 @@ fn option_row(
     };
     div()
         .id(id)
-        .debug_selector(move || id.into())
+        .debug_selector(move || selector.clone())
         .role(match marker {
             Marker::Check => Role::CheckBox,
             Marker::Radio => Role::RadioButton,
@@ -357,7 +358,15 @@ pub fn check_row(
     label: impl Into<SharedString>,
     notes: Vec<String>,
 ) -> Stateful<Div> {
-    option_row(id, Marker::Check, checked, disabled, label.into(), notes)
+    option_row(
+        id.into(),
+        id.to_string(),
+        Marker::Check,
+        checked,
+        disabled,
+        label.into(),
+        notes,
+    )
 }
 
 /// One choice of a pick-one group in a dialog (see [`option_row`]).
@@ -368,7 +377,36 @@ pub fn radio_row(
     label: impl Into<SharedString>,
     notes: Vec<String>,
 ) -> Stateful<Div> {
-    option_row(id, Marker::Radio, selected, disabled, label.into(), notes)
+    option_row(
+        id.into(),
+        id.to_string(),
+        Marker::Radio,
+        selected,
+        disabled,
+        label.into(),
+        notes,
+    )
+}
+
+/// A radio row whose id is `name` plus `index`, so a list of any length gets distinct ids (a
+/// `&'static str` id can only be shared by every row of the list).
+pub fn radio_row_numbered(
+    name: &'static str,
+    index: usize,
+    selected: bool,
+    disabled: bool,
+    label: impl Into<SharedString>,
+    notes: Vec<String>,
+) -> Stateful<Div> {
+    option_row(
+        ElementId::NamedInteger(name.into(), index as u64),
+        format!("{name}-{index}"),
+        Marker::Radio,
+        selected,
+        disabled,
+        label.into(),
+        notes,
+    )
 }
 /// Disables a dialog button without changing its size.
 pub fn disabled(button: Stateful<Div>, disabled: bool) -> Stateful<Div> {
@@ -576,6 +614,36 @@ impl Render for Prompt {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    struct Rows;
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            (0..12).fold(div().flex().flex_col(), |list, index| {
+                list.child(radio_row_numbered(
+                    "pick",
+                    index,
+                    false,
+                    false,
+                    "Mono",
+                    vec![],
+                ))
+            })
+        }
+    }
+
+    #[gpui::test]
+    fn numbered_radio_rows_keep_distinct_ids_beyond_eight(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| Rows);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        for index in 0..12 {
+            assert!(
+                visual.debug_bounds(&format!("pick-{index}")).is_some(),
+                "row {index} has its own selector"
+            );
+        }
+    }
 
     #[gpui::test]
     fn prompts_answer_with_keys_and_buttons_in_sheet_order(cx: &mut TestAppContext) {

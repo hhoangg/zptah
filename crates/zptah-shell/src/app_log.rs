@@ -31,8 +31,11 @@ fn directory() -> Option<PathBuf> {
     Some(PathBuf::from(home).join("Library/Logs/zptah"))
 }
 
-/// The last `max_bytes` of the log, for a bug report. Empty when there is no log (the file is
-/// only written where `init` finds a home folder). The caller redacts it.
+/// The last `max_bytes` of the log, for a bug report. The app has one log location, under
+/// `$HOME/Library/Logs/zptah`, and no log directory of its own on Windows (where `HOME` is
+/// normally unset, so nothing is written) or a platform path on Linux. A report from those
+/// systems therefore carries no log lines unless `HOME` is set; this returns an empty string when
+/// there is no log. The caller redacts it.
 pub(crate) fn recent(max_bytes: usize) -> String {
     use std::io::{Read, Seek, SeekFrom};
     let Some(path) = directory().map(|dir| dir.join("gpui.log")) else {

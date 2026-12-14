@@ -14,6 +14,8 @@ const LOG_BYTES: usize = 24 * 1024;
 pub(super) struct BugReportDialog {
     input: Entity<input::Input>,
     include_logs: bool,
+    /// The app log's tail, read once when the dialog opens (not on every repaint).
+    logs: String,
     /// The Mono that "Send to a Mono" opens.
     mono: Option<String>,
     _events: Vec<Subscription>,
@@ -38,6 +40,7 @@ impl Shell {
         self.bug_report = Some(BugReportDialog {
             input,
             include_logs: true,
+            logs: crate::app_log::recent(LOG_BYTES),
             mono,
             _events: events,
         });
@@ -56,16 +59,19 @@ impl Shell {
         let dialog = self.bug_report.as_ref()?;
         let description = dialog.input.read(cx).content.to_string();
         let logs = if dialog.include_logs {
-            crate::app_log::recent(LOG_BYTES)
+            dialog.logs.as_str()
         } else {
-            String::new()
+            ""
         };
         let version = format!(
             "{} ({})",
             crate::notifications::updater::version(),
             std::env::consts::ARCH
         );
-        let home = std::env::var("HOME").ok();
+        // Windows sets USERPROFILE, not HOME; `scrub` also finds home folders by pattern.
+        let home = std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .ok();
         Some(BugReport::compose(&ReportInput {
             app_version: &version,
             os: match std::env::consts::OS {
@@ -82,7 +88,7 @@ impl Shell {
                 "Session workspace"
             },
             description: &description,
-            logs: &logs,
+            logs,
             home: home.as_deref(),
         }))
     }
@@ -136,6 +142,10 @@ impl Shell {
             })
             .unwrap_or_default();
         let can_send_to_mono = dialog.mono.is_some() && !monos.is_empty();
+        let preview = self
+            .compose_bug_report(cx)
+            .map(|report| report.markdown())
+            .unwrap_or_default();
         let field = div()
             .px(px(10.))
             .py(px(6.))
@@ -157,8 +167,9 @@ impl Shell {
             let selected = dialog.mono.as_deref() == Some(id.as_str());
             let id = id.clone();
             mono_rows = mono_rows.child(
-                crate::modal::radio_row(
-                    bug_mono_row_id(index),
+                crate::modal::radio_row_numbered(
+                    "bug-mono",
+                    index,
                     selected,
                     false,
                     label.clone(),
@@ -240,6 +251,41 @@ impl Shell {
                                 })
                                 .child(
                                     div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(content(0.8))
+                                                .child("What will be sent"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("bug-report-preview")
+                                                .debug_selector(|| "bug-report-preview".into())
+                                                .max_h(px(160.))
+                                                .overflow_y_scroll()
+                                                .px(px(8.))
+                                                .py(px(6.))
+                                                .rounded_md()
+                                                .bg(content(0.05))
+                                                .text_size(px(11.))
+                                                .line_height(px(15.))
+                                                .text_color(content(0.7))
+                                                .child(preview),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(content(0.45))
+                                                .child(
+                                                    "This is the redacted text. It is copied to your clipboard; the GitHub form gets the same, with long logs shortened.",
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
                                         .id("bug-report-public-warning")
                                         .debug_selector(|| "bug-report-public-warning".into())
                                         .role(Role::Alert)
@@ -292,21 +338,6 @@ impl Shell {
     }
 }
 
-/// Element ids must be `'static`; the roster is small and an id repeats while the dialog is open.
-fn bug_mono_row_id(index: usize) -> &'static str {
-    const IDS: [&str; 8] = [
-        "bug-mono-0",
-        "bug-mono-1",
-        "bug-mono-2",
-        "bug-mono-3",
-        "bug-mono-4",
-        "bug-mono-5",
-        "bug-mono-6",
-        "bug-mono-7",
-    ];
-    IDS[index.min(IDS.len() - 1)]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,6 +372,45 @@ mod tests {
             );
         }
         assert!(visual.debug_bounds("bug-report-public-warning").is_some());
+    }
+
+    #[gpui::test]
+    fn the_preview_shows_the_redacted_report_before_the_buttons(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::shell::bind_keys(cx);
+            crate::input::bind(cx);
+            crate::popover::bind(cx);
+        });
+        let (window, _, _) = crate::shell::tests::window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open_bug_report(w, cx);
+                let text = format!("Sidebar is empty, token {}", fake_token());
+                shell
+                    .bug_report
+                    .as_ref()
+                    .unwrap()
+                    .input
+                    .update(cx, |input, cx| input.set_text(text, cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        let preview = visual.debug_bounds("bug-report-preview").unwrap();
+        let github = visual.debug_bounds("bug-report-github").unwrap();
+        assert!(
+            preview.bottom() <= github.top(),
+            "the preview {preview:?} sits above the GitHub button {github:?}"
+        );
+        // The text the preview shows is the report that is sent, and it is scrubbed.
+        window
+            .update(visual, |shell, _, cx| {
+                let shown = shell.compose_bug_report(cx).unwrap().markdown();
+                assert!(shown.contains("Sidebar is empty"));
+                assert!(!shown.contains("a1B2c3D4"), "{shown}");
+            })
+            .unwrap();
     }
 
     #[gpui::test]
