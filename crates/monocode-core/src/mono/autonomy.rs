@@ -427,6 +427,26 @@ pub fn rule_in_text(text: &str) -> Option<&'static HardRule> {
     None
 }
 
+/// The words around the first affirmative ask in `text` to break a hard rule, so a card can show
+/// what triggered it even when the rest of the text is clipped.
+pub fn rule_clause(text: &str) -> Option<String> {
+    for pattern in [merge_pattern(), force_push_pattern()] {
+        if let Some(m) = pattern.find_iter(text).find(|m| !negated(text, m.start())) {
+            let start = text[..m.start()]
+                .char_indices()
+                .rev()
+                .nth(59)
+                .map_or(0, |(i, _)| i);
+            let end = text[m.end()..]
+                .char_indices()
+                .nth(60)
+                .map_or(text.len(), |(i, _)| m.end() + i);
+            return Some(text[start..end].to_string());
+        }
+    }
+    None
+}
+
 /// The hard rule an app call would touch, if any. Such a call asks at every level.
 pub fn hard_rule(action: &str, input: &Value) -> Option<&'static HardRule> {
     let deletes = match action {
@@ -759,14 +779,39 @@ pub enum Decision {
     Ask(Ask),
 }
 
-/// The level a call runs at and the hard rule it touches: what the audit trail records.
-pub fn level_of(action: &str, autonomy: &Autonomy, intent: &Intent) -> (Option<Class>, Level) {
+/// Whether a session call also acts on a cloud instance: `sessions.start` with a `target`
+/// (creates or wakes a codespace or sandbox) or `sessions.archive` with `cloud` (stops or deletes
+/// one). Such a call is held by the Cloud class as well as by Sessions.
+fn touches_cloud(action: &str, input: &Value) -> bool {
+    match action {
+        "sessions.start" => !input["target"].is_null(),
+        "sessions.archive" => !input["cloud"].is_null(),
+        _ => false,
+    }
+}
+
+/// The level a call runs at and the class that set it: what the gate and the audit trail use.
+/// A session call that acts on a cloud instance runs at the lower of Sessions and Cloud.
+pub fn level_of(
+    action: &str,
+    input: &Value,
+    autonomy: &Autonomy,
+    intent: &Intent,
+) -> (Option<Class>, Level) {
     let class = match kind_of(action) {
         Some(Kind::Change(class)) => Some(class),
         Some(Kind::Read | Kind::Own) => return (None, Level::Act),
         None => None,
     };
-    (class, autonomy.effective(class, intent.task.as_deref()))
+    let task = intent.task.as_deref();
+    let level = autonomy.effective(class, task);
+    if touches_cloud(action, input) {
+        let cloud = autonomy.effective(Some(Class::Cloud), task);
+        if cloud <= level {
+            return (Some(Class::Cloud), cloud);
+        }
+    }
+    (class, level)
 }
 
 /// Decides one app call of a Mono.
@@ -780,7 +825,7 @@ pub fn decide(
     if matches!(kind_of(action), Some(Kind::Read | Kind::Own)) {
         return Decision::Allow;
     }
-    let (class, level) = level_of(action, autonomy, intent);
+    let (class, level) = level_of(action, input, autonomy, intent);
     let rule = hard_rule(action, input);
     let what = class.map_or("this action", Class::label);
     if level == Level::Observe {
@@ -914,6 +959,29 @@ pub fn details(action: &str, input: &Value) -> Option<String> {
             clip(&value.replace('\n', " "), 300)
         ));
     }
+    // What the approved run also uses: the goal sent before the prompt, and where it runs.
+    if let Some(goal) = input["goal"].as_str() {
+        parts.push(format!("goal {}", clip(goal, 300)));
+    }
+    if let Some(target) = input["target"].as_object() {
+        let kind = target
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("cloud");
+        let instance = match target.get("instance") {
+            None | Some(Value::Null) => "new".to_string(),
+            Some(Value::String(name)) => name.clone(),
+            Some(other) => other.to_string(),
+        };
+        parts.push(format!(
+            "runs in the cloud: {} {}",
+            clip(kind, 40),
+            clip(&instance, 80)
+        ));
+    }
+    if let Some(cloud) = input["cloud"].as_str() {
+        parts.push(format!("cloud instance: {}", clip(cloud, 40)));
+    }
     for key in ["prompt", "text", "message", "instructions"] {
         if let Some(value) = input[key].as_str() {
             parts.push(clip(value, 400));
@@ -921,10 +989,17 @@ pub fn details(action: &str, input: &Value) -> Option<String> {
     }
     if parts.is_empty() {
         let compact = serde_json::to_string(input).unwrap_or_default();
-        (compact != "{}").then(|| clip(&format!("{action} {compact}"), 400))
-    } else {
-        Some(parts.join(" · "))
+        if compact != "{}" {
+            parts.push(clip(&format!("{action} {compact}"), 400));
+        }
     }
+    // A clipped text can hide what a hard rule matched: show the matched words first.
+    let mut texts = Vec::new();
+    strings(input, &mut texts);
+    if let Some(clause) = texts.into_iter().find_map(rule_clause) {
+        parts.insert(0, format!("asks: …{}…", clip(&clause, 160)));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 /// The lines under the headline: why it asks, what the Mono based it on.
