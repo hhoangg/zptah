@@ -1978,6 +1978,7 @@ impl Monos {
                     run_number: None,
                 }),
                 cards: run.cards.iter().map(|card| card.to_string()).collect(),
+                ..RootBody::default()
             };
             let made = self
                 .threads
@@ -2031,6 +2032,7 @@ impl Monos {
                     run_number: None,
                 }),
                 cards: Vec::new(),
+                ..RootBody::default()
             };
             self.finish_run_root(&mono, &thread, body, cx);
         }

@@ -764,7 +764,11 @@ fn run_turn_summarizing(
             let receipt = locked(&store)?.setting(&format!("mono-context:{}", summary.id))?;
             let rules = monocode_core::mono::files::content_hash(&match chief {
                 Some(chief) => monocode_core::mono::chief::instructions(chief),
-                None => monocode_core::mono::instructions(&mono.mono, &mono.executable),
+                None => monocode_core::mono::instructions_for_role(
+                    &mono.mono,
+                    &mono.executable,
+                    mono.mono.session_role,
+                ),
             });
             let held_rules = receipt
                 .as_deref()
@@ -790,12 +794,13 @@ fn run_turn_summarizing(
                 Some(chief) => {
                     monocode_core::mono::chief::context(chief, &files, in_system, emoji.as_deref())
                 }
-                None => monocode_core::mono::context(
+                None => monocode_core::mono::context_for_role(
                     &mono.mono,
                     &files,
                     &mono.executable,
                     in_system,
                     emoji.as_deref(),
+                    mono.mono.session_role,
                 ),
             };
             if provider_id.is_some() {
@@ -814,12 +819,13 @@ fn run_turn_summarizing(
                         fresh_in_system,
                         emoji.as_deref(),
                     ),
-                    None => monocode_core::mono::context(
+                    None => monocode_core::mono::context_for_role(
                         &mono.mono,
                         &files,
                         &mono.executable,
                         fresh_in_system,
                         emoji.as_deref(),
+                        mono.mono.session_role,
                     ),
                 };
             }

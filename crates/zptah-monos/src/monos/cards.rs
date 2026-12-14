@@ -595,7 +595,13 @@ impl Monos {
             run.cards.push(value);
             return;
         }
-        let thread = self.launch_thread(mono, session, cx);
+        // A card of the main session goes to the thread that session opened (or made) in this
+        // turn, else to a new root thread: its own transcript is no page of the channel.
+        let thread = if self.is_main_session(session) {
+            self.main_turn_thread(session)
+        } else {
+            self.session_thread(mono, session, cx)
+        };
         if self.post_to_thread(
             mono,
             RouteEvent::Card { thread },
@@ -637,7 +643,9 @@ impl Monos {
         match value["type"].as_str().unwrap_or_default() {
             "choice" => {
                 if let Some(text) = value["text"].as_str() {
-                    let thread = session.and_then(|s| self.launch_thread(mono, s, cx));
+                    // Answered into the thread that holds the card; a card of the main session
+                    // names no thread, so the answer starts a new root thread (`divert_main`).
+                    let thread = session.and_then(|s| self.session_thread(mono, s, cx));
                     self.enqueue_event(
                         mono,
                         RouteEvent::Card { thread },

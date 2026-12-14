@@ -44,17 +44,26 @@ impl Monos {
             .then_some(mono.session_id)
             .flatten()
     }
+    /// The conversation that carries a Mono's CHECKPOINT.md: a Single Mono's chat, or the main
+    /// session of a Threads Mono while it is loaded.
+    fn checkpoint_chat(&self, id: &str) -> Option<&Entity<Conversation>> {
+        self.single_chat(id).or_else(|| {
+            let session = self.main_session(id)?;
+            self.chats.get(&session)
+        })
+    }
     /// Queues one hidden turn asking the Mono to rewrite its CHECKPOINT.md when its chat first
     /// reaches about 90% of the size where it is compacted (`checkpoint::Trigger`). Like any
     /// internal message it waits in the outbox until the chat is idle. When the chat is later
     /// compacted and the Mono never wrote the checkpoint, the app writes one from its own data.
     pub(super) fn ask_for_checkpoint(&mut self, id: &str, cx: &mut Context<Self>) {
-        // Single Monos only: the Chief and plain sessions have no checkpoint, and a Threads Mono
-        // has no chat of its own to carry one (each of its threads is compacted on its own).
+        // The Chief and plain sessions have no checkpoint. A Single Mono carries it in its one
+        // chat; a Threads Mono carries it in its main session, the one long-lived conversation
+        // (its threads are compacted on their own and never write it).
         if self.roster.get(id).is_none() {
             return;
         }
-        let Some(view) = self.single_chat(id) else {
+        let Some(view) = self.checkpoint_chat(id) else {
             return;
         };
         let view = view.read(cx);
@@ -100,7 +109,23 @@ impl Monos {
             self.checkpoint_asks.insert(id.to_owned(), file.hash);
         }
         if !queued {
-            self.enqueue(id, checkpoint::request(), Vec::new(), true, cx);
+            // A Threads Mono's request goes to its main session, like no thread's.
+            match self.main_thread_id(id).map(str::to_owned) {
+                Some(main) if self.is_threads(id) => {
+                    self.enqueue_in(
+                        id,
+                        Some(main),
+                        mono::new_id(),
+                        checkpoint::request(),
+                        Vec::new(),
+                        true,
+                        cx,
+                    );
+                }
+                _ => {
+                    self.enqueue(id, checkpoint::request(), Vec::new(), true, cx);
+                }
+            }
         }
     }
     /// The chat was compacted. If the Mono did not write the checkpoint since it was asked (or

@@ -760,6 +760,7 @@ fn the_seed_of_a_report_names_its_author_and_run() {
             text: "Three PRs are open.".into(),
             run: Some(habit),
             cards: vec!["{\"id\":\"c\"}".into()],
+            ..RootBody::default()
         }
         .to_json(),
     );
@@ -786,6 +787,7 @@ fn a_root_body_that_is_plain_text_is_the_report_itself() {
         text: "T".into(),
         run: Some(RunInfo::default()),
         cards: Vec::new(),
+        ..RootBody::default()
     };
     assert_eq!(RootBody::parse(&kept.to_json()), kept);
     let mut row = thread("m", "p", 1);
@@ -856,4 +858,137 @@ fn a_reply_excerpt_is_one_line_around_the_match() {
     );
     assert!(line.chars().count() < 200);
     assert_eq!(reply_excerpt("short needle", "needle"), "short needle");
+}
+
+fn chat_row(id: &str, message: &str, status: ThreadStatus, queued: bool) -> MonoThread {
+    let mut row = MonoThread::new_chat("m", "hello", queued, 5);
+    row.id = id.to_owned();
+    row.source_ref = Some(message.to_owned());
+    row.status = status;
+    row
+}
+
+#[test]
+fn startup_fails_the_chat_rows_a_restart_left_unanswered_and_keeps_the_waiting_ones() {
+    let conn = conn();
+    for (id, message, status, queued) in [
+        ("run", "m1", ThreadStatus::Running, false),
+        ("ask", "m2", ThreadStatus::NeedsInput, false),
+        ("lim", "m3", ThreadStatus::Limit, false),
+        ("que", "m4", ThreadStatus::Quiet, true),
+        ("wait", "m5", ThreadStatus::Quiet, true),
+        ("done", "m6", ThreadStatus::Done, false),
+        ("bad", "m7", ThreadStatus::Failed, false),
+    ] {
+        insert(&conn, &chat_row(id, message, status, queued)).unwrap();
+    }
+    // An old-style row with no message reference is settled too.
+    let mut old = chat_row("old", "x", ThreadStatus::Running, false);
+    old.source_ref = None;
+    insert(&conn, &old).unwrap();
+    // A plain running thread still becomes done.
+    let mut work = thread("m", "work", 5);
+    work.status = ThreadStatus::Running;
+    insert(&conn, &work).unwrap();
+
+    assert_eq!(reset_running(&conn).unwrap(), 1);
+    let waiting = std::collections::HashSet::from(["m5".to_owned()]);
+    assert_eq!(settle_chat_rows(&conn, &waiting, 99).unwrap(), 5);
+    let row = |id: &str| get(&conn, id).unwrap().unwrap();
+    for id in ["run", "ask", "lim", "que", "old"] {
+        let settled = row(id);
+        assert_eq!(settled.status, ThreadStatus::Failed, "{id}");
+        let body = RootBody::parse(settled.root_body.as_deref().unwrap());
+        assert_eq!(body.reply.as_deref(), Some(CHAT_INTERRUPTED), "{id}");
+        assert!(!body.queued, "{id}");
+    }
+    let kept = row("wait");
+    assert_eq!(kept.status, ThreadStatus::Quiet);
+    assert!(RootBody::parse(kept.root_body.as_deref().unwrap()).queued);
+    assert_eq!(row("done").status, ThreadStatus::Done);
+    assert_eq!(row("bad").status, ThreadStatus::Failed);
+    assert_eq!(row("work").status, ThreadStatus::Done);
+    // Settled once: a second start changes nothing, and the failed count shows them.
+    assert_eq!(settle_chat_rows(&conn, &waiting, 100).unwrap(), 0);
+    assert_eq!(counts(&conn, "m").unwrap().failed, 6);
+}
+
+#[test]
+fn a_chat_row_is_requeued_pointed_at_a_new_message_and_found_as_an_alias() {
+    let conn = conn();
+    insert(&conn, &chat_row("chat-a", "a", ThreadStatus::Failed, false)).unwrap();
+    insert(&conn, &chat_row("chat-b", "b", ThreadStatus::Done, false)).unwrap();
+    assert!(chat_aliases(&conn, "m").unwrap().is_empty());
+    assert!(finish_chat(&conn, "chat-a", "oops", ThreadStatus::Failed, 6).unwrap());
+    assert!(requeue_chat(&conn, "chat-a", "a2", 7).unwrap());
+    let row = get(&conn, "chat-a").unwrap().unwrap();
+    assert_eq!(row.status, ThreadStatus::Quiet);
+    assert_eq!(row.source_ref.as_deref(), Some("a2"));
+    let body = RootBody::parse(row.root_body.as_deref().unwrap());
+    assert!(body.queued && body.reply.is_none());
+    assert_eq!(row.reply_count, 0);
+    assert_eq!(
+        chat_aliases(&conn, "m").unwrap(),
+        vec![("a2".to_owned(), "chat-a".to_owned())]
+    );
+    assert!(set_chat_message(&conn, "chat-a", "a3").unwrap());
+    assert_eq!(
+        get(&conn, "chat-a").unwrap().unwrap().source_ref.as_deref(),
+        Some("a3")
+    );
+    // Only chat rows are requeued.
+    insert(&conn, &thread("m", "plain", 5)).unwrap();
+    assert!(!requeue_chat(&conn, "plain", "x", 8).unwrap());
+    assert!(!set_chat_message(&conn, "plain", "x").unwrap());
+}
+
+#[test]
+fn startup_fails_a_chat_row_whose_message_the_provider_took_but_the_outbox_still_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native.sqlite");
+    let mut store = Store::open(&path).unwrap();
+    let session = store.create("codex", "/project").unwrap();
+    let mut roster = crate::mono::Roster::default();
+    let mono = roster.create(vec![]).id.clone();
+    roster.get_mut(&mono).unwrap().chat_type = ChatType::Threads;
+    let conn = open(&store).unwrap();
+    let mut main = MonoThread::new(&mono, ThreadSource::Main, "You", "", ThreadStatus::Done, 1);
+    main.session_id = Some(session.id);
+    insert(&conn, &main).unwrap();
+    for (id, message) in [("chat-sent", "sent"), ("chat-unsent", "unsent")] {
+        let mut row = chat_row(id, message, ThreadStatus::Running, false);
+        row.mono_id = mono.clone();
+        insert(&conn, &row).unwrap();
+        roster.get_mut(&mono).unwrap().outbox.push(Message {
+            id: message.to_owned(),
+            text: "hello".into(),
+            sent_at: None,
+            internal: false,
+            error: None,
+            attachments: Vec::new(),
+            thread: Some(main.id.clone()),
+        });
+    }
+    // The provider took "sent" (its receipt is saved) but the outbox was not pruned before the
+    // app closed; "unsent" never left the outbox and is sent again.
+    store
+        .write_rows_with_message(session.id, 0, &[], Some("sent"))
+        .unwrap();
+    assert!(store
+        .setting(&format!("mono-delivered:{}:sent", session.id))
+        .unwrap()
+        .is_some());
+    startup(&store, &roster.monos, 50);
+    let sent = get(&conn, "chat-sent").unwrap().unwrap();
+    assert_eq!(sent.status, ThreadStatus::Failed);
+    assert_eq!(
+        RootBody::parse(sent.root_body.as_deref().unwrap())
+            .reply
+            .as_deref(),
+        Some(CHAT_INTERRUPTED)
+    );
+    assert_eq!(
+        get(&conn, "chat-unsent").unwrap().unwrap().status,
+        ThreadStatus::Running
+    );
 }

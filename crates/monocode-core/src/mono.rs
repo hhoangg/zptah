@@ -5,6 +5,7 @@ pub mod api;
 pub mod bridge;
 pub mod browser;
 pub mod cards;
+pub mod channel_main;
 pub mod checkpoint;
 pub mod chief;
 pub mod clone;
@@ -78,6 +79,10 @@ pub struct Mono {
     /// so the rules carry the section on the Chief's commands only then.
     #[serde(skip)]
     pub chief_rules: bool,
+    /// Never saved: set by the app on the copy the main channel session of a Threads Mono is
+    /// configured with, so its turns carry the channel rules ([`SessionRole::Main`]).
+    #[serde(skip)]
+    pub session_role: SessionRole,
     pub show_started_sessions_in_sidebar: bool,
     pub use_sidebar_folders: bool,
     pub background: Option<Background>,
@@ -285,6 +290,7 @@ impl Default for Mono {
             color: COLORS_MONO[0],
             projects: Vec::new(),
             chief_rules: false,
+            session_role: SessionRole::Thread,
             show_started_sessions_in_sidebar: false,
             use_sidebar_folders: false,
             background: None,
@@ -626,7 +632,36 @@ fn load_files_for(root: &Path, id: &str) -> Result<files::AgentFiles, String> {
 /// the app UI, not the harness's own file tools.
 pub const THREADS_RULE: &str = "Other threads of yours may run at the same time; change soul, memory and habits only through the app tool.";
 
+/// The "Be quick" rules of a Single Mono and of the thread sessions of a Threads Mono.
+const QUICK_RULES: &str = "This is a live chat, so speed matters more than thoroughness. Think only as much as the message needs:\n- Greetings, thanks, small talk and simple questions: answer straight away in a sentence or two, with no deliberation and no tools.\n- Before any tool use, send one short, natural sentence saying what you are about to do (a greeting first when it fits the time of day or a long gap), so the user sees an answer at once. Don't plan out loud.\n- Do quick things yourself, such as a few commands or a short lookup, then reply with the result.\n- Anything longer, such as reviewing PRs, investigating a failure or changing code, goes to a background session: start it with sessions.start and notifyOnComplete:true, say in one line what you started, and end your turn so the user can keep talking.\n- Keep replies short. Skip preamble, don't restate the question, and don't explain what you are going to do beyond that one opening line.";
+
+/// Which session of a Mono the rules are for. A Threads Mono's main channel session decides per
+/// message between answering in the channel and opening a thread ([`channel_main::CHANNEL_RULE`]);
+/// every other session (a thread, a Single Mono's chat, a habit run) keeps the plain rules.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SessionRole {
+    /// A thread session, a Single Mono's session, or any session that is not the main channel.
+    #[default]
+    Thread,
+    /// The main channel session of a Threads Mono. A Single Mono ignores it.
+    Main,
+}
+
+/// [`instructions_for_role`] for a thread session (or a Single Mono's session).
 pub fn instructions(mono: &Mono, executable: &Path) -> String {
+    instructions_for_role(mono, executable, SessionRole::Thread)
+}
+
+/// A Mono's standing rules for one kind of session. `SessionRole::Main` changes a Threads Mono
+/// only: it gets the channel quick rules and [`channel_main::CHANNEL_RULE`]. A Single Mono's rules
+/// are the same for both roles.
+pub fn instructions_for_role(mono: &Mono, executable: &Path, role: SessionRole) -> String {
+    let main_channel = role == SessionRole::Main && mono.chat_type == ChatType::Threads;
+    let quick = if main_channel {
+        channel_main::MAIN_QUICK_RULES
+    } else {
+        QUICK_RULES
+    };
     let cli = format!(
         "{} app",
         shlex::try_quote(&executable.to_string_lossy()).unwrap_or_default()
@@ -642,13 +677,7 @@ pub fn instructions(mono: &Mono, executable: &Path) -> String {
     };
     let rules = format!(
         "You are {}, a persistent Mono in zptah: an agent the user chats with like a person in a messaging app. Work only on the projects assigned to you:\n{projects}\n\n\
-## Be quick\n\
-This is a live chat, so speed matters more than thoroughness. Think only as much as the message needs:\n\
-- Greetings, thanks, small talk and simple questions: answer straight away in a sentence or two, with no deliberation and no tools.\n\
-- Before any tool use, send one short, natural sentence saying what you are about to do (a greeting first when it fits the time of day or a long gap), so the user sees an answer at once. Don't plan out loud.\n\
-- Do quick things yourself, such as a few commands or a short lookup, then reply with the result.\n\
-- Anything longer, such as reviewing PRs, investigating a failure or changing code, goes to a background session: start it with sessions.start and notifyOnComplete:true, say in one line what you started, and end your turn so the user can keep talking.\n\
-- Keep replies short. Skip preamble, don't restate the question, and don't explain what you are going to do beyond that one opening line.\n\n\
+## Be quick\n{quick}\n\n\
 ## The app\n\
 Reach the app through your `app` tool (MCP server monocode_app): pass the action and its JSON input. It is much faster than a shell command, so use it whenever you have it. Without it, use the app CLI `{cli} ACTION --json JSON`. Its credentials are already in your environment; never print them. The tool's description, or `{cli} help`, lists the exact actions and inputs. Use sessions.*, worktrees.* and folders.* with project set to an assigned path.\n\n\
 ## Background sessions\n\
@@ -670,6 +699,7 @@ Never run the `ardia` command (the Ardia browser's command line) in a shell, a t
 ## Output\n\
 Save substantial written reports with artifacts.write, kind document, title, summary and complete Markdown body. Show charts, dashboards and other visuals with the native visual tools (visual_show) in your reply, never as HTML; they also appear in your Documents. Cards appear in the chat and overview. {file_rule} Use notes.write only for the user's Notes. For acknowledgements requiring no words, your whole reply may be <reaction>👍</reaction> with one fitting emoji; questions and requests still get a written answer.",
         mono.label(),
+        quick = quick,
         workflows = WORKFLOWS_RULES,
         needs_input = needs_input::RULE,
         file_rule = crate::files::links::MENTION_RULE,
@@ -681,7 +711,12 @@ Save substantial written reports with artifacts.write, kind document, title, sum
     };
     // A Single Mono has one thread, so its rules stay exactly as they were.
     let rules = if mono.chat_type == ChatType::Threads {
-        format!("{rules}\n\n{THREADS_RULE}")
+        let rules = format!("{rules}\n\n{THREADS_RULE}");
+        if main_channel {
+            format!("{rules}\n\n{}", channel_main::CHANNEL_RULE)
+        } else {
+            rules
+        }
     } else {
         rules
     };
@@ -725,13 +760,33 @@ pub fn context(
     rules_in_system: bool,
     emoji: Option<&str>,
 ) -> String {
+    context_for_role(
+        mono,
+        files,
+        executable,
+        rules_in_system,
+        emoji,
+        SessionRole::Thread,
+    )
+}
+
+/// [`context`] for one kind of session: the rules it carries (when the provider has no system
+/// instructions) are those of [`instructions_for_role`].
+pub fn context_for_role(
+    mono: &Mono,
+    files: &files::AgentFiles,
+    executable: &Path,
+    rules_in_system: bool,
+    emoji: Option<&str>,
+    role: SessionRole,
+) -> String {
     let emoji = emoji
         .map(|block| format!("\n\n{block}"))
         .unwrap_or_default();
     let rules = if rules_in_system {
         String::new()
     } else {
-        format!("{}\n\n", instructions(mono, executable))
+        format!("{}\n\n", instructions_for_role(mono, executable, role))
     };
     format!(
         "<monocode_context>\nzptah adds this context, not the user. Act on it without quoting or describing it.\n\n{rules}<soul>\n{}\n</soul>\n\n<memory>\n{}\nTopic notes: {}\n</memory>{checkpoint}{emoji}\n</monocode_context>",

@@ -4,7 +4,7 @@
 //! with one permanent thread, so its numbers are the same code with N = 1.
 use super::*;
 use monocode_core::mono::{
-    ChatType,
+    ChatType, channel_main,
     threads::{
         self as store, LiveState, MonoThread, RootBody, RouteEvent, Target, ThreadCounts,
         ThreadSource, ThreadStatus,
@@ -175,6 +175,28 @@ pub enum ThreadOp {
         thread: String,
         value: Option<String>,
     },
+    /// A queued chat message of the main channel began its turn: it is no longer queued.
+    ChatStart {
+        thread: String,
+    },
+    /// A failed chat message of the main channel was sent again: it waits for its turn, carried
+    /// by the outbox message `message`.
+    ChatRequeue {
+        thread: String,
+        message: String,
+    },
+    /// The outbox message that carries a chat message changed (a failed turn put it back under a
+    /// new id).
+    ChatMessage {
+        thread: String,
+        message: String,
+    },
+    /// A chat message of the main channel was answered (or its turn failed).
+    ChatFinish {
+        thread: String,
+        reply: String,
+        status: ThreadStatus,
+    },
     /// The Mono was deleted: its rows go, and the sessions they owned when `delete_sessions`
     /// (a Single Mono's chat session stays saved and hidden).
     DeleteMono {
@@ -255,6 +277,20 @@ pub struct ThreadState {
     pub run_threads: HashMap<i64, (String, String)>,
     /// Each Threads Mono's channel: filter, loaded pages and search hits (in memory only).
     pub channels: HashMap<String, super::channel::ChannelState>,
+    /// The hidden main row of each Threads Mono (its id), by Mono id: the row that owns the
+    /// session of the Mono's main channel. It is no thread of the channel.
+    pub mains: HashMap<String, String>,
+    /// The turn each main session is running, by session id.
+    pub main_turns: HashMap<i64, super::main_channel::MainTurn>,
+    /// The chat rows of the main channel that are not answered yet (this run), by row id.
+    pub chat_rows: HashMap<String, MonoThread>,
+    /// The chat row of an outbox message whose id is not the row's own: a message put back after
+    /// its turn failed has a new id, and its row is still the first try's. By message id.
+    pub chat_aliases: HashMap<String, String>,
+    /// The nudge to append to the result of an app call of a main turn, by session and request.
+    pub nudges: HashMap<(i64, String), &'static str>,
+    /// Added to the clock of the main turns, so a test can make a turn run long without waiting.
+    pub clock_skew_ms: u64,
     /// Sessions the index said belong to no thread.
     foreign: RefCell<HashSet<i64>>,
     /// Sessions the index said belong to a thread, so a list does not ask the store again.
@@ -596,6 +632,14 @@ impl Monos {
             if let Ok(counts) = store::counts(&conn, &mono.id) {
                 self.threads.counts.insert(mono.id.clone(), counts);
             }
+            if mono.chat_type == ChatType::Threads
+                && let Ok(Some(main)) = store::main_of(&conn, &mono.id)
+            {
+                self.threads.mains.insert(mono.id.clone(), main.id);
+                if let Ok(aliases) = store::chat_aliases(&conn, &mono.id) {
+                    self.threads.chat_aliases.extend(aliases);
+                }
+            }
         }
     }
 
@@ -646,6 +690,11 @@ impl Monos {
         cx: &mut Context<Self>,
     ) {
         self.threads.owners.insert(session, live.mono.clone());
+        if let (Some(thread), Some(row)) = (&live.thread, row)
+            && row.source == ThreadSource::Main
+        {
+            self.threads.mains.insert(live.mono.clone(), thread.clone());
+        }
         if let (Some(thread), Some(row)) = (&live.thread, row) {
             self.threads.origins.insert(
                 thread.clone(),
@@ -778,6 +827,11 @@ impl Monos {
         let Some(live) = self.threads.live.get(&session).cloned() else {
             return false;
         };
+        // The main channel session is no thread: it keeps no status, unread mark or count of its
+        // own. It only moves the chat row of the turn it is running (`main_channel`).
+        if self.is_main_session(session) {
+            return self.main_observe(session, cx);
+        }
         let Some(view) = self.chats.get(&session).cloned() else {
             return false;
         };
@@ -970,6 +1024,11 @@ impl Monos {
         }
         self.threads.subs.remove(&session);
         self.threads.pinned.remove(&session);
+        // A main session that goes (unloaded, or its Mono deleted) leaves no turn or nudge.
+        self.threads.main_turns.remove(&session);
+        self.threads
+            .nudges
+            .retain(|(owner, _), _| *owner != session);
         self.browser_ui.approval.forget_session(session);
         self.inflight.remove(&session);
         self.routes.remove(&session);
@@ -1011,7 +1070,9 @@ impl Monos {
         }
         // The view held rows the reply index may not have yet: the thread is indexed once more
         // in the background before it goes, so a search finds its latest replies.
-        if let Some(thread) = &live.thread {
+        if let Some(thread) = &live.thread
+            && !self.is_main_session(session)
+        {
             self.index_thread_session(&live.mono, thread, cx);
         }
         self.drop_thread_view(session);
@@ -1042,12 +1103,36 @@ impl Monos {
         choice: Option<ChatChoice>,
         cx: &mut Context<Self>,
     ) -> String {
+        self.create_thread_in(
+            mono,
+            source,
+            author,
+            text,
+            choice,
+            ThreadStatus::Running,
+            cx,
+        )
+    }
+
+    /// [`Self::create_thread_with`] whose row starts in `status`: a thread that has no turn to
+    /// run yet is not `Running`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn create_thread_in(
+        &mut self,
+        mono: &str,
+        source: ThreadSource,
+        author: &str,
+        text: &str,
+        choice: Option<ChatChoice>,
+        status: ThreadStatus,
+        cx: &mut Context<Self>,
+    ) -> String {
         let row = MonoThread::new(
             mono,
             source,
             author,
             text,
-            ThreadStatus::Running,
+            status,
             monocode_core::time::now_ms(),
         );
         let id = row.id.clone();
@@ -1122,7 +1207,8 @@ impl Monos {
                 Some(self.create_report_thread(mono, source, &author, body, cx))
             }
             Target::Existing(thread) => Some(thread),
-            Target::NeedsSingle => None,
+            // Only a message of the main composer resolves to the main channel.
+            Target::NeedsSingle | Target::Main => None,
         }
     }
 
@@ -1152,6 +1238,7 @@ impl Monos {
                 run_number: None,
             }),
             cards: Vec::new(),
+            ..RootBody::default()
         };
         let thread = self.route_report(&mono, event, body, cx)?;
         self.threads
@@ -1264,6 +1351,7 @@ impl Monos {
         if chat_type != ChatType::Threads {
             return false;
         }
+        let event = self.divert_main(mono, event);
         match store::resolve_target(chat_type, None, &event) {
             Target::Existing(thread) => {
                 let text = monocode_core::mono::chief::neutralize_chief_header(&text);
@@ -1278,7 +1366,7 @@ impl Monos {
                 };
                 self.create_report_thread(mono, source, &author, body, cx);
             }
-            Target::NeedsSingle => return false,
+            Target::NeedsSingle | Target::Main => return false,
         }
         true
     }
@@ -1337,13 +1425,26 @@ impl Monos {
         let single = (chat_type == ChatType::Single)
             .then(|| self.single_thread_id(mono))
             .flatten();
+        let event = self.divert_main(mono, event);
         match store::resolve_target(chat_type, single.as_deref(), &event) {
             Target::Existing(id) => Some((chat_type == ChatType::Threads).then_some(id)),
             Target::NeedsSingle => Some(None),
+            // A message of the main composer goes to the main channel session; `enqueue_in`
+            // records it as a chat row.
+            Target::Main => Some(self.ensure_main_row(mono, None, cx)),
             Target::NewRoot { source, author } => {
                 Some(Some(self.create_thread(mono, source, &author, text, cx)))
             }
         }
+    }
+
+    /// An event that names the hidden main row is made to name no thread. The main transcript is
+    /// no page of the channel, so what lands in it (a card, a quiet result, a report, a reply from
+    /// another Mono) is never seen: such an event goes where an event with no thread goes, a new
+    /// root thread (7). A card made during a main turn is given the thread that turn opened (or
+    /// made) before it gets here (`hold_card`), so it lands in that thread instead.
+    pub(super) fn divert_main(&self, mono: &str, event: RouteEvent) -> RouteEvent {
+        channel_main::divert_main(event, |thread| self.is_main_thread(mono, thread))
     }
 
     /// The id of a Single Mono's permanent thread, when its view is loaded and knows it.
@@ -1405,6 +1506,24 @@ impl Monos {
     /// re-targeted (7). A Single Mono's go to the permanent thread, a Threads Mono's to one new
     /// root thread, so nothing opens the missing thread again.
     pub fn thread_gone(&mut self, mono: &str, thread: &str, cx: &mut Context<Self>) {
+        // The main row is gone: the Mono gets a new one, and what waited for the old one goes
+        // there (a thread is never made for the main channel).
+        if self.is_main_thread(mono, thread) {
+            self.threads.mains.remove(mono);
+            let renewed = self.ensure_main_row(mono, None, cx);
+            if let Some(m) = self.roster.get_mut(mono) {
+                for message in m
+                    .outbox
+                    .iter_mut()
+                    .filter(|q| q.thread.as_deref() == Some(thread))
+                {
+                    message.thread = renewed.clone();
+                }
+            }
+            self.save(cx);
+            self.dispatch(mono, cx);
+            return;
+        }
         // The posts held for it become root posts of the thread's source, one per lost report
         // (a report is a post with its own run info and the cards after it), each with the run
         // info of its report, the report text and every card (a card stays a card, never text).
@@ -1459,9 +1578,10 @@ impl Monos {
         };
         let target = match chat_type {
             ChatType::Single => None,
-            ChatType::Threads => self
-                .route_event(mono, RouteEvent::UserMain, &text, cx)
-                .flatten(),
+            // The lost thread's messages go to one new root thread, never to the main channel.
+            ChatType::Threads => {
+                Some(self.create_thread(mono, ThreadSource::You, "You", &text, cx))
+            }
         };
         if let Some(m) = self.roster.get_mut(mono) {
             for message in m
@@ -1586,6 +1706,8 @@ impl Monos {
     /// A Mono left: its thread state goes.
     pub(super) fn forget_threads(&mut self, mono: &str) {
         self.threads.counts.remove(mono);
+        self.threads.mains.remove(mono);
+        self.threads.chat_rows.retain(|_, row| row.mono_id != mono);
         self.threads.routed.retain(|_, owner| owner != mono);
         self.threads
             .run_threads
@@ -1733,6 +1855,22 @@ fn apply_one(
         }
         ThreadOp::SetUnread { thread, unread } => {
             store::set_unread(conn, thread, *unread)?;
+        }
+        ThreadOp::ChatStart { thread } => {
+            store::start_chat(conn, thread, monocode_core::time::now_ms())?;
+        }
+        ThreadOp::ChatRequeue { thread, message } => {
+            store::requeue_chat(conn, thread, message, monocode_core::time::now_ms())?;
+        }
+        ThreadOp::ChatMessage { thread, message } => {
+            store::set_chat_message(conn, thread, message)?;
+        }
+        ThreadOp::ChatFinish {
+            thread,
+            reply,
+            status,
+        } => {
+            store::finish_chat(conn, thread, reply, *status, monocode_core::time::now_ms())?;
         }
         ThreadOp::SetReplyPick { thread, value } => {
             let key = super::channel_ui::reply_pick_setting(thread);

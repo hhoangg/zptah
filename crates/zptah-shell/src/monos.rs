@@ -47,6 +47,8 @@ mod browser_approval_tests;
 #[cfg(test)]
 mod browser_tests;
 #[cfg(test)]
+mod channel_chat_tests;
+#[cfg(test)]
 mod chat_type_tests;
 #[cfg(test)]
 mod chief_claude_tests;
@@ -78,6 +80,8 @@ mod emoji_library_tests;
 mod emoji_tests;
 #[cfg(test)]
 mod habit_share_tests;
+#[cfg(test)]
+mod main_channel_tests;
 #[cfg(test)]
 mod mobile_browser_tests;
 #[cfg(test)]

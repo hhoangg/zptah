@@ -69,7 +69,7 @@ pub(super) fn views(
     cx.update(|cx| s.manager.read(cx).views_of(mono))
 }
 
-fn launched(view: &Entity<Conversation>, cx: &mut TestAppContext) -> Vec<String> {
+pub(super) fn launched(view: &Entity<Conversation>, cx: &mut TestAppContext) -> Vec<String> {
     cx.update(|cx| view.read(cx).test_launched())
 }
 
@@ -92,13 +92,13 @@ pub(super) fn thread_id(s: &Setup, session: i64, cx: &mut TestAppContext) -> Opt
     })
 }
 
-fn row_of(s: &Setup, session: i64) -> Option<MonoThread> {
+pub(super) fn row_of(s: &Setup, session: i64) -> Option<MonoThread> {
     let db = locked(&s.store).unwrap();
     let conn = core_threads::open(&db)?;
     core_threads::by_session(&conn, session).unwrap()
 }
 
-fn rows_of(s: &Setup, mono: &str) -> Vec<MonoThread> {
+pub(super) fn rows_of(s: &Setup, mono: &str) -> Vec<MonoThread> {
     let db = locked(&s.store).unwrap();
     let Some(conn) = core_threads::open(&db) else {
         return Vec::new();
@@ -154,7 +154,7 @@ pub(super) fn finish(
     cx.run_until_parked();
 }
 
-fn reply(view: &Entity<Conversation>, text: &str, cx: &mut TestAppContext) {
+pub(super) fn reply(view: &Entity<Conversation>, text: &str, cx: &mut TestAppContext) {
     view.update(cx, |v, cx| v.mono_post("assistant", text.into(), cx))
         .unwrap();
     cx.run_until_parked();
@@ -1343,7 +1343,7 @@ fn idle_threads(
     all
 }
 
-fn got(view: &Entity<Conversation>, start: &str, cx: &mut TestAppContext) -> bool {
+pub(super) fn got(view: &Entity<Conversation>, start: &str, cx: &mut TestAppContext) -> bool {
     launched(view, cx)
         .iter()
         .any(|text| text.starts_with(start))

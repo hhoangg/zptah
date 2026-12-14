@@ -55,6 +55,10 @@ pub enum Target {
     },
     /// A Single Mono with no permanent thread yet: ensure it first.
     NeedsSingle,
+    /// Post into the main channel session of a Threads Mono (ensure its hidden `main` row with
+    /// `ensure_main`), recording the message as a `chat` row built by `MonoThread::new_chat`. The
+    /// agent answers in place or opens a thread itself (`threads.open`).
+    Main,
 }
 
 /// Resolves `event` for a Mono of `chat_type`. A Single Mono always gets its permanent thread
@@ -71,7 +75,7 @@ pub fn resolve_target(chat_type: ChatType, single: Option<&str>, event: &RouteEv
         None => root(source, author),
     };
     match event {
-        RouteEvent::UserMain => root(ThreadSource::You, "You"),
+        RouteEvent::UserMain => Target::Main,
         RouteEvent::UserThread(id) => Target::Existing(id.clone()),
         RouteEvent::Completion { thread }
         | RouteEvent::NeedsInput { thread }
@@ -160,16 +164,26 @@ mod tests {
     }
 
     #[test]
+    fn only_user_main_of_a_threads_mono_reaches_the_main_channel() {
+        for event in all_events() {
+            let target = resolve_target(ChatType::Threads, Some("perm"), &event);
+            assert_eq!(
+                target == Target::Main,
+                event == RouteEvent::UserMain,
+                "{event:?}"
+            );
+        }
+    }
+
+    #[test]
     fn threads_follows_the_routing_table() {
         let resolve = |e: RouteEvent| resolve_target(ChatType::Threads, Some("ignored"), &e);
         let new_root = |source, author: &str| Target::NewRoot {
             source,
             author: author.into(),
         };
-        assert_eq!(
-            resolve(RouteEvent::UserMain),
-            new_root(ThreadSource::You, "You")
-        );
+        // A message in the main composer goes to the main channel session, not a new thread.
+        assert_eq!(resolve(RouteEvent::UserMain), Target::Main);
         assert_eq!(
             resolve(RouteEvent::Habit {
                 name: "Review".into()

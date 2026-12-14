@@ -57,6 +57,13 @@ pub struct ChannelFilter {
 }
 impl ChannelFilter {
     /// The chip and From as the keyset query reads them (the search text is not part of it).
+    ///
+    /// Plain chat messages (`ThreadSource::Chat`) are rows of the same page, so the filter treats
+    /// them like any row: they show under All, and under Running or Needs input only while their
+    /// status matches (which is also what `counts` counts, so a chip's number matches its list).
+    /// They are never unread, so the Unread chip never lists them. From "You" includes them (the
+    /// store and `ThreadFilter::matches` read `You` as `you` and `chat`); the other sources do not.
+    /// Search finds them by their text (the root excerpt).
     pub fn thread_filter(&self) -> ThreadFilter {
         ThreadFilter {
             status: match self.chip {
@@ -73,6 +80,7 @@ impl ChannelFilter {
                 ChannelFrom::Workflow => Some(ThreadSource::Workflow),
                 ChannelFrom::OtherMonos => Some(ThreadSource::Mono),
             },
+            without_chat: false,
         }
     }
     /// Whether the channel shows search hits instead of pages.
@@ -130,6 +138,12 @@ pub enum Walk {
     PastEnd,
     /// `current` is not in the list.
     Missing,
+}
+
+/// Whether a walk may stop at `row`: a plain chat message has no thread page, so the walk steps
+/// over it (`current` always stays, so the walk can find where it is).
+fn walks_to(row: &MonoThread, current: &str) -> bool {
+    row.source != ThreadSource::Chat || row.id == current
 }
 
 /// The id `delta` places from `current` in `ids`.
@@ -761,6 +775,31 @@ impl Monos {
         }
     }
 
+    /// A chat row of the main channel changed (its turn began, or it was answered): every
+    /// loaded copy takes its body, and the channel takes its status as a live change, so it
+    /// moves to the newest end like any thread that just had activity.
+    pub(super) fn channel_chat_changed(&mut self, row: &MonoThread, cx: &mut Context<Self>) {
+        if let Some(copy) = self.thread_ui.rows.get_mut(&row.id) {
+            copy.root_body = row.root_body.clone();
+        }
+        if let Some(state) = self.threads.channels.get_mut(&row.mono_id) {
+            for loaded in state.loaded.iter_mut().filter(|loaded| loaded.id == row.id) {
+                loaded.root_body = row.root_body.clone();
+            }
+            for hit in state.hits.iter_mut().filter(|hit| hit.thread.id == row.id) {
+                hit.thread.root_body = row.root_body.clone();
+            }
+        }
+        let meta = threads::ThreadMeta {
+            status: row.status,
+            unread: row.unread,
+            seen_rows: row.seen_rows as usize,
+            replies: row.reply_count,
+            failed: row.status == ThreadStatus::Failed,
+        };
+        self.channel_apply_live(&row.mono_id, &row.id, &meta, Some(row.last_activity_at), cx);
+    }
+
     /// A new thread row: it joins the newest end of the loaded list when it passes the filter.
     pub(super) fn channel_insert(&mut self, row: &MonoThread, cx: &mut Context<Self>) {
         let Some(state) = self.threads.channels.get_mut(&row.mono_id) else {
@@ -877,11 +916,22 @@ impl Monos {
     ) -> Option<String> {
         let state = self.threads.channels.get(mono)?;
         let (ids, past_start_loads, past_end_loads) = if state.filter.searching() {
-            let ids: Vec<String> = state.hits.iter().map(|h| h.thread.id.clone()).collect();
+            let ids: Vec<String> = state
+                .hits
+                .iter()
+                .filter(|h| walks_to(&h.thread, current))
+                .map(|h| h.thread.id.clone())
+                .collect();
             (ids, false, !state.hits_exhausted)
         } else {
             // Display order: oldest first.
-            let ids: Vec<String> = state.loaded.iter().rev().map(|r| r.id.clone()).collect();
+            let ids: Vec<String> = state
+                .loaded
+                .iter()
+                .rev()
+                .filter(|r| walks_to(r, current))
+                .map(|r| r.id.clone())
+                .collect();
             (ids, !state.exhausted, false)
         };
         match walk(&ids, current, delta) {

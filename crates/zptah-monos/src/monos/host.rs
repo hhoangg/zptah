@@ -439,8 +439,42 @@ impl Monos {
         cx.notify();
     }
     /// The thread a launch made by `caller` belongs to, so its results go back there (7). Only a
-    /// Threads Mono's launches carry one: a Single Mono's resolve to the permanent thread.
+    /// Threads Mono's launches carry one: a Single Mono's resolve to the permanent thread. A
+    /// launch of the main channel session never reports into that session: it belongs to the
+    /// thread the agent opened this turn, else to a thread made now (see `main_launch_thread`).
     pub fn launch_thread(
+        &mut self,
+        mono_id: &str,
+        caller: i64,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        self.launch_thread_titled(mono_id, caller, "Delegated work", "", true, cx)
+    }
+    /// [`Self::launch_thread`] naming the thread a main session's launch needs made (`title`),
+    /// telling the thread's agent what the work is (`request`, the launch prompt or the message
+    /// sent), and saying whether it may be made (`create`): work that reports nothing back needs
+    /// none.
+    pub fn launch_thread_titled(
+        &mut self,
+        mono_id: &str,
+        caller: i64,
+        title: &str,
+        request: &str,
+        create: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        if self.roster.get(mono_id)?.chat_type != ChatType::Threads {
+            return None;
+        }
+        if self.is_main_session(caller) {
+            return self.main_launch_thread(mono_id, caller, title, request, create, cx);
+        }
+        self.session_thread(mono_id, caller, cx)
+    }
+    /// The thread the conversation of `caller` is (a Threads Mono's thread, or the home of a
+    /// habit or heartbeat run). For a main session this is the main row itself, so what posts
+    /// into the conversation it came from (a card, a notice) uses this and not `launch_thread`.
+    pub fn session_thread(
         &mut self,
         mono_id: &str,
         caller: i64,
@@ -521,6 +555,19 @@ impl Monos {
         if call.action == "monos.send" && (habit_run || heartbeat) {
             return Err("A habit run or heartbeat cannot message other Monos".into());
         }
+        // Opening a thread or writing into one is the main channel's way to hand out work: an
+        // unattended run reads untrusted text, and a thread's own agent works inside its thread
+        // (it may list and read the others). A Single Mono is refused by `threads_call`.
+        if matches!(call.action.as_str(), "threads.open" | "threads.send")
+            && mono.chat_type == ChatType::Threads
+            && !self.is_main_session(call.session)
+        {
+            return Err(if habit_run || heartbeat {
+                "A habit run or heartbeat cannot open threads or send into them".into()
+            } else {
+                "threads.open and threads.send work only in the main channel".into()
+            });
+        }
         if call.action.starts_with("workflows.") && heartbeat {
             return Err("A heartbeat cannot use workflows".into());
         }
@@ -565,6 +612,7 @@ impl Monos {
         result: Result<Value, String>,
         cx: &mut Context<Self>,
     ) {
+        let result = self.decorate_main_result(&call, result);
         if call.action.starts_with("workflows.")
             && matches!(&result, Err(error) if error == LEGACY_ID_ERROR)
         {
@@ -833,6 +881,7 @@ impl Monos {
                 text,
                 run: Some(report.run),
                 cards,
+                ..RootBody::default()
             };
             self.route_report(
                 mono_id,
@@ -872,7 +921,7 @@ impl Monos {
             "{LEGACY_ID_ERROR}. Workflows are now shared by every Mono, and the old per-Mono ones are no longer used."
         );
         // Told in the thread that asked (a Threads Mono), else in its permanent chat.
-        let thread = self.launch_thread(&mono.id, call.session, cx);
+        let thread = self.session_thread(&mono.id, call.session, cx);
         self.post_quiet(&mono.id, thread, text, cx);
     }
 
@@ -1040,7 +1089,10 @@ impl Monos {
                 proposal_id: proposal.to_owned(),
                 follow_up_id: None,
             });
-        let thread = self.launch_thread(mono_id, caller, cx);
+        let notify = flag(input, "notifyOnComplete", !draft);
+        let request = text(input, "prompt", 65536).unwrap_or_default();
+        let thread =
+            self.launch_thread_titled(mono_id, caller, &summary.title, &request, notify, cx);
         if let Some(mono) = self.roster.get_mut(mono_id) {
             mono.launches.push(Launch {
                 session_id: id,
@@ -1049,7 +1101,7 @@ impl Monos {
                 harness: summary.provider.clone(),
                 model: settings.model.clone(),
                 origin_turn,
-                notify_on_complete: flag(input, "notifyOnComplete", !draft),
+                notify_on_complete: notify,
                 each,
                 completed: false,
                 dismissed: false,
@@ -1172,6 +1224,13 @@ impl Monos {
         if !call.input.is_object() {
             self.finish_call(call, Err("Input must be a JSON object".into()), cx);
             return;
+        }
+        // A call of the main channel session counts toward the nudge that moves long work into
+        // a thread; the text is appended to this call's result (`finish_call`).
+        if let Some(nudge) = self.main_nudge(call.session) {
+            self.threads
+                .nudges
+                .insert((call.session, call.request_id.clone()), nudge);
         }
         let mut input = call.input.clone();
         let action = call.action.clone();
@@ -1300,6 +1359,10 @@ impl Monos {
                 .and_then(|center| center.read(cx).app_list(&input)),
             "sessions.start" => {
                 self.start_call(call, &input, mono, project, source, cx);
+                return;
+            }
+            action if monocode_core::mono::channel_main::is_action(action) => {
+                self.threads_call(call, &mono, cx);
                 return;
             }
             "sessions.answer" => self.answer_input(&mono, &input, cx),
@@ -1500,7 +1563,15 @@ impl Monos {
                                 }
                             });
                             if flag(&input, "notifyOnComplete", false) {
-                                let launch_thread = self.launch_thread(&mono.id, call.session, cx);
+                                let title = view.read(cx).summary.title.clone();
+                                let launch_thread = self.launch_thread_titled(
+                                    &mono.id,
+                                    call.session,
+                                    &title,
+                                    &sent_text,
+                                    true,
+                                    cx,
+                                );
                                 if let Some(m) = self.roster.get_mut(&mono.id) {
                                     let origin = source.map(|v| v.read(cx).mono_turn).unwrap_or(0);
                                     let (origin_turn, each) =
@@ -1752,6 +1823,17 @@ impl Monos {
                         return;
                     }
                 };
+                // A choice card is answered by whoever sees it, and its answer goes to the thread
+                // the card sits in. The main session has no thread of its own, so the answer
+                // would reach an agent that never asked.
+                if card["type"] == "choices" && self.is_main_session(call.session) {
+                    self.finish_call(
+                        call,
+                        Err(monocode_core::mono::channel_main::MAIN_CHOICE_CARD_REFUSED.into()),
+                        cx,
+                    );
+                    return;
+                }
                 card["id"] = json!(mono::new_id());
                 if card["type"] == "session" {
                     let session = card["sessionId"].as_i64().unwrap();
@@ -2062,8 +2144,16 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
         let recent = self.peer_sends.entry(sender.id.clone()).or_default();
         let depth = mono::peers::admit(depth, recent, now_ms())?;
         let text = mono::peers::request_text(sender, &message, notify);
-        // The reply comes back to the thread that sent the message (7).
-        let reply_thread = self.launch_thread(&sender.id, session, cx);
+        // The reply comes back to the thread that sent the message (7). A main session that
+        // expects no reply has no thread to give it, and none is made for it.
+        let reply_thread = self.launch_thread_titled(
+            &sender.id,
+            session,
+            &format!("Message to {}", target.label()),
+            &message,
+            notify,
+            cx,
+        );
         let message_id = self
             .enqueue_peer(
                 &sender.id,

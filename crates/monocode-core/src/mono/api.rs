@@ -67,6 +67,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "memory.add"=>"fact topic until","memory.replace"=>"find fact topic until","memory.remove"=>"find topic",
         "habits.add"=>"name instructions schedule","habits.update"=>"id name instructions schedule enabled","habits.run"|"habits.remove"|"habits.export"=>"id","habits.import"=>"yaml",
         "monos.list"=>"","monos.send"=>"mono message notifyOnReply",
+        action if super::channel_main::is_action(action) => super::channel_main::fields(action).unwrap_or_default(),
         "chat.card"=>"type repo number note sessionId options name instructions schedule",
         _=>crate::today::actions::fields(action)
             .or_else(|| super::workflows::cli::fields(action))
@@ -286,6 +287,9 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     }
     if action.starts_with("cloud.") {
         cloud::validate_action(action, input)?;
+    }
+    if super::channel_main::is_action(action) {
+        super::channel_main::validate(action, input)?;
     }
     if action.starts_with("chief.") {
         super::chief::validate(action, input)?;

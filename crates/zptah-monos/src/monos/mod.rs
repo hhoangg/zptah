@@ -37,6 +37,7 @@ pub mod hotkeys;
 #[allow(unused_imports)]
 pub(crate) use zptah_widgets::{color_picker, html};
 pub mod clone_dialog;
+pub mod main_channel;
 mod memory_ui;
 mod mobile;
 mod mobile_browser;
@@ -55,6 +56,7 @@ pub mod reset;
 pub mod scheduler;
 mod search;
 pub use search::SearchOpen;
+mod channel_chat;
 pub mod channel_ui;
 pub mod settings_pages;
 pub mod shell_access;
@@ -1732,15 +1734,24 @@ impl Monos {
         };
         let seen = mono.seen_rows;
         let thread_id = row.as_ref().map(|r| r.id.clone());
+        // The hidden row of the main channel: it has a session but is no thread of the channel.
+        let is_main = row
+            .as_ref()
+            .is_some_and(|r| r.source == monocode_core::mono::threads::ThreadSource::Main);
         // A new thread stores its row with its session, and a report that got its session now
         // points its row at it (5.1). Both go through the ordered writer.
         if let Some(mut row) = row.clone().filter(|_| !single) {
             if fresh.is_some() {
                 row.session_id = Some(session);
-                self.channel_insert(&row, cx);
+                // The main row is never listed or counted: only stored.
+                if !is_main {
+                    self.channel_insert(&row, cx);
+                }
                 self.push_thread_op(threads::ThreadOp::Insert(row.clone()));
-                let counts = self.threads.counts.entry(id.clone()).or_default();
-                threads::shift(counts, row.status, row.unread, true);
+                if !is_main {
+                    let counts = self.threads.counts.entry(id.clone()).or_default();
+                    threads::shift(counts, row.status, row.unread, true);
+                }
                 self.threads
                     .meta
                     .insert(session, threads::ThreadMeta::of_row(&row));
@@ -1978,6 +1989,10 @@ impl Monos {
         let live = self.threads.live.get(&session)?;
         let mut mono = self.roster.get(id)?.clone();
         mono.chief_rules = self.chief_enabled();
+        // The main channel session carries the channel rules; every thread keeps the plain ones.
+        if self.is_main_session(session) {
+            mono.session_role = monocode_core::mono::SessionRole::Main;
+        }
         let thread = live.thread.clone();
         let snapshot = mono.clone();
         mono.outbox
@@ -2018,9 +2033,41 @@ impl Monos {
             cx,
         );
     }
-    /// A message from a Threads Mono's main composer: it starts a new thread (6).
+    /// Test support: a message that starts a thread of a Threads Mono, as the agent's
+    /// `threads.open` does (6), or a Single Mono's message. The main composer does not do this
+    /// any more: see `submit_chat`.
     #[cfg(any(test, feature = "test-support"))]
     pub fn submit_main(
+        &mut self,
+        mono: &str,
+        text: String,
+        attachments: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        if self.is_threads(mono) {
+            let thread = self.create_thread(
+                mono,
+                monocode_core::mono::threads::ThreadSource::You,
+                "You",
+                &text,
+                cx,
+            );
+            return self.enqueue_in(
+                mono,
+                Some(thread),
+                mono::new_id(),
+                text,
+                attachments,
+                false,
+                cx,
+            );
+        }
+        self.enqueue(mono, text, attachments, false, cx)
+    }
+    /// Test support: a message from the main composer as the app routes it, for a mobile or
+    /// remote command: a Threads Mono answers it in its main channel.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn submit_chat(
         &mut self,
         mono: &str,
         text: String,
@@ -2242,6 +2289,13 @@ impl Monos {
         internal: bool,
         cx: &mut Context<Self>,
     ) -> Option<String> {
+        // A message a user wrote for the main channel is a chat row of the channel, answered in
+        // place (or by a thread the agent opens). Recorded before the message joins the queue,
+        // so a message already waiting there makes this one queued behind it.
+        if !internal && let Some(main) = thread.as_deref().filter(|t| self.is_main_thread(id, t)) {
+            let main = main.to_owned();
+            self.chat_enqueued(id, &main, &message_id, &text, &attachments, cx);
+        }
         let mono = self.roster.get_mut(id)?;
         mono.outbox.push(Message {
             id: message_id.clone(),
@@ -2430,10 +2484,26 @@ impl Monos {
                 );
             }
         }
+        // One turn at a time in the main channel: a message that arrives while it answers waits
+        // in the outbox (a chat row marked queued) instead of steering the running turn, so each
+        // message gets its own answer.
+        let main = self.is_main_session(session);
+        if main && (busy || self.inflight.contains_key(&session)) {
+            return;
+        }
         let Some(message) = self.next_thread_message(id, thread.as_deref(), busy) else {
             return;
         };
-        if view.update(cx, |v, cx| v.mono_dispatch(&message, cx)) && !busy {
+        let rows_before = view.read(cx).mono_rows(cx).len();
+        let sent = view.update(cx, |v, cx| v.mono_dispatch(&message, cx));
+        // A usage limit keeps the message queued: its row says so instead of "Working".
+        if main && !sent && view.read(cx).mono_usage_limited() {
+            self.main_limited(id, &message, cx);
+        }
+        if sent && !busy {
+            if main {
+                self.main_turn_started(session, &message, rows_before, cx);
+            }
             self.inflight.insert(session, message);
             // The next turn starts: the last one's failure no longer shows.
             if let Some(meta) = self.threads.meta.get_mut(&session) {
@@ -2454,6 +2524,9 @@ impl Monos {
         thread: Option<&str>,
         busy: bool,
     ) -> Option<Message> {
+        // The messages of the main channel are independent chat rows, each with its own Retry and
+        // Dismiss: a failed one does not hold the later ones back.
+        let main = thread.is_some_and(|thread| self.is_main_thread(id, thread));
         self.roster
             .get(id)
             .and_then(|m| {
@@ -2462,7 +2535,7 @@ impl Monos {
                 m.outbox.iter().find(|message| {
                     threads::belongs(m, thread, message)
                         && (!busy || !message.internal)
-                        && !(message.internal && message.error.is_some())
+                        && !((message.internal || main) && message.error.is_some())
                 })
             })
             .cloned()
@@ -2506,7 +2579,11 @@ impl Monos {
                 let (ok, status) = thread_view.read(cx).external_outcome(cx);
                 let sent_id = sent.id.clone();
                 let stopped = status.starts_with("Stopped");
+                // The main channel's turn ends: its chat row gets the answer of this turn.
+                let was_main = self.is_main_session(session) && !sent.internal;
+                self.main_turn_finished(session, ok, stopped, cx);
                 let mut requeued = None;
+                let mut renamed: Option<(String, String)> = None;
                 if let Some(proposal) = &relay {
                     let reply = thread_view.read(cx).chief_final_reply(cx);
                     self.chief_relay_ended(proposal, ok, &status, &reply, cx);
@@ -2518,11 +2595,19 @@ impl Monos {
                             queued.error = Some(report_error(&status));
                             requeued = Some(queued.id.clone());
                         } else {
+                            // The conversation refuses an id it delivered, hence the new one.
+                            let old = sent.id.clone();
                             sent.id = mono::new_id();
                             sent.error = Some(report_error(&status));
                             requeued = Some(sent.id.clone());
+                            renamed = Some((old, sent.id.clone()));
                             mono.outbox.insert(0, sent);
                         }
+                    }
+                    // The chat row of the first try follows the new id, so the retried turn
+                    // answers into that row.
+                    if let (true, Some((old, new))) = (was_main, renamed) {
+                        self.main_requeued(id, &old, &new);
                     }
                     self.save(cx);
                     self.configure_chat(id, cx);

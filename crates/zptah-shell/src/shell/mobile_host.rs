@@ -6651,6 +6651,7 @@ mod tests {
     fn compact_on_a_mono_chat_from_the_web_saves_the_checkpoint_first(
         cx: &mut gpui::TestAppContext,
     ) {
+        let _no_provider = crate::monos::tests::NoProviderBinary::new();
         let (window, _, _) = super::super::tests::window(cx);
         let (id, _) = new_mono(&window, cx);
         // Everything before the executor runs, while the checkpoint turn is still ahead.

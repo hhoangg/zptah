@@ -439,6 +439,7 @@ impl Render for ThreadPage {
                                 color: mono.color,
                                 thread_row: false,
                                 open: None,
+                                act: None,
                             },
                         )),
                 )

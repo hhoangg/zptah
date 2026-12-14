@@ -284,6 +284,14 @@ impl Conversation {
     pub fn test_launched(&self) -> Vec<String> {
         self.launched.clone()
     }
+    /// How full the conversation is: `used` tokens of a `window`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_context_for_test(&mut self, used: u64, window: u64) {
+        self.context = Some(monocode_core::context::Usage {
+            used,
+            window: Some(window),
+        });
+    }
     /// The files waiting in the composer.
     #[cfg(any(test, feature = "test-support"))]
     pub fn test_attachments(&self) -> Vec<PathBuf> {

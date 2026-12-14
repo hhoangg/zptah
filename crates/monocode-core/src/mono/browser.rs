@@ -737,11 +737,11 @@ pub fn launch_instructions(
     unavailable: Option<&str>,
 ) -> String {
     if available || ctx.mono.browser.is_none() {
-        return super::instructions(&ctx.mono, &ctx.executable);
+        return super::instructions_for_role(&ctx.mono, &ctx.executable, ctx.mono.session_role);
     }
     let mut mono = ctx.mono.clone();
     mono.browser = None;
-    let rules = super::instructions(&mono, &ctx.executable);
+    let rules = super::instructions_for_role(&mono, &ctx.executable, mono.session_role);
     match unavailable {
         Some(reason) => format!("{rules}\n\n{}", unavailable_block(reason)),
         None => rules,

@@ -340,6 +340,7 @@ fn a_lost_report_comes_back_as_one_root_with_its_run_info_text_and_cards(cx: &mu
                 text: "Three PRs are open.".into(),
                 run: Some(run.clone()),
                 cards: vec![card_a.clone(), card_b.clone()],
+                ..RootBody::default()
             },
             cx,
         )
@@ -1054,6 +1055,7 @@ fn lost_reports_come_back_as_one_root_each_with_their_own_run_info(cx: &mut Test
                     text: text.into(),
                     run: Some(run_info.clone()),
                     cards: Vec::new(),
+                    ..RootBody::default()
                 },
                 cx,
             )

@@ -311,6 +311,7 @@ fn a_report_post_reads_its_run_line_and_a_reply_row_shows_the_status(cx: &mut Te
                 text: "all clear".into(),
                 run: Some(run),
                 cards: Vec::new(),
+                ..core_threads::RootBody::default()
             }
             .to_json(),
         ),
@@ -670,7 +671,9 @@ fn a_thread_shown_in_two_windows_is_drawn_in_one_and_a_placeholder_in_the_other(
 }
 
 #[gpui::test]
-fn the_main_composer_starts_a_thread_with_the_chosen_model(cx: &mut TestAppContext) {
+fn the_main_composer_message_starts_the_main_session_with_the_chosen_model(
+    cx: &mut TestAppContext,
+) {
     let (s, mono) = make(cx, ChatType::Threads);
     settled(&s, cx);
     cx.update(input::bind);
@@ -692,9 +695,15 @@ fn the_main_composer_starts_a_thread_with_the_chosen_model(cx: &mut TestAppConte
     visual.simulate_input("plan the launch");
     visual.simulate_keystrokes("enter");
     visual.run_until_parked();
+    // The message is a chat row of the channel, answered by the main session: no thread was made.
     let rows = s.manager.read_with(visual, |m, _| m.channel_rows(&mono));
     assert_eq!(rows.len(), 1, "{rows:?}");
-    let session = rows[0].session_id.expect("the thread has its session");
+    assert_eq!(rows[0].source, ThreadSource::Chat);
+    assert_eq!(rows[0].root_excerpt, "plan the launch");
+    let session = s
+        .manager
+        .read_with(visual, |m, _| m.main_session(&mono))
+        .expect("the main session was made for it");
     let settings = locked(&s.store)
         .unwrap()
         .agent_settings(session)
@@ -709,7 +718,7 @@ fn the_main_composer_starts_a_thread_with_the_chosen_model(cx: &mut TestAppConte
         .unwrap()
         .provider;
     assert_eq!(provider, "codex");
-    // The draft is empty again, ready for the next thread.
+    // The draft is empty again, ready for the next message.
     assert!(draft.read_with(visual, |c, cx| c.input.read(cx).content.is_empty()));
 }
 
@@ -995,7 +1004,6 @@ fn a_post_made_in_this_session_keeps_its_summary_row_after_another_thread_opens(
     cx: &mut TestAppContext,
 ) {
     use super::thread_tests::{finish, nth, submit, thread_id};
-    use crate::conversation::MonoDraftSubmitted;
     let (s, mono) = make(cx, ChatType::Threads);
     settled(&s, cx);
     // An older thread whose turn failed.
@@ -1010,23 +1018,11 @@ fn a_post_made_in_this_session_keeps_its_summary_row_after_another_thread_opens(
     cx.run_until_parked();
     reload(&s, &mono, cx);
     panel(&s, &mono, cx);
+    // A new thread made while the channel is shown (as the agent's threads.open does), shown on
+    // the page while its turn answers twice.
+    let new_thread = started(&s, &mono, "hello", cx);
     let visual = &mut VisualTestContext::from_window(s.window.into(), cx);
     cx_motion(visual);
-    visual.run_until_parked();
-    // A new post from the channel composer, shown on the page while its turn answers twice.
-    let submitted = old_view.read_with(visual, |v, _| MonoDraftSubmitted {
-        text: "hello".into(),
-        attachments: Vec::new(),
-        harness: v.summary.provider.clone(),
-        model: v.mono_model(),
-        effort: v.settings.effort.clone(),
-        access: v.settings.access,
-        account: v.settings.account.id.clone(),
-    });
-    let new_thread = s
-        .manager
-        .update(visual, |m, cx| m.submit_draft(&mono, submitted, cx))
-        .unwrap();
     visual.run_until_parked();
     s.manager
         .update(visual, |m, cx| m.show_thread(&new_thread, None, cx));

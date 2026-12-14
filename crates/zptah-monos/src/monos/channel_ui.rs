@@ -188,9 +188,23 @@ pub struct OpenThreadRequest {
 /// How a post opens its thread: the thread id and the row to scroll to.
 pub(super) type OpenFn = Rc<dyn Fn(&str, Option<usize>, &mut Window, &mut App)>;
 
+/// What a button of a chat message asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ChatAct {
+    /// Send a failed message again.
+    Retry,
+    /// Give up on a failed message.
+    Dismiss,
+    /// Open the main session, where its question is answered.
+    OpenSession,
+}
+
+/// How a chat message acts: the button and the id of the chat row.
+pub(super) type ChatActFn = Rc<dyn Fn(ChatAct, &str, &mut Window, &mut App)>;
+
 // ---- Text and look of a post ----
 
-fn hex(value: u32) -> Hsla {
+pub(super) fn hex(value: u32) -> Hsla {
     rgb(value).into()
 }
 
@@ -267,7 +281,9 @@ pub fn post_body(row: &MonoThread) -> String {
 /// The icon that says where a thread came from. A Mono has one human, so no avatar.
 fn source_icon(source: ThreadSource) -> &'static str {
     match source {
-        ThreadSource::Single | ThreadSource::You => "message-square",
+        ThreadSource::Single | ThreadSource::You | ThreadSource::Main | ThreadSource::Chat => {
+            "message-square"
+        }
         ThreadSource::Habit => "refresh-cw",
         ThreadSource::Heartbeat => "clock",
         ThreadSource::Workflow => "git-branch",
@@ -336,6 +352,8 @@ pub(super) struct Post<'a> {
     /// has none.
     pub thread_row: bool,
     pub open: Option<OpenFn>,
+    /// What the buttons of a chat message do (the channel only).
+    pub act: Option<ChatActFn>,
 }
 
 fn thread_row(post: &Post, group: SharedString) -> gpui::Stateful<gpui::Div> {
@@ -419,6 +437,42 @@ fn thread_row(post: &Post, group: SharedString) -> gpui::Stateful<gpui::Div> {
         })
 }
 
+/// The day separator (when there is one) and the 880 px column around one post or chat message.
+fn framed(separator: Option<String>, element: impl IntoElement) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .px(px(16.))
+        .when_some(separator, |d, label| {
+            d.child(
+                div()
+                    .w_full()
+                    .max_w(px(COLUMN))
+                    .mt(px(16.))
+                    .mb(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .text_size(px(11.))
+                    .text_color(content(0.45))
+                    .child(div().flex_1().h(px(1.)).bg(content(0.1)))
+                    .child(label)
+                    .child(div().flex_1().h(px(1.)).bg(content(0.1))),
+            )
+        })
+        .child(div().w_full().max_w(px(COLUMN)).child(element))
+        .into_any_element()
+}
+
+/// A plain chat message of the main channel: the message pair, never a thread row. It takes no
+/// click (there is no thread page to open) and no selection.
+fn chat_post(post: Post) -> AnyElement {
+    let element = super::channel_chat::chat_element(&post);
+    framed(post.separator, element)
+}
+
 /// One post of the channel: day separator, avatar, author, time, body, the highlighted excerpt of
 /// a reply match and the compact thread row. No bubble and no hover toolbar.
 pub(super) fn post_element(ix: usize, post: Post) -> AnyElement {
@@ -426,6 +480,9 @@ pub(super) fn post_element(ix: usize, post: Post) -> AnyElement {
     let group: SharedString = format!("post-{}", row.id).into();
     let id = row.id.clone();
     let scroll = post.excerpt.map(|(_, at)| at);
+    if row.source == ThreadSource::Chat {
+        return chat_post(post);
+    }
     let show_row = post.thread_row && (row.reply_count > 0 || row.status != ThreadStatus::Quiet);
     let body = div()
         .flex_1()
@@ -486,31 +543,7 @@ pub(super) fn post_element(ix: usize, post: Post) -> AnyElement {
         .when_some(post.open, |d, open| {
             d.on_click(move |_, window, cx| open(&id, scroll, window, cx))
         });
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .px(px(16.))
-        .when_some(post.separator, |d, label| {
-            d.child(
-                div()
-                    .w_full()
-                    .max_w(px(COLUMN))
-                    .mt(px(16.))
-                    .mb(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .text_size(px(11.))
-                    .text_color(content(0.45))
-                    .child(div().flex_1().h(px(1.)).bg(content(0.1)))
-                    .child(label)
-                    .child(div().flex_1().h(px(1.)).bg(content(0.1))),
-            )
-        })
-        .child(div().w_full().max_w(px(COLUMN)).child(element))
-        .into_any_element()
+    framed(post.separator, element)
 }
 
 // ---- Monos side: what the channel reads and the drafts ----
@@ -631,6 +664,10 @@ impl Monos {
         }
         if let Some(fresh) = self.threads.fresh.get(thread) {
             return Some(fresh.row.clone());
+        }
+        // A chat message of the main channel that is not answered yet.
+        if let Some(chat) = self.threads.chat_rows.get(thread) {
+            return Some(chat.clone());
         }
         self.thread_ui.rows.get(thread).cloned()
     }
@@ -946,8 +983,10 @@ impl Monos {
             .collect()
     }
 
-    /// A message from the channel's composer: a new thread whose session starts with the model,
-    /// effort and access the composer shows (6).
+    /// A message from the channel's composer: it goes to the Mono's main channel session, and
+    /// the agent answers it in the channel or opens a thread for it. The message is a chat row of
+    /// the channel; its id comes back. The main session, when it is made now, starts with the
+    /// model, effort and access the composer shows (6).
     pub fn submit_draft(
         &mut self,
         mono: &str,
@@ -958,31 +997,25 @@ impl Monos {
             return None;
         }
         // The channel's composer shows the Mono's values (what is picked there is the Mono's), so
-        // the thread starts with the Mono's values as they are now.
+        // a session made now starts with the Mono's values as they are now.
         let choice = self.mono_choice(mono, &draft);
-        let thread = self.create_thread_with(
-            mono,
-            ThreadSource::You,
-            "You",
-            &draft.text,
-            Some(choice),
-            cx,
-        );
+        let main = self.ensure_main_row(mono, Some(choice), cx)?;
         let attachments = draft
             .attachments
             .iter()
             .map(|p| p.to_string_lossy().to_string())
             .collect();
+        let message = mono::new_id();
         self.enqueue_in(
             mono,
-            Some(thread.clone()),
-            mono::new_id(),
+            Some(main),
+            message.clone(),
             draft.text,
             attachments,
             false,
             cx,
         );
-        Some(thread)
+        Some(super::main_channel::chat_id_of(&message))
     }
 
     /// What a new session of a Threads Mono starts with: the Mono's own values as they are now,
@@ -1337,6 +1370,13 @@ impl Monos {
             return;
         };
         if !self.is_threads(&mono) {
+            return;
+        }
+        // A plain chat message of the channel has no thread page.
+        if self
+            .thread_row(&mono, thread)
+            .is_some_and(|row| row.source == ThreadSource::Chat)
+        {
             return;
         }
         self.route = Some(Route::Thread(thread.to_owned()));
@@ -1974,6 +2014,19 @@ impl ChannelPanel {
         };
     }
 
+    fn chat_act_callback(&self, cx: &mut Context<Self>) -> ChatActFn {
+        let owner = self.owner.downgrade();
+        let mono = self.mono.clone();
+        let _ = cx;
+        Rc::new(move |act, chat, _, cx| {
+            let _ = owner.update(cx, |owner, cx| match act {
+                ChatAct::Retry => owner.chat_retry(&mono, chat, cx),
+                ChatAct::Dismiss => owner.chat_dismiss(&mono, chat, cx),
+                ChatAct::OpenSession => owner.chat_open_session(&mono, cx),
+            });
+        })
+    }
+
     fn open_callback(&self, cx: &mut Context<Self>) -> OpenFn {
         let panel = cx.entity().downgrade();
         Rc::new(move |thread, row, _, cx| {
@@ -2035,6 +2088,7 @@ impl ChannelPanel {
         let id = self.mono.clone();
         let builds = self.builds.clone();
         let open = self.open_callback(cx);
+        let act = self.chat_act_callback(cx);
         let query = filter.search.trim().to_owned();
         div()
             .id("channel-list")
@@ -2100,6 +2154,7 @@ impl ChannelPanel {
                             color,
                             thread_row: true,
                             open: Some(open.clone()),
+                            act: Some(act.clone()),
                         },
                     )
                 })

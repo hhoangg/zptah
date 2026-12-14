@@ -2,7 +2,7 @@
 //! `mono_threads_fts` and replies through the search cache, in one SQL query over the cache with
 //! the thread database attached. The query filters by Mono, chip and From, deduplicates by
 //! thread and orders before the limit, and pages by the threads already returned.
-use super::{get, MonoThread, ThreadFilter};
+use super::{get, MonoThread, ThreadFilter, ThreadSource};
 use crate::search::index::{fold, phrase, Index};
 use rusqlite::{params_from_iter, types::Value, Connection};
 use std::path::Path;
@@ -12,7 +12,11 @@ impl ThreadFilter {
     pub fn matches(&self, thread: &MonoThread) -> bool {
         self.status.is_none_or(|status| thread.status == status)
             && (!self.unread_only || thread.unread)
-            && self.source.is_none_or(|source| thread.source == source)
+            && !(self.without_chat && thread.source == ThreadSource::Chat)
+            && self.source.is_none_or(|source| {
+                thread.source == source
+                    || (source == ThreadSource::You && thread.source == ThreadSource::Chat)
+            })
     }
 }
 
@@ -51,7 +55,8 @@ pub fn thread_sessions(
 ) -> Result<Vec<(i64, String, i64)>, String> {
     let mut stmt = super::sql(conn.prepare(
         "SELECT seq, id, session_id FROM mono_threads
-         WHERE mono_id=?1 AND session_id IS NOT NULL AND seq>?2 ORDER BY seq LIMIT ?3",
+         WHERE mono_id=?1 AND source<>'main' AND session_id IS NOT NULL AND seq>?2
+         ORDER BY seq LIMIT ?3",
     ))?;
     let rows = super::sql(
         stmt.query_map(rusqlite::params![mono_id, after, limit], |r| {
@@ -158,7 +163,8 @@ pub fn search_page(
              WHERE d.mono_id=?2 AND d.thread_id IS NOT NULL AND r.folded LIKE ?3 ESCAPE '\\'",
         )
     };
-    let mut wanted = String::new();
+    // The hidden main row is no thread of the channel.
+    let mut wanted = String::from(" AND t.source<>'main'");
     if let Some(status) = filter.status {
         values.push(Value::from(status.as_str().to_owned()));
         wanted.push_str(&format!(" AND t.status=?{}", values.len()));
@@ -167,8 +173,10 @@ pub fn search_page(
         wanted.push_str(" AND t.unread=1");
     }
     if let Some(source) = filter.source {
-        values.push(Value::from(source.as_str().to_owned()));
-        wanted.push_str(&format!(" AND t.source=?{}", values.len()));
+        wanted.push_str(&super::source_clause("t.source", source, &mut values));
+    }
+    if filter.without_chat {
+        wanted.push_str(" AND t.source<>'chat'");
     }
     if let Some(after) = after {
         let seen = serde_json::to_string(&after.seen).map_err(|e| e.to_string())?;

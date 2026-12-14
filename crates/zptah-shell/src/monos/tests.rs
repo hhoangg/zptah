@@ -1542,8 +1542,34 @@ fn a_summary_handoff_from_a_mono_chat_reaches_the_shell(cx: &mut TestAppContext)
     visual.run_until_parked();
     assert_eq!(got.borrow().as_deref(), Some("claude"));
 }
+/// Points the default provider (Codex) at a binary that does not exist, so a chat turn fails
+/// at once the way it does on CI. Without it a machine with `codex` installed would start a real
+/// `codex app-server` and the test would wait on it.
+///
+/// The variable is set once per process and never restored. A turn launched by a test that has
+/// already finished can still resolve the provider later, so restoring it when a guard drops
+/// would make a later checkpoint test spawn the real codex. CI runs one process per test
+/// (nextest), so nothing leaks there. In a shared-process local run (`cargo ntest`) it makes
+/// `provider::resolve(Kind::Codex)` return Some for later tests; that is a known, accepted
+/// local-only trade-off. (`surface_tests.rs` overrides `MONOCODE_CLAUDE_BINARY` too, but it
+/// sets and removes it inside one test.)
+///
+/// The private field keeps it from being built without `new()`.
+pub(crate) struct NoProviderBinary(());
+static NO_PROVIDER_BINARY: std::sync::Once = std::sync::Once::new();
+impl NoProviderBinary {
+    pub(crate) fn new() -> Self {
+        NO_PROVIDER_BINARY.call_once(|| {
+            // SAFETY: runs once, before any guard returns; the value is only a path that cannot
+            // be launched.
+            unsafe { std::env::set_var("MONOCODE_CODEX_BINARY", "/nonexistent/zptah-test-codex") };
+        });
+        Self(())
+    }
+}
 #[gpui::test]
 fn compact_now_in_a_mono_chat_asks_for_a_checkpoint_first(cx: &mut TestAppContext) {
+    let _no_provider = NoProviderBinary::new();
     let s = setup(cx);
     let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
     visual.run_until_parked();
@@ -1578,6 +1604,7 @@ fn compact_now_in_a_mono_chat_asks_for_a_checkpoint_first(cx: &mut TestAppContex
 fn a_failed_checkpoint_turn_does_not_make_compact_now_wait_and_the_app_writes_its_own(
     cx: &mut TestAppContext,
 ) {
+    let _no_provider = NoProviderBinary::new();
     let s = setup(cx);
     let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
     visual.run_until_parked();
