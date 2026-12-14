@@ -942,6 +942,21 @@ impl Drop for ResetGlobal {
     }
 }
 
+/// Adapter health is recorded process-wide too: a test that asserts on it starts with none
+/// recorded, whatever ran before it in this process, and leaves none behind.
+struct FreshHealth;
+impl FreshHealth {
+    fn new() -> Self {
+        rules::clear_health();
+        Self
+    }
+}
+impl Drop for FreshHealth {
+    fn drop(&mut self) {
+        rules::clear_health();
+    }
+}
+
 #[gpui::test]
 fn the_site_adapters_page_lists_the_switch_the_channels_and_the_bundled_adapters(
     cx: &mut TestAppContext,
@@ -1188,6 +1203,7 @@ fn a_global_default_change_refreshes_the_option_field_of_a_mono_that_follows_it(
 #[gpui::test]
 fn check_runs_site_check_and_the_health_shows_ok_changed_or_not_checked(cx: &mut TestAppContext) {
     let _reset = ResetGlobal;
+    let _health = FreshHealth::new();
     let mut page = open(cx);
     page.open_sites();
     assert!(rules::health_of("hn.top").is_none());
@@ -1461,6 +1477,7 @@ fn the_global_switches_are_saved_for_this_computer_and_live_for_every_mono(
 #[gpui::test]
 fn the_global_page_checks_adapters_shows_health_and_saves_defaults(cx: &mut TestAppContext) {
     let _reset = ResetGlobal;
+    let _health = FreshHealth::new();
     let mut page = open_global(cx, Section::SiteAdapters);
     assert!(rules::health_of("hn.top").is_none());
     page.tap("global-sites-check-hn.top");

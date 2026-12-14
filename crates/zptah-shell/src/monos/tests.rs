@@ -14,6 +14,16 @@ pub(crate) struct Setup {
     pub(crate) store: Database,
 }
 
+/// Hides every provider CLI for as long as the test's app lives, so a turn the test starts (the
+/// Mono's own chat, a peer reply, a compaction checkpoint) fails at once instead of running the
+/// CLI installed on the machine, whose turn never ends and hangs the test thread. It belongs to
+/// the app, not to `Setup`: `gpui::test` runs the work still queued after the test function
+/// returns (and `Setup` is gone), and a turn queued last starts only then.
+struct NoClisWhileTheAppLives {
+    _clis: monocode_core::test_support::NoClis,
+}
+impl gpui::Global for NoClisWhileTheAppLives {}
+
 /// A look at the global workflows now, as the clock or the waker makes it.
 pub(crate) fn check_workflows<C: gpui::AppContext>(s: &Setup, cx: &mut C) {
     let workflows = s
@@ -355,6 +365,13 @@ pub(crate) fn setup_prepared(
     shared: bool,
     prepare: impl FnOnce(&std::path::Path),
 ) -> Setup {
+    cx.update(|cx| {
+        if !cx.has_global::<NoClisWhileTheAppLives>() {
+            cx.set_global(NoClisWhileTheAppLives {
+                _clis: monocode_core::test_support::NoClis::new(),
+            });
+        }
+    });
     let dir = std::env::temp_dir().join(format!("native-monos-{}", mono::new_id()));
     std::fs::create_dir_all(&dir).unwrap();
     prepare(&dir);
