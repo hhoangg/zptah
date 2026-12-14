@@ -1,0 +1,37 @@
+schema = 1
+command = "packagist.package"
+version = "1.0.0"
+summary = "The newest tagged release of a Packagist (Composer) package: version, license, PHP requirement and links"
+origins = ["repo.packagist.org"]
+login = "none"
+channel = ["public"]
+required = ["name", "version"]
+
+[args.name]
+type = "string"
+pattern = '[a-z0-9][a-z0-9_.-]{0,99}/[a-z0-9][a-z0-9_.-]{0,99}'
+raw_slash = true
+description = "The package as vendor/name, such as monolog/monolog"
+
+[public]
+kind = "http"
+url = "https://repo.packagist.org/p2/{name}.json"
+select = "$.packages[*][0]"
+map = { license = "$.license", php = "$.require.php", released = "$.time", source = "$.source.url" }
+
+[fields]
+name = "string"
+version = "string"
+description = "string"
+license = "list"
+homepage = "url"
+keywords = "list"
+type = "string"
+php = "string"
+released = "datetime"
+source = "url"
+
+[check]
+args = { name = "monolog/monolog" }
+min_count = 1
+required = ["name", "version"]

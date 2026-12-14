@@ -127,7 +127,7 @@ impl Monos {
             .ok_or(needs_input::NOTHING_PENDING)?;
         // An approved card names the request the owner was shown.
         if let Some(bound) = input.get("boundRequest").and_then(Value::as_str)
-            && bound != pending.id()
+            && bound != pending.fingerprint()
         {
             return Err(needs_input::REQUEST_CHANGED.into());
         }

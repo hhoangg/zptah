@@ -1,0 +1,46 @@
+[
+  {
+    "id": "Demo.TinyParse",
+    "version": "4.2.0",
+    "title": "TinyParse",
+    "description": "A tiny incremental parser for .NET",
+    "authors": [
+      "Ada Example"
+    ],
+    "tags": [
+      "parser",
+      "incremental"
+    ],
+    "downloads": 15230442,
+    "verified": true,
+    "project_url": "https://example.org/tinyparse"
+  },
+  {
+    "id": "Acme.ParserKit",
+    "version": "1.8.3",
+    "title": "ParserKit",
+    "description": "Composable parser combinators",
+    "authors": [
+      "Acme Inc.",
+      "Bob Sample"
+    ],
+    "tags": [
+      "parser"
+    ],
+    "downloads": 2210987,
+    "verified": false
+  },
+  {
+    "id": "Example.GrammarTools",
+    "version": "0.3.1",
+    "title": "",
+    "description": "Grammar helpers",
+    "authors": [
+      "Dee Example"
+    ],
+    "tags": [],
+    "downloads": 8120,
+    "verified": false,
+    "project_url": "https://example.net/grammar-tools"
+  }
+]

@@ -1211,7 +1211,7 @@ impl Monos {
             input["pendingRequestId"] = Value::String(String::new());
             return input;
         };
-        input["pendingRequestId"] = Value::String(pending.id().to_owned());
+        input["pendingRequestId"] = Value::String(pending.fingerprint());
         let text = match pending {
             // Only an approval needs checking; a denial changes nothing.
             Pending::Approval(a) if call.input["approve"] == true => {

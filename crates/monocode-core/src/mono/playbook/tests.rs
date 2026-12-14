@@ -153,6 +153,15 @@ fn only_the_nightly_check_starts_read_only() {
 }
 
 #[test]
+fn only_the_nightly_check_runs_without_the_browser() {
+    use crate::mono::{browser::MonoBrowser, Roster};
+    let mut mono = Roster::default().create(vec!["/p".into()]).clone();
+    mono.browser = Some(MonoBrowser::default());
+    assert!(run_mono(NIGHTLY_ID, mono.clone()).browser.is_none());
+    assert!(run_mono("morning-digest", mono).browser.is_some());
+}
+
+#[test]
 fn the_nightly_text_does_not_send_the_run_to_tools_it_lacks() {
     assert!(NIGHTLY_INSTRUCTIONS.contains("read-only access"));
     assert!(!NIGHTLY_INSTRUCTIONS.contains("with the tools you have"));
