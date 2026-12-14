@@ -39,7 +39,6 @@ const SHARDS: usize = 8;
 fn run_shard(shard: usize) {
     let registry = Registry::bundled();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mono/browser/sites/fixtures");
-    let mut ran = 0;
     for adapter in registry.all().skip(shard).step_by(SHARDS) {
         let dir = root.join(adapter.command.replacen('.', "/", 1));
         let meta: Value =
@@ -92,16 +91,18 @@ fn run_shard(shard: usize) {
             "{}",
             adapter.command
         );
-        let got = e["data"].as_array().unwrap();
-        assert_eq!(got.len(), expected.len(), "{}: {text}", adapter.command);
+        assert_eq!(
+            e["data"],
+            Value::Array(expected),
+            "{}: the read returns the items of its expected.json",
+            adapter.command
+        );
         assert!(
             a.cards().is_empty(),
             "{}: a bundled read never shows a card",
             adapter.command
         );
-        ran += 1;
     }
-    assert_eq!(ran, registry.all().skip(shard).step_by(SHARDS).count());
 }
 
 #[test]

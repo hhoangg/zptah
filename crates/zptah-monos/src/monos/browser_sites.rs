@@ -654,7 +654,7 @@ impl Monos {
         let off_note = if adapter.default_on {
             ""
         } else {
-            ", off until you turn it on"
+            ", off by default"
         };
         let toggle_id = format!("{prefix}-adapter-{command}");
         let toggle = {
