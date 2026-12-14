@@ -53,6 +53,10 @@ the same clause, counts ("do not merge" does not ask; "no conflicts, merge PR #3
 enforced by the browser gate at every browser level. At Observe these actions are refused like any change. All six
 rules are in the Mono's context.
 
+The hard rules hold only what goes through the app's actions. The Mono's own shell and file tools, and any command it runs from them, are outside the gate: there "never" depends on the provider's own permission mode, not on these rules.
+
+A session call that acts on a cloud instance (`sessions.start` with `target`, `sessions.archive` with `cloud`) runs at the lower of the Sessions and Cloud levels, and its card shows the goal and where it runs. A card raised by a hard rule starts with the words that matched (`asks: …`), so a merge step deep in a long workflow is visible.
+
 An approval card for `sessions.answer` is bound to the request the owner saw: it shows that request's title and
 detail, and when the session asks something else by the time the card is approved, nothing is answered and the chat is
 told. A start that carries a `proposalId` runs exactly the approved prompt; a `goal` beside it is refused. A call the

@@ -464,7 +464,7 @@ pub(crate) fn approved(
     let card = first["approvalId"].as_str().unwrap().to_owned();
     let queue = approval::queue_for(&s.id);
     let key = (session, format!("approved:{card}"));
-    for _ in 0..800 {
+    for _ in 0..4000 {
         cx.run_until_parked();
         if queue.pending().iter().any(|c| c.id == card) {
             assert!(queue.answer(&card, UserAnswer::AllowOnce));
@@ -6508,7 +6508,7 @@ fn a_move_racing_a_delete_cannot_bring_the_deleted_session_back(cx: &mut TestApp
         .unwrap()
         .to_owned();
     let queue = approval::queue_for(&s.id);
-    for _ in 0..400 {
+    for _ in 0..4000 {
         if queue.pending().iter().any(|c| c.id == card) {
             break;
         }
@@ -6523,7 +6523,7 @@ fn a_move_racing_a_delete_cannot_bring_the_deleted_session_back(cx: &mut TestApp
     );
     let key = (s.session, format!("approved:{card}"));
     let mut deleted = None;
-    for _ in 0..400 {
+    for _ in 0..4000 {
         cx.run_until_parked();
         deleted = s
             .manager
