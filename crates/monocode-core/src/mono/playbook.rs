@@ -10,8 +10,8 @@
 //! the playbook, and reports only what needs the user; a quiet run returns `NOTHING_TO_REPORT`.
 //! It runs at Observe whatever the Mono's autonomy (`nightly_autonomy`): it reads and reports.
 use super::autonomy::{Autonomy, Level};
-use crate::agent::AccessMode;
 use super::habits::{self, Habit, Schedule};
+use crate::agent::AccessMode;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::Path;
