@@ -1733,6 +1733,7 @@ impl Monos {
                             .unwrap_or_default();
                         settings.access =
                             mono::playbook::run_access(&run_id, triage, settings.access);
+                        settings.isolate_mcp = mono::playbook::run_isolates_mcp(&run_id);
                         settings.internal_message = true;
                         settings.mono = None;
                         settings.environment.clear();
