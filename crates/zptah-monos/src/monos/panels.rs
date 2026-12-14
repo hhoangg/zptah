@@ -11,6 +11,8 @@ use monocode_core::project_appearance::{MASCOTS, ProjectAppearance};
 #[derive(Clone, Copy, PartialEq)]
 pub enum OverviewTab {
     Overview,
+    /// The Mono's task board ("Mono tasks"), next to the Overview that holds Today.
+    Board,
     Sessions,
     Habits,
     Documents,
@@ -984,6 +986,12 @@ impl Monos {
         let tabs = [
             (OverviewTab::Overview, "Overview", "dashboard", 0),
             (
+                OverviewTab::Board,
+                "Mono tasks",
+                "queue-list",
+                self.board.open_count(&mono.id),
+            ),
+            (
                 OverviewTab::Sessions,
                 "Sub-agents",
                 "message-multiple",
@@ -1025,6 +1033,7 @@ impl Monos {
                 };
                 let id = match tab {
                     OverviewTab::Overview => "mono-overview-Overview",
+                    OverviewTab::Board => "mono-overview-Board",
                     OverviewTab::Sessions => "mono-overview-Sessions",
                     OverviewTab::Documents => "mono-overview-Documents",
                     OverviewTab::Habits => "mono-overview-Habits",
@@ -1088,8 +1097,11 @@ impl Monos {
         } else {
             self.pause_changes(cx);
         }
+        // Loaded for every tab, so the tab's count of open items is current.
+        self.ensure_board(&mono.id, cx);
         let body = match self.overview_tab {
             OverviewTab::Overview => self.dashboard(mono, window, cx),
+            OverviewTab::Board => self.board_page(mono, cx),
             OverviewTab::Sessions => self.session_list(mono, cx),
             OverviewTab::Habits => self.habits_list(mono, cx),
             OverviewTab::Documents => self.document_list(mono, cx),

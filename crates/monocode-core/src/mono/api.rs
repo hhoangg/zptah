@@ -69,11 +69,13 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "monos.list"=>"","monos.send"=>"mono message notifyOnReply",
         "chat.card"=>"type repo number note sessionId options name instructions schedule",
         _=>crate::today::actions::fields(action)
+            .or_else(|| super::board::fields(action))
             .or_else(|| super::workflows::cli::fields(action))
             .ok_or("Unknown app action. Run app help")?,
     };
     // today.* takes lists and flags (items, tags); its handler checks every field strictly.
-    let today = action.starts_with("today.");
+    // board.* takes flags and lists too (all, links); `board::handle` checks every field.
+    let today = action.starts_with("today.") || action.starts_with("board.");
     for (key, value) in input.as_object().ok_or("Input must be an object")? {
         if !fields.split_whitespace().any(|f| f == key) {
             return Err(format!("{action} does not take {key}"));

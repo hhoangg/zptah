@@ -63,7 +63,9 @@ fn open(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     point(px(0.), px(0.)),
-                    size(px(1200.), px(900.)),
+                    // Tall enough that the Advanced page, with its restart button, is drawn inside the
+                    // window: a click outside the window bounds is not delivered.
+                    size(px(1200.), px(1400.)),
                 ))),
                 ..Default::default()
             },

@@ -153,6 +153,7 @@ workspace::PreviousSession
 workspace::PreviousSessionInTab
 workspace::PreviousTab
 workspace::Reload
+workspace::ReportBug
 workspace::ResetZoom
 workspace::SearchFiles
 workspace::SidebarAppearance

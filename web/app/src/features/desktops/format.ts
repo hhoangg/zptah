@@ -35,6 +35,9 @@ export function permissionLabel(permission: Grant["permission"]): string {
   return "Not set yet";
 }
 
+/** Where a pending device is confirmed on the desktop. Only the desktop can do it (security.md section 7, G6). */
+export const DESKTOP_CONFIRM_PATH = "Settings > Devices > Web app";
+
 export function grantStateLabel(state: Grant["state"]): string {
   if (state === "confirmed") return "Confirmed";
   if (state === "pending") return "Pending confirmation";

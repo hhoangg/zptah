@@ -153,6 +153,15 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
   "mono.document": { params: { documentId: "d1" }, result: { id: "d1", title: "Doc" } },
   "mono.profile": { params: { monoId: "m1" }, result: { id: "m1" } },
   "mono.file": { params: { monoId: "m1", file: "soul" }, result: { text: "soul", hash: "abc" } },
+  "mono.board": { params: { monoId: "m1" }, result: { items: [], open: 0, closed: 0 } },
+  "mono.boardUpdate": {
+    params: { monoId: "m1", id: "t1", action: "priority", priority: "high" },
+    result: {
+      items: [{ id: "t1", title: "PR #1", state: "waiting", priority: "high", waitingOn: "user", needsUser: true }],
+      open: 1,
+      closed: 0,
+    },
+  },
   "mono.create": { params: {}, result: { monoId: "m2" } },
   "mono.update": { params: { monoId: "m1", name: "Ada", color: "#aabbcc", subsessions: { harness: "claude", model: "claude:opus" } }, result: null },
   "mono.saveFile": { params: { monoId: "m1", file: "memory", text: "x", expectedHash: "abc" }, result: { hash: "def" } },
@@ -258,6 +267,8 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
   "device.push": { params: { token: "t" }, result: null },
   "device.enroll": { params: { invitation: "x" }, result: null },
   "device.selection": { params: {}, result: { projects: ["p1"], monos: null } },
+  "device.confirm": { params: { deviceId: "dev-2", ticket: "t" }, result: {} },
+  "device.deny": { params: { deviceId: "dev-2", ticket: "t" }, result: {} },
   "cloud.instances": {
     params: {},
     result: {
@@ -367,6 +378,8 @@ describe("every method has a typed entry", () => {
     expect(host.sort()).toEqual(
       [
         "conversation.watch",
+        "device.confirm",
+        "device.deny",
         "device.enroll",
         "device.leave",
         "device.push",
@@ -654,6 +667,12 @@ describe("classify (architecture.md 7.1)", () => {
     expect(classify("nope.nope")).toBe("unknown");
     expect(classify("toString")).toBe("unknown");
   });
+  it("device.confirm and device.deny are read: any confirmed device may ask, the desktop checks the ticket and the target", () => {
+    expect(classify("device.confirm", { deviceId: "d", ticket: "t" })).toBe("read");
+    expect(classify("device.deny", { deviceId: "d", ticket: "t" })).toBe("read");
+    expect(METHODS["device.confirm"].params.safeParse({ deviceId: "d" }).success).toBe(false);
+    expect(METHODS["device.deny"].params.safeParse({ deviceId: "d", ticket: "" }).success).toBe(false);
+  });
   it("accounts.usage: refresh is control", () => {
     expect(classify("accounts.usage", { provider: "claude" })).toBe("read");
     expect(classify("accounts.usage", { provider: "claude", refresh: false })).toBe("read");
@@ -871,5 +890,22 @@ describe("chief.machines", () => {
   });
   it("takes no parameters", () => {
     expect(METHODS["chief.machines"].params.safeParse({}).success).toBe(true);
+  });
+});
+
+describe("mono.board", () => {
+  it("reads as a read and changes one item as control, on the app transport", () => {
+    expect(METHODS["mono.board"].class).toBe("read");
+    expect(METHODS["mono.boardUpdate"].class).toBe("control");
+    expect(METHODS["mono.boardUpdate"].transport).toBe("app");
+  });
+
+  it("takes only the user's five changes, a known priority and a bounded note", () => {
+    const params = METHODS["mono.boardUpdate"].params;
+    expect(params.safeParse({ monoId: "m1", id: "t1", action: "note", body: "x" }).success).toBe(true);
+    expect(params.safeParse({ monoId: "m1", id: "t1", action: "archive" }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", id: "t1", action: "priority", priority: "urgent" }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", id: "t1", action: "note", body: "x".repeat(2001) }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", action: "done" }).success).toBe(false);
   });
 });

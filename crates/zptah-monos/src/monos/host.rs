@@ -542,6 +542,7 @@ impl Monos {
         if matches!(
             call.action.as_str(),
             "today.list"
+                | "board.list"
                 | "today.sources"
                 | "today.statuses"
                 | "today.tags"
@@ -877,6 +878,9 @@ impl Monos {
                     }
                     if call.action.starts_with("habits.") {
                         this.reload_today_habits(cx);
+                    }
+                    if call.action.starts_with("board.") && call.action != "board.list" {
+                        this.board_changed(&mono_id, cx);
                     }
                     this.reload_files(&mono_id, cx);
                     // Workflows are global: the open page shows what a Mono saved, whichever Mono
@@ -1890,6 +1894,30 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
                     let _ = this.update(cx, |this, cx| this.finish_call(call, result, cx));
                 })
                 .detach();
+                return;
+            }
+            board if board.starts_with("board.") => {
+                // The caller comes from the checked session capability, never from the input.
+                let caller = monocode_core::mono::board::Caller {
+                    mono_id: mono.id.clone(),
+                    in_run: self.running.contains_key(&call.session),
+                };
+                let name = action.clone();
+                self.call_work(
+                    call,
+                    target,
+                    move |store| {
+                        let value = monocode_core::mono::board::handle(
+                            &*locked(&store)?,
+                            &caller,
+                            &name,
+                            &input,
+                            now_ms(),
+                        )?;
+                        Ok((value, Effect::None))
+                    },
+                    cx,
+                );
                 return;
             }
             today if today.starts_with("today.") => {

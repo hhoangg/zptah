@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { createRouter, type RouterHistory } from "@tanstack/react-router";
+import { trackScreens } from "@/features/bugReport/screen";
 import { trackHistory } from "@/features/settings/historyLog";
 import { queryClient } from "@/lib/queryClient";
 import type { RouterContext } from "@/lib/routerContext";
@@ -18,6 +19,8 @@ export function createAppRouter(options: { history?: RouterHistory; queryClient?
   });
   // One sessionStorage write per navigation: the settings exit button reads where the person came from.
   trackHistory(appRouter);
+  // The bug report names the screen the person came from (a route pattern, never a URL).
+  trackScreens(appRouter);
   return appRouter;
 }
 
