@@ -2013,7 +2013,9 @@ impl MobileHost {
                 super::selection::plan(&device_context(&device), &request, &catalog, secret)?;
             if plan.changed {
                 self.apply_selection(&mut inner, peer, plan.selection.clone())?;
-                if !plan.widens {
+                // A widening that also removes something gets the narrowing line too: the
+                // widening line names only what was added.
+                if super::selection::narrows(&device_context(&device), &plan.selection) {
                     audit_device(
                         audit::Lifecycle::SelectionNarrow,
                         &device,
