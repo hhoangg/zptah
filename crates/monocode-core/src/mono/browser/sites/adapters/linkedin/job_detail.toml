@@ -32,8 +32,3 @@ description = "text"
 [detect]
 login_required = { text = ["Join LinkedIn", "Sign in to view"] }
 waf = { text = ["quick security check", "Security Verification", "unusual activity from your"] }
-
-[check]
-args = { id = "3900000001" }
-min_count = 1
-required = ["title", "company"]

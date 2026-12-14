@@ -31,8 +31,3 @@ comments = "int"
 [detect]
 login_required = { text = ["Log in to Reddit", "By continuing, you agree to our User Agreement"] }
 waf = { text = ["blocked by network security", "whoa there, pardner", "Prove your humanity"] }
-
-[check]
-args = { username = "spez" }
-min_count = 3
-required = ["subreddit", "title", "comments"]

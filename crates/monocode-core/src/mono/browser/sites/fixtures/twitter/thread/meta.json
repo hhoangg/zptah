@@ -1,4 +1,5 @@
 {
   "channel": "browser",
-  "url": "https://x.com/i/status/1234567890123"
+  "url": "https://x.com/i/status/1234567890123",
+  "args": { "id": "1234567890123" }
 }

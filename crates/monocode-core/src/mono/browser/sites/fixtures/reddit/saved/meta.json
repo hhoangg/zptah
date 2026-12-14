@@ -1,4 +1,5 @@
 {
   "channel": "browser",
-  "url": "https://www.reddit.com/user/ada_demo/saved/"
+  "url": "https://www.reddit.com/user/ada_demo/saved/",
+  "args": { "username": "ada_demo" }
 }
