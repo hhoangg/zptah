@@ -1,0 +1,35 @@
+schema = 1
+command = "lichess.user"
+version = "1.0.0"
+summary = "A Lichess player's public profile: title, game counts and ratings in bullet, blitz, rapid and classical"
+origins = ["lichess.org"]
+login = "none"
+channel = ["public"]
+required = ["username"]
+
+[args.username]
+type = "string"
+pattern = '[A-Za-z0-9_][A-Za-z0-9_-]{1,29}'
+description = "The Lichess username"
+
+[public]
+kind = "http"
+url = "https://lichess.org/api/user/{username}"
+map = { games = "$.count.all", wins = "$.count.win", losses = "$.count.loss", bullet = "$.perfs.bullet.rating", blitz = "$.perfs.blitz.rating", rapid = "$.perfs.rapid.rating", classical = "$.perfs.classical.rating" }
+
+[fields]
+username = "string"
+title = "string"
+games = "int"
+wins = "int"
+losses = "int"
+bullet = "int"
+blitz = "int"
+rapid = "int"
+classical = "int"
+url = "url"
+
+[check]
+args = { username = "lichess" }
+min_count = 1
+required = ["username", "games"]

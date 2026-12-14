@@ -1,0 +1,59 @@
+{
+  "resultCount": 3,
+  "results": [
+    {
+      "wrapperType": "track",
+      "kind": "podcast",
+      "collectionId": 9100000001,
+      "trackId": 9100000001,
+      "artistName": "Ada Example",
+      "collectionName": "The Parsing Hour",
+      "trackName": "The Parsing Hour",
+      "collectionViewUrl": "https://podcasts.apple.com/us/podcast/the-parsing-hour/id9100000001?uo=4",
+      "feedUrl": "https://feeds.example.org/9100000001.xml",
+      "trackCount": 212,
+      "releaseDate": "2026-12-08T05:00:00Z",
+      "primaryGenreName": "Technology",
+      "genres": [
+        "Technology",
+        "Podcasts"
+      ]
+    },
+    {
+      "wrapperType": "track",
+      "kind": "podcast",
+      "collectionId": 9100000002,
+      "trackId": 9100000002,
+      "artistName": "Sample Media",
+      "collectionName": "Grammar Notes",
+      "trackName": "Grammar Notes",
+      "collectionViewUrl": "https://podcasts.apple.com/us/podcast/grammar-notes/id9100000002?uo=4",
+      "feedUrl": "https://feeds.example.org/9100000002.xml",
+      "trackCount": 48,
+      "releaseDate": "2026-12-08T05:00:00Z",
+      "primaryGenreName": "Education",
+      "genres": [
+        "Education",
+        "Podcasts"
+      ]
+    },
+    {
+      "wrapperType": "track",
+      "kind": "podcast",
+      "collectionId": 9100000003,
+      "trackId": 9100000003,
+      "artistName": "Cy Test",
+      "collectionName": "Leaves and Trees",
+      "trackName": "Leaves and Trees",
+      "collectionViewUrl": "https://podcasts.apple.com/us/podcast/leaves-and-trees/id9100000003?uo=4",
+      "feedUrl": "https://feeds.example.org/9100000003.xml",
+      "trackCount": 7,
+      "releaseDate": "2026-12-08T05:00:00Z",
+      "primaryGenreName": "Technology",
+      "genres": [
+        "Technology",
+        "Podcasts"
+      ]
+    }
+  ]
+}

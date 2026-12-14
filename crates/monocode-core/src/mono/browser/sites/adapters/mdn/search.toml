@@ -1,0 +1,35 @@
+schema = 1
+command = "mdn.search"
+version = "1.0.0"
+summary = "MDN Web Docs pages matching a keyword: title, path, summary and link"
+origins = ["developer.mozilla.org"]
+login = "none"
+channel = ["public"]
+required = ["title", "url"]
+
+[limit]
+default = 10
+max = 50
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,200}'
+description = "What to search for, such as fetch, flexbox or Array.prototype.map"
+
+[public]
+kind = "http"
+url = "https://developer.mozilla.org/api/v1/search?q={query}&locale=en-US&size={limit}"
+select = "$.documents[*]"
+map = { url = "$.mdn_url" }
+
+[fields]
+title = "string"
+slug = "string"
+summary = "text"
+url = "url"
+score = "float"
+
+[check]
+args = { query = "fetch" }
+min_count = 3
+required = ["title", "url"]

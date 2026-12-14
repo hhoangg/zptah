@@ -1,0 +1,42 @@
+schema = 1
+command = "steam.search"
+version = "1.0.0"
+summary = "Steam store apps matching a name: app id, name, type, current price in cents with its currency, and Metacritic score. The page is store.steampowered.com/app/<id>"
+origins = ["store.steampowered.com"]
+login = "none"
+channel = ["public"]
+required = ["id", "name"]
+
+[limit]
+default = 10
+max = 50
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,200}'
+description = "A game or app name"
+
+[args.country]
+type = "string"
+pattern = '[a-z]{2}'
+default = "us"
+description = "Two-letter store country for the price, such as us, de or jp"
+
+[public]
+kind = "http"
+url = "https://store.steampowered.com/api/storesearch/?term={query}&l=english&cc={country}"
+select = "$.items[*]"
+map = { price_cents = "$.price.final", currency = "$.price.currency" }
+
+[fields]
+id = "int"
+name = "string"
+type = "string"
+price_cents = "int"
+currency = "string"
+metascore = "int"
+
+[check]
+args = { query = "portal" }
+min_count = 3
+required = ["id", "name"]
