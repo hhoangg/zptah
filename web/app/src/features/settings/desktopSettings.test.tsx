@@ -363,6 +363,23 @@ describe("projects picker", () => {
     expect(webauthn.getPasskey).not.toHaveBeenCalled();
   });
 
+  it("adding a Mono to a browser that sees every project leaves its projects alone", async () => {
+    const user = userEvent.setup();
+    const link = provideMockLink();
+    const device = [...link.desktop.devices.values()][0];
+    // As a confirm with every project ticked and no Mono leaves it.
+    if (device) device.selection = { projects: null, monos: [] };
+    mount(SETTINGS);
+    const dialog = await openPicker(user);
+    await user.click(await within(dialog).findByRole("checkbox", { name: /Example Mono/ }));
+    await user.click(within(dialog).getByRole("button", { name: "Confirm and save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const sets = setCalls(link);
+    expect(sets).toHaveLength(1);
+    expect(sets[0]?.params).not.toHaveProperty("projects");
+    expect(selectionOf(link)?.projects).toBeNull();
+  });
+
   it("All projects, including new ones sends projects: null with the ticket", async () => {
     const user = userEvent.setup();
     const link = provideMockLink();

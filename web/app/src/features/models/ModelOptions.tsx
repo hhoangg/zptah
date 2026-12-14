@@ -28,9 +28,11 @@ export interface ModelOptionsProps {
   disabled?: boolean;
   /** A turn is running: access changes apply to the next turn. */
   busy?: boolean;
+  /** Offers "Full access" in the access menu (a Mono's own chat): see `AccessPicker.onFullAccess`. */
+  onFullAccess?: (() => void) | undefined;
 }
 
-export function ModelOptions({ model, value, onChange, showAccess = true, disabled = false, busy = false }: ModelOptionsProps) {
+export function ModelOptions({ model, value, onChange, showAccess = true, disabled = false, busy = false, onFullAccess }: ModelOptionsProps) {
   const effort = modelEffortSetting(model);
   const fast = fastSetting(model);
   const others = otherSettings(model);
@@ -113,7 +115,7 @@ export function ModelOptions({ model, value, onChange, showAccess = true, disabl
         <section className="rounded-card bg-fill p-4" aria-label="Access">
           <div className="flex items-center justify-between gap-3">
             <span className="text-row font-medium text-content">Access</span>
-            <AccessPicker value={value.runtimeMode} onChange={setAccess} disabled={disabled} busy={busy} side="bottom" />
+            <AccessPicker value={value.runtimeMode} onChange={setAccess} disabled={disabled} busy={busy} side="bottom" {...(onFullAccess ? { onFullAccess } : {})} />
           </div>
           {fullAccess ? (
             <p className="mt-2 flex items-center gap-2 text-meta text-muted-text" data-full-access-note>
