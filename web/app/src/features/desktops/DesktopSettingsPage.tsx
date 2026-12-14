@@ -2,7 +2,7 @@
 // /d/:id/settings): General (status, about, name, color, avatar), Models, Notifications, Projects visible in this
 // browser, Desktop app update, Access, Troubleshoot and Remove. The anchors (`desktop-*`) are the ones of settingsIndex.ts.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { isApiError } from "@/features/accounts/api";
 import { CloudSettingsSection } from "@/features/settings/CloudSettingsSection";
@@ -91,6 +91,7 @@ function DesktopSettings({ desktop }: { desktop: DesktopDirectory }) {
   const id = desktop.id;
   const name = safeName(desktop.name, "Unnamed desktop");
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   // Viewing settings must not connect a desktop this browser never used: connecting registers the device and posts a
   // grant request, which would show up as a pending access request on the desktop. So the page attaches to the link
   // (and mounts the Models slot, which opens its own link) only when this browser asked for access before. The device
@@ -153,6 +154,14 @@ function DesktopSettings({ desktop }: { desktop: DesktopDirectory }) {
         <GeneralBlock id="desktop-avatar" title="Avatar">
           <DesktopAvatarSection desktop={desktop} embedded />
         </GeneralBlock>
+      </SettingsCard>
+      <SettingsCard id="desktop-help" className={SETTINGS_ANCHOR} title="Help">
+        <SettingsRow
+          icon="alert"
+          title="Report a bug"
+          description="Send what went wrong to GitHub or to one of your Monos"
+          onClick={() => void navigate({ to: "/d/$desktopId/report-bug", params: { desktopId: id } })}
+        />
       </SettingsCard>
       {deviceKnown && !link ? (
         <Notice variant="info" title="Not connected">
