@@ -1,0 +1,38 @@
+schema = 1
+command = "wttr.current"
+version = "1.0.0"
+summary = "Current weather at a place from wttr.in: conditions, temperature, feels-like, humidity, wind, rain and UV index"
+origins = ["wttr.in"]
+login = "none"
+channel = ["public"]
+required = ["location", "temp_c"]
+
+[args.location]
+type = "string"
+pattern = "[A-Za-z\\x{C0}-\\x{24F}0-9][A-Za-z\\x{C0}-\\x{24F}0-9 ,.+@~_-]{1,79}"
+description = "A city name, 'lat,lon', an airport code or an area, such as Paris, 48.85,2.35 or LHR"
+
+[public]
+kind = "http"
+url = "https://wttr.in/{location}?format=j1"
+map = { location = "$.nearest_area[0].areaName[0].value", country = "$.nearest_area[0].country[0].value", description = "$.current_condition[0].weatherDesc[0].value", temp_c = "$.current_condition[0].temp_C", feels_like_c = "$.current_condition[0].FeelsLikeC", humidity = "$.current_condition[0].humidity", wind_kmph = "$.current_condition[0].windspeedKmph", wind_dir = "$.current_condition[0].winddir16Point", precip_mm = "$.current_condition[0].precipMM", uv_index = "$.current_condition[0].uvIndex" }
+
+[fields]
+location = "string"
+country = "string"
+description = "string"
+temp_c = "int"
+feels_like_c = "int"
+humidity = "int"
+wind_kmph = "int"
+wind_dir = "string"
+precip_mm = "float"
+uv_index = "int"
+
+[detect]
+not_found = { text = ["Unknown location"] }
+
+[check]
+args = { location = "London" }
+min_count = 1
+required = ["location", "temp_c", "description"]

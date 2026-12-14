@@ -1,0 +1,36 @@
+schema = 1
+command = "tvmaze.show"
+version = "1.0.0"
+summary = "One TV show on TVmaze by id: genres, status, dates, network or streaming channel, rating, IMDb id and the summary (HTML)"
+origins = ["api.tvmaze.com"]
+login = "none"
+channel = ["public"]
+required = ["id", "name"]
+
+[args.id]
+type = "int"
+min = 1
+max = 2147483647
+description = "The TVmaze show id, the number in tvmaze.com/shows/<id>/"
+
+[public]
+kind = "http"
+url = "https://api.tvmaze.com/shows/{id}"
+map = { genres = "$.genres", premiered = "$.premiered", network = "$.network.name", web_channel = "$.webChannel.name", rating = "$.rating.average", imdb = "$.externals.imdb" }
+
+[fields]
+id = "int"
+name = "string"
+genres = "list"
+status = "string"
+premiered = "datetime"
+network = "string"
+web_channel = "string"
+rating = "float"
+imdb = "string"
+summary = "text"
+
+[check]
+args = { id = "169" }
+min_count = 1
+required = ["id", "name"]

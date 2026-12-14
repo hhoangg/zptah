@@ -1,0 +1,35 @@
+schema = 1
+command = "dictionary.search"
+version = "1.0.0"
+summary = "English dictionary entry for a word: one item per part of speech, with the first definition, an example, synonyms and antonyms"
+origins = ["api.dictionaryapi.dev"]
+login = "none"
+channel = ["public"]
+required = ["part_of_speech", "definition"]
+
+[limit]
+default = 10
+max = 50
+
+[args.word]
+type = "string"
+pattern = "[A-Za-z\\x{C0}-\\x{24F}][A-Za-z\\x{C0}-\\x{24F} '-]{0,59}"
+description = "The English word to define"
+
+[public]
+kind = "http"
+url = "https://api.dictionaryapi.dev/api/v2/entries/en/{word}"
+select = "$[*].meanings[*]"
+map = { part_of_speech = "$.partOfSpeech", definition = "$.definitions[0].definition", example = "$.definitions[0].example" }
+
+[fields]
+part_of_speech = "string"
+definition = "text"
+example = "text"
+synonyms = "list"
+antonyms = "list"
+
+[check]
+args = { word = "language" }
+min_count = 1
+required = ["part_of_speech", "definition"]

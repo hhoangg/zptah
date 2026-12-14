@@ -1,0 +1,39 @@
+schema = 1
+command = "openalex.search"
+version = "1.0.0"
+summary = "OpenAlex scholarly works (papers, books, preprints) matching a search: id, title, year, citations, first author, venue and open-access flag. The W number at the end of id feeds openalex.work"
+origins = ["api.openalex.org"]
+login = "none"
+channel = ["public"]
+required = ["id", "title"]
+
+[limit]
+default = 10
+max = 50
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,200}'
+description = "What to search for"
+
+[public]
+kind = "http"
+url = "https://api.openalex.org/works?search={query}&per-page={limit}&select=id,doi,title,publication_year,cited_by_count,authorships,primary_location,open_access,type"
+select = "$.results[*]"
+map = { year = "$.publication_year", citations = "$.cited_by_count", first_author = "$.authorships[0].author.display_name", venue = "$.primary_location.source.display_name", open_access = "$.open_access.is_oa" }
+
+[fields]
+id = "url"
+title = "string"
+year = "int"
+citations = "int"
+first_author = "string"
+venue = "string"
+open_access = "bool"
+type = "string"
+doi = "url"
+
+[check]
+args = { query = "attention is all you need" }
+min_count = 3
+required = ["id", "title"]
