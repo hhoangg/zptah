@@ -69,6 +69,17 @@ pub fn run_access(habit_id: &str, triage: bool, inherited: AccessMode) -> Access
     }
 }
 
+/// The Mono a habit run starts as. The nightly check runs without the Mono's browser: ReadOnly
+/// access only makes the browser gate deny a card, it does not lower the browser's level, so at
+/// "Act for me" or "Full auto" an unattended run that read untrusted text could still click,
+/// type or send. Every other habit keeps the Mono's browser.
+pub fn run_mono(habit_id: &str, mut mono: crate::mono::Mono) -> crate::mono::Mono {
+    if habit_id == NIGHTLY_ID {
+        mono.browser = None;
+    }
+    mono
+}
+
 /// The nightly check habit, as the toggle adds it.
 pub fn nightly_habit(now: u64) -> Result<Habit, String> {
     let schedule = Schedule::from_cli(&json!({"kind": "daily", "time": NIGHTLY_TIME}))?;

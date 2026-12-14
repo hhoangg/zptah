@@ -1736,6 +1736,7 @@ impl Monos {
                         settings.internal_message = true;
                         settings.mono = None;
                         settings.environment.clear();
+                        let mono = mono::playbook::run_mono(&run_id, mono);
                         let mono_id = mono.id.clone();
                         view.update(cx, |v, cx| {
                             v.install_transfer(settings, None, cx);

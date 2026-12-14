@@ -39,7 +39,7 @@ the chat.
 autonomy, and it may not write its own notes either (soul, memory, board): it reads untrusted PR and session text,
 so only reads go through and everything else is refused and logged, an owner-approved Chief proposal included. This holds even if its instructions are edited.
 
-**Its own tools are read only too.** The gate holds the app's actions; the provider's shell and file tools are a separate path, so the run also starts with `AccessMode::ReadOnly` (`playbook::run_access`), while every other habit run keeps full access. It cannot edit `PLAYBOOK.md`, `SOUL.md` or `MEMORY.md` on disk, merge, push or delete. A check that needs a command that writes, or a login, is not possible there: the instructions tell it to report "could not check" instead of guessing.
+**Its own tools are read only too.** The gate holds the app's actions; the provider's shell and file tools are a separate path, so the run also starts with `AccessMode::ReadOnly` (`playbook::run_access`), while every other habit run keeps full access. ReadOnly does not lower the Mono's browser level, so the run also starts without the Mono's browser (`playbook::run_mono`); other habit runs keep it. It cannot edit `PLAYBOOK.md`, `SOUL.md` or `MEMORY.md` on disk, merge, push or delete. A check that needs a command that writes, or a login, is not possible there: the instructions tell it to report "could not check" instead of guessing. For ACP agents (Cursor, Devin, Gemini, ...) ReadOnly only denies what the agent asks for, so enforcement depends on the agent asking; it is verified for Claude and Codex.
 
 ## `usage.recent`
 
