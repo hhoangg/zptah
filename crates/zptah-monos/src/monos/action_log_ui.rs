@@ -1,7 +1,8 @@
 //! Settings > Action log: the Mono's audit trail (`mono::action_log`). Every action of the Mono
 //! that changes something, newest first: what it did, why and based on what, the autonomy level
 //! it ran at, and who approved it and when. The user filters it by class and outcome; nothing
-//! here can change or remove a row (the store refuses both).
+//! here can change or remove a row. "Show older" reads the page before the oldest row shown, so
+//! every row the store still keeps can be reached.
 use super::*;
 use mono::action_log::{Entry, Filter, Outcome, PAGE_DEFAULT};
 use mono::autonomy::Class;
@@ -16,8 +17,10 @@ pub(super) struct ActionLogUi {
     stale: bool,
     pub(super) class: Option<&'static str>,
     pub(super) outcome: Option<Outcome>,
-    /// How many rows to read (grows with "Show older").
-    limit: usize,
+    /// `true` while the rows after the last one shown may not all be loaded.
+    more: bool,
+    /// An older page is being read.
+    older_loading: bool,
     error: Option<String>,
 }
 
@@ -100,11 +103,9 @@ impl Monos {
     fn load_action_log(&mut self, mono: &str, cx: &mut Context<Self>) {
         let key = self.action_log.key(mono);
         if self.action_log.shown.as_ref() != Some(&key) {
-            if self.action_log.shown.as_ref().map(|(m, ..)| m.as_str()) != Some(mono) {
-                self.action_log.limit = PAGE_DEFAULT;
-            }
             self.action_log.shown = Some(key.clone());
             self.action_log.entries.clear();
+            self.action_log.more = false;
             self.action_log.error = None;
         }
         if self.action_log.loading {
@@ -117,7 +118,7 @@ impl Monos {
             class: key.1.map(str::to_owned),
             outcome: key.2,
             before: None,
-            limit: self.action_log.limit.max(PAGE_DEFAULT),
+            limit: PAGE_DEFAULT,
         };
         let store = self.store.clone();
         let target = key.0.clone();
@@ -135,7 +136,16 @@ impl Monos {
                     return;
                 }
                 match result {
-                    Ok(entries) => this.action_log.entries = entries,
+                    Ok(newest) => {
+                        // Rows written since replace the top; older pages already shown stay.
+                        let page_full = newest.len() >= PAGE_DEFAULT;
+                        let before = std::mem::take(&mut this.action_log.entries);
+                        let merged = mono::action_log::merge_newest(before, newest);
+                        if merged.len() <= PAGE_DEFAULT {
+                            this.action_log.more = page_full;
+                        }
+                        this.action_log.entries = merged;
+                    }
                     Err(error) => {
                         this.action_log.error = Some(format!("Could not read the log: {error}"))
                     }
@@ -148,8 +158,52 @@ impl Monos {
         })
         .detach();
     }
+    /// Reads the page before the oldest row shown and appends it.
+    fn load_older_action_log(&mut self, mono: &str, cx: &mut Context<Self>) {
+        let key = self.action_log.key(mono);
+        let Some(last) = self.action_log.entries.last().map(|e| e.seq) else {
+            return;
+        };
+        if self.action_log.older_loading || self.action_log.shown.as_ref() != Some(&key) {
+            return;
+        }
+        self.action_log.older_loading = true;
+        let filter = Filter {
+            class: key.1.map(str::to_owned),
+            outcome: key.2,
+            before: Some(last),
+            limit: PAGE_DEFAULT,
+        };
+        let store = self.store.clone();
+        let target = key.0.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { locked(&store)?.mono_actions(&target, &filter) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.action_log.older_loading = false;
+                if this.action_log.shown.as_ref() != Some(&key) {
+                    return;
+                }
+                match result {
+                    Ok(older) => {
+                        this.action_log.more = older.len() >= PAGE_DEFAULT;
+                        let last = this.action_log.entries.last().map_or(i64::MAX, |e| e.seq);
+                        this.action_log
+                            .entries
+                            .extend(older.into_iter().filter(|e| e.seq < last));
+                    }
+                    Err(error) => {
+                        this.action_log.error = Some(format!("Could not read the log: {error}"))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
     fn action_log_filter(&mut self, mono: String, cx: &mut Context<Self>) {
-        self.action_log.limit = PAGE_DEFAULT;
         self.load_action_log(&mono, cx);
         cx.notify();
     }
@@ -162,7 +216,7 @@ impl Monos {
             Vec::new()
         };
         let loaded = shown && !self.action_log.loading;
-        let more = entries.len() >= self.action_log.limit.max(PAGE_DEFAULT);
+        let more = self.action_log.more;
         let filtered = self.action_log.class.is_some() || self.action_log.outcome.is_some();
         let (by_class, by_outcome) = (mono.id.clone(), mono.id.clone());
         let older = mono.id.clone();
@@ -189,7 +243,7 @@ impl Monos {
                             .text_size(px(11.))
                             .text_color(content(0.45))
                             .child(format!(
-                                "What {} changed, why, and who approved it. Rows are never edited or removed.",
+                                "What {} changed, why, and who approved it. Rows are never edited; they are kept for 180 days.",
                                 mono.label()
                             )),
                     )
@@ -268,11 +322,7 @@ impl Monos {
                             super::panels::button("mono-action-log-older", "Show older")
                                 .debug_selector(|| "mono-action-log-older".into())
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.action_log.limit = (this.action_log.limit
-                                        + PAGE_DEFAULT)
-                                        .min(mono::action_log::PAGE_MAX);
-                                    this.action_log.stale = true;
-                                    this.load_action_log(&older, cx);
+                                    this.load_older_action_log(&older, cx);
                                 })),
                         )
                     }),

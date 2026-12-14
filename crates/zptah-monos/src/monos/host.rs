@@ -1128,10 +1128,8 @@ impl Monos {
         }
         // A call the app would refuse anyway is refused with its own reason, and never asks.
         if let Some(reason) = self.refused_before_asking(&call, cx) {
-            let mut entry = draft(None).with(now_ms(), Outcome::Refused);
-            entry.result = Some(reason.clone());
             if logged {
-                self.audit(entry, cx);
+                self.audit(draft(None).refused(now_ms(), &reason), cx);
             }
             self.finish_call(call, Err(reason), cx);
             return;
@@ -1152,9 +1150,9 @@ impl Monos {
                 self.app_call_ready(call, mono, window, cx)
             }
             Decision::Refuse(reason) => {
-                let mut entry = draft(None).with(now_ms(), Outcome::Refused);
-                entry.result = Some(reason.clone());
-                self.audit(entry, cx);
+                if logged {
+                    self.audit(draft(None).refused(now_ms(), &reason), cx);
+                }
                 self.finish_call(call, Err(reason), cx)
             }
             Decision::Ask(ask) => {

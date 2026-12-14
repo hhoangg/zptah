@@ -129,6 +129,32 @@ describe("Mono action log", () => {
     expect(reads.at(-1)).toMatchObject({ class: "habits", outcome: "refused" });
   });
 
+  it("pages older rows by the last row it has, past 200", async () => {
+    const user = userEvent.setup();
+    const row = (seq: number) => ({ seq, at: AT - seq, action: "habits.add", class: "habits", classLabel: "Habits", level: "act", levelLabel: "Act", outcome: "done", outcomeLabel: "Done", what: `change ${seq}` });
+    const all = Array.from({ length: 260 }, (_, i) => row(260 - i));
+    handlers["mono.actionLog"] = (p: never) => {
+      const params = p as { before?: number; limit?: number };
+      reads.push(p as Record<string, unknown>);
+      const rest = all.filter((e) => params.before === undefined || e.seq < params.before);
+      const entries = rest.slice(0, params.limit ?? 50);
+      return { entries, more: rest.length > entries.length, classes: [], outcomes: [] };
+    };
+    mount(`/monos/${MONO}/profile/log`);
+    await screen.findByTestId("mono-action-260");
+    expect(screen.queryByTestId("mono-action-210")).toBeNull();
+    for (const oldest of [211, 161, 111, 61]) {
+      await user.click(await screen.findByRole("button", { name: "Show older" }));
+      await screen.findByTestId(`mono-action-${oldest - 50}`);
+    }
+    // 250 rows loaded: past the old 200-row cap, and each page asked for rows before the last one shown.
+    expect(screen.getByTestId("mono-action-11")).toBeInTheDocument();
+    expect(reads.map((r) => r.before)).toEqual([undefined, 211, 161, 111, 61]);
+    await user.click(await screen.findByRole("button", { name: "Show older" }));
+    expect(await screen.findByTestId("mono-action-1")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show older" })).toBeNull();
+  });
+
   it("is linked from the profile", async () => {
     mount(`/monos/${MONO}/profile`);
     const link = await screen.findByTestId("mono-action-log-link");

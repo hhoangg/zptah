@@ -1,8 +1,10 @@
 //! A Mono's audit trail on disk (see `mono::action_log`). One additive table, created on first
-//! write, that only ever grows: triggers refuse every UPDATE and DELETE, so a row once written is
-//! never changed or removed by the app.
+//! write. A trigger refuses every UPDATE, so a row once written is never changed. The store only
+//! deletes in two ways: retention (rows older than [`MAX_AGE_MS`] and rows beyond [`MAX_ROWS`] per
+//! Mono, applied on every append) and [`Store::mono_actions_forget`] when the Mono is deleted, so
+//! the text it holds (pattern-masked only) neither grows forever nor outlives its Mono.
 use super::Store;
-use crate::mono::action_log::{Entry, Filter};
+use crate::mono::action_log::{Entry, Filter, MAX_AGE_MS, MAX_ROWS};
 use rusqlite::{params, Connection};
 
 fn sql(error: rusqlite::Error) -> String {
@@ -22,8 +24,7 @@ fn ensure_table(conn: &Connection) -> rusqlite::Result<()> {
          CREATE INDEX IF NOT EXISTS mono_actions_log_mono_idx ON mono_actions_log (mono_id, seq);
          CREATE TRIGGER IF NOT EXISTS mono_actions_log_no_update BEFORE UPDATE ON mono_actions_log
            BEGIN SELECT RAISE(ABORT, 'mono_actions_log is append-only'); END;
-         CREATE TRIGGER IF NOT EXISTS mono_actions_log_no_delete BEFORE DELETE ON mono_actions_log
-           BEGIN SELECT RAISE(ABORT, 'mono_actions_log is append-only'); END;",
+         DROP TRIGGER IF EXISTS mono_actions_log_no_delete;",
     )
 }
 
@@ -39,7 +40,39 @@ impl Store {
                 params![entry.mono_id, entry.at as i64, entry.class, entry.outcome.id(), json],
             )
             .map_err(sql)?;
-        Ok(self.conn.last_insert_rowid())
+        let seq = self.conn.last_insert_rowid();
+        self.mono_actions_prune(&entry.mono_id, entry.at, MAX_AGE_MS, MAX_ROWS)?;
+        Ok(seq)
+    }
+
+    /// Deletes the Mono's rows older than `max_age_ms` before `now_ms`, then everything beyond
+    /// its newest `max_rows`. Returns how many went.
+    pub fn mono_actions_prune(
+        &self,
+        mono_id: &str,
+        now_ms: u64,
+        max_age_ms: u64,
+        max_rows: i64,
+    ) -> Result<usize, String> {
+        self.today_writable()?;
+        ensure_table(&self.conn).map_err(sql)?;
+        let cutoff = now_ms.saturating_sub(max_age_ms) as i64;
+        self.conn
+            .execute(
+                "DELETE FROM mono_actions_log WHERE mono_id = ?1 AND (at < ?2 OR seq <= COALESCE(
+                   (SELECT seq FROM mono_actions_log WHERE mono_id = ?1 ORDER BY seq DESC LIMIT 1 OFFSET ?3), 0))",
+                params![mono_id, cutoff, max_rows],
+            )
+            .map_err(sql)
+    }
+
+    /// Deletes every row of a Mono that was deleted: nothing of it stays behind, unreadable.
+    pub fn mono_actions_forget(&self, mono_id: &str) -> Result<usize, String> {
+        self.today_writable()?;
+        ensure_table(&self.conn).map_err(sql)?;
+        self.conn
+            .execute("DELETE FROM mono_actions_log WHERE mono_id = ?1", [mono_id])
+            .map_err(sql)
     }
 
     /// The Mono's rows that match `filter`, newest first.
@@ -88,12 +121,10 @@ mod tests {
     use crate::mono::autonomy::{Intent, Level};
     use serde_json::json;
 
-    #[test]
-    fn the_log_is_append_only() {
-        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
-        let entry = Entry::new(
-            1,
-            "m1",
+    fn entry(mono: &str, at: u64) -> Entry {
+        Entry::new(
+            at,
+            mono,
             3,
             "habits.add",
             &json!({}),
@@ -101,16 +132,19 @@ mod tests {
             &Intent::default(),
             None,
         )
-        .with(1, Outcome::Done);
-        store.mono_action_append(&entry).unwrap();
-        for statement in [
-            "UPDATE mono_actions_log SET outcome = 'declined'",
-            "DELETE FROM mono_actions_log",
-            "DELETE FROM mono_actions_log WHERE mono_id = 'm1'",
-        ] {
-            let error = store.conn.execute(statement, []).unwrap_err().to_string();
-            assert!(error.contains("append-only"), "{statement}: {error}");
-        }
+        .with(at, Outcome::Done)
+    }
+
+    #[test]
+    fn a_row_is_never_changed() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        store.mono_action_append(&entry("m1", 1)).unwrap();
+        let error = store
+            .conn
+            .execute("UPDATE mono_actions_log SET outcome = 'declined'", [])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("append-only"), "{error}");
         let filter = Filter {
             limit: 5,
             ..Filter::default()
@@ -118,5 +152,57 @@ mod tests {
         let rows = store.mono_actions("m1", &filter).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].outcome, Outcome::Done);
+    }
+
+    #[test]
+    fn retention_drops_old_and_excess_rows_of_that_mono_only() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let day = 24 * 60 * 60 * 1000;
+        let now = MAX_AGE_MS + 10 * day;
+        store.mono_action_append(&entry("m1", now - MAX_AGE_MS - day)).unwrap();
+        store.mono_action_append(&entry("m2", now - MAX_AGE_MS - day)).unwrap();
+        // The next append of m1 ages out m1's old row; m2's stays until m2 writes.
+        store.mono_action_append(&entry("m1", now)).unwrap();
+        let all = Filter {
+            limit: 50,
+            ..Filter::default()
+        };
+        assert_eq!(store.mono_actions("m1", &all).unwrap().len(), 1);
+        assert_eq!(store.mono_actions("m2", &all).unwrap().len(), 1);
+        // A row cap keeps the newest rows.
+        for n in 0..5 {
+            store.mono_action_append(&entry("m3", now + n)).unwrap();
+        }
+        assert_eq!(store.mono_actions_prune("m3", now + 5, MAX_AGE_MS, 3).unwrap(), 2);
+        let kept = store.mono_actions("m3", &all).unwrap();
+        assert_eq!(kept.iter().map(|e| e.at).collect::<Vec<_>>(), [now + 4, now + 3, now + 2]);
+    }
+
+    #[test]
+    fn deleting_a_mono_removes_its_rows_and_only_its_rows() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        store.mono_action_append(&entry("m1", 1)).unwrap();
+        store.mono_action_append(&entry("m2", 2)).unwrap();
+        assert_eq!(store.mono_actions_forget("m1").unwrap(), 1);
+        let all = Filter {
+            limit: 50,
+            ..Filter::default()
+        };
+        assert!(store.mono_actions("m1", &all).unwrap().is_empty());
+        assert_eq!(store.mono_actions("m2", &all).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_database_made_with_the_old_delete_trigger_can_still_be_pruned() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        store.mono_action_append(&entry("m1", 1)).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER mono_actions_log_no_delete BEFORE DELETE ON mono_actions_log
+                 BEGIN SELECT RAISE(ABORT, 'mono_actions_log is append-only'); END;",
+            )
+            .unwrap();
+        assert_eq!(store.mono_actions_forget("m1").unwrap(), 1);
     }
 }
