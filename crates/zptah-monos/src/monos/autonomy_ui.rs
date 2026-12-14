@@ -229,7 +229,7 @@ impl Monos {
             .child(tasks)
             .child(heading(
                 "Hard rules",
-                Some("Always on, at every level. No setting or instruction relaxes them; where the app can see the action, it asks you first."),
+                Some("Always on, at every level. No setting relaxes them. The app asks first when it can see the action, but it catches explicit asks only, so a request spread over several steps can get past it: this is not a guarantee."),
             ))
             .child(rules)
             .into_any_element()

@@ -21,7 +21,7 @@ fn set(s: &Setup, cx: &mut TestAppContext, change: impl FnOnce(&mut autonomy::Au
 }
 
 /// Runs the app until `done` holds: the card waits on a thread of its own.
-fn wait_for(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+pub(super) fn wait_for(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
     for _ in 0..400 {
         cx.run_until_parked();
         if done(cx) {
@@ -41,7 +41,7 @@ fn reports(s: &Setup, cx: &mut TestAppContext) -> Vec<String> {
     })
 }
 
-fn chat_saw(s: &Setup, cx: &mut TestAppContext, text: &str) -> bool {
+pub(super) fn chat_saw(s: &Setup, cx: &mut TestAppContext, text: &str) -> bool {
     reports(s, cx).iter().any(|r| r.contains(text))
         || super::tests::chat_rows(s).iter().any(|r| r.contains(text))
 }

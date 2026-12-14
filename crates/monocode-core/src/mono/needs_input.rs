@@ -33,6 +33,8 @@ pub const LABEL: &str = "[Session needs input]";
 
 pub const NOTHING_PENDING: &str =
     "Nothing in this session is waiting for an answer (it may have been answered already)";
+/// Why an approved card answers nothing when its session asks something else by then.
+pub const REQUEST_CHANGED: &str = "The session's request changed after the owner approved this card, so nothing was answered. Ask again for the request it shows now";
 pub const NOT_OWNED: &str = "sessions.answer only answers sessions this Mono started";
 pub const UNATTENDED: &str =
     "A habit run or heartbeat cannot answer a session's question; the Mono's chat does";

@@ -44,10 +44,21 @@ They hold at every level and no setting relaxes them:
 Where the app can see the action it asks first, even at Act: deleting a session, a cloud workspace, a habit, a
 workflow or a Today note; adding a project; a session prompt or goal, terminal input, Mono message or workflow
 definition that asks to merge a pull request or to force-push; and `sessions.answer` approving a session's permission
-prompt (or answering its question) that does. Only a negation right before the ask, in the same clause, counts ("do
-not merge" does not ask; "no conflicts, merge PR #3" does). Payments and credentials are
+prompt (or answering its question) that does. The text checks are best effort and catch explicit asks only: a merge
+split across two `terminals.send` calls, `git -C dir push --force`, `gh api -X PUT .../pulls/N/merge` or "land PR #3"
+can get past them, so the rules reduce the risk and do not guarantee "never". Only a negation right before the ask, in
+the same clause, counts ("do not merge" does not ask; "no conflicts, merge PR #3" does). Payments and credentials are
 enforced by the browser gate at every browser level. At Observe these actions are refused like any change. All six
 rules are in the Mono's context.
+
+An approval card for `sessions.answer` is bound to the request the owner saw: it shows that request's title and
+detail, and when the session asks something else by the time the card is approved, nothing is answered and the chat is
+told. A start that carries a `proposalId` runs exactly the approved prompt; a `goal` beside it is refused. A call the
+app would refuse anyway (for example `projects.add` with a path that cannot be added) is refused with its reason and
+never opens a card.
+
+A habit run or heartbeat that used to delete a session is now refused and reports it instead, because deleting data asks
+the owner and an unattended run cannot wait for one.
 
 ## The approval card
 
