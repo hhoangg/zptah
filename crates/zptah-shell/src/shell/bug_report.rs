@@ -151,6 +151,7 @@ impl Shell {
             .flex_col()
             .gap_1()
             .max_h(px(120.))
+            .id("bug-report-monos")
             .overflow_y_scroll();
         for (index, (id, label)) in monos.iter().enumerate() {
             let selected = dialog.mono.as_deref() == Some(id.as_str());
