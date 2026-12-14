@@ -5,6 +5,7 @@ pub(super) mod blocks;
 mod cloud_rows;
 mod edit;
 mod index_search;
+mod recall;
 mod settings;
 #[cfg(test)]
 mod tests;
