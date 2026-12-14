@@ -241,6 +241,7 @@ impl Shell {
                                 .child(
                                     div()
                                         .id("bug-report-public-warning")
+                                        .debug_selector(|| "bug-report-public-warning".into())
                                         .role(Role::Alert)
                                         .text_size(px(11.))
                                         .text_color(content(0.55))
