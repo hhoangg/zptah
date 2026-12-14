@@ -561,7 +561,8 @@ fn the_memory_page_shows_marks_and_uses_and_the_user_decides_the_cleanup(cx: &mu
     let fresh = format!("- {} · ? Fresh fact · why it is new", mono::memory::date());
     let text = format!("{old}\n{fresh}\n");
     mono::files::save(&s.root, &s.id, None, "MEMORY.md", &text, None).unwrap();
-    mono::memory::facts::count_uses(&s.root, &s.id, &[fresh.as_str()], "2026-12-01").unwrap();
+    // Counting began long ago (that day is recorded), so the old fact has gone unrecalled since.
+    mono::memory::facts::count_uses(&s.root, &s.id, &[fresh.as_str()], "2020-06-01").unwrap();
     let id = s.id.clone();
     s.window
         .update(cx, |_, _, cx| {
