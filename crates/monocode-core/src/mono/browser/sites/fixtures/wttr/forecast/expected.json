@@ -1,0 +1,38 @@
+[
+  {
+    "date": "2026-12-12",
+    "max_c": 7,
+    "min_c": 2,
+    "avg_c": 5,
+    "sun_hours": 6.6,
+    "uv_index": 1,
+    "snow_cm": 0.0,
+    "sunrise": "07:45 AM",
+    "sunset": "03:55 PM",
+    "description": "Light rain"
+  },
+  {
+    "date": "2026-12-13",
+    "max_c": 9,
+    "min_c": 4,
+    "avg_c": 6,
+    "sun_hours": 3.2,
+    "uv_index": 1,
+    "snow_cm": 0.0,
+    "sunrise": "07:46 AM",
+    "sunset": "03:55 PM",
+    "description": "Partly cloudy"
+  },
+  {
+    "date": "2026-12-14",
+    "max_c": 1,
+    "min_c": -3,
+    "avg_c": -1,
+    "sun_hours": 8.7,
+    "uv_index": 2,
+    "snow_cm": 2.1,
+    "sunrise": "07:47 AM",
+    "sunset": "03:55 PM",
+    "description": "Light snow"
+  }
+]

@@ -1,0 +1,17 @@
+[
+  {
+    "id": "0123456789abcdef0123456789abcdef01234567",
+    "title": "A Survey of Incremental Parsing",
+    "year": 2021,
+    "authors": [
+      "Ada Example",
+      "Bob Sample"
+    ],
+    "citations": 412,
+    "references": 57,
+    "tldr": "A survey of parsers that update their result when the input changes.",
+    "abstract": "We survey techniques that reuse earlier parse work when a document changes, and compare their cost on editor workloads.",
+    "doi": "10.9999/example.incremental",
+    "url": "https://www.semanticscholar.org/paper/0123456789abcdef0123456789abcdef01234567"
+  }
+]

@@ -1,0 +1,22 @@
+[
+  {
+    "username": "ExampleA",
+    "title": "GM",
+    "rating": 3105,
+    "progress": 12,
+    "online": true
+  },
+  {
+    "username": "ExampleB",
+    "title": "IM",
+    "rating": 3080,
+    "progress": -4,
+    "online": false
+  },
+  {
+    "username": "SampleC",
+    "rating": 3042,
+    "progress": 0,
+    "online": true
+  }
+]

@@ -1,0 +1,43 @@
+{
+  "id": "https://openalex.org/W9000000001",
+  "doi": "https://doi.org/10.9999/example.parser.1",
+  "title": "A Survey of Incremental Parsing",
+  "publication_date": "2021-03-14",
+  "cited_by_count": 412,
+  "type": "article",
+  "authorships": [
+    {
+      "author_position": "first",
+      "author": {
+        "id": "https://openalex.org/A9000000001",
+        "display_name": "Ada Example"
+      }
+    },
+    {
+      "author_position": "middle",
+      "author": {
+        "id": "https://openalex.org/A9000000004",
+        "display_name": "Dee Placeholder"
+      }
+    },
+    {
+      "author_position": "last",
+      "author": {
+        "id": "https://openalex.org/A9000000002",
+        "display_name": "Bob Sample"
+      }
+    }
+  ],
+  "primary_location": {
+    "is_oa": true,
+    "source": {
+      "id": "https://openalex.org/S9000000001",
+      "display_name": "Journal of Example Computing"
+    }
+  },
+  "open_access": {
+    "is_oa": true,
+    "oa_status": "gold",
+    "oa_url": "https://example.org/papers/incremental.pdf"
+  }
+}

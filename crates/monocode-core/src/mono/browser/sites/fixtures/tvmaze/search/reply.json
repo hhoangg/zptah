@@ -1,0 +1,135 @@
+[
+  {
+    "score": 0.91,
+    "show": {
+      "id": 9001,
+      "url": "https://www.tvmaze.com/shows/9001/example-frontier",
+      "name": "Example Frontier",
+      "type": "Scripted",
+      "language": "English",
+      "genres": [
+        "Drama",
+        "Science-Fiction"
+      ],
+      "status": "Ended",
+      "runtime": 60,
+      "averageRuntime": 58,
+      "premiered": "2011-04-17",
+      "ended": "2019-05-19",
+      "officialSite": null,
+      "schedule": {
+        "time": "21:00",
+        "days": [
+          "Sunday"
+        ]
+      },
+      "rating": {
+        "average": 8.6
+      },
+      "weight": 99,
+      "network": {
+        "id": 8,
+        "name": "Example Network",
+        "country": {
+          "name": "United States",
+          "code": "US",
+          "timezone": "America/New_York"
+        },
+        "officialSite": null
+      },
+      "webChannel": null,
+      "externals": {
+        "tvrage": null,
+        "thetvdb": 900001,
+        "imdb": "tt9000001"
+      },
+      "summary": "<p><b>Example Frontier</b> follows a small crew through an invented galaxy.</p>"
+    }
+  },
+  {
+    "score": 0.72,
+    "show": {
+      "id": 9002,
+      "url": "https://www.tvmaze.com/shows/9002/the-example-files",
+      "name": "The Example Files",
+      "type": "Scripted",
+      "language": "English",
+      "genres": [
+        "Mystery"
+      ],
+      "status": "Running",
+      "runtime": 60,
+      "averageRuntime": 58,
+      "premiered": "2011-04-17",
+      "ended": null,
+      "officialSite": null,
+      "schedule": {
+        "time": "21:00",
+        "days": [
+          "Sunday"
+        ]
+      },
+      "rating": {
+        "average": null
+      },
+      "weight": 99,
+      "network": null,
+      "webChannel": {
+        "id": 3,
+        "name": "Example Stream",
+        "country": null,
+        "officialSite": null
+      },
+      "externals": {
+        "tvrage": null,
+        "thetvdb": 900001,
+        "imdb": "tt9000001"
+      },
+      "summary": "<p><b>The Example Files</b> follows a small crew through an invented galaxy.</p>"
+    }
+  },
+  {
+    "score": 0.55,
+    "show": {
+      "id": 9003,
+      "url": "https://www.tvmaze.com/shows/9003/examples-at-dawn",
+      "name": "Examples at Dawn",
+      "type": "Scripted",
+      "language": "English",
+      "genres": [],
+      "status": "To Be Determined",
+      "runtime": 60,
+      "averageRuntime": 58,
+      "premiered": null,
+      "ended": null,
+      "officialSite": null,
+      "schedule": {
+        "time": "21:00",
+        "days": [
+          "Sunday"
+        ]
+      },
+      "rating": {
+        "average": 7.25
+      },
+      "weight": 99,
+      "network": {
+        "id": 8,
+        "name": "Example Network",
+        "country": {
+          "name": "United States",
+          "code": "US",
+          "timezone": "America/New_York"
+        },
+        "officialSite": null
+      },
+      "webChannel": null,
+      "externals": {
+        "tvrage": null,
+        "thetvdb": 900001,
+        "imdb": "tt9000001"
+      },
+      "summary": "<p><b>Examples at Dawn</b> follows a small crew through an invented galaxy.</p>"
+    }
+  }
+]
