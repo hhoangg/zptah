@@ -452,7 +452,7 @@ fn a_card_refuses_a_new_request_that_reuses_the_shown_id(cx: &mut TestAppContext
     let (id, controls) = launched(&s, "start", cx);
     let mut first = approval("0");
     first.title = "Allow this command?".into();
-    first.detail = "npm test".into();
+    first.detail = "gh pr merge 12 --squash".into();
     ask_permission(&s, id, first, cx);
     let reply = answer(&s, "reused-id", json!({"sessionId":id,"approve":true}), cx).unwrap();
     let card = reply["approvalId"].as_str().unwrap().to_owned();
@@ -461,7 +461,7 @@ fn a_card_refuses_a_new_request_that_reuses_the_shown_id(cx: &mut TestAppContext
     // A later turn of the provider numbers its first request "0" again, with other text.
     let mut next = approval("0");
     next.title = "Allow this command?".into();
-    next.detail = "gh pr merge 12".into();
+    next.detail = "git push --force origin main".into();
     ask_permission(&s, id, next, cx);
     assert!(queue.answer(&card, UserAnswer::AllowOnce));
     wait_for(cx, |cx| chat_saw(&s, cx, needs_input::REQUEST_CHANGED));
