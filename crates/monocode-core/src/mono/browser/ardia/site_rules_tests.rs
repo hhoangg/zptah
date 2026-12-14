@@ -353,6 +353,37 @@ fn a_mono_can_set_the_adapters_own_default_over_a_different_global_one() {
     assert!(mono.set_option_over(&global, &list, "limit", "9").is_err());
 }
 
+/// `site_check` runs `[check]` on a live page and stores a failure in the shared Health. A list
+/// only its owner can open (saved, upvoted, bookmarks, connections) fails for every other
+/// account, so a `[check]` that names a fixed account would show a sound adapter as broken: such
+/// a read has no `[check]` page, and `site_check` says so.
+#[test]
+fn no_owner_only_read_checks_a_fixed_account() {
+    let reg = Registry::bundled();
+    for command in [
+        "linkedin.connections",
+        "instagram.saved",
+        "reddit.saved",
+        "reddit.upvoted",
+        "twitter.bookmarks",
+    ] {
+        let adapter = reg
+            .get(command)
+            .unwrap_or_else(|| panic!("{command} is bundled"));
+        assert!(
+            adapter.check.as_ref().is_none_or(|c| c.args.is_empty()),
+            "{command}: an owner-only read must not check a fixed account"
+        );
+    }
+    // Reads of a post or a job by a numeric id have no known long-lived public id either.
+    for command in ["twitter.thread", "linkedin.job_detail"] {
+        assert!(
+            reg.get(command).unwrap().check.is_none(),
+            "{command}: no placeholder id as a check page"
+        );
+    }
+}
+
 #[test]
 fn private_list_reads_carry_a_warning_and_public_ones_do_not() {
     use crate::mono::browser::sites::rules::read_warning;

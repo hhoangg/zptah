@@ -66,11 +66,12 @@ fn every_bundled_read_passes_the_flow_classifier_and_returns_its_fixture_items()
             );
             a.r.runner.lock().snapshot = Some(body);
         }
-        let args = adapter
-            .check
-            .as_ref()
-            .map(|c| json!(c.args))
-            .unwrap_or(json!({}));
+        // The args of the check; an adapter with no [check] (an owner-only list, a post that
+        // needs a live id) takes the args its fixture's `meta.json` names.
+        let args = match adapter.check.as_ref() {
+            Some(c) => json!(c.args),
+            None => meta.get("args").cloned().unwrap_or(json!({})),
+        };
         let (error, text) = a.call(
             "site_read",
             json!({"command": adapter.command, "args": args, "limit": 100}),

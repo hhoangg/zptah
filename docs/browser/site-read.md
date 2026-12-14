@@ -122,6 +122,20 @@ What the loader refuses (the adapter is not loaded):
 - An argument with a bad pattern, a field, map entry, regex group or check field that `[fields]`
   does not declare, a channel without its section, and a version that is not semver.
 
+A read of a list only its owner can open (saved, upvoted, bookmarks, connections) has no
+`[check]` that names a fixed account, and a read of one post or job by id has none with a
+placeholder id: no live page passes such a check for another user, and a failed check is stored in
+the shared Health, so a sound adapter would show as broken. `site_check` then answers "has no
+check page", and the fixture's `meta.json` carries the args (`"args": {...}`) its fixture test
+uses. A test enforces it.
+
+The Site adapters page shows a "Private: ..." line under only the five reads of such lists
+(`linkedin.connections`, `instagram.saved`, `reddit.saved`, `reddit.upvoted`, `twitter.bookmarks`):
+they return what the user kept for themselves, and nobody else can see it. Reads of other people's
+public pages (`twitter.followers` and `twitter.following` of a public handle, `linkedin.people_search`)
+also put third-party data into the context, but that data is what anyone signed in can open, so
+they carry the general "needs your login, off until you turn it on" row and no extra warning.
+
 Argument values are checked before anything runs: the type, the pattern, at most 300
 characters, no control characters, never starting with `-`. They are percent-encoded into
 addresses, except a `url` argument (already checked) and an argument marked `raw_slash`

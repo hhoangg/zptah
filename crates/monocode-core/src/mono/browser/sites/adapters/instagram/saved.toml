@@ -32,8 +32,3 @@ caption = "text"
 login_required = { text = ["Log in to continue", "Sign up to see photos and videos", "Log in to see photos and videos"] }
 waf = { text = ["Suspicious Login Attempt", "We suspect automated behavior", "Confirm you are human"] }
 rate_limited = { text = ["Please wait a few minutes before you try again"] }
-
-[check]
-args = { username = "instagram" }
-min_count = 3
-required = ["kind", "user", "date"]
