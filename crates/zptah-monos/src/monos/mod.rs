@@ -1947,6 +1947,10 @@ impl Monos {
             self.route = None;
             self.details.update(cx, |details, cx| details.reset(cx));
             self.fields.retain(|k, _| k.starts_with("file:"));
+            // The Actions form and its error belong to the Mono they were opened for.
+            self.quick_editing = None;
+            self.quick_category = None;
+            self.quick_error = None;
             self.files = None;
             self.activity_turn = None;
             self.memory_adding = false;

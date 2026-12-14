@@ -56,7 +56,14 @@ impl Monos {
                 .saturating_sub(quick_actions::MAX_TURNS);
             mono.quick_turns.drain(..over);
         }
-        self.send_as_user_with(id, message, text, Vec::new(), cx)
+        let sent = self.send_as_user_with(id, message.clone(), text, Vec::new(), cx);
+        if sent.is_err()
+            && let Some(mono) = self.roster.get_mut(id)
+        {
+            // Nothing was queued, so the cap would wait for a message that never comes.
+            mono.quick_turns.retain(|turn| turn.message != message);
+        }
+        sent
     }
 
     /// The Mono action whose message is in flight in `mono`'s chat, when `session` is that chat.

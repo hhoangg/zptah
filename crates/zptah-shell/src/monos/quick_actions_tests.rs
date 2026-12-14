@@ -267,3 +267,73 @@ fn log_rows(s: &Setup) -> Vec<monocode_core::mono::action_log::Entry> {
         .mono_actions(&s.id, &filter)
         .unwrap()
 }
+
+/// Ends the Mono's turn with `status` through the chat's own change notification.
+fn end_turn(s: &Setup, status: &str, cx: &mut TestAppContext) {
+    s.manager.update(cx, |m, cx| {
+        m.chats[&s.id].update(cx, |v, _| {
+            v.set_busy_for_test(false);
+            v.set_status_for_test(status);
+        });
+        m.chat_changed(&s.id, cx);
+    });
+}
+
+#[gpui::test]
+fn a_failed_action_message_sent_again_keeps_its_cap_under_the_new_id(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.executor().allow_parking();
+    with_action(&s, "VPS upgrades", cx);
+    let message = s
+        .manager
+        .update(cx, |m, cx| m.run_quick_action(&s.id, "qa1", cx))
+        .unwrap();
+    put_in_flight(&s, &message, cx);
+    // The turn fails: the message is put back at the front under a fresh id, and the cap follows.
+    end_turn(&s, "Error: the provider failed", cx);
+    let again = s.manager.read_with(cx, |m, _| {
+        let mono = m.roster.get(&s.id).unwrap();
+        let queued = &mono.outbox[0];
+        assert_ne!(queued.id, message, "a fresh id");
+        assert!(queued.error.is_some());
+        assert_eq!(mono.quick_turns.len(), 1);
+        assert_eq!(mono.quick_turns[0].message, queued.id);
+        assert_eq!(mono.quick_turns[0].level, Level::Propose);
+        queued.id.clone()
+    });
+    // Sent again, the cap is still on the message in flight.
+    put_in_flight(&s, &again, cx);
+    s.manager.read_with(cx, |m, _| {
+        assert_eq!(m.inflight[&s.id].id, again);
+        let turn = &m.roster.get(&s.id).unwrap().quick_turns[0];
+        assert_eq!((turn.message.as_str(), turn.level), (again.as_str(), Level::Propose));
+    });
+    // It succeeds: the turn is over and its cap is dropped.
+    end_turn(&s, "Ready", cx);
+    s.manager.read_with(cx, |m, _| {
+        assert!(m.roster.get(&s.id).unwrap().quick_turns.is_empty());
+    });
+}
+
+#[gpui::test]
+fn a_failed_action_message_still_queued_keeps_its_id_and_its_cap(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.executor().allow_parking();
+    with_action(&s, "VPS upgrades", cx);
+    let message = s
+        .manager
+        .update(cx, |m, cx| m.run_quick_action(&s.id, "qa1", cx))
+        .unwrap();
+    put_in_flight(&s, &message, cx);
+    // A retry already put it back in the outbox before the failed turn ended.
+    s.manager.update(cx, |m, _| {
+        let sent = m.inflight[&s.id].clone();
+        m.roster.get_mut(&s.id).unwrap().outbox.push(sent);
+    });
+    end_turn(&s, "Error: the provider failed", cx);
+    s.manager.read_with(cx, |m, _| {
+        let mono = m.roster.get(&s.id).unwrap();
+        assert_eq!(mono.outbox[0].id, message);
+        assert_eq!(mono.quick_turns[0].message, message);
+    });
+}

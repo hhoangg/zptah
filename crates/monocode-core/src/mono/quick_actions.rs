@@ -108,7 +108,7 @@ pub fn message(action: &QuickAction, prompt: &str, cap: Option<Level>) -> String
     let mut head = format!("[Action: {}]", action.name);
     if let (Some(category), Some(level)) = (&action.category, cap) {
         head.push_str(&format!(
-            " Autonomy for this turn: {} ({category}). The app holds every action at that level or lower; name \"{category}\" as intent.task.",
+            " Autonomy for this turn: {} ({category}). The app holds every app action at that level or lower (the browser keeps the Mono\'s own level); name \"{category}\" as intent.task.",
             level.label()
         ));
     }
