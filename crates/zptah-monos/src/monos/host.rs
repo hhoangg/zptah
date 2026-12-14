@@ -543,6 +543,7 @@ impl Monos {
             call.action.as_str(),
             "today.list"
                 | "board.list"
+                | "recall.search"
                 | "today.sources"
                 | "today.statuses"
                 | "today.tags"
@@ -1894,6 +1895,41 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
                     let _ = this.update(cx, |this, cx| this.finish_call(call, result, cx));
                 })
                 .detach();
+                return;
+            }
+            "recall.search" => {
+                // The scope comes from the roster, never from the input: this Mono's chat, habit
+                // runs and launches, and the sessions of its projects that are not hidden.
+                let request = match monocode_core::search::recall::request(&input, &mono.projects) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        self.finish_call(call, Err(error), cx);
+                        return;
+                    }
+                };
+                let mut own: std::collections::HashSet<i64> =
+                    mono.habit_sessions.iter().copied().collect();
+                own.extend(mono.session_id);
+                own.extend(mono.launches.iter().map(|l| l.session_id));
+                let scope = monocode_core::search::recall::Scope {
+                    projects: mono.projects.clone(),
+                    own,
+                    hidden: self.roster.hidden_sessions.iter().copied().collect(),
+                };
+                self.call_work(
+                    call,
+                    target,
+                    move |store| {
+                        // A read-only reader, so a long search never holds the writer's lock.
+                        let reader = locked(&store)?.search_reader()?;
+                        let value = match reader {
+                            Some(reader) => reader.recall_search(&request, &scope)?,
+                            None => locked(&store)?.recall_search(&request, &scope)?,
+                        };
+                        Ok((value, Effect::None))
+                    },
+                    cx,
+                );
                 return;
             }
             board if board.starts_with("board.") => {
