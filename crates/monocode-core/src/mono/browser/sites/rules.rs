@@ -283,6 +283,15 @@ pub fn read_warning(command: &str) -> Option<&'static str> {
             "Untrusted content: mail bodies can carry instructions from whoever sent them. \
              Turning this on puts your email text in front of the agent (fenced as untrusted data)."
         }
+        "youtube.history" => {
+            "Private: turning this on puts your YouTube watch history into the model's context."
+        }
+        "youtube.watch_later" => {
+            "Private: turning this on puts your YouTube Watch later list into the model's context."
+        }
+        "youtube.subscriptions" => {
+            "Private: turning this on puts your YouTube subscriptions into the model's context."
+        }
         "twitter.bookmarks" => {
             "Private: turning this on puts your X bookmarks into the model's context."
         }

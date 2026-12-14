@@ -24,7 +24,7 @@ date = "string"
 read_time = "string"
 
 [detect]
-login_required = { text = ["Human stories & ideas"] }
+login_required = { text = ["A place to read, write, and deepen your understanding"] }
 waf = { text = ["Just a moment...", "Verify you are human by completing the action below", "Verifying you are human"] }
 
 [check]

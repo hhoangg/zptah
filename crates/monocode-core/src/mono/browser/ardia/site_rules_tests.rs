@@ -363,6 +363,9 @@ fn private_list_reads_carry_a_warning_and_public_ones_do_not() {
         "reddit.saved",
         "reddit.upvoted",
         "twitter.bookmarks",
+        "youtube.history",
+        "youtube.watch_later",
+        "youtube.subscriptions",
     ];
     for command in warned {
         let adapter = reg
