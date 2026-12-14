@@ -16,7 +16,7 @@ import { ConfirmDialog } from "@/ui/ConfirmDialog";
 import { Notice } from "@/ui/Notice";
 import { SETTINGS_ANCHOR, SETTINGS_DIVIDER_PLAIN, SettingsCard } from "@/ui/SettingsCard";
 import { revokeGrant, setRequestedPermission, useDesktopGrants, type Grant } from "./api";
-import { grantStateLabel, permissionLabel, safeName } from "./format";
+import { DESKTOP_CONFIRM_PATH, grantStateLabel, permissionLabel, safeName } from "./format";
 import { desktopErrorMessage, Fingerprint } from "./parts";
 import { useThisDevice } from "./thisDevice";
 
@@ -51,7 +51,7 @@ function GrantList({ desktopId, desktopName, grants, thisDeviceId }: { desktopId
   const [busyDevice, setBusyDevice] = useState<string | null>(null);
   const [target, setTarget] = useState<Grant | null>(null);
   const ordered = [...grants].sort(
-    (a, b) => Number(b.deviceId === thisDeviceId) - Number(a.deviceId === thisDeviceId) || Number(a.state === "revoked") - Number(b.state === "revoked") || b.updatedAt - a.updatedAt,
+    (a, b) => Number(b.state === "pending") - Number(a.state === "pending") || Number(b.deviceId === thisDeviceId) - Number(a.deviceId === thisDeviceId) || Number(a.state === "revoked") - Number(b.state === "revoked") || b.updatedAt - a.updatedAt,
   );
 
   async function change(grant: Grant, permission: "read" | "control") {
@@ -69,12 +69,21 @@ function GrantList({ desktopId, desktopName, grants, thisDeviceId }: { desktopId
   const targetName = target ? safeName(target.deviceName, "this device") : "";
   const targetFingerprint = target ? displayFingerprint(target.fingerprint) : "";
 
+  const waiting = grants.filter((grant) => grant.state === "pending").length;
+
   return (
     <>
+      {waiting > 0 ? (
+        <Notice variant="info" title={waiting === 1 ? "1 device waits for your confirmation" : `${waiting} devices wait for your confirmation`} className="mx-1.5 mb-2">
+          A new device is confirmed only on {desktopName} itself, never from another device, so a stolen or hijacked device cannot approve one. Open zptah on {desktopName}, go to {DESKTOP_CONFIRM_PATH}, compare the fingerprint
+          shown there with the one below, then Confirm or Deny. {desktopName} must be running and online.
+        </Notice>
+      ) : null}
       <ul className="m-0 list-none p-0">
         {ordered.map((grant) => (
           <GrantRow
             key={grant.deviceId}
+            desktopName={desktopName}
             grant={grant}
             isThis={grant.deviceId === thisDeviceId}
             busy={busyDevice === grant.deviceId}
@@ -110,7 +119,7 @@ function GrantList({ desktopId, desktopName, grants, thisDeviceId }: { desktopId
   );
 }
 
-function GrantRow({ grant, isThis, busy, onChange, onRevoke }: { grant: Grant; isThis: boolean; busy: boolean; onChange: (permission: "read" | "control") => void; onRevoke: () => void }) {
+function GrantRow({ desktopName, grant, isThis, busy, onChange, onRevoke }: { desktopName: string; grant: Grant; isThis: boolean; busy: boolean; onChange: (permission: "read" | "control") => void; onRevoke: () => void }) {
   const name = safeName(grant.deviceName, "Unnamed device");
   const revoked = grant.state === "revoked";
   const requested = grant.requestedPermission;
@@ -131,7 +140,9 @@ function GrantRow({ grant, isThis, busy, onChange, onRevoke }: { grant: Grant; i
         <Fingerprint hex={grant.fingerprint} className="block" />
         {revoked ? null : (
           <span className="block text-meta text-muted-text">
-            {grant.state === "pending" ? "Waiting for confirmation on the desktop" : `Permission: ${permissionLabel(grant.permission)}`}
+            {grant.state === "pending"
+              ? `Asked ${formatRelative(grant.updatedAt)}. Confirm on ${desktopName}: ${DESKTOP_CONFIRM_PATH}`
+              : `Permission: ${permissionLabel(grant.permission)}`}
             {grant.confirmedAt !== null ? `, confirmed ${formatRelative(grant.confirmedAt)}` : ""}
           </span>
         )}

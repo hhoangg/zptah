@@ -165,7 +165,7 @@ describe("/settings/desktops/:id", () => {
           grant({ deviceId: "a", deviceName: "Control device", permission: "control" }),
           grant({ deviceId: "b", deviceName: "Read device", permission: "read" }),
           grant({ deviceId: "c", deviceName: "Raising device", permission: "read", requestedPermission: "control" }),
-          grant({ deviceId: "d", deviceName: "New device", state: "pending", permission: null, confirmedAt: null }),
+          grant({ deviceId: "d", deviceName: "New device", state: "pending", permission: null, confirmedAt: null, updatedAt: Math.floor(Date.now() / 1000) - 5 * 60 }),
           grant({ deviceId: "e", deviceName: "Old device", state: "revoked", permission: null, confirmedAt: null }),
         ],
       },
@@ -189,12 +189,38 @@ describe("/settings/desktops/:id", () => {
 
     const pending = row("New device");
     expect(within(pending).getByText("Pending confirmation")).toBeInTheDocument();
-    expect(within(pending).getByText("Waiting for confirmation on the desktop")).toBeInTheDocument();
-    expect(within(pending).queryByRole("button", { name: /Lower|Request control/ })).toBeNull();
+    // The row says when it asked and where to confirm: only the desktop can confirm, so there is no Confirm button here.
+    expect(within(pending).getByText("Asked 5 minutes ago. Confirm on Studio Mac: Settings > Devices > Web app")).toBeInTheDocument();
+    expect(within(pending).queryByRole("button", { name: /Lower|Request control|Confirm|Deny|Approve/ })).toBeNull();
+    expect(screen.getByText("1 device waits for your confirmation")).toBeInTheDocument();
 
     const revoked = row("Old device");
     expect(within(revoked).getByText("Revoked")).toBeInTheDocument();
     expect(within(revoked).queryByRole("button")).toBeNull();
+  });
+
+  it("explains where a pending device is confirmed and lists it first, and offers no approval in the browser", async () => {
+    const asked = Math.floor(Date.now() / 1000) - 2 * 3600;
+    install({
+      grants: {
+        d1: [
+          grant({ deviceId: "a", deviceName: "Control device", permission: "control" }),
+          grant({ deviceId: "p1", deviceName: "Work PC", state: "pending", permission: null, confirmedAt: null, updatedAt: asked }),
+          grant({ deviceId: "p2", deviceName: "Laptop", state: "pending", permission: null, confirmedAt: null, updatedAt: asked }),
+        ],
+      },
+    });
+    mountApp("/settings/desktops/d1");
+    await screen.findByText("Control device");
+    const notice = screen.getByText("2 devices wait for your confirmation").closest('[role="status"]') as HTMLElement;
+    expect(notice).toHaveTextContent("Settings > Devices > Web app");
+    expect(notice).toHaveTextContent(/never from another device/);
+    const names = screen.getAllByText(/^(Control device|Work PC|Laptop)$/).map((node) => node.textContent);
+    expect(names.indexOf("Control device")).toBeGreaterThan(names.indexOf("Work PC"));
+    expect(screen.getAllByText("Asked 2 hours ago. Confirm on Studio Mac: Settings > Devices > Web app")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: /Confirm|Approve|Deny/ })).toBeNull();
+    // Nothing was written to a grant: the browser never confirms a device.
+    expect(server.calls.filter((call) => call.method === "PUT")).toEqual([]);
   });
 
   it("lowering sends requestedPermission read, raising sends control", async () => {
