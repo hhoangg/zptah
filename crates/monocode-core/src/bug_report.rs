@@ -144,20 +144,43 @@ impl BugReport {
     }
 }
 
-/// Removes anything that should not leave the machine from `text`.
+/// Removes anything that should not leave the machine from `text`: tokens and passwords, secret
+/// query values, e-mail addresses and home folders. A home folder is found by pattern
+/// (`/Users/<name>`, `/home/<name>`, `<drive>:\Users\<name>`), so another user's folder, a path in
+/// a log from a sandbox and a Windows path (where `HOME` is usually unset) are hidden too, plus
+/// the literal `home` when it is known (it may hold spaces or sit elsewhere).
 pub fn scrub(text: &str, home: Option<&str>) -> String {
-    static EMAIL: OnceLock<regex::Regex> = OnceLock::new();
-    let email = EMAIL.get_or_init(|| {
-        regex::Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}").expect("email pattern")
+    struct Patterns {
+        email: regex::Regex,
+        query: regex::Regex,
+        home: regex::Regex,
+    }
+    static PATTERNS: OnceLock<Patterns> = OnceLock::new();
+    let p = PATTERNS.get_or_init(|| Patterns {
+        email: regex::Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+            .expect("email pattern"),
+        // Same pattern as `SECRET_QUERY` in web/app/src/features/bugReport/redact.ts.
+        query: regex::Regex::new(
+            r"(?i)([?&][A-Za-z0-9_-]*(?:token|key|code|ticket|secret|passw(?:or)?d|auth|invite|sig)[A-Za-z0-9_-]*=)[^&\s#]+",
+        )
+        .expect("query pattern"),
+        // Same pattern as `HOME` in redact.ts. Doubled separators cover paths escaped in JSON.
+        home: regex::Regex::new(r#"(?:/Users/|/home/|[A-Za-z]:[\\/]+Users[\\/]+)[^/\\\s"]+"#)
+            .expect("home pattern"),
     });
-    let mut out = crate::sandboxes::redact(text);
+    let mut out = p
+        .query
+        .replace_all(text, format!("${{1}}{MASK}"))
+        .into_owned();
+    out = crate::sandboxes::redact(&out);
     if let Some(home) = home
         .map(|h| h.trim_end_matches(['/', '\\']))
         .filter(|h| h.len() > 1)
     {
         out = out.replace(home, "~");
     }
-    email.replace_all(&out, MASK).into_owned()
+    out = p.home.replace_all(&out, "~").into_owned();
+    p.email.replace_all(&out, MASK).into_owned()
 }
 
 /// The last `max` bytes of `text`, starting at a line start when one is close.
@@ -229,6 +252,73 @@ mod tests {
             assert!(!out.contains(&token), "token leaked in: {out}");
             assert!(!out.contains("a1B2c3D4"), "token body leaked in: {out}");
         }
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Vector {
+        name: String,
+        input: String,
+        #[serde(default)]
+        present: Vec<String>,
+        #[serde(default)]
+        absent: Vec<String>,
+        #[serde(default)]
+        unchanged: bool,
+    }
+
+    /// The vectors the web redactor runs too (`redact.test.ts`), so the two cannot drift apart.
+    #[test]
+    fn the_shared_redaction_vectors_hold() {
+        #[derive(serde::Deserialize)]
+        struct File {
+            vectors: Vec<Vector>,
+        }
+        let file: File = serde_json::from_str(include_str!(
+            "../../../web/app/src/features/bugReport/redaction-vectors.json"
+        ))
+        .expect("vectors parse");
+        let token = github_token();
+        // `home` stays unset: Windows has no `HOME`, and the pattern must work without it.
+        for vector in file.vectors {
+            let input = vector.input.replace("{TOKEN}", &token);
+            let out = scrub(&input, None);
+            for text in &vector.present {
+                assert!(
+                    out.contains(text),
+                    "{}: lost {text:?} in {out:?}",
+                    vector.name
+                );
+            }
+            for text in &vector.absent {
+                let text = text.replace("{TOKEN}", &token);
+                assert!(
+                    !out.contains(&text),
+                    "{}: leaked {text:?} in {out:?}",
+                    vector.name
+                );
+            }
+            if vector.unchanged {
+                assert_eq!(out, input, "{}", vector.name);
+            }
+        }
+    }
+
+    #[test]
+    fn another_users_folder_is_hidden_even_when_home_is_known() {
+        let out = scrub(
+            "a /Users/ada/x b /home/bob/y c C:\\Users\\Eve\\z",
+            Some("/Users/ada"),
+        );
+        assert_eq!(out, "a ~/x b ~/y c ~\\z");
+    }
+
+    #[test]
+    fn a_home_folder_with_a_space_is_hidden_by_its_literal_path() {
+        let out = scrub(
+            "open C:\\Users\\Ada Lovelace\\x",
+            Some("C:\\Users\\Ada Lovelace"),
+        );
+        assert_eq!(out, "open ~\\x");
     }
 
     #[test]

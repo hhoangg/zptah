@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { redact } from "./redact";
+import vectors from "./redaction-vectors.json";
 
 // Fake credentials, assembled so no realistic token sits in the source (GitHub push protection).
 const TOKEN = ["ghp_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"].join("");
@@ -28,4 +29,16 @@ describe("redact (same vectors as the Rust scrub)", () => {
   it("leaves ordinary text alone", () => {
     expect(redact("TypeError: x is undefined at render")).toBe("TypeError: x is undefined at render");
   });
+});
+
+describe("redact on the vectors shared with the Rust scrub", () => {
+  for (const vector of vectors.vectors) {
+    it(vector.name, () => {
+      const input = vector.input.replaceAll("{TOKEN}", TOKEN);
+      const out = redact(input);
+      for (const text of vector.present ?? []) expect(out).toContain(text);
+      for (const text of vector.absent ?? []) expect(out).not.toContain(text.replaceAll("{TOKEN}", TOKEN));
+      if ("unchanged" in vector && vector.unchanged) expect(out).toBe(input);
+    });
+  }
 });
