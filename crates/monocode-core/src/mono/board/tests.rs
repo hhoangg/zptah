@@ -492,7 +492,14 @@ fn the_user_view_caps_closed_items_but_counts_all_of_them() {
     let total = SHOWN_CLOSED + 5;
     for n in 0..total {
         let id = add(&store, &me, json!({"title": format!("done {n}")}));
-        handle(&store, &me, "board.done", &json!({"id": id}), NOW + n as u64).unwrap();
+        handle(
+            &store,
+            &me,
+            "board.done",
+            &json!({"id": id}),
+            NOW + n as u64,
+        )
+        .unwrap();
     }
     // A deleted item is neither shown nor counted.
     let gone = add(&store, &me, json!({"title": "gone"}));

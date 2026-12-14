@@ -485,7 +485,11 @@ impl Monos {
                             .child(
                                 super::scheduler::habit_icon_button(
                                     SharedString::from(format!("mono-board-delete-{id}")),
-                                    if confirm_delete { "Click again to delete" } else { "Delete" },
+                                    if confirm_delete {
+                                        "Click again to delete"
+                                    } else {
+                                        "Delete"
+                                    },
                                     if confirm_delete { "check" } else { "trash" },
                                 )
                                 .debug_selector({
@@ -494,7 +498,8 @@ impl Monos {
                                 })
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
-                                        if this.board.delete_for.as_deref() == Some(delete.as_str()) {
+                                        if this.board.delete_for.as_deref() == Some(delete.as_str())
+                                        {
                                             this.board.delete_for = None;
                                             this.board_user_action(
                                                 &m3,
