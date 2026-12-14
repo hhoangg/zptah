@@ -1731,7 +1731,8 @@ impl Monos {
                             .as_ref()
                             .map(|b| b.environment(session))
                             .unwrap_or_default();
-                        settings.access = mono::playbook::run_access(&run_id, triage, settings.access);
+                        settings.access =
+                            mono::playbook::run_access(&run_id, triage, settings.access);
                         settings.internal_message = true;
                         settings.mono = None;
                         settings.environment.clear();

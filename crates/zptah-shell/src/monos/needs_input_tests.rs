@@ -437,5 +437,8 @@ fn a_card_answers_only_the_request_the_owner_was_shown(cx: &mut TestAppContext) 
     ask_permission(&s, id, next, cx);
     assert!(queue.answer(&card, UserAnswer::AllowOnce));
     wait_for(cx, |cx| chat_saw(&s, cx, needs_input::REQUEST_CHANGED));
-    assert!(controls.try_recv().is_err(), "the new request was not approved");
+    assert!(
+        controls.try_recv().is_err(),
+        "the new request was not approved"
+    );
 }

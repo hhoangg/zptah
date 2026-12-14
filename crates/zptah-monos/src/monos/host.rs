@@ -1100,7 +1100,7 @@ impl Monos {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use mono::action_log::{self, Approver, Entry, Outcome};
+        use mono::action_log::{self, Approver, Entry};
         use mono::autonomy::{self, Caller, Decision};
         // A nightly check reads and reports: its run is held at Observe whatever the Mono allows.
         let nightly = self
@@ -1268,6 +1268,7 @@ impl Monos {
     /// Opens the approval card of a call that asks and answers the call at once: nothing runs
     /// until the owner approves. The card waits on its own thread (the queue blocks); its answer
     /// runs exactly this call or tells the chat it was not approved.
+    #[allow(clippy::too_many_arguments)]
     fn autonomy_ask(
         &mut self,
         call: Call,
@@ -1302,14 +1303,8 @@ impl Monos {
             self.finish_call(call, Err(reason.into()), cx);
             return;
         }
-        let request = autonomy::card_request(
-            &mono.id,
-            &mono.label(),
-            &call.action,
-            &shown,
-            &ask,
-            &intent,
-        );
+        let request =
+            autonomy::card_request(&mono.id, &mono.label(), &call.action, &shown, &ask, &intent);
         let card = approval::new_card_id();
         entry.card = Some(card.clone());
         self.audit(entry.clone(), cx);
