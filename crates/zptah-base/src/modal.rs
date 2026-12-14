@@ -638,8 +638,10 @@ mod tests {
         visual.run_until_parked();
         visual.refresh().unwrap();
         for index in 0..12 {
+            // `debug_bounds` wants a `'static` selector; a leak in a test is harmless.
+            let selector: &'static str = Box::leak(format!("pick-{index}").into_boxed_str());
             assert!(
-                visual.debug_bounds(&format!("pick-{index}")).is_some(),
+                visual.debug_bounds(selector).is_some(),
                 "row {index} has its own selector"
             );
         }
