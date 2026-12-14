@@ -156,6 +156,14 @@ fn cleanup_proposes_superseded_expired_disputed_and_unused_facts_only() {
     ]
     .join("\n");
     let mut uses = facts::Uses::new();
+    // Counting began long ago, so silence since then is measured.
+    uses.insert(
+        facts::TRACKING_SINCE.into(),
+        facts::Use {
+            count: 0,
+            last: "2026-01-01".into(),
+        },
+    );
     uses.insert(
         facts::key("- 2026-01-02 · Old unmarked and recalled"),
         facts::Use {
@@ -279,4 +287,106 @@ fn archiving_moves_one_exact_line_and_refuses_a_stale_one() {
     assert!(archived.contains("- 2026-01-02 · ? A · archived "));
     assert_eq!(fact_text(archived.lines().last().unwrap()), "A");
     assert!(archive(root, id, None, "- 2026-01-02 · ? A", "archived").is_err());
+}
+
+#[test]
+fn old_unmarked_facts_are_not_unused_before_counting_began() {
+    // Written long ago, never marked, no use record: nobody measured their use yet.
+    let text = "- 2026-01-02 · typed in the Memory page before use counting\n- 2026-01-03 · ? a Mono fact from before\n";
+    let none = facts::Uses::new();
+    assert!(facts::candidates("MEMORY.md", text, &none, DAY).is_empty());
+    // Counting began 30 days ago: still not 90 days of silence.
+    let mut recent = facts::Uses::new();
+    recent.insert(
+        facts::TRACKING_SINCE.into(),
+        facts::Use {
+            count: 0,
+            last: "2026-11-13".into(),
+        },
+    );
+    assert!(facts::candidates("MEMORY.md", text, &recent, DAY).is_empty());
+    // Counting began over 90 days ago and nothing was recalled: now they are unused.
+    let mut long = facts::Uses::new();
+    long.insert(
+        facts::TRACKING_SINCE.into(),
+        facts::Use {
+            count: 0,
+            last: "2026-06-01".into(),
+        },
+    );
+    let found = facts::candidates("MEMORY.md", text, &long, DAY);
+    assert_eq!(found.len(), 2);
+    assert!(found.iter().all(|c| c.reason == Reason::Unused));
+}
+
+#[test]
+fn looking_at_memory_records_the_day_counting_began_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, id) = (temp.path(), "since-test");
+    edit(root, id, None, |_| {
+        Ok("- 2026-01-02 · typed long ago\n".into())
+    })
+    .unwrap();
+    assert!(review(root, id).unwrap().is_empty());
+    let first = facts::load_uses(root, id);
+    assert_eq!(first[facts::TRACKING_SINCE].last, date());
+    // A later look, or a recall, never moves it.
+    facts::track(root, id, "2030-01-01");
+    search(root, id, "typed", None).unwrap();
+    assert_eq!(
+        facts::load_uses(root, id)[facts::TRACKING_SINCE].last,
+        date()
+    );
+}
+
+#[test]
+fn adding_a_known_fact_says_it_was_a_duplicate() {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, id) = (temp.path(), "dup-test");
+    let first = call(root, id, "memory.add", &json!({"fact": "Deploy on Fridays"})).unwrap();
+    assert!(first.get("duplicate").is_none());
+    let again = call(
+        root,
+        id,
+        "memory.add",
+        &json!({"fact": "deploy on fridays", "why": "new reason"}),
+    )
+    .unwrap();
+    assert_eq!(again["duplicate"], true);
+    let memory = read(root, id, None).unwrap().text.unwrap();
+    assert_eq!(memory.matches("eploy on").count(), 1);
+    assert!(!memory.contains("new reason"));
+}
+
+#[test]
+fn removing_a_topic_line_names_its_topic_in_the_archive() {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, id) = (temp.path(), "topic-archive-test");
+    call(
+        root,
+        id,
+        "memory.add",
+        &json!({"fact": "Staging uses port 9000", "topic": "ops"}),
+    )
+    .unwrap();
+    call(
+        root,
+        id,
+        "memory.remove",
+        &json!({"find": "port 9000", "topic": "ops"}),
+    )
+    .unwrap();
+    let archive = read(root, id, Some("archive")).unwrap().text.unwrap();
+    assert!(archive.contains("from topic ops"), "{archive}");
+    assert_eq!(fact_text(archive.lines().last().unwrap()), "Staging uses port 9000");
+}
+
+#[test]
+fn a_legacy_line_that_looks_like_a_mark_reads_as_one_until_edited() {
+    let line = "- 2026-01-02 · ? is this a mark or a question";
+    let parsed = facts::parse(line);
+    assert_eq!(parsed.confidence, Some(Confidence::Unverified));
+    // Parsing never rewrites the file: only confirming or editing renders the new layout.
+    let text = format!("{line}\n");
+    assert_eq!(text.lines().next().unwrap(), line);
 }

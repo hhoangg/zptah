@@ -409,3 +409,33 @@ fn approving_a_merge_prompt_asks_the_owner_first(cx: &mut TestAppContext) {
         Decision::Deny
     ));
 }
+
+#[gpui::test]
+fn a_card_answers_only_the_request_the_owner_was_shown(cx: &mut TestAppContext) {
+    use super::autonomy_tests::{chat_saw, wait_for};
+    use monocode_core::mono::browser::trust::approval::{self, UserAnswer};
+    let s = setup(cx);
+    cx.executor().allow_parking();
+    let (id, controls) = launched(&s, "start", cx);
+    let mut first = approval("first");
+    first.title = "Run gh pr merge?".into();
+    first.detail = "gh pr merge 12 --squash".into();
+    ask_permission(&s, id, first, cx);
+    let reply = answer(&s, "bound-card", json!({"sessionId":id,"approve":true}), cx).unwrap();
+    assert_eq!(reply["status"], "waitingForApproval", "{reply}");
+    let card = reply["approvalId"].as_str().unwrap().to_owned();
+    let queue = approval::queue_for(&s.id);
+    wait_for(cx, |_| queue.pending().iter().any(|c| c.id == card));
+    // The card shows what the session asked, not just "answer session N".
+    let open = queue.pending().into_iter().find(|c| c.id == card).unwrap();
+    let shown = open.facts.agent_details.clone().unwrap_or_default();
+    assert!(shown.contains("gh pr merge 12"), "{shown}");
+    // Meanwhile the session moves on and asks something else.
+    let mut next = approval("second");
+    next.title = "Run git push --force?".into();
+    next.detail = "git push --force origin main".into();
+    ask_permission(&s, id, next, cx);
+    assert!(queue.answer(&card, UserAnswer::AllowOnce));
+    wait_for(cx, |cx| chat_saw(&s, cx, needs_input::REQUEST_CHANGED));
+    assert!(controls.try_recv().is_err(), "the new request was not approved");
+}

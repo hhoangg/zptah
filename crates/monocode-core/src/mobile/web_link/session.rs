@@ -990,7 +990,8 @@ mod tests {
                 "workflows",
                 "hostHealth",
                 "monoEmoji",
-                "visualControls"
+                "visualControls",
+                "deviceApproval"
             ])
         );
         policy::set_flags(policy::PolicyFlags {
@@ -1009,7 +1010,8 @@ mod tests {
                 "workflows",
                 "hostHealth",
                 "monoEmoji",
-                "visualControls"
+                "visualControls",
+                "deviceApproval"
             ])
         );
         policy::set_flags(before);
@@ -1079,7 +1081,7 @@ mod tests {
                 "state": "confirmed",
                 "permission": "read",
                 "proto": 1,
-                "capabilities": ["cloud", "mentionedFiles", "mentionedFiles2", "fileTransfer", "slashCommands", "workflows", "hostHealth", "monoEmoji", "visualControls"],
+                "capabilities": ["cloud", "mentionedFiles", "mentionedFiles2", "fileTransfer", "slashCommands", "workflows", "hostHealth", "monoEmoji", "visualControls", "deviceApproval"],
                 "desktop": {"name": "Test Desktop", "version": "1.2.3"},
             })]
         );

@@ -246,6 +246,22 @@ describe("Full access for a Mono from the web", () => {
     expect(configures[0]).toEqual({ conversationId: `mono:${MONO}`, runtimeMode: "full-access", confirmFullAccess: true, ticket: "ticket-1" });
   });
 
+  it("is offered in the model sheet's access menu too, not the 'set on the computer' note", async () => {
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByRole("button", { name: /^Model: / }));
+    await user.click(await screen.findByRole("button", { name: /^Options for / }));
+    const sheet = await screen.findByRole("dialog");
+    await user.click(within(sheet).getByRole("button", { name: /^Access: / }));
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).queryByText("Full access can be set on the computer.")).toBeNull();
+    await user.click(within(menu).getByRole("menuitemradio", { name: /Full access/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Turn on Full access?" });
+    await user.click(within(dialog).getByRole("button", { name: "Turn on Full access" }));
+    await waitFor(() => expect(configures).toHaveLength(1));
+    expect(configures[0]).toEqual({ conversationId: `mono:${MONO}`, runtimeMode: "full-access", confirmFullAccess: true, ticket: "ticket-1" });
+  });
+
   it("sends nothing when the passkey is cancelled", async () => {
     api.requestMonoBrowserTicket.mockRejectedValue(new ReauthCancelledError());
     const user = userEvent.setup();

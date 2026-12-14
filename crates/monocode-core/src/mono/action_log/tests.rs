@@ -214,3 +214,74 @@ fn a_page_names_its_rows_and_the_filters() {
         Outcome::ALL.len()
     );
 }
+
+#[test]
+fn what_is_typed_into_a_terminal_is_never_copied() {
+    // A password at a prompt has no shape any pattern recognises.
+    let typed = "hunter2-correct-horse";
+    let entry = Entry::new(
+        1,
+        "m1",
+        3,
+        "terminals.send",
+        &json!({"text": typed}),
+        Level::Act,
+        &Intent::default(),
+        None,
+    );
+    assert!(!entry.what.contains(typed), "{}", entry.what);
+    assert!(entry.what.contains("21 characters"), "{}", entry.what);
+}
+
+#[test]
+fn a_refusal_is_masked_and_clipped_like_any_text() {
+    let token = concat!("ghp_", "FAKE", "000000000000000000000000000000");
+    let entry = Entry::new(
+        1,
+        "m1",
+        3,
+        "habits.add",
+        &json!({}),
+        Level::Observe,
+        &Intent::default(),
+        None,
+    )
+    .refused(2, &format!("{token} {}", "x".repeat(1000)));
+    assert_eq!(entry.outcome, Outcome::Refused);
+    let result = entry.result.unwrap();
+    assert!(!result.contains(token) && result.chars().count() <= 301, "{result}");
+}
+
+fn row(seq: i64) -> Entry {
+    let mut entry = Entry::new(
+        seq as u64,
+        "m1",
+        3,
+        "habits.add",
+        &json!({}),
+        Level::Act,
+        &Intent::default(),
+        None,
+    );
+    entry.seq = seq;
+    entry
+}
+
+fn seqs(entries: &[Entry]) -> Vec<i64> {
+    entries.iter().map(|e| e.seq).collect()
+}
+
+#[test]
+fn rereading_the_newest_page_keeps_the_older_pages_already_shown() {
+    let old: Vec<Entry> = (1..=8).rev().map(row).collect();
+    // Two new rows arrived; the newest page of 4 reaches back to 7.
+    let newest: Vec<Entry> = (7..=10).rev().map(row).collect();
+    assert_eq!(seqs(&merge_newest(old.clone(), newest)), [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
+    // More arrived than a page holds: the gap is not guessed at.
+    let far: Vec<Entry> = (20..=23).rev().map(row).collect();
+    assert_eq!(seqs(&merge_newest(old.clone(), far)), [23, 22, 21, 20]);
+    // Nothing new: the same rows.
+    let same: Vec<Entry> = (5..=8).rev().map(row).collect();
+    assert_eq!(seqs(&merge_newest(old, same)), [8, 7, 6, 5, 4, 3, 2, 1]);
+    assert!(merge_newest(vec![row(1)], Vec::new()).is_empty());
+}

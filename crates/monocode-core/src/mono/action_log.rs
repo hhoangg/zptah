@@ -3,7 +3,10 @@
 //! level, and who approved it and when. The store keeps it append-only (`mono_actions_log`, guarded
 //! by triggers); the user reads and filters it on the desktop and the PWA (`mono.actionLog`).
 //!
-//! No secrets reach an entry: every text is masked with the terminal-output redaction and clipped.
+//! Every text is clipped and masked with the terminal-output redaction, which is pattern based: it
+//! catches known token and key shapes, not an arbitrary password. So text a person types into a
+//! terminal is never copied into a row (only its length), and rows are kept for a limited time
+//! ([`MAX_AGE_MS`], [`MAX_ROWS`] per Mono) and deleted with their Mono.
 use super::autonomy::{self, Intent, Kind, Level};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -12,6 +15,10 @@ use serde_json::{json, Value};
 pub const PAGE_MAX: usize = 200;
 /// The default page.
 pub const PAGE_DEFAULT: usize = 50;
+/// Rows older than this are deleted when the Mono writes its next row.
+pub const MAX_AGE_MS: u64 = 180 * 24 * 60 * 60 * 1000;
+/// The newest rows kept per Mono.
+pub const MAX_ROWS: i64 = 5_000;
 const WHAT_MAX: usize = 600;
 const NOTE_MAX: usize = 500;
 const RESULT_MAX: usize = 300;
@@ -172,9 +179,15 @@ impl Entry {
         rule: Option<&str>,
     ) -> Self {
         let verb = autonomy::verb(action, input, super::browser::copy::Lang::En);
-        let what = match autonomy::details(action, input) {
-            Some(details) => format!("{verb}: {details}"),
-            None => verb,
+        let what = if action == "terminals.send" {
+            // What was typed may be a password at a prompt, which no pattern recognises.
+            let typed = input["text"].as_str().map_or(0, |t| t.chars().count());
+            format!("{verb} ({typed} characters, not kept)")
+        } else {
+            match autonomy::details(action, input) {
+                Some(details) => format!("{verb}: {details}"),
+                None => verb,
+            }
         };
         Self {
             seq: 0,
@@ -202,6 +215,13 @@ impl Entry {
         self.at = at;
         self.outcome = outcome;
         self
+    }
+
+    /// The same row, refused with `reason` (an app string, clipped and masked like any text).
+    pub fn refused(self, at: u64, reason: &str) -> Self {
+        let mut entry = self.with(at, Outcome::Refused);
+        entry.result = Some(clip(reason, RESULT_MAX)).filter(|t| !t.is_empty());
+        entry
     }
 
     /// Records the result of a run: done or failed, with a short masked summary.
@@ -232,6 +252,23 @@ impl Entry {
         }
         value
     }
+}
+
+/// The rows a reader shows after the newest page was read again: `newest` replaces what it
+/// covers and the older rows already loaded stay. When more rows arrived than one page holds
+/// (`old` ends above `newest`'s oldest row would leave a gap), the gap is not guessed at and only
+/// `newest` is kept.
+pub fn merge_newest(old: Vec<Entry>, newest: Vec<Entry>) -> Vec<Entry> {
+    let (Some(oldest_new), Some(top_old)) = (newest.last().map(|e| e.seq), old.first().map(|e| e.seq))
+    else {
+        return newest;
+    };
+    if top_old < oldest_new {
+        return newest;
+    }
+    let mut merged = newest;
+    merged.extend(old.into_iter().filter(|e| e.seq < oldest_new));
+    merged
 }
 
 /// The label of a recorded class id.

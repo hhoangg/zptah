@@ -82,6 +82,7 @@ pub(crate) mod remote_update;
 mod remote_update_tests;
 #[cfg(test)]
 pub(crate) use project_removal::FilesOutcome;
+mod bug_report;
 mod cloud_workspaces;
 mod legacy_spool;
 mod mono_projects;
@@ -229,7 +230,8 @@ actions!(
         ResetZoom,
         Reload,
         SidebarAppearance,
-        About
+        About,
+        ReportBug
     ]
 );
 
@@ -820,6 +822,7 @@ pub(crate) struct Shell {
     reminders: Vec<monocode_core::store::Reminder>,
     renaming: Option<session_groups::Renaming>,
     link_dialog: Option<session_groups::LinkDialog>,
+    bug_report: Option<bug_report::BugReportDialog>,
     delete_dialog: Option<project_removal::DeleteDialog>,
     /// A worktree check is running before the delete dialog opens.
     delete_checking: bool,
@@ -1338,6 +1341,7 @@ impl Shell {
             reminders: sidebar_metadata.reminders,
             renaming: None,
             link_dialog: None,
+            bug_report: None,
             delete_dialog: None,
             delete_checking: false,
             provider_cleanup: project_removal::default_cleanup(),
@@ -9851,6 +9855,9 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &SidebarAppearance, window, cx| {
                 this.open_settings(crate::settings::Section::Appearance, window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &ReportBug, window, cx| this.open_bug_report(window, cx)),
+            )
             .on_action(|_: &About, window, cx| {
                 let detail = format!("Version {}", crate::notifications::updater::version());
                 drop(window.prompt(
@@ -10044,6 +10051,10 @@ impl Render for Shell {
                 }
                 if this.link_dialog.is_some() {
                     this.close_link_dialog(window, cx);
+                    return;
+                }
+                if this.bug_report.is_some() {
+                    this.close_bug_report(window, cx);
                     return;
                 }
                 if this.project_settings.is_some() {
@@ -10279,6 +10290,7 @@ impl Render for Shell {
             .children(self.drag_ghost(cx))
             .children(self.project_settings_modal(window, cx))
             .children(self.link_modal(window, cx))
+            .children(self.bug_report_modal(window, cx))
             .children(self.fix_terminal_modal(window, cx))
             .children(self.cloud_workspaces_drawer(window, cx))
             .children(self.cloud_move_modal(window, cx))

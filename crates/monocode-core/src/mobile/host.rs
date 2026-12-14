@@ -43,6 +43,8 @@ pub(super) const HOST_METHODS: &[&str] = &[
     "sessions.list",
     "device.push",
     "device.selection",
+    "device.confirm",
+    "device.deny",
     "conversation.watch",
     "terminal.open",
     "terminal.read",
@@ -690,6 +692,9 @@ enum Locked {
     /// `mono.reset` of a web device: forwarded to the app once the server has
     /// accepted its passkey ticket (checked with no lock held).
     MonoReset(Box<Device>),
+    /// `device.confirm` or `device.deny` of a web device: answered by the host
+    /// once the server has accepted the ticket (checked with no lock held).
+    Approve(Box<Device>),
     /// `mono.browserUpdate` (a raise) or `session.configure` (Full access on a
     /// Mono's chat) of a web device that carries a passkey ticket:
     /// forwarded once the server accepted it (checked with no lock held), with
@@ -722,6 +727,12 @@ type TerminalTicketVerifier = Arc<dyn Fn(String, String, String) -> TicketCheck 
 /// ticket, Mono id)`. Blocking, so it runs on `spawn_blocking`.
 type MonoResetTicketVerifier = Arc<dyn Fn(String, String, String) -> TicketCheck + Send + Sync>;
 
+/// Says whether the server accepted an approval ticket: `(approver server
+/// device id, ticket, target server device id, decision)`. Blocking, so it
+/// runs on `spawn_blocking`.
+type ApproveTicketVerifier =
+    Arc<dyn Fn(String, String, String, String) -> TicketCheck + Send + Sync>;
+
 struct SelectionState {
     /// Keys the refs of unshared items; random per host, memory only.
     secret: [u8; 32],
@@ -733,6 +744,8 @@ struct SelectionState {
     mono_reset_verifier: Mutex<Option<MonoResetTicketVerifier>>,
     /// Replaces the HTTP call that checks a Mono browser setup ticket (tests).
     mono_browser_verifier: Mutex<Option<MonoResetTicketVerifier>>,
+    /// Replaces the HTTP call that checks an approval ticket (tests).
+    approve_verifier: Mutex<Option<ApproveTicketVerifier>>,
 }
 
 impl SelectionState {
@@ -746,6 +759,7 @@ impl SelectionState {
             terminal_verifier: Mutex::default(),
             mono_reset_verifier: Mutex::default(),
             mono_browser_verifier: Mutex::default(),
+            approve_verifier: Mutex::default(),
         }
     }
 }
@@ -1521,6 +1535,14 @@ impl MobileHost {
                         .and_then(|id| catalog_project_name(&inner.catalog, id));
                     break 'locked Locked::Terminal(Box::new(device), project);
                 }
+                "device.confirm" | "device.deny" if via == DeviceKind::Web => {
+                    // The ticket check is an HTTP call: it runs after this
+                    // block, with no lock held.
+                    break 'locked Locked::Approve(Box::new(device));
+                }
+                // Answering a pending device is for web devices: a phone is
+                // confirmed on the desktop.
+                "device.confirm" | "device.deny" => return Err(unsupported()),
                 "mono.reset" if via == DeviceKind::Web => {
                     // Needs a fresh passkey ticket: checked after this block,
                     // with no lock held.
@@ -1562,6 +1584,11 @@ impl MobileHost {
             Locked::Selection => return self.web_selection(peer, &params).await,
             Locked::Terminal(device, project) => {
                 return self.terminal_call(&device, method, &params, project).await;
+            }
+            Locked::Approve(device) => {
+                return self
+                    .web_approve(&device, peer, method, request, &params)
+                    .await;
             }
             Locked::MonoReset(device) => {
                 // The cheap local checks come first: a ticket the server consumed
@@ -2017,7 +2044,9 @@ impl MobileHost {
                 super::selection::plan(&device_context(&device), &request, &catalog, secret)?;
             if plan.changed {
                 self.apply_selection(&mut inner, peer, plan.selection.clone())?;
-                if !plan.widens {
+                // A widening that also removes something gets the narrowing line too: the
+                // widening line names only what was added.
+                if super::selection::narrows(&device_context(&device), &plan.selection) {
                     audit_device(
                         audit::Lifecycle::SelectionNarrow,
                         &device,
@@ -2105,6 +2134,119 @@ impl MobileHost {
             .verifier
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(verifier));
+    }
+
+    /// `device.confirm` and `device.deny` of a web device: the confirmed device
+    /// `approver` answers a device that waits on this desktop. The desktop stays
+    /// the authority: this only calls [`Self::web_confirm_by`] and
+    /// [`Self::web_deny_by`], which write the row, audit it and report the grant
+    /// state to the server (so the desktop can revoke it later like any other).
+    ///
+    /// The cheap local checks come first (a command id, a free slot, a target
+    /// that is not the caller and is waiting), so a ticket the server consumed
+    /// is never wasted on a call the host would refuse anyway. Both answers
+    /// need a ticket bound to the decision. A device confirmed here gets Read
+    /// and a copy of the approver's selection: it can never see more than its
+    /// approver, and Control stays a decision on the desktop.
+    async fn web_approve(
+        &self,
+        approver: &Device,
+        peer: &str,
+        method: &str,
+        request: &Value,
+        params: &Value,
+    ) -> Result<Value, Failure> {
+        let decision = if method == "device.confirm" {
+            "confirm"
+        } else {
+            "deny"
+        };
+        request["id"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 128)
+            .ok_or("Missing command ID")?;
+        if self.pending.load(Ordering::SeqCst) >= MAX_PENDING {
+            return Err(busy());
+        }
+        let target_id = params["deviceId"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 128)
+            .ok_or("Invalid mobile parameters")?
+            .to_owned();
+        if approver
+            .server_device_id
+            .as_deref()
+            .is_some_and(|id| id.eq_ignore_ascii_case(&target_id))
+        {
+            return Err(Failure::coded(
+                policy::Code::Forbidden.as_str(),
+                "A device cannot answer for itself",
+            ));
+        }
+        let fingerprint = self
+            .web
+            .pending()
+            .list()
+            .into_iter()
+            .find(|(_, grant)| grant.server_device_id.eq_ignore_ascii_case(&target_id))
+            .map(|(fingerprint, _)| fingerprint)
+            .ok_or_else(|| {
+                Failure::coded(
+                    policy::Code::NotFound.as_str(),
+                    "That device is not waiting for confirmation",
+                )
+            })?;
+        let named: String = target_id.chars().take(64).collect();
+        let refuse = |detail: &str| {
+            audit_device(
+                audit::Lifecycle::ApproveTicketRefused,
+                approver,
+                Some(&format!("{detail} {decision} target={named}")),
+            );
+            policy::Code::FreshRequired.failure()
+        };
+        let ticket = params["ticket"]
+            .as_str()
+            .filter(|ticket| !ticket.is_empty() && ticket.len() <= 4096)
+            .ok_or_else(|| refuse("no ticket"))?
+            .to_owned();
+        let approver_id = approver
+            .server_device_id
+            .clone()
+            .ok_or_else(|| refuse(TicketCheck::NoIdentity.reason()))?;
+        let host = self.clone();
+        let check = {
+            let target_id = target_id.clone();
+            tokio::task::spawn_blocking(move || {
+                host.verify_approve_ticket_blocking(&approver_id, &ticket, &target_id, decision)
+            })
+            .await
+            .unwrap_or(TicketCheck::Unreachable)
+        };
+        if !check.accepted() {
+            return Err(refuse(check.reason()));
+        }
+        // Looked up and authorised again: the approver may have been revoked
+        // or lowered while the server answered.
+        let row = {
+            let inner = self.inner.lock().map_err(unavailable)?;
+            check_enabled(&inner, DeviceKind::Web)?;
+            let row = find_device(&inner, DeviceKind::Web, peer)?;
+            policy::authorize(&device_context(&row), method, params).map_err(Failure::from)?;
+            row
+        };
+        if decision == "confirm" {
+            self.web_confirm_by(
+                &fingerprint,
+                Permission::Read,
+                row.projects.clone(),
+                row.monos.clone(),
+                Some(&row),
+            )?;
+        } else {
+            self.web_deny_by(&fingerprint, Some(&row))?;
+        }
+        Ok(Value::Null)
     }
 
     /// The passkey gate of a web `mono.reset`: the ticket must be present and
@@ -2260,6 +2402,65 @@ impl MobileHost {
         *self
             .selection
             .mono_browser_verifier
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(verifier));
+    }
+
+    /// Whether the web server accepted (and consumed) the `ticket` of the grant
+    /// `server_device_id` for answering the pending device `target` with
+    /// `decision`. Blocking: the caller is on a blocking thread with no lock held.
+    fn verify_approve_ticket_blocking(
+        &self,
+        server_device_id: &str,
+        ticket: &str,
+        target: &str,
+        decision: &str,
+    ) -> TicketCheck {
+        let fake = self
+            .selection
+            .approve_verifier
+            .lock()
+            .ok()
+            .and_then(|verifier| verifier.clone());
+        if let Some(verify) = fake {
+            return verify(
+                server_device_id.to_owned(),
+                ticket.to_owned(),
+                target.to_owned(),
+                decision.to_owned(),
+            );
+        }
+        let Ok(database) = self.web_database() else {
+            return TicketCheck::NoIdentity;
+        };
+        let Ok(Some(identity)) =
+            identity_store::load_web(&database, &identity_store::web_account_for(&self.path))
+        else {
+            return TicketCheck::NoIdentity;
+        };
+        let Ok(base) = desktop_api::base_url(&identity.relay_url, cfg!(debug_assertions)) else {
+            return TicketCheck::NoIdentity;
+        };
+        desktop_api::verify_approve_ticket(
+            &base,
+            &identity.desktop_token,
+            server_device_id,
+            ticket,
+            target,
+            decision,
+        )
+    }
+
+    /// Replaces the server call that checks an approval ticket: `(approver
+    /// server device id, ticket, target server device id, decision)`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_approve_ticket_verifier(
+        &self,
+        verifier: impl Fn(String, String, String, String) -> TicketCheck + Send + Sync + 'static,
+    ) {
+        *self
+            .selection
+            .approve_verifier
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(verifier));
     }
@@ -2785,6 +2986,19 @@ impl MobileHost {
         projects: Option<Vec<String>>,
         monos: Option<Vec<String>>,
     ) -> Result<Device, String> {
+        self.web_confirm_by(fingerprint, permission, projects, monos, None)
+    }
+
+    /// [`Self::web_confirm`], answered by another web device (`approver`) rather
+    /// than by the person at the desktop: the audit line says who.
+    fn web_confirm_by(
+        &self,
+        fingerprint: &str,
+        permission: Permission,
+        projects: Option<Vec<String>>,
+        monos: Option<Vec<String>>,
+        approver: Option<&Device>,
+    ) -> Result<Device, String> {
         let device = {
             let mut inner = self.inner.lock().map_err(unavailable)?;
             let grant = self
@@ -2837,7 +3051,8 @@ impl MobileHost {
             self.web.pending().remove(fingerprint);
             device
         };
-        audit_device(audit::Lifecycle::Confirm, &device, None);
+        let detail = approver.map(|approver| format!("approved_by:{}", approver.id));
+        audit_device(audit::Lifecycle::Confirm, &device, detail.as_deref());
         self.web.command(LinkCommand::Confirm {
             fingerprint: fingerprint.to_owned(),
             device: Box::new(device.clone()),
@@ -2853,6 +3068,12 @@ impl MobileHost {
     /// Refuses the pending device: its live session ends and the server hears
     /// `revoked`.
     pub fn web_deny(&self, fingerprint: &str) -> Result<(), String> {
+        self.web_deny_by(fingerprint, None)
+    }
+
+    /// [`Self::web_deny`], answered by another web device (`approver`).
+    fn web_deny_by(&self, fingerprint: &str, approver: Option<&Device>) -> Result<(), String> {
+        let detail = approver.map(|approver| format!("denied_by:{}", approver.id));
         let grant = self
             .web
             .pending()
@@ -2872,7 +3093,7 @@ impl MobileHost {
             &grant.server_device_id,
             fingerprint,
             Transport::Web,
-            None,
+            detail.as_deref(),
         );
         self.web.command(LinkCommand::Deny {
             fingerprint: fingerprint.to_owned(),
@@ -5024,6 +5245,314 @@ mod tests {
         answering.await.unwrap();
         drop(_turn);
         let _ = std::fs::remove_dir_all(&log);
+        std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
+    }
+
+    fn approve_call(method: &str, params: Value) -> Value {
+        json!({"version":VERSION,"id":"a","method":method,"params":params})
+    }
+
+    /// A host with a confirmed web approver (`srv-1`, Read, selection `p1` and `m1`) and one device
+    /// waiting for confirmation (`srv-new`), and a ticket verifier that records what it was asked.
+    #[allow(clippy::type_complexity)]
+    fn approval_world() -> (
+        MobileHost,
+        Arc<Mutex<Vec<(String, String, String, String)>>>,
+        Arc<Mutex<TicketCheck>>,
+    ) {
+        let (host, _events, _phone) = paired();
+        host.set_flags_for_test(true, true);
+        let mut approver = web_row("wa", "web-approver");
+        approver.projects = Some(vec!["p1".into()]);
+        approver.monos = Some(vec!["m1".into()]);
+        host.add_device_for_test(approver);
+        host.web.pending().insert("web-new", "Work PC", "srv-new");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let verdict = Arc::new(Mutex::new(TicketCheck::Accepted));
+        {
+            let (seen, verdict) = (seen.clone(), verdict.clone());
+            host.set_approve_ticket_verifier(move |approver, ticket, target, decision| {
+                seen.lock()
+                    .unwrap()
+                    .push((approver, ticket, target, decision));
+                *verdict.lock().unwrap()
+            });
+        }
+        (host, seen, verdict)
+    }
+
+    fn row_of(host: &MobileHost, server_id: &str) -> Option<Device> {
+        host.inner
+            .lock()
+            .unwrap()
+            .config
+            .devices
+            .iter()
+            .find(|device| device.server_device_id.as_deref() == Some(server_id))
+            .cloned()
+    }
+
+    #[tokio::test]
+    async fn a_web_device_confirms_a_pending_device_with_read_and_its_own_selection() {
+        let (host, seen, _verdict) = approval_world();
+        let log =
+            std::env::temp_dir().join(format!("monoptah-approve-audit-{}", uuid::Uuid::new_v4()));
+        let _turn = audit::test_log(&log);
+        let answer = host
+            .handle_web(
+                "web-approver",
+                approve_call(
+                    "device.confirm",
+                    json!({"deviceId": "SRV-NEW", "ticket": "fake-ticket"}),
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(answer, Value::Null);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [(
+                "srv-1".to_owned(),
+                "fake-ticket".to_owned(),
+                "SRV-NEW".to_owned(),
+                "confirm".to_owned()
+            )]
+        );
+        // The row is the desktop's own: Read, never Control, and no wider than the approver.
+        let row = row_of(&host, "srv-new").expect("the device was confirmed");
+        assert_eq!(row.fingerprint, "web-new");
+        assert_eq!(row.kind, DeviceKind::Web);
+        assert_eq!(row.permission, Permission::Read);
+        assert_eq!(row.projects, Some(vec!["p1".to_owned()]));
+        assert_eq!(row.monos, Some(vec!["m1".to_owned()]));
+        assert!(host.web.pending().is_empty());
+        let lines = audit::read_recent(&log, 50);
+        let confirm = lines
+            .iter()
+            .find(|line| line["event"] == "confirm")
+            .unwrap_or_else(|| panic!("{lines:?}"));
+        assert_eq!(confirm["detail"], "approved_by:wa");
+        assert!(
+            lines.iter().any(|line| line["event"] == "call"
+                && line["method"] == "device.confirm"
+                && line["deviceId"] == "wa"
+                && line["outcome"] == "ok"),
+            "{lines:?}"
+        );
+        assert!(!format!("{lines:?}").contains("fake-ticket"));
+        drop(_turn);
+        let _ = std::fs::remove_dir_all(&log);
+        std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_web_device_denies_a_pending_device_with_a_deny_ticket() {
+        let (host, seen, _verdict) = approval_world();
+        let log =
+            std::env::temp_dir().join(format!("monoptah-deny-audit-{}", uuid::Uuid::new_v4()));
+        let _turn = audit::test_log(&log);
+        let answer = host
+            .handle_web(
+                "web-approver",
+                approve_call(
+                    "device.deny",
+                    json!({"deviceId": "srv-new", "ticket": "deny-ticket"}),
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(answer, Value::Null);
+        // The ticket is spent for the deny decision, never for a confirm.
+        assert_eq!(seen.lock().unwrap()[0].3, "deny");
+        assert!(row_of(&host, "srv-new").is_none(), "no row is written");
+        assert!(host.web.pending().is_empty());
+        // A denied device is remembered as revoked, so a sync neither lists it nor confirms it.
+        assert!(host
+            .inner
+            .lock()
+            .unwrap()
+            .config
+            .web_revoked
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case("srv-new")));
+        let lines = audit::read_recent(&log, 50);
+        let deny = lines
+            .iter()
+            .find(|line| line["event"] == "deny")
+            .unwrap_or_else(|| panic!("{lines:?}"));
+        assert_eq!(deny["detail"], "denied_by:wa");
+        drop(_turn);
+        let _ = std::fs::remove_dir_all(&log);
+        std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_missing_or_refused_approval_ticket_writes_nothing_and_is_audited() {
+        let (host, seen, verdict) = approval_world();
+        let log =
+            std::env::temp_dir().join(format!("monoptah-approve-refuse-{}", uuid::Uuid::new_v4()));
+        let _turn = audit::test_log(&log);
+        for method in ["device.confirm", "device.deny"] {
+            // No ticket, an empty one and an oversized one never reach the server.
+            for params in [
+                json!({"deviceId": "srv-new"}),
+                json!({"deviceId": "srv-new", "ticket": ""}),
+                json!({"deviceId": "srv-new", "ticket": "x".repeat(4097)}),
+            ] {
+                let failure = host
+                    .handle_web("web-approver", approve_call(method, params))
+                    .await
+                    .unwrap_err();
+                assert_eq!(failure.code.as_deref(), Some("fresh_required"), "{method}");
+            }
+            // A wrong, expired or unverifiable ticket fails closed.
+            for check in [
+                TicketCheck::Rejected,
+                TicketCheck::Unreachable,
+                TicketCheck::NoIdentity,
+            ] {
+                *verdict.lock().unwrap() = check;
+                let failure = host
+                    .handle_web(
+                        "web-approver",
+                        approve_call(method, json!({"deviceId": "srv-new", "ticket": "wrong"})),
+                    )
+                    .await
+                    .unwrap_err();
+                assert_eq!(failure.code.as_deref(), Some("fresh_required"), "{check:?}");
+            }
+        }
+        // Only the three checked calls per method reached the server, each for its own decision.
+        let asked: Vec<String> = seen.lock().unwrap().iter().map(|a| a.3.clone()).collect();
+        assert_eq!(
+            asked,
+            ["confirm", "confirm", "confirm", "deny", "deny", "deny"]
+        );
+        assert!(row_of(&host, "srv-new").is_none());
+        assert!(host.web.pending().contains("web-new"), "still waiting");
+        let lines = audit::read_recent(&log, 100);
+        let refused: Vec<String> = lines
+            .iter()
+            .filter(|line| line["event"] == "approve_ticket_refused")
+            .map(|line| line["detail"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(refused.len(), 12, "{lines:?}");
+        for want in [
+            "no ticket confirm target=srv-new",
+            "rejected deny target=srv-new",
+            "unreachable confirm target=srv-new",
+            "no_identity deny target=srv-new",
+        ] {
+            assert!(refused.contains(&want.to_owned()), "{want}: {refused:?}");
+        }
+        assert!(
+            !format!("{lines:?}").contains("wrong"),
+            "no ticket is logged"
+        );
+        drop(_turn);
+        let _ = std::fs::remove_dir_all(&log);
+        std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_approval_that_the_host_would_refuse_never_spends_a_ticket() {
+        let (host, seen, _verdict) = approval_world();
+        let ask = |peer: &'static str, method: &'static str, params: Value| {
+            let host = host.clone();
+            async move {
+                host.handle_web(peer, approve_call(method, params))
+                    .await
+                    .unwrap_err()
+            }
+        };
+        for method in ["device.confirm", "device.deny"] {
+            // A device cannot answer for itself (compared without case).
+            let own = ask(
+                "web-approver",
+                method,
+                json!({"deviceId": "SRV-1", "ticket": "t"}),
+            )
+            .await;
+            assert_eq!(own.code.as_deref(), Some("forbidden"), "{method}");
+            // An unknown id, an id that is not waiting and a missing id.
+            for params in [
+                json!({"deviceId": "nobody", "ticket": "t"}),
+                json!({"deviceId": "srv-new-2", "ticket": "t"}),
+            ] {
+                let failure = ask("web-approver", method, params).await;
+                assert_eq!(failure.code.as_deref(), Some("not_found"), "{method}");
+            }
+            let missing = ask("web-approver", method, json!({"ticket": "t"})).await;
+            assert_eq!(missing.error, "Invalid mobile parameters", "{method}");
+            // A device that is not confirmed here is not admitted at all.
+            let stranger = ask(
+                "web-stranger",
+                method,
+                json!({"deviceId": "srv-new", "ticket": "t"}),
+            )
+            .await;
+            assert_eq!(stranger.code.as_deref(), Some("revoked"), "{method}");
+        }
+        assert!(seen.lock().unwrap().is_empty(), "no ticket was spent");
+        assert!(host.web.pending().contains("web-new"));
+        assert!(row_of(&host, "srv-new").is_none());
+        // A device that was answered (here: denied through the desktop) is no longer waiting.
+        host.web_deny("web-new").unwrap();
+        let gone = ask(
+            "web-approver",
+            "device.confirm",
+            json!({"deviceId": "srv-new", "ticket": "t"}),
+        )
+        .await;
+        assert_eq!(gone.code.as_deref(), Some("not_found"));
+        assert!(seen.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_phone_cannot_answer_a_pending_device() {
+        let (host, _seen, _verdict) = approval_world();
+        let phone = {
+            let inner = host.inner.lock().unwrap();
+            inner
+                .config
+                .devices
+                .iter()
+                .find(|device| device.kind == DeviceKind::Phone)
+                .unwrap()
+                .fingerprint
+                .clone()
+        };
+        for method in ["device.confirm", "device.deny"] {
+            let failure = host
+                .handle_from(
+                    DeviceKind::Phone,
+                    &phone,
+                    approve_call(method, json!({"deviceId": "srv-new", "ticket": "t"})),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(failure.code.as_deref(), Some("unsupported"), "{method}");
+        }
+        assert!(host.web.pending().contains("web-new"));
+        std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_desktop_can_still_revoke_a_device_that_a_web_device_confirmed() {
+        let (host, _seen, _verdict) = approval_world();
+        host.handle_web(
+            "web-approver",
+            approve_call(
+                "device.confirm",
+                json!({"deviceId": "srv-new", "ticket": "t"}),
+            ),
+        )
+        .await
+        .unwrap();
+        let row = row_of(&host, "srv-new").unwrap();
+        host.web_revoke(&row.id).unwrap();
+        assert!(row_of(&host, "srv-new").is_none());
         std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
     }
 

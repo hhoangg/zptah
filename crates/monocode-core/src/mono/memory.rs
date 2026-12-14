@@ -175,15 +175,17 @@ fn join(lines: &[String]) -> String {
 }
 pub fn add(text: &str, entry: &str) -> String {
     let mut rows = lines(text);
-    // The same fact ignoring case, spacing, its mark and its fields.
-    let wanted = facts::key(entry);
-    if !rows
-        .iter()
-        .any(|line| !line.contains("~~") && facts::key(line) == wanted)
-    {
+    if !is_duplicate(text, entry) {
         rows.push(entry.into());
     }
     join(&rows)
+}
+/// `true` when `text` already holds this fact, ignoring case, spacing, its mark and its fields.
+pub fn is_duplicate(text: &str, entry: &str) -> bool {
+    let wanted = facts::key(entry);
+    lines(text)
+        .iter()
+        .any(|line| !line.contains("~~") && facts::key(line) == wanted)
 }
 pub fn replace(text: &str, find: &str, entry: Option<&str>, day: &str) -> Result<String, String> {
     if find.trim().is_empty() {
@@ -416,7 +418,11 @@ pub fn archive(
     for _ in 0..5 {
         let file = files::read(root, id, None, "memory/archive.md")?;
         let mut rows = lines(file.text.as_deref().unwrap_or("# Archive\n"));
-        rows.push(format!("{line} · {stamp} {day}"));
+        // A topic note's line says which note it came from; MEMORY.md lines need no mark.
+        match topic_name {
+            Some(topic) => rows.push(format!("{line} · {stamp} {day} · from topic {topic}")),
+            None => rows.push(format!("{line} · {stamp} {day}")),
+        }
         match files::save(
             root,
             id,
@@ -447,8 +453,8 @@ pub fn archive(
 /// Lines of MEMORY.md and the topic notes to propose for cleanup, oldest reasons first.
 pub fn review(root: &Path, id: &str) -> Result<Vec<facts::Candidate>, String> {
     let loaded = files::load(root, id, None)?;
-    let uses = facts::load_uses(root, id);
     let today = date();
+    let uses = facts::track(root, id, &today);
     let mut paths = vec!["MEMORY.md".to_string()];
     paths.extend(loaded.topics.iter().map(|t| format!("memory/{t}.md")));
     let mut found = Vec::new();
@@ -483,8 +489,21 @@ pub fn call(root: &Path, id: &str, action: &str, input: &Value) -> Result<Value,
         )?),
         "memory.add" => {
             let entry = facts::from_input(input, &day)?;
-            let hash = edit(root, id, topic_name, |old| Ok(add(old, &entry)))?;
-            json!({"hash": hash, "entry": entry})
+            let duplicate = std::cell::Cell::new(false);
+            let hash = edit(root, id, topic_name, |old| {
+                duplicate.set(is_duplicate(old, &entry));
+                Ok(add(old, &entry))
+            })?;
+            if duplicate.get() {
+                json!({
+                    "hash": hash,
+                    "entry": entry,
+                    "duplicate": true,
+                    "note": "The memory already holds this fact, so nothing was written and its why and source are unchanged. Use memory.replace to change them.",
+                })
+            } else {
+                json!({"hash": hash, "entry": entry})
+            }
         }
         "memory.replace" => {
             let entry = facts::from_input(input, &day)?;

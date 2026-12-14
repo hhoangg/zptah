@@ -872,6 +872,40 @@ fn the_dialog_sends_exactly_what_was_ticked(cx: &mut TestAppContext) {
     );
 }
 
+/// As on a real desktop: many projects whose ids are paths, many Monos, and
+/// only Control picked. Every project stays ticked, so the device gets all.
+#[gpui::test]
+fn control_with_every_project_ticked_confirms_all_projects(cx: &mut TestAppContext) {
+    let window = preview(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let paths: Vec<(String, String)> = (0..15)
+        .map(|i| {
+            (
+                format!("/Users/someone/Code/project-{i}"),
+                format!("project-{i}"),
+            )
+        })
+        .collect();
+    let monos: Vec<(String, String)> = (0..30)
+        .map(|i| (format!("{i:032x}"), format!("Mono {i}")))
+        .collect();
+    set_web(&window, visual, |ctx| {
+        ctx.web = Some(WebStatus {
+            pending: vec![waiting()],
+            ..paired()
+        });
+        ctx.web_projects = paths;
+        ctx.web_monos = monos;
+    });
+    click(visual, "web-confirm-0123456789abcdef");
+    click(visual, "settings-web-confirm-permission-control");
+    click(visual, "web-confirm-ok");
+    assert_eq!(
+        events(&window, visual),
+        [format!("confirm:{FP}:Control:None:Some([])")]
+    );
+}
+
 #[gpui::test]
 fn deny_in_the_dialog_emits_deny_and_closes_it(cx: &mut TestAppContext) {
     let window = preview(cx);

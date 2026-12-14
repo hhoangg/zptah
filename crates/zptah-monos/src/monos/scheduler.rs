@@ -1432,9 +1432,13 @@ impl Monos {
             .filter(|m| m.heartbeat_minutes > 0 && m.session_id.is_some() && m.outbox.is_empty())
             .filter(|m| !self.chats.get(&m.id).is_some_and(|v| v.read(cx).busy))
             .filter(|m| !self.inflight.contains_key(&m.id))
-            .map(|m| HeartbeatCandidate {
-                mono: m.clone(),
-                skip: skip.clone(),
+            .map(|m| {
+                let mut skip = skip.clone();
+                skip.extend(self.roster.others_launches(&m.id));
+                HeartbeatCandidate {
+                    mono: m.clone(),
+                    skip,
+                }
             })
             .collect()
     }
@@ -1727,9 +1731,7 @@ impl Monos {
                             .as_ref()
                             .map(|b| b.environment(session))
                             .unwrap_or_default();
-                        if !triage {
-                            settings.access = AccessMode::FullAccess;
-                        }
+                        settings.access = mono::playbook::run_access(&run_id, triage, settings.access);
                         settings.internal_message = true;
                         settings.mono = None;
                         settings.environment.clear();

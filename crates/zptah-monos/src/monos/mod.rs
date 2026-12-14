@@ -2050,7 +2050,7 @@ impl Monos {
             Ok::<_, String>((
                 mono::load_files(&root, &mono)?,
                 habits::load(&root, &mono.id)?,
-                mono::memory::facts::load_uses(&root, &mono.id),
+                mono::memory::facts::track(&root, &mono.id, &mono::memory::date()),
             ))
         });
         cx.spawn(async move |this, cx| {

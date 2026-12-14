@@ -69,6 +69,8 @@ export const SAMPLE_PARAMS: Record<MethodName, Record<string, unknown>> = {
   "device.push": {},
   "device.enroll": {},
   "device.selection": {},
+  "device.confirm": { deviceId: "device-example", ticket: "ticket-1" },
+  "device.deny": { deviceId: "device-example", ticket: "ticket-1" },
   "cloud.instances": {},
   "cloud.startOptions": { projectId: "proj-alpha" },
   "cloud.stop": { sessionId: "sess-codespace-1" },
