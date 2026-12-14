@@ -444,6 +444,56 @@ impl Monos {
         Ok(Value::Null)
     }
 
+    /// `mono.board` (read) and `mono.boardUpdate` (the user's change to one item: done,
+    /// reopen, delete, priority or a note for the Mono), off the UI thread. The device acts as
+    /// the user, through the same rules as the desktop's Mono tasks tab.
+    pub fn mobile_board(
+        &mut self,
+        id: &str,
+        update: bool,
+        params: &Value,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Result<Value, String>> {
+        if self.roster.get(id).is_none() {
+            return gpui::Task::ready(Err("Mono is no longer available".into()));
+        }
+        let change = if update {
+            let Some(map) = params.as_object() else {
+                return gpui::Task::ready(Err("Invalid parameters".into()));
+            };
+            let item = map.get("id").and_then(Value::as_str).unwrap_or_default();
+            if item.is_empty() || item.len() > 64 {
+                return gpui::Task::ready(Err("id must be a board item id".into()));
+            }
+            match mono::board::UserAction::from_input(map) {
+                Ok(action) => Some((item.to_owned(), action)),
+                Err(error) => return gpui::Task::ready(Err(error)),
+            }
+        } else {
+            None
+        };
+        let store = self.store.clone();
+        let target = id.to_owned();
+        let work = cx.background_executor().spawn(async move {
+            let db = locked(&store)?;
+            if let Some((item, action)) = change {
+                mono::board::user_action(&db, &target, &item, action, now_ms())?;
+            }
+            mono::board::user_view(&db, &target, now_ms())
+        });
+        let id = id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            if update && result.is_ok() {
+                let _ = this.update(cx, |this, cx| {
+                    this.board_changed(&id, cx);
+                    cx.notify();
+                });
+            }
+            result
+        })
+    }
+
     /// The soul or memory whole, as the phone's editor opens it, or saved over
     /// the text it opened: a save whose `expectedHash` no longer matches is
     /// refused, so the phone never overwrites what the Mono wrote meanwhile.

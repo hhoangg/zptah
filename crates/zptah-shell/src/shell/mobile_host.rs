@@ -1493,6 +1493,7 @@ impl Shell {
                 self.mobile_mono(request, cx)
             }
             "mono.file" | "mono.saveFile" => self.mobile_mono_file(request, cx),
+            "mono.board" | "mono.boardUpdate" => self.mobile_mono_board(request, cx),
             "chief.profile" | "chief.proposals" | "chief.machines" => {
                 self.mobile_chief_read(request, cx)
             }
@@ -4233,6 +4234,23 @@ impl Shell {
     }
 
     /// A Mono's soul or memory for the phone to read, or its edit to save.
+    /// `mono.board` and `mono.boardUpdate`: a selected Mono's task board, read or changed as the
+    /// user. The policy already refused `mono.boardUpdate` to a read-only device.
+    fn mobile_mono_board(&mut self, request: Request, cx: &mut Context<Self>) {
+        let id = string(&request.params, "monoId").unwrap_or_default();
+        if !in_selection(&request.device.monos, &id) {
+            return request.reply(Err(not_selected()));
+        }
+        let Some(monos) = self.monos.clone() else {
+            return request.reply(Err("Mono is no longer available".into()));
+        };
+        let update = request.method == "mono.boardUpdate";
+        let work = monos.update(cx, |monos, cx| {
+            monos.mobile_board(&id, update, &request.params, cx)
+        });
+        cx.spawn(async move |_, _| request.reply(work.await.map_err(Failure::from)))
+            .detach();
+    }
     fn mobile_mono_file(&mut self, request: Request, cx: &mut Context<Self>) {
         let id = string(&request.params, "monoId").unwrap_or_default();
         if !in_selection(&request.device.monos, &id) {
@@ -5616,6 +5634,8 @@ mod tests {
                 ];
                 let mono_methods = [
                     "mono.profile",
+                    "mono.board",
+                    "mono.boardUpdate",
                     "mono.update",
                     "mono.delete",
                     "mono.reset",
