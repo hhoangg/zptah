@@ -251,7 +251,7 @@ was before the pages existed. The design note's "default off" rollout is not use
 already ship on.
 
 A read that needs a login is the one exception to "everything is on": it is off until the user turns
-it on (the settings row says "off until you turn it on"). A Mono's own choice is an exception to
+it on (the settings row says "off by default"). A Mono's own choice is an exception to
 the global one in both directions.
 
 **Settings > Browser > Site adapters** (the app's Settings window, rail group Browser) edits the

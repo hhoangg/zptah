@@ -1288,12 +1288,11 @@ fn the_page_says_when_the_browser_is_off_and_a_remote_change_keeps_the_site_choi
 
 // ---- Settings > Browser > Site adapters (all Monos) ----
 
-/// The app's Settings window (an ordinary height, [`GLOBAL_HEIGHT`]) with the Site adapters page
-/// drawing through the test's Monos manager. [`Global::tap`] scrolls the target row into view, so
-/// the list can grow with every adapter.
-/// The height of the Settings window of these tests, in pixels.
+/// The height of the Settings window of these tests, in pixels (an ordinary window:
+/// [`Global::tap`] scrolls the target row into view, so the list can grow with every adapter).
 const GLOBAL_HEIGHT: f32 = 1000.;
 
+/// The app's Settings window with the Site adapters page drawing through the test's Monos manager.
 struct Global {
     s: Setup,
     visual: VisualTestContext,
