@@ -1,0 +1,14 @@
+[
+  {
+    "location": "Exampleton",
+    "country": "Examplia",
+    "description": "Overcast",
+    "temp_c": 5,
+    "feels_like_c": 3,
+    "humidity": 81,
+    "wind_kmph": 19,
+    "wind_dir": "WSW",
+    "precip_mm": 0.2,
+    "uv_index": 1
+  }
+]

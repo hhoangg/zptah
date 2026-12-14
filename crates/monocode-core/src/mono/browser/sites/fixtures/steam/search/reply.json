@@ -1,0 +1,54 @@
+{
+  "total": 3,
+  "items": [
+    {
+      "type": "app",
+      "name": "Example Tycoon",
+      "id": 9000001,
+      "price": {
+        "currency": "USD",
+        "initial": 1999,
+        "final": 999
+      },
+      "tiny_image": "https://example.org/capsule/9000001.jpg",
+      "metascore": "84",
+      "platforms": {
+        "windows": true,
+        "mac": true,
+        "linux": false
+      },
+      "streamingvideo": false
+    },
+    {
+      "type": "app",
+      "name": "Tycoon Free Edition",
+      "id": 9000002,
+      "tiny_image": "https://example.org/capsule/9000002.jpg",
+      "metascore": "",
+      "platforms": {
+        "windows": true,
+        "mac": false,
+        "linux": false
+      },
+      "streamingvideo": false
+    },
+    {
+      "type": "app",
+      "name": "Space Tycoon: Deluxe",
+      "id": 9000003,
+      "price": {
+        "currency": "USD",
+        "initial": 2999,
+        "final": 2999
+      },
+      "tiny_image": "https://example.org/capsule/9000003.jpg",
+      "metascore": "71",
+      "platforms": {
+        "windows": true,
+        "mac": false,
+        "linux": true
+      },
+      "streamingvideo": false
+    }
+  ]
+}

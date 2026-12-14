@@ -1,0 +1,53 @@
+{
+  "total": 3,
+  "offset": 0,
+  "data": [
+    {
+      "paperId": "0123456789abcdef0123456789abcdef01234567",
+      "externalIds": {
+        "DOI": "10.9999/example.incremental",
+        "CorpusId": 900000001
+      },
+      "url": "https://www.semanticscholar.org/paper/0123456789abcdef0123456789abcdef01234567",
+      "title": "A Survey of Incremental Parsing",
+      "year": 2021,
+      "citationCount": 412,
+      "authors": [
+        {
+          "authorId": "90000001",
+          "name": "Ada Example"
+        },
+        {
+          "authorId": "90000002",
+          "name": "Bob Sample"
+        }
+      ]
+    },
+    {
+      "paperId": "89abcdef0123456789abcdef0123456789abcdef",
+      "externalIds": {
+        "ArXiv": "2101.00001",
+        "CorpusId": 900000002
+      },
+      "url": "https://www.semanticscholar.org/paper/89abcdef0123456789abcdef0123456789abcdef",
+      "title": "Parsing Expression Grammars Revisited",
+      "year": 2018,
+      "citationCount": 88,
+      "authors": [
+        {
+          "authorId": "90000003",
+          "name": "Cy Test"
+        }
+      ]
+    },
+    {
+      "paperId": "fedcba9876543210fedcba9876543210fedcba98",
+      "externalIds": null,
+      "url": "https://www.semanticscholar.org/paper/fedcba9876543210fedcba9876543210fedcba98",
+      "title": "Notes on Recursive Descent",
+      "year": null,
+      "citationCount": 0,
+      "authors": []
+    }
+  ]
+}

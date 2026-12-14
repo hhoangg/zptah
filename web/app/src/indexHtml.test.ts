@@ -14,9 +14,11 @@ describe("index.html iOS home-screen meta", () => {
     const withoutComments = html.replace(/<!--[\s\S]*?-->/g, "");
     expect(withoutComments).not.toMatch(/<meta\b[^>]*apple-mobile-web-app-status-bar-style/i);
   });
-  // Without viewport-fit=cover the safe-area bottom reads 0 and the composer lands in the home indicator zone.
-  it("keeps viewport-fit=cover", () => {
-    expect(meta("viewport")).toContain("viewport-fit=cover");
+  // viewport-fit=cover makes iOS 27 draw a soft blur over the top of the installed app (header band washed out). Without
+  // it the web view stays below the status bar and env(safe-area-inset-*) is 0, so the padding built on it is harmless.
+  it("does not use viewport-fit=cover", () => {
+    expect(meta("viewport")).toBeDefined();
+    expect(meta("viewport")).not.toContain("viewport-fit");
   });
 });
 
@@ -29,5 +31,15 @@ describe("index.html favicon links", () => {
   const manifest = JSON.parse(readFileSync(resolve(import.meta.dirname, "..", "public", "manifest.webmanifest"), "utf8")) as { icons: { src: string }[] };
   it("points every link at a file in public/", () => {
     for (const href of [...hrefs, ...manifest.icons.map((i) => i.src)]) expect(() => readFileSync(resolve(import.meta.dirname, "..", "public", href.slice(1)))).not.toThrow();
+  });
+});
+
+describe("the /d app frame and the document scroller", () => {
+  const css = readFileSync(resolve(import.meta.dirname, "styles", "index.css"), "utf8");
+  // iOS 27 draws the scroll-edge blur over the top band while the document can scroll (html overflow hidden is not enough).
+  // Only the /d frame (a fixed-height column) may pin the body: the other routes scroll the document.
+  it("pins the body only while the /d frame is mounted", () => {
+    expect(css).toMatch(/html:has\(\[data-app-frame\]\)\s+body\s*{[^}]*position:\s*fixed;[^}]*inset:\s*0;[^}]*overflow:\s*hidden;[^}]*}/);
+    expect(css).not.toMatch(/(^|\n)(html|body)\s*{[^}]*position:\s*fixed/);
   });
 });
