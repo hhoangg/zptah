@@ -1069,3 +1069,39 @@ fn the_context_block_carries_the_checkpoint_only_when_there_is_one() {
     // The same file gives the same block, so the hash-gated re-send stays quiet on normal turns.
     assert_eq!(with, context(&mono, &files, exe, true, None));
 }
+
+fn launched(session_id: i64) -> Launch {
+    serde_json::from_value(serde_json::json!({
+        "sessionId": session_id,
+        "cwd": "/shared",
+        "title": "t",
+        "harness": "codex",
+        "originTurn": 0,
+        "notifyOnComplete": false,
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_mono_sees_only_peers_launches_as_not_its_own() {
+    // Two Monos share a project: A must not report B's session (issue #298).
+    let mut roster = Roster::default();
+    for id in ["a", "b"] {
+        roster.monos.push(Mono {
+            id: id.into(),
+            projects: vec!["/shared".into()],
+            ..Default::default()
+        });
+    }
+    roster.get_mut("a").unwrap().launches = vec![launched(1), launched(2)];
+    roster.get_mut("b").unwrap().launches = vec![launched(3), launched(2)];
+    let for_a = roster.others_launches("a");
+    assert!(for_a.contains(&3), "B's session is left with B");
+    assert!(
+        !for_a.contains(&1) && !for_a.contains(&2),
+        "A keeps its own"
+    );
+    let for_b = roster.others_launches("b");
+    assert!(for_b.contains(&1) && !for_b.contains(&3) && !for_b.contains(&2));
+    assert!(roster.others_launches("missing").len() == 3);
+}
