@@ -1,0 +1,16 @@
+[
+  {
+    "id": 9001,
+    "name": "Example Frontier",
+    "genres": [
+      "Drama",
+      "Science-Fiction"
+    ],
+    "status": "Ended",
+    "premiered": "2011-04-17",
+    "network": "Example Network",
+    "rating": 8.6,
+    "imdb": "tt9000001",
+    "summary": "<p><b>Example Frontier</b> follows a small crew through an invented galaxy.</p>"
+  }
+]

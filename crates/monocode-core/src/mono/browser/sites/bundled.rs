@@ -2,6 +2,14 @@
 //! list equal to the files in `adapters/` and their hashes equal to `manifest.json`.
 pub const FILES: &[(&str, &str)] = &[
     (
+        "archive/search.toml",
+        include_str!("adapters/archive/search.toml"),
+    ),
+    (
+        "archive/wayback.toml",
+        include_str!("adapters/archive/wayback.toml"),
+    ),
+    (
         "arxiv/search.toml",
         include_str!("adapters/arxiv/search.toml"),
     ),
@@ -22,6 +30,10 @@ pub const FILES: &[(&str, &str)] = &[
         include_str!("adapters/devto/article.toml"),
     ),
     ("devto/tag.toml", include_str!("adapters/devto/tag.toml")),
+    (
+        "dictionary/search.toml",
+        include_str!("adapters/dictionary/search.toml"),
+    ),
     (
         "dockerhub/image.toml",
         include_str!("adapters/dockerhub/image.toml"),
@@ -78,6 +90,14 @@ pub const FILES: &[(&str, &str)] = &[
         include_str!("adapters/homebrew/formula.toml"),
     ),
     (
+        "lichess/top.toml",
+        include_str!("adapters/lichess/top.toml"),
+    ),
+    (
+        "lichess/user.toml",
+        include_str!("adapters/lichess/user.toml"),
+    ),
+    (
         "lobsters/front.toml",
         include_str!("adapters/lobsters/front.toml"),
     ),
@@ -89,6 +109,7 @@ pub const FILES: &[(&str, &str)] = &[
         "maven/search.toml",
         include_str!("adapters/maven/search.toml"),
     ),
+    ("mdn/search.toml", include_str!("adapters/mdn/search.toml")),
     (
         "npm/package.toml",
         include_str!("adapters/npm/package.toml"),
@@ -102,6 +123,14 @@ pub const FILES: &[(&str, &str)] = &[
         include_str!("adapters/nuget/search.toml"),
     ),
     (
+        "openalex/search.toml",
+        include_str!("adapters/openalex/search.toml"),
+    ),
+    (
+        "openalex/work.toml",
+        include_str!("adapters/openalex/work.toml"),
+    ),
+    (
         "osv/vulnerability.toml",
         include_str!("adapters/osv/vulnerability.toml"),
     ),
@@ -112,6 +141,14 @@ pub const FILES: &[(&str, &str)] = &[
     (
         "packagist/search.toml",
         include_str!("adapters/packagist/search.toml"),
+    ),
+    (
+        "podcasts/search.toml",
+        include_str!("adapters/podcasts/search.toml"),
+    ),
+    (
+        "podcasts/top.toml",
+        include_str!("adapters/podcasts/top.toml"),
     ),
     (
         "pypi/package.toml",
@@ -134,6 +171,14 @@ pub const FILES: &[(&str, &str)] = &[
         include_str!("adapters/rubygems/search.toml"),
     ),
     (
+        "semanticscholar/paper.toml",
+        include_str!("adapters/semanticscholar/paper.toml"),
+    ),
+    (
+        "semanticscholar/search.toml",
+        include_str!("adapters/semanticscholar/search.toml"),
+    ),
+    (
         "stackoverflow/answers.toml",
         include_str!("adapters/stackoverflow/answers.toml"),
     ),
@@ -145,8 +190,32 @@ pub const FILES: &[(&str, &str)] = &[
         "stackoverflow/search.toml",
         include_str!("adapters/stackoverflow/search.toml"),
     ),
+    (
+        "steam/search.toml",
+        include_str!("adapters/steam/search.toml"),
+    ),
+    (
+        "steam/top_sellers.toml",
+        include_str!("adapters/steam/top_sellers.toml"),
+    ),
+    (
+        "tvmaze/search.toml",
+        include_str!("adapters/tvmaze/search.toml"),
+    ),
+    (
+        "tvmaze/show.toml",
+        include_str!("adapters/tvmaze/show.toml"),
+    ),
     ("v2ex/hot.toml", include_str!("adapters/v2ex/hot.toml")),
     ("v2ex/topic.toml", include_str!("adapters/v2ex/topic.toml")),
+    (
+        "wikidata/entity.toml",
+        include_str!("adapters/wikidata/entity.toml"),
+    ),
+    (
+        "wikidata/search.toml",
+        include_str!("adapters/wikidata/search.toml"),
+    ),
     (
         "wikipedia/search.toml",
         include_str!("adapters/wikipedia/search.toml"),
@@ -154,6 +223,14 @@ pub const FILES: &[(&str, &str)] = &[
     (
         "wikipedia/summary.toml",
         include_str!("adapters/wikipedia/summary.toml"),
+    ),
+    (
+        "wttr/current.toml",
+        include_str!("adapters/wttr/current.toml"),
+    ),
+    (
+        "wttr/forecast.toml",
+        include_str!("adapters/wttr/forecast.toml"),
     ),
     (
         "youtube/search.toml",

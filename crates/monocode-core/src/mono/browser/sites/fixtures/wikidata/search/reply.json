@@ -1,0 +1,58 @@
+{
+  "searchinfo": {
+    "search": "parser"
+  },
+  "search": [
+    {
+      "id": "Q900001",
+      "title": "Q900001",
+      "pageid": 9100001,
+      "display": {
+        "label": {
+          "value": "parser",
+          "language": "en"
+        }
+      },
+      "repository": "wikidata",
+      "url": "//www.wikidata.org/wiki/Q900001",
+      "concepturi": "http://www.wikidata.org/entity/Q900001",
+      "label": "parser",
+      "description": "program that analyses text against a grammar",
+      "match": {
+        "type": "label",
+        "language": "en",
+        "text": "parser"
+      }
+    },
+    {
+      "id": "Q900002",
+      "title": "Q900002",
+      "pageid": 9100002,
+      "repository": "wikidata",
+      "url": "//www.wikidata.org/wiki/Q900002",
+      "concepturi": "http://www.wikidata.org/entity/Q900002",
+      "label": "Parser combinator",
+      "description": "higher-order function used to build parsers",
+      "match": {
+        "type": "label",
+        "language": "en",
+        "text": "Parser combinator"
+      }
+    },
+    {
+      "id": "Q900003",
+      "title": "Q900003",
+      "pageid": 9100003,
+      "repository": "wikidata",
+      "url": "//www.wikidata.org/wiki/Q900003",
+      "concepturi": "http://www.wikidata.org/entity/Q900003",
+      "label": "Lark",
+      "match": {
+        "type": "alias",
+        "language": "en",
+        "text": "Lark parser"
+      }
+    }
+  ],
+  "success": 1
+}

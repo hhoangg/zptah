@@ -1,0 +1,23 @@
+[
+  {
+    "title": "Fetch API",
+    "slug": "Web/API/Fetch_API",
+    "summary": "The Fetch API provides an interface for fetching resources, including across the network.",
+    "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+    "score": 312.5
+  },
+  {
+    "title": "Window: fetch() method",
+    "slug": "Web/API/Window/fetch",
+    "summary": "The fetch() method of the Window interface starts the process of fetching a resource from the network.",
+    "url": "https://developer.mozilla.org/en-US/docs/Web/API/Window/fetch",
+    "score": 280.25
+  },
+  {
+    "title": "Request: Request() constructor",
+    "slug": "Web/API/Request/Request",
+    "summary": "The Request() constructor creates a new Request object.",
+    "url": "https://developer.mozilla.org/en-US/docs/Web/API/Request/Request",
+    "score": 120.0
+  }
+]

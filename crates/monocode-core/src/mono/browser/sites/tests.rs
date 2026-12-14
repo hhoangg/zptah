@@ -323,6 +323,34 @@ fn a_raw_slash_argument_refuses_dot_segments() {
     }
 }
 
+#[test]
+fn wayback_refuses_an_address_that_could_carry_a_secret_to_archive_org() {
+    let registry = Registry::bundled();
+    let a = registry.get("archive.wayback").expect("bundled");
+    for ok in [
+        "example.com",
+        "example.com/docs/page.html",
+        "https://example.com/",
+        "http://example.com/a/b",
+        "https://medium.com/@someone/post",
+        "example.com:8080/x",
+    ] {
+        assert!(a.check_args(&json!({"target": ok})).is_ok(), "{ok}");
+    }
+    for bad in [
+        "https://example.com/page?token=abc",
+        "example.com?x=1",
+        "https://example.com/page#frag",
+        "https://user:pass@example.com/",
+        "user@example.com",
+        "https://example.com/a b",
+        "",
+        &format!("example.com/{}", "a".repeat(300)),
+    ] {
+        assert!(a.check_args(&json!({"target": bad})).is_err(), "{bad}");
+    }
+}
+
 // ---- JSON path ----
 
 #[test]
