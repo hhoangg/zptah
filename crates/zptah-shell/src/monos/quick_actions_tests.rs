@@ -306,7 +306,10 @@ fn a_failed_action_message_sent_again_keeps_its_cap_under_the_new_id(cx: &mut Te
     s.manager.read_with(cx, |m, _| {
         assert_eq!(m.inflight[&s.id].id, again);
         let turn = &m.roster.get(&s.id).unwrap().quick_turns[0];
-        assert_eq!((turn.message.as_str(), turn.level), (again.as_str(), Level::Propose));
+        assert_eq!(
+            (turn.message.as_str(), turn.level),
+            (again.as_str(), Level::Propose)
+        );
     });
     // It succeeds: the turn is over and its cap is dropped.
     end_turn(&s, "Ready", cx);
