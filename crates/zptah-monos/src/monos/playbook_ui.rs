@@ -28,7 +28,7 @@ impl Monos {
         let nightly = card()
             .child(switch_setting(
                 "Nightly check",
-                "Off by default. Each night at 02:00 the Mono reviews its board, PRs, sessions and token use against this playbook and reports only what needs you. The run starts with read-only access and without the Mono's browser, so it cannot change anything; a check that needs a command that writes, or a login, is reported as \"could not check\". Change the time in Habits.",
+                "Off by default. Each night at 02:00 the Mono reviews its board, PRs, sessions and token use against this playbook and reports only what needs you. The run starts with read-only access and without the Mono's browser, and without your own MCP servers, so it cannot change anything. It runs only when the Mono's chat uses Claude or Codex; on any other agent it refuses to start. A check that needs a command that writes, or a login, is reported as \"could not check\". Change the time in Habits.",
                 false,
                 toggle.into_any_element(),
             ))

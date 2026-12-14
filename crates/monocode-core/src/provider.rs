@@ -1777,6 +1777,9 @@ fn run_operation(
     {
         return Err(CHIEF_HARNESS_REFUSAL.into());
     }
+    if let Some(refusal) = isolation_refusal(request.kind, &request.settings) {
+        return Err(refusal);
+    }
     // A Mono's shell command that runs `ardia` skips the browser gate: it is recorded in the audit.
     let mut shell_audit = crate::mono::browser::ardia::shell::ShellAudit::new(
         request.settings.mono.as_ref(),
@@ -2260,6 +2263,19 @@ fn isolated_mcp(settings: &Settings) -> bool {
         && settings.mono.as_ref().is_some_and(|m| !m.is_chief())
 }
 
+/// Refuses an isolated launch (`isolate_mcp`, the nightly check) on a harness that cannot keep
+/// the user's MCP servers out: only the Claude and Codex launches implement the isolation. Pi,
+/// OpenCode and the ACP agents load their own MCP configuration, so they fail closed here
+/// instead of running unattended with servers outside every app gate.
+fn isolation_refusal(kind: Kind, settings: &Settings) -> Option<String> {
+    (isolated_mcp(settings) && !matches!(kind, Kind::Claude | Kind::Codex)).then(|| {
+        format!(
+            "The nightly check runs only on Claude or Codex: {} would load your own MCP servers, which the check must not use. Switch this Mono's chat to Claude or Codex, or turn the nightly check off.",
+            kind.label()
+        )
+    })
+}
+
 /// The Codex home this command will read: its own `CODEX_HOME`, else the app's, else `~/.codex`.
 fn codex_home_of(command: &Command) -> PathBuf {
     command
@@ -2277,13 +2293,17 @@ fn codex_home_of(command: &Command) -> PathBuf {
 /// configuration table by table, so `mcp_servers={}` would leave the user's servers in place, and
 /// an override for a server that is not configured fails the launch: hence one `enabled=false`
 /// per name found. A name that cannot be written as a key refuses the launch rather than leave
-/// the server on.
+/// the server on. The scan errs towards more names: a habit run starts in `$HOME`, so with a
+/// non-default Codex home (`CODEX_HOME` of another account) `$HOME/.codex/config.toml` is still
+/// read as a project layer. If Codex does not load that file, an override for one of its servers
+/// fails the launch; that stops the run (fail closed) and never leaves a server on.
 fn codex_user_mcp_off(command: &mut Command, home: &Path, cwd: &Path) -> Result<(), String> {
     command.args(["-c", "features.apps=false", "-c", "features.plugins=false"]);
-    let mut files = vec![
-        home.join("config.toml"),
-        PathBuf::from("/etc/codex/config.toml"),
-    ];
+    let mut files = vec![home.join("config.toml")];
+    // Codex reads a system layer only on Unix.
+    if cfg!(unix) {
+        files.push(PathBuf::from("/etc/codex/config.toml"));
+    }
     files.extend(cwd.ancestors().map(|dir| dir.join(".codex/config.toml")));
     let mut names = std::collections::BTreeSet::new();
     for file in files {
@@ -2706,6 +2726,41 @@ mod tests {
             provider_id: None,
             model: None,
             settings,
+        }
+    }
+
+    #[test]
+    fn an_isolated_launch_on_a_harness_without_isolation_is_refused_before_spawn() {
+        let dir = tempfile::tempdir().unwrap();
+        for kind in Kind::ALL {
+            let request = isolated_request(kind, dir.path(), true);
+            let supported = matches!(kind, Kind::Claude | Kind::Codex);
+            assert_eq!(
+                isolation_refusal(kind, &request.settings).is_none(),
+                supported,
+                "{kind:?}"
+            );
+            let plain = isolated_request(kind, dir.path(), false);
+            assert!(
+                isolation_refusal(kind, &plain.settings).is_none(),
+                "{kind:?}"
+            );
+            if supported {
+                continue;
+            }
+            // The refusal comes from `run_operation` itself, before any process is spawned.
+            let err = run_operation(
+                request,
+                Arc::new(AtomicBool::new(false)),
+                None,
+                false,
+                false,
+                false,
+                |_| Ok(()),
+            )
+            .unwrap_err();
+            assert!(err.contains("only on Claude or Codex"), "{kind:?}: {err}");
+            assert!(err.contains(kind.label()), "{kind:?}: {err}");
         }
     }
 
