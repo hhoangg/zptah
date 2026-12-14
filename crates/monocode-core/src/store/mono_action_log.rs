@@ -159,8 +159,12 @@ mod tests {
         let store = Store::open(std::path::Path::new(":memory:")).unwrap();
         let day = 24 * 60 * 60 * 1000;
         let now = MAX_AGE_MS + 10 * day;
-        store.mono_action_append(&entry("m1", now - MAX_AGE_MS - day)).unwrap();
-        store.mono_action_append(&entry("m2", now - MAX_AGE_MS - day)).unwrap();
+        store
+            .mono_action_append(&entry("m1", now - MAX_AGE_MS - day))
+            .unwrap();
+        store
+            .mono_action_append(&entry("m2", now - MAX_AGE_MS - day))
+            .unwrap();
         // The next append of m1 ages out m1's old row; m2's stays until m2 writes.
         store.mono_action_append(&entry("m1", now)).unwrap();
         let all = Filter {
@@ -173,9 +177,17 @@ mod tests {
         for n in 0..5 {
             store.mono_action_append(&entry("m3", now + n)).unwrap();
         }
-        assert_eq!(store.mono_actions_prune("m3", now + 5, MAX_AGE_MS, 3).unwrap(), 2);
+        assert_eq!(
+            store
+                .mono_actions_prune("m3", now + 5, MAX_AGE_MS, 3)
+                .unwrap(),
+            2
+        );
         let kept = store.mono_actions("m3", &all).unwrap();
-        assert_eq!(kept.iter().map(|e| e.at).collect::<Vec<_>>(), [now + 4, now + 3, now + 2]);
+        assert_eq!(
+            kept.iter().map(|e| e.at).collect::<Vec<_>>(),
+            [now + 4, now + 3, now + 2]
+        );
     }
 
     #[test]
