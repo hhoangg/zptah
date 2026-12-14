@@ -1,0 +1,35 @@
+schema = 1
+command = "rubygems.gem"
+version = "1.0.0"
+summary = "A RubyGems gem: latest version, summary, authors, licenses, downloads and links"
+origins = ["rubygems.org"]
+login = "none"
+channel = ["public"]
+required = ["name", "version"]
+
+[args.name]
+type = "string"
+pattern = '[A-Za-z0-9][A-Za-z0-9._-]{0,99}'
+description = "The gem name, such as rake"
+
+[public]
+kind = "http"
+url = "https://rubygems.org/api/v1/gems/{name}.json"
+map = { summary = "$.info", licenses = "$.licenses", released = "$.version_created_at", homepage = "$.homepage_uri", source = "$.source_code_uri" }
+
+[fields]
+name = "string"
+version = "string"
+summary = "text"
+authors = "string"
+licenses = "list"
+downloads = "int"
+version_downloads = "int"
+released = "datetime"
+homepage = "url"
+source = "url"
+
+[check]
+args = { name = "rake" }
+min_count = 1
+required = ["name", "version", "downloads"]
