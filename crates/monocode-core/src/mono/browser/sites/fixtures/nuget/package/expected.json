@@ -1,0 +1,24 @@
+[
+  {
+    "id": "Demo.TinyParse",
+    "version": "4.2.0",
+    "title": "TinyParse",
+    "description": "A tiny incremental parser for .NET",
+    "authors": [
+      "Ada Example",
+      "Bob Sample"
+    ],
+    "owners": [
+      "demo-org",
+      "adae"
+    ],
+    "tags": [
+      "parser",
+      "incremental",
+      "grammar"
+    ],
+    "downloads": 15230442,
+    "verified": true,
+    "project_url": "https://example.org/tinyparse"
+  }
+]

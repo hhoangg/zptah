@@ -1,0 +1,36 @@
+schema = 1
+command = "packagist.search"
+version = "1.0.0"
+summary = "Search Packagist (Composer) packages: name, description, downloads, favers and repository"
+origins = ["packagist.org"]
+login = "none"
+channel = ["public"]
+required = ["name"]
+
+[limit]
+default = 10
+max = 50
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,200}'
+description = "What to search for, such as logging"
+
+[public]
+kind = "http"
+url = "https://packagist.org/search.json?q={query}&per_page={limit}"
+select = "$.results[*]"
+map = { repository = "$.repository" }
+
+[fields]
+name = "string"
+description = "string"
+downloads = "int"
+favers = "int"
+repository = "url"
+url = "url"
+
+[check]
+args = { query = "monolog" }
+min_count = 3
+required = ["name", "downloads"]

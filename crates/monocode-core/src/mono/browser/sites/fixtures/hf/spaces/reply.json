@@ -1,0 +1,29 @@
+[
+  {
+    "_id": "000000000000000000000021",
+    "id": "demo-org/tiny-chat",
+    "likes": 16555,
+    "private": false,
+    "sdk": "docker",
+    "tags": ["docker", "chat", "region:us"],
+    "createdAt": "2025-03-26T19:26:05.000Z"
+  },
+  {
+    "_id": "000000000000000000000022",
+    "id": "acme/tiny-diffusion",
+    "likes": 4173,
+    "private": false,
+    "sdk": "gradio",
+    "tags": ["gradio", "image-generation", "region:us"],
+    "createdAt": "2026-04-17T09:30:00.000Z"
+  },
+  {
+    "_id": "000000000000000000000023",
+    "id": "example/tiny-demo",
+    "likes": 8,
+    "private": false,
+    "sdk": "static",
+    "tags": ["static"],
+    "createdAt": "2026-12-05T16:00:00.000Z"
+  }
+]
