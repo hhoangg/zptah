@@ -26,11 +26,37 @@ struct State {
     recent: HashMap<String, (Instant, u32)>,
 }
 
+fn directory() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join("Library/Logs/zptah"))
+}
+
+/// The last `max_bytes` of the log, for a bug report. The app has one log location, under
+/// `$HOME/Library/Logs/zptah`, and no log directory of its own on Windows (where `HOME` is
+/// normally unset, so nothing is written) or a platform path on Linux. A report from those
+/// systems therefore carries no log lines unless `HOME` is set; this returns an empty string when
+/// there is no log. The caller redacts it.
+pub(crate) fn recent(max_bytes: usize) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Some(path) = directory().map(|dir| dir.join("gpui.log")) else {
+        return String::new();
+    };
+    let Ok(mut file) = File::open(path) else {
+        return String::new();
+    };
+    let len = file.metadata().map_or(0, |meta| meta.len());
+    let start = len.saturating_sub(max_bytes as u64);
+    let mut bytes = Vec::new();
+    if file.seek(SeekFrom::Start(start)).is_err() || file.read_to_end(&mut bytes).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 pub(crate) fn init() {
-    let Some(home) = std::env::var_os("HOME") else {
+    let Some(directory) = directory() else {
         return;
     };
-    let directory = PathBuf::from(home).join("Library/Logs/zptah");
     if std::fs::create_dir_all(&directory).is_err() {
         return;
     }

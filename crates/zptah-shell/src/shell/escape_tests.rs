@@ -253,6 +253,15 @@ fn link_dialog_escape_does_not_stop_the_session(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn bug_report_dialog_escape_does_not_stop_the_session(cx: &mut TestAppContext) {
+    overlay_case(
+        cx,
+        |shell, w, cx| shell.open_bug_report(w, cx),
+        |shell, _| shell.bug_report.is_some(),
+    );
+}
+
+#[gpui::test]
 fn action_dialog_escape_does_not_stop_the_session(cx: &mut TestAppContext) {
     overlay_case(
         cx,

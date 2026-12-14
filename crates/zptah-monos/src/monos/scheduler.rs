@@ -1432,9 +1432,13 @@ impl Monos {
             .filter(|m| m.heartbeat_minutes > 0 && m.session_id.is_some() && m.outbox.is_empty())
             .filter(|m| !self.chats.get(&m.id).is_some_and(|v| v.read(cx).busy))
             .filter(|m| !self.inflight.contains_key(&m.id))
-            .map(|m| HeartbeatCandidate {
-                mono: m.clone(),
-                skip: skip.clone(),
+            .map(|m| {
+                let mut skip = skip.clone();
+                skip.extend(self.roster.others_launches(&m.id));
+                HeartbeatCandidate {
+                    mono: m.clone(),
+                    skip,
+                }
             })
             .collect()
     }

@@ -5,6 +5,7 @@ pub mod app_access;
 pub mod app_update;
 pub mod attachment;
 pub mod brand;
+pub mod bug_report;
 pub mod catalog;
 pub mod checkpoint;
 pub mod cloud_sessions;

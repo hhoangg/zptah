@@ -1,0 +1,64 @@
+{
+  "note": "Shared by the Rust scrub (crates/monocode-core/src/bug_report.rs) and the TS redact (redact.ts). {TOKEN} is replaced by a fake token the tests assemble, so no token-shaped text sits in the source. `present` strings must survive, `absent` strings must not appear, `unchanged` means the output equals the input.",
+  "vectors": [
+    {
+      "name": "a token in a URL, a header or prose",
+      "input": "clone failed https://ada:{TOKEN}@github.com/x/y\nAuthorization: Bearer {TOKEN}\nmy token is {TOKEN}",
+      "present": ["github.com/x/y"],
+      "absent": ["{TOKEN}", "a1B2c3D4"]
+    },
+    {
+      "name": "macOS home folder",
+      "input": "ERROR cannot read /Users/ada/Code/secret-client/app.rs",
+      "present": ["~/Code/secret-client/app.rs"],
+      "absent": ["/Users/ada"]
+    },
+    {
+      "name": "Linux home folder",
+      "input": "WARN missing /home/grace/.config/zptah/settings.json",
+      "present": ["~/.config/zptah/settings.json"],
+      "absent": ["/home/grace", "grace"]
+    },
+    {
+      "name": "Windows home folder, backslashes",
+      "input": "ERROR open C:\\Users\\Ada\\AppData\\Local\\zptah\\gpui.log failed",
+      "present": ["~\\AppData\\Local\\zptah\\gpui.log"],
+      "absent": ["C:\\Users\\Ada", "Ada"]
+    },
+    {
+      "name": "Windows home folder on another drive, forward slashes",
+      "input": "ERROR open D:/Users/ada/Code/app.rs failed",
+      "present": ["~/Code/app.rs"],
+      "absent": ["D:/Users/ada", "/ada/"]
+    },
+    {
+      "name": "Windows home folder escaped inside JSON",
+      "input": "{\"path\":\"C:\\\\Users\\\\ada\\\\Code\\\\app.rs\"}",
+      "present": ["Code"],
+      "absent": ["Users", "ada"]
+    },
+    {
+      "name": "e-mail address",
+      "input": "signed in as ada@example.com",
+      "present": ["signed in as"],
+      "absent": ["ada@example.com"]
+    },
+    {
+      "name": "secret query values",
+      "input": "GET /pair?ticket=xyz789&x=1 and https://h.example/cb?state=ok&code=abc123&api_key=k-555&sig=s1gn",
+      "present": ["x=1", "state=ok"],
+      "absent": ["xyz789", "abc123", "k-555", "s1gn"]
+    },
+    {
+      "name": "secret JSON values and assignments",
+      "input": "{\"password\": \"hunter2\"} API_KEY=abc123",
+      "present": [],
+      "absent": ["hunter2", "abc123"]
+    },
+    {
+      "name": "ordinary text",
+      "input": "TypeError: x is undefined at render",
+      "unchanged": true
+    }
+  ]
+}

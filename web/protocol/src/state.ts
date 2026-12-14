@@ -34,6 +34,8 @@ export const KNOWN_CAPABILITIES = [
   "workflows",
   /** The desktop answers `host.health`: its CPU, memory and the heavy processes of its sessions. */
   "hostHealth",
+  /** The desktop accepts `device.confirm` and `device.deny` from any confirmed web device: it can decide on a device that waits. */
+  "deviceApproval",
   /** A Control web device may set a Mono's own chat to Full access: warning confirmed and a passkey ticket each time. */
   "monoFullAccess",
 ] as const;
