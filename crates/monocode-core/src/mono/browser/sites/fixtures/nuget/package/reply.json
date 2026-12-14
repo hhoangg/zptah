@@ -1,0 +1,21 @@
+{
+  "totalHits": 1,
+  "data": [
+    {
+      "@type": "Package",
+      "id": "Demo.TinyParse",
+      "version": "4.2.0",
+      "description": "A tiny incremental parser for .NET",
+      "summary": "",
+      "title": "TinyParse",
+      "projectUrl": "https://example.org/tinyparse",
+      "tags": ["parser", "incremental", "grammar"],
+      "authors": ["Ada Example", "Bob Sample"],
+      "owners": ["demo-org", "adae"],
+      "totalDownloads": 15230442,
+      "verified": true,
+      "packageTypes": [{ "name": "Dependency" }],
+      "versions": [{ "version": "4.1.0", "downloads": 120000 }, { "version": "4.2.0", "downloads": 90000 }]
+    }
+  ]
+}
