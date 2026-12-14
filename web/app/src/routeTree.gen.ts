@@ -32,6 +32,7 @@ import { Route as SettingsNotificationsRouteImport } from './routes/settings/not
 import { Route as SettingsProfileRouteImport } from './routes/settings/profile'
 import { Route as SettingsSecurityRouteImport } from './routes/settings/security'
 import { Route as DDesktopIdIndexRouteImport } from './routes/d/$desktopId/index'
+import { Route as DDesktopIdReportBugRouteImport } from './routes/d/$desktopId/report-bug'
 import { Route as DesktopsIdIndexRouteImport } from './routes/desktops/$id/index'
 import { Route as DesktopsIdVerifyRouteImport } from './routes/desktops/$id/verify'
 import { Route as SettingsAdminIndexRouteImport } from './routes/settings/admin/index'
@@ -177,6 +178,11 @@ const SettingsSecurityRoute = SettingsSecurityRouteImport.update({
 const DDesktopIdIndexRoute = DDesktopIdIndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => DDesktopIdRouteRoute,
+} as any)
+const DDesktopIdReportBugRoute = DDesktopIdReportBugRouteImport.update({
+  id: '/report-bug',
+  path: '/report-bug',
   getParentRoute: () => DDesktopIdRouteRoute,
 } as any)
 const DesktopsIdIndexRoute = DesktopsIdIndexRouteImport.update({
@@ -374,6 +380,7 @@ export interface FileRoutesByFullPath {
   '/desktops/': typeof DesktopsIndexRoute
   '/pair/': typeof PairIndexRoute
   '/settings/': typeof SettingsIndexRoute
+  '/d/$desktopId/report-bug': typeof DDesktopIdReportBugRoute
   '/desktops/$id/verify': typeof DesktopsIdVerifyRoute
   '/settings/admin/invites': typeof SettingsAdminInvitesRoute
   '/settings/admin/users': typeof SettingsAdminUsersRoute
@@ -428,6 +435,7 @@ export interface FileRoutesByTo {
   '/desktops': typeof DesktopsIndexRoute
   '/pair': typeof PairIndexRoute
   '/settings': typeof SettingsIndexRoute
+  '/d/$desktopId/report-bug': typeof DDesktopIdReportBugRoute
   '/desktops/$id/verify': typeof DesktopsIdVerifyRoute
   '/settings/admin/invites': typeof SettingsAdminInvitesRoute
   '/settings/admin/users': typeof SettingsAdminUsersRoute
@@ -485,6 +493,7 @@ export interface FileRoutesById {
   '/desktops/': typeof DesktopsIndexRoute
   '/pair/': typeof PairIndexRoute
   '/settings/': typeof SettingsIndexRoute
+  '/d/$desktopId/report-bug': typeof DDesktopIdReportBugRoute
   '/desktops/$id/verify': typeof DesktopsIdVerifyRoute
   '/settings/admin/invites': typeof SettingsAdminInvitesRoute
   '/settings/admin/users': typeof SettingsAdminUsersRoute
@@ -543,6 +552,7 @@ export interface FileRouteTypes {
     | '/desktops/'
     | '/pair/'
     | '/settings/'
+    | '/d/$desktopId/report-bug'
     | '/desktops/$id/verify'
     | '/settings/admin/invites'
     | '/settings/admin/users'
@@ -597,6 +607,7 @@ export interface FileRouteTypes {
     | '/desktops'
     | '/pair'
     | '/settings'
+    | '/d/$desktopId/report-bug'
     | '/desktops/$id/verify'
     | '/settings/admin/invites'
     | '/settings/admin/users'
@@ -653,6 +664,7 @@ export interface FileRouteTypes {
     | '/desktops/'
     | '/pair/'
     | '/settings/'
+    | '/d/$desktopId/report-bug'
     | '/desktops/$id/verify'
     | '/settings/admin/invites'
     | '/settings/admin/users'
@@ -868,6 +880,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/d/$desktopId/'
       preLoaderRoute: typeof DDesktopIdIndexRouteImport
+      parentRoute: typeof DDesktopIdRouteRoute
+    }
+    '/d/$desktopId/report-bug': {
+      id: '/d/$desktopId/report-bug'
+      path: '/report-bug'
+      fullPath: '/d/$desktopId/report-bug'
+      preLoaderRoute: typeof DDesktopIdReportBugRouteImport
       parentRoute: typeof DDesktopIdRouteRoute
     }
     '/desktops/$id/': {
@@ -1125,6 +1144,7 @@ const SettingsRouteRouteWithChildren = SettingsRouteRoute._addFileChildren(
 )
 
 interface DDesktopIdRouteRouteChildren {
+  DDesktopIdReportBugRoute: typeof DDesktopIdReportBugRoute
   DDesktopIdIndexRoute: typeof DDesktopIdIndexRoute
   DDesktopIdSSessionIdRoute: typeof DDesktopIdSSessionIdRoute
   DDesktopIdTTerminalIdRoute: typeof DDesktopIdTTerminalIdRoute
@@ -1153,6 +1173,7 @@ interface DDesktopIdRouteRouteChildren {
 }
 
 const DDesktopIdRouteRouteChildren: DDesktopIdRouteRouteChildren = {
+  DDesktopIdReportBugRoute: DDesktopIdReportBugRoute,
   DDesktopIdIndexRoute: DDesktopIdIndexRoute,
   DDesktopIdSSessionIdRoute: DDesktopIdSSessionIdRoute,
   DDesktopIdTTerminalIdRoute: DDesktopIdTTerminalIdRoute,

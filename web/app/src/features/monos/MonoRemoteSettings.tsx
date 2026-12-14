@@ -187,7 +187,7 @@ export function AutonomyGroup({ autonomy, save }: { autonomy: MonoAutonomy; save
           ))}
         </ul>
       </Group>
-      <p className="-mt-2 px-1 text-meta text-muted-text">Always on, at every level. No setting relaxes them.</p>
+      <p className="-mt-2 px-1 text-meta text-muted-text">Always on, at every level. No setting relaxes them. The app asks first when it can see the action, but it catches explicit asks only, so a request spread over several steps can get past it: this is not a guarantee.</p>
     </>
   );
 }

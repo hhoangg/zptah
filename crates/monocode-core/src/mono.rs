@@ -412,6 +412,20 @@ pub struct Roster {
     pub peer_commands: Vec<peer_commands::PeerCommand>,
 }
 impl Roster {
+    /// Sessions another Mono launched (and this one did not). Monos that share a project all see
+    /// its sessions, so a heartbeat uses this to leave a peer's work with the peer that owns it.
+    pub fn others_launches(&self, mono: &str) -> HashSet<i64> {
+        let own: HashSet<i64> = self
+            .get(mono)
+            .map(|m| m.launches.iter().map(|l| l.session_id).collect())
+            .unwrap_or_default();
+        self.monos
+            .iter()
+            .filter(|m| m.id != mono)
+            .flat_map(|m| m.launches.iter().map(|l| l.session_id))
+            .filter(|id| !own.contains(id))
+            .collect()
+    }
     pub fn load(store: &Store) -> Result<Self, String> {
         let text = store.setting("mono-roster")?;
         // The Playwright-era token secret is not used any more: delete it (cheap, idempotent).

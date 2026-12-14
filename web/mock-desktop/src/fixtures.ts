@@ -1588,6 +1588,16 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
   "device.leave": () => ({}),
   "device.push": () => ({}),
   "device.enroll": () => ({}),
+  // A real desktop spends the ticket at the Worker and decides on its own pending list; the mock keeps none, so a
+  // non-empty ticket passes and an empty one is refused like the desktop's (`fresh_required`).
+  "device.confirm": (p) => {
+    if (p.ticket === "") throw new FixtureError("Confirm with your passkey to approve this device", "fresh_required");
+    return {};
+  },
+  "device.deny": (p) => {
+    if (p.ticket === "") throw new FixtureError("Ask again to deny this device", "fresh_required");
+    return {};
+  },
   "device.selection": (p, { world, device }) => {
     const current = device.selection;
     const projectCatalog = world.projects();

@@ -21,6 +21,8 @@ pub const MAX_FIELD: usize = 500;
 const MAX_USES: usize = 2000;
 pub const KINDS: [&str; 3] = ["gotcha", "decision", "convention"];
 /// Trailing metadata the app writes after a struck or archived line.
+/// Written after an archive stamp when the line came from a topic note.
+const FROM_TOPIC: &str = "from topic ";
 const STAMPS: [&str; 4] = ["superseded ", "moved ", "removed ", "archived "];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +132,7 @@ pub fn parse(line: &str) -> Fact {
         } else if STAMPS
             .iter()
             .any(|stamp| segment.strip_prefix(stamp).is_some_and(is_day))
+            || segment.starts_with(FROM_TOPIC)
         {
         } else {
             text.push_str(" · ");
@@ -303,6 +306,35 @@ pub struct Use {
 
 pub type Uses = BTreeMap<String, Use>;
 
+/// The entry of [`USES_FILE`] that records the day recall counting began (in `last`). It is
+/// not a fact key (those are 16 hex digits). Before that day nobody knows whether a fact was
+/// recalled, so a fact is never called unused for time that came before it.
+pub const TRACKING_SINCE: &str = "since";
+
+/// The day counting began, `today` when it has not begun.
+pub fn tracking_since<'a>(uses: &'a Uses, today: &'a str) -> &'a str {
+    uses.get(TRACKING_SINCE)
+        .map(|u| u.last.as_str())
+        .filter(|day| !day.is_empty())
+        .unwrap_or(today)
+}
+
+/// Loads the uses and records today as the day counting began when nothing has yet, so the
+/// 90 days of "not recalled" run from here for facts written before counting existed.
+pub fn track(root: &Path, id: &str, today: &str) -> Uses {
+    let mut uses = load_uses(root, id);
+    if !uses.contains_key(TRACKING_SINCE) {
+        // Best effort: counting a recall writes the same entry.
+        let _ = count_uses(root, id, &[], today);
+        uses = load_uses(root, id);
+        uses.entry(TRACKING_SINCE.into()).or_insert_with(|| Use {
+            count: 0,
+            last: today.into(),
+        });
+    }
+    uses
+}
+
 pub fn load_uses(root: &Path, id: &str) -> Uses {
     files::read(root, id, None, USES_FILE)
         .ok()
@@ -323,6 +355,10 @@ pub fn count_uses(root: &Path, id: &str, lines: &[&str], day: &str) -> Result<Us
             .as_deref()
             .and_then(|text| serde_json::from_str(text).ok())
             .unwrap_or_default();
+        uses.entry(TRACKING_SINCE.into()).or_insert_with(|| Use {
+            count: 0,
+            last: day.into(),
+        });
         for key in &keys {
             let entry = uses.entry(key.clone()).or_default();
             entry.count = entry.count.saturating_add(1);
@@ -331,7 +367,7 @@ pub fn count_uses(root: &Path, id: &str, lines: &[&str], day: &str) -> Result<Us
         while uses.len() > MAX_USES {
             let Some(oldest) = uses
                 .iter()
-                .filter(|(key, _)| !keys.contains(key))
+                .filter(|(key, _)| !keys.contains(key) && *key != TRACKING_SINCE)
                 .min_by(|a, b| a.1.last.cmp(&b.1.last))
                 .map(|(key, _)| key.clone())
             else {
@@ -395,6 +431,7 @@ fn days_between(from: &str, to: &str) -> Option<i64> {
 /// The lines of one memory file to propose for cleanup. Nothing is removed here: the
 /// user archives what they agree with in the Memory page.
 pub fn candidates(file: &str, text: &str, uses: &Uses, today: &str) -> Vec<Candidate> {
+    let since = tracking_since(uses, today);
     text.lines()
         .filter(|line| line.trim_start().starts_with("- "))
         .filter_map(|line| {
@@ -410,11 +447,13 @@ pub fn candidates(file: &str, text: &str, uses: &Uses, today: &str) -> Vec<Candi
                 && fact
                     .date
                     .as_deref()
+                    // Time before counting began does not count as "not recalled".
+                    .map(|day| day.max(since))
                     .and_then(|day| days_between(day, today))
                     .is_some_and(|age| age >= UNUSED_AFTER_DAYS)
                 && used
                     .and_then(|u| days_between(&u.last, today))
-                    .is_none_or(|since| since >= UNUSED_AFTER_DAYS)
+                    .is_none_or(|unused| unused >= UNUSED_AFTER_DAYS)
             {
                 Reason::Unused
             } else {

@@ -541,6 +541,11 @@ pub const METHODS: &[Entry] = &[
     host("sessions.list", Class::Read),
     host("device.push", Class::UnsupportedWeb),
     host("device.selection", Class::Param),
+    // Any confirmed web device may answer a pending device; the host method itself enforces the
+    // ticket, that the target is not the caller and that it is waiting. Audited on success
+    // (`audit::param_dependent`) although it is a "read".
+    host("device.confirm", Class::Read),
+    host("device.deny", Class::Read),
     host("conversation.watch", Class::Read),
     host("terminal.open", Class::Terminal),
     host("terminal.read", Class::Terminal),
@@ -1222,6 +1227,11 @@ pub fn device_capabilities(flags: &PolicyFlags, device: &Device) -> Vec<String> 
         if !hidden("visualControls") {
             list.push("visualControls".to_owned());
         }
+        // Answering a pending device (`device.confirm`, `device.deny`): every web device, each
+        // answer needs a ticket the server minted (a passkey for a confirm).
+        if !hidden("deviceApproval") {
+            list.push("deviceApproval".to_owned());
+        }
         // Resetting a Mono is a Control action (and needs a fresh passkey ticket).
         if device.permission == Permission::Control && !hidden("monoReset") {
             list.push("monoReset".to_owned());
@@ -1389,6 +1399,14 @@ mod tests {
             ),
             Access::Read
         );
+        // Answering a pending device: the host checks the ticket, the target and the caller.
+        for method in ["device.confirm", "device.deny"] {
+            assert_eq!(
+                c(method, json!({"deviceId": "x"})),
+                Access::Read,
+                "{method}"
+            );
+        }
         assert_eq!(c("session.start", json!({})), Access::Control);
         assert_eq!(
             c("session.start", json!({"target": {"kind": "cloud"}})),
@@ -2783,6 +2801,9 @@ mod tests {
         assert!(!has(&phone, "monoReset") && !has(&phone, "monoEmoji"));
         assert!(has(&web_control, "visualControls") && has(&web_read, "visualControls"));
         assert!(!has(&phone, "visualControls"));
+        // Answering a pending device is offered to every web device, never to a phone.
+        assert!(has(&web_control, "deviceApproval") && has(&web_read, "deviceApproval"));
+        assert!(!has(&phone, "deviceApproval"));
         // Browser settings and a Mono's Full access: a web device with Control reads, lowers and
         // raises them with the default flags (no desktop opt-in); a read-only device or a phone
         // is never told it can.

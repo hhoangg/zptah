@@ -9,6 +9,7 @@ import { useState } from "react";
 import { linkKey, useLinkMutation, useLinkQuery } from "@/data";
 import { useReadOnly } from "@/features/sessions/WorkspaceFrame";
 import { Button } from "@/ui/button";
+import { ConfirmDialog } from "@/ui/ConfirmDialog";
 import { DelayedSpinner } from "@/ui/DelayedSpinner";
 import { Icon } from "@/ui/Icon";
 import { Notice } from "@/ui/Notice";
@@ -52,6 +53,7 @@ export function MonoTasksScreen({ desktopId, monoId }: { desktopId: string; mono
   const [showClosed, setShowClosed] = useState(false);
   const [noteFor, setNoteFor] = useState<string | null>(null);
   const [note, setNote] = useState("");
+  const [deleteFor, setDeleteFor] = useState<MonoBoardItem | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const send = async (id: string, change: Change) => {
@@ -67,7 +69,8 @@ export function MonoTasksScreen({ desktopId, monoId }: { desktopId: string; mono
   const items = board.data?.items ?? [];
   const lanes: MonoBoardItem[][] = LANES.map(() => []);
   for (const item of items) lanes[laneOf(item)]!.push(item);
-  const closed = lanes[4]!.length;
+  // The response carries the real number of closed items; `items` holds only the newest few.
+  const closed = board.data?.closed ?? lanes[4]!.length;
 
   return (
     <MonoPage
@@ -135,7 +138,7 @@ export function MonoTasksScreen({ desktopId, monoId }: { desktopId: string; mono
                               >
                                 <Icon name="note" size={16} />
                               </Button>
-                              <Button type="button" variant="circle" aria-label="Delete" disabled={update.isPending} onClick={() => void send(item.id, { action: "delete" })}>
+                              <Button type="button" variant="circle" aria-label="Delete" disabled={update.isPending} onClick={() => setDeleteFor(item)}>
                                 <Icon name="trash" size={16} />
                               </Button>
                             </div>
@@ -183,6 +186,20 @@ export function MonoTasksScreen({ desktopId, monoId }: { desktopId: string; mono
       ) : (
         <DelayedSpinner label="Loading the tasks" className="m-6" />
       )}
+      <ConfirmDialog
+        open={deleteFor !== null}
+        onOpenChange={(open) => !open && setDeleteFor(null)}
+        title="Delete this task?"
+        description={<span className="block">{deleteFor ? `"${deleteFor.title}" is removed from the board. The Mono can no longer see it.` : null}</span>}
+        confirmLabel="Delete"
+        destructive
+        busy={update.isPending}
+        onConfirm={() => {
+          const target = deleteFor;
+          setDeleteFor(null);
+          if (target) void send(target.id, { action: "delete" });
+        }}
+      />
     </MonoPage>
   );
 }

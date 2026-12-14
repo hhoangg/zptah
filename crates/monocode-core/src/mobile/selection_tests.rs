@@ -701,3 +701,67 @@ async fn catalog_refs_change_with_the_host_secret() {
     let rb = ref_of(&web(&b, "w", json!({})).await.unwrap(), "projects", "Beta");
     assert_ne!(ra, rb, "each host keys its refs with its own secret");
 }
+
+/// A browser confirmed with every project and no Mono, as the confirm dialog
+/// leaves it, adds a Mono from the web: its projects stay "all".
+#[tokio::test]
+async fn adding_a_mono_keeps_every_project_of_a_browser_that_sees_them_all() {
+    let (_dir, host) = open();
+    let mut device = row(DeviceKind::Web, Permission::Control, "w-all");
+    device.projects = None;
+    host.add_device_for_test(device);
+    host.set_ticket_verifier(|_, ticket| ticket == "good");
+    let first = web(&host, "w-all", json!({})).await.unwrap();
+    assert_eq!(first["projects"], Value::Null);
+    let helper = ref_of(&first, "monos", "Helper");
+    // What the web picker sends when only a Mono is ticked.
+    let reply = web(
+        &host,
+        "w-all",
+        json!({"monos": [], "addMonos": [helper], "ticket": "good"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply["projects"], Value::Null);
+    assert_eq!(reply["monos"], json!(["mono-1"]));
+    let saved = row_of(&host, "w-all");
+    assert_eq!(saved.projects, None);
+    assert_eq!(saved.monos, Some(vec!["mono-1".to_owned()]));
+}
+
+/// A widening that also removes something records the removal too, so the
+/// log never hides a narrowing behind a widening.
+#[tokio::test]
+async fn a_widening_that_also_narrows_writes_both_lines() {
+    let (dir, host) = open();
+    let log = dir.path().join("audit");
+    let _turn = audit::test_log(&log);
+    let mut device = row(DeviceKind::Web, Permission::Control, "w-both");
+    device.projects = None;
+    host.add_device_for_test(device);
+    host.set_ticket_verifier(|_, ticket| ticket == "good");
+    let first = web(&host, "w-both", json!({})).await.unwrap();
+    let helper = ref_of(&first, "monos", "Helper");
+    web(
+        &host,
+        "w-both",
+        json!({"projects": [], "monos": [], "addMonos": [helper], "ticket": "good"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(row_of(&host, "w-both").projects, Some(vec![]));
+    let lines = audit::read_recent(&log, 50);
+    let mine = |event: &str| {
+        lines
+            .iter()
+            .filter(|line| line["event"] == event && line["fingerprint"] == "w-both")
+            .count()
+    };
+    assert_eq!(mine("selection_widen"), 1, "{lines:?}");
+    assert_eq!(mine("selection_narrow"), 1, "{lines:?}");
+    let narrow = lines
+        .iter()
+        .find(|line| line["event"] == "selection_narrow" && line["fingerprint"] == "w-both")
+        .unwrap();
+    assert_eq!(narrow["detail"], "projects all -> 0, monos 0 -> 1");
+}

@@ -53,6 +53,11 @@ describe("/settings/desktops list", () => {
     const studio = (await screen.findByRole("link", { name: /^Open Studio Mac/ })).closest("li") as HTMLElement;
     expect(within(studio).getByText("Online")).toBeInTheDocument();
     expect(within(studio).getByText("2 to confirm")).toBeInTheDocument();
+    // The badge is a link to the Access card, which says where to confirm; it is not nested in the row link.
+    const badge = within(studio).getByRole("link", { name: "2 to confirm on Studio Mac: see where to confirm" });
+    expect(badge).toHaveAttribute("href", "/settings/desktops/d1#desktop-access");
+    expect(badge.closest("a")).toBe(badge);
+    expect(screen.getByRole("link", { name: /^Open Studio Mac/ })).not.toContainElement(badge);
     expect(within(studio).getByText(/macOS, v1\.4\.0/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /^Open Studio Mac/ })).toHaveAttribute("href", "/d/d1");
     expect(screen.getByRole("link", { name: /^Open Studio Mac/ })).toHaveAttribute("data-row-highlight");
