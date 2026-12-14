@@ -72,12 +72,21 @@ pub fn run_access(habit_id: &str, triage: bool, inherited: AccessMode) -> Access
 /// The Mono a habit run starts as. The nightly check runs without the Mono's browser: ReadOnly
 /// access only makes the browser gate deny a card, it does not lower the browser's level, so at
 /// "Act for me" or "Full auto" an unattended run that read untrusted text could still click,
-/// type or send. Every other habit keeps the Mono's browser.
+/// type or send. Its autonomy is Observe, as the gate holds it, so the prompt names the level the
+/// run really has. Every other habit keeps the Mono's browser and autonomy.
 pub fn run_mono(habit_id: &str, mut mono: crate::mono::Mono) -> crate::mono::Mono {
     if habit_id == NIGHTLY_ID {
         mono.browser = None;
+        mono.autonomy = nightly_autonomy();
     }
     mono
+}
+
+/// Whether a habit run gets no MCP server but the app's own (`Settings::isolate_mcp`). The
+/// nightly check does: a user's MCP server (GitHub, for example) is outside every app gate, and
+/// at read-only access Codex never asks before an MCP call.
+pub fn run_isolates_mcp(habit_id: &str) -> bool {
+    habit_id == NIGHTLY_ID
 }
 
 /// The nightly check habit, as the toggle adds it.

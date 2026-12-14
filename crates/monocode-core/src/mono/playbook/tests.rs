@@ -157,8 +157,20 @@ fn only_the_nightly_check_runs_without_the_browser() {
     use crate::mono::{browser::MonoBrowser, Roster};
     let mut mono = Roster::default().create(vec!["/p".into()]).clone();
     mono.browser = Some(MonoBrowser::default());
-    assert!(run_mono(NIGHTLY_ID, mono.clone()).browser.is_none());
-    assert!(run_mono("morning-digest", mono).browser.is_some());
+    mono.autonomy.level = crate::mono::autonomy::Level::Act;
+    let nightly = run_mono(NIGHTLY_ID, mono.clone());
+    assert!(nightly.browser.is_none());
+    // The prompt names the level the gate holds the run at, not the Mono's own.
+    assert_eq!(
+        nightly.autonomy.level,
+        crate::mono::autonomy::Level::Observe
+    );
+    let other = run_mono("morning-digest", mono);
+    assert!(other.browser.is_some());
+    assert_eq!(other.autonomy.level, crate::mono::autonomy::Level::Act);
+    assert!(run_isolates_mcp(NIGHTLY_ID));
+    assert!(!run_isolates_mcp("morning-digest"));
+    assert!(!run_isolates_mcp("heartbeat"));
 }
 
 #[test]
