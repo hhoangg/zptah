@@ -343,7 +343,13 @@ fn looking_at_memory_records_the_day_counting_began_once() {
 fn adding_a_known_fact_says_it_was_a_duplicate() {
     let temp = tempfile::tempdir().unwrap();
     let (root, id) = (temp.path(), "dup-test");
-    let first = call(root, id, "memory.add", &json!({"fact": "Deploy on Fridays"})).unwrap();
+    let first = call(
+        root,
+        id,
+        "memory.add",
+        &json!({"fact": "Deploy on Fridays"}),
+    )
+    .unwrap();
     assert!(first.get("duplicate").is_none());
     let again = call(
         root,
@@ -378,7 +384,10 @@ fn removing_a_topic_line_names_its_topic_in_the_archive() {
     .unwrap();
     let archive = read(root, id, Some("archive")).unwrap().text.unwrap();
     assert!(archive.contains("from topic ops"), "{archive}");
-    assert_eq!(fact_text(archive.lines().last().unwrap()), "Staging uses port 9000");
+    assert_eq!(
+        fact_text(archive.lines().last().unwrap()),
+        "Staging uses port 9000"
+    );
 }
 
 #[test]

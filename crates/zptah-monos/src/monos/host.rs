@@ -1271,14 +1271,8 @@ impl Monos {
             self.finish_call(call, Err(reason.into()), cx);
             return;
         }
-        let request = autonomy::card_request(
-            &mono.id,
-            &mono.label(),
-            &call.action,
-            &shown,
-            &ask,
-            &intent,
-        );
+        let request =
+            autonomy::card_request(&mono.id, &mono.label(), &call.action, &shown, &ask, &intent);
         let card = approval::new_card_id();
         entry.card = Some(card.clone());
         self.audit(entry.clone(), cx);

@@ -914,7 +914,10 @@ pub fn details(action: &str, input: &Value) -> Option<String> {
     }
     // What a `sessions.answer` replies to: the owner approves seeing it.
     if let Some(value) = input["pendingRequest"].as_str() {
-        parts.push(format!("session asks: {}", clip(&value.replace('\n', " "), 300)));
+        parts.push(format!(
+            "session asks: {}",
+            clip(&value.replace('\n', " "), 300)
+        ));
     }
     for key in ["prompt", "text", "message", "instructions"] {
         if let Some(value) = input[key].as_str() {
