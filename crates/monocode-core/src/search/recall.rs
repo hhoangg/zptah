@@ -98,7 +98,11 @@ pub fn or_expression(terms: &[String]) -> String {
 /// A window of `text` around the first term found in it, on one line, with `…` where it was
 /// cut. Matching is case-insensitive; the snippet keeps the original case.
 pub fn snippet(text: &str, terms: &[String]) -> String {
-    let chars: Vec<char> = text.chars().collect();
+    // Mask the whole message before cutting a window, so a window edge cannot split a secret
+    // (`DB_PASSWORD=` cut to `WORD=`, a private key without its BEGIN line, a token without its
+    // `ghp_` prefix) and leave the rest of it showing.
+    let masked = crate::mono::memory::redact_output(text);
+    let chars: Vec<char> = masked.chars().collect();
     // The folded text, and for each of its bytes the original character it came from.
     let mut folded = String::new();
     let mut origin = Vec::new();
@@ -119,7 +123,6 @@ pub fn snippet(text: &str, terms: &[String]) -> String {
     let to = (at + SNIPPET_SIDE * 2).min(chars.len());
     let body: String = chars[from..to].iter().collect();
     let body = body.split_whitespace().collect::<Vec<_>>().join(" ");
-    let body = crate::mono::memory::redact_output(&body);
     format!(
         "{}{body}{}",
         if from > 0 { "…" } else { "" },
