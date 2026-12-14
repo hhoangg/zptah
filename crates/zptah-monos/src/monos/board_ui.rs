@@ -11,12 +11,16 @@ pub(super) struct BoardUi {
     /// The Mono whose items `items` holds.
     mono: Option<String>,
     items: Vec<Item>,
+    /// How many closed items the Mono has; `items` holds only the newest few.
+    closed_total: usize,
     loading: bool,
     /// Set when the board changed while a load was running: load again when it lands.
     stale: bool,
     pub(super) show_closed: bool,
     /// The item whose note editor is open.
     pub(super) note_for: Option<String>,
+    /// The item whose Delete was clicked once; a second click deletes it.
+    delete_for: Option<String>,
     pub(super) error: Option<String>,
 }
 
@@ -74,6 +78,8 @@ impl Monos {
         if self.board.mono.as_deref() != Some(mono) {
             self.board.mono = Some(mono.to_owned());
             self.board.items.clear();
+            self.board.closed_total = 0;
+            self.board.delete_for = None;
             self.board.note_for = None;
             self.board.error = None;
             self.board.loading = false;
@@ -89,7 +95,7 @@ impl Monos {
         let target = id.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { locked(&store)?.mono_board_items(&target, true) });
+            .spawn(async move { locked(&store)?.mono_board_view(&target, board::SHOWN_CLOSED) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -98,9 +104,10 @@ impl Monos {
                 }
                 this.board.loading = false;
                 match result {
-                    Ok(mut items) => {
+                    Ok((mut items, closed)) => {
                         board::sort(&mut items);
                         this.board.items = items;
+                        this.board.closed_total = closed;
                     }
                     Err(error) => {
                         this.board.error = Some(format!("Could not load the task board: {error}"))
@@ -145,8 +152,8 @@ impl Monos {
             .items(&mono.id)
             .map(<[Item]>::to_vec)
             .unwrap_or_default();
-        let closed = items.iter().filter(|i| !i.open()).count();
-        let open = items.len() - closed;
+        let open = items.iter().filter(|i| i.open()).count();
+        let closed = self.board.closed_total;
         let show_closed = self.board.show_closed;
         let mut lanes: Vec<Vec<Item>> = vec![Vec::new(); LANES.len()];
         for item in items {
@@ -310,6 +317,7 @@ impl Monos {
                 format!("{who}: {}", n.body)
             })
             .collect();
+        let confirm_delete = self.board.delete_for.as_deref() == Some(id.as_str());
         let editor = (self.board.note_for.as_deref() == Some(id.as_str()))
             .then(|| self.board_note_editor(mono, &id, cx));
         let next = match item.priority {
@@ -477,8 +485,8 @@ impl Monos {
                             .child(
                                 super::scheduler::habit_icon_button(
                                     SharedString::from(format!("mono-board-delete-{id}")),
-                                    "Delete",
-                                    "trash",
+                                    if confirm_delete { "Click again to delete" } else { "Delete" },
+                                    if confirm_delete { "check" } else { "trash" },
                                 )
                                 .debug_selector({
                                     let id = id.clone();
@@ -486,7 +494,18 @@ impl Monos {
                                 })
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
-                                        this.board_user_action(&m3, &delete, UserAction::Delete, cx)
+                                        if this.board.delete_for.as_deref() == Some(delete.as_str()) {
+                                            this.board.delete_for = None;
+                                            this.board_user_action(
+                                                &m3,
+                                                &delete,
+                                                UserAction::Delete,
+                                                cx,
+                                            );
+                                        } else {
+                                            this.board.delete_for = Some(delete.clone());
+                                            cx.notify();
+                                        }
                                     },
                                 )),
                             ),
@@ -494,8 +513,11 @@ impl Monos {
             )
             .children(editor.map(|e| div().px(px(10.)).pb_2().child(e)))
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.board.note_for.is_some() {
+                if event.keystroke.key == "escape"
+                    && (this.board.note_for.is_some() || this.board.delete_for.is_some())
+                {
                     this.board.note_for = None;
+                    this.board.delete_for = None;
                     cx.stop_propagation();
                     cx.notify();
                 }

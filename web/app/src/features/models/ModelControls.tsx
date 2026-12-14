@@ -132,6 +132,15 @@ export function ModelControls({
         usage={usage}
         disabled={disabled}
         busy={busy}
+        {...(onFullAccess
+          ? {
+              // The warning opens over the page, so the sheet closes first.
+              onFullAccess: () => {
+                setOpen(false);
+                onFullAccess();
+              },
+            }
+          : {})}
       />
     </div>
   );

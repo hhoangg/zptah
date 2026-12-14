@@ -261,6 +261,18 @@ pub(crate) fn plan(
     })
 }
 
+/// Whether `selection` takes anything away from what the device has: an item
+/// it had, or "all" (new ones included). A widening can narrow too, as when a
+/// call adds a Mono and sets a shorter project list in one go.
+pub(crate) fn narrows(device: &DeviceContext, selection: &Selection) -> bool {
+    let lost = |have: &Option<Vec<String>>, next: &Option<Vec<String>>| match (have, next) {
+        (_, None) => false,
+        (None, Some(_)) => true,
+        (Some(have), Some(next)) => have.iter().any(|id| !next.contains(id)),
+    };
+    lost(&device.projects, &selection.projects) || lost(&device.monos, &selection.monos)
+}
+
 /// "projects 3 -> 1, monos all -> 2": counts only, no names.
 pub(crate) fn narrow_detail(device: &DeviceContext, selection: &Selection) -> String {
     let count = |list: &Option<Vec<String>>| {
