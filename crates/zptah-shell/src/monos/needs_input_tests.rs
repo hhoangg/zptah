@@ -442,3 +442,31 @@ fn a_card_answers_only_the_request_the_owner_was_shown(cx: &mut TestAppContext) 
         "the new request was not approved"
     );
 }
+
+#[gpui::test]
+fn a_card_refuses_a_new_request_that_reuses_the_shown_id(cx: &mut TestAppContext) {
+    use super::autonomy_tests::{chat_saw, wait_for};
+    use monocode_core::mono::browser::trust::approval::{self, UserAnswer};
+    let s = setup(cx);
+    cx.executor().allow_parking();
+    let (id, controls) = launched(&s, "start", cx);
+    let mut first = approval("0");
+    first.title = "Allow this command?".into();
+    first.detail = "npm test".into();
+    ask_permission(&s, id, first, cx);
+    let reply = answer(&s, "reused-id", json!({"sessionId":id,"approve":true}), cx).unwrap();
+    let card = reply["approvalId"].as_str().unwrap().to_owned();
+    let queue = approval::queue_for(&s.id);
+    wait_for(cx, |_| queue.pending().iter().any(|c| c.id == card));
+    // A later turn of the provider numbers its first request "0" again, with other text.
+    let mut next = approval("0");
+    next.title = "Allow this command?".into();
+    next.detail = "gh pr merge 12".into();
+    ask_permission(&s, id, next, cx);
+    assert!(queue.answer(&card, UserAnswer::AllowOnce));
+    wait_for(cx, |cx| chat_saw(&s, cx, needs_input::REQUEST_CHANGED));
+    assert!(
+        controls.try_recv().is_err(),
+        "the request with the same id but other text was not approved"
+    );
+}
