@@ -1100,7 +1100,7 @@ impl Monos {
     ) {
         use mono::action_log::{self, Approver, Entry};
         use mono::autonomy::{self, Caller, Decision};
-        let (_, level) = autonomy::level_of(&call.action, &mono.autonomy, &intent);
+        let (_, level) = autonomy::level_of(&call.action, &call.input, &mono.autonomy, &intent);
         let draft = |rule: Option<&str>| {
             Entry::new(
                 now_ms(),
