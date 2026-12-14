@@ -26,11 +26,34 @@ struct State {
     recent: HashMap<String, (Instant, u32)>,
 }
 
+fn directory() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join("Library/Logs/zptah"))
+}
+
+/// The last `max_bytes` of the log, for a bug report. Empty when there is no log (the file is
+/// only written where `init` finds a home folder). The caller redacts it.
+pub(crate) fn recent(max_bytes: usize) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Some(path) = directory().map(|dir| dir.join("gpui.log")) else {
+        return String::new();
+    };
+    let Ok(mut file) = File::open(path) else {
+        return String::new();
+    };
+    let len = file.metadata().map_or(0, |meta| meta.len());
+    let start = len.saturating_sub(max_bytes as u64);
+    let mut bytes = Vec::new();
+    if file.seek(SeekFrom::Start(start)).is_err() || file.read_to_end(&mut bytes).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 pub(crate) fn init() {
-    let Some(home) = std::env::var_os("HOME") else {
+    let Some(directory) = directory() else {
         return;
     };
-    let directory = PathBuf::from(home).join("Library/Logs/zptah");
     if std::fs::create_dir_all(&directory).is_err() {
         return;
     }
