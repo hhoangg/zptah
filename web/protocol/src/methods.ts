@@ -1335,6 +1335,24 @@ export const METHODS = {
     result: DeviceSelectionSchema,
   }),
 
+  // A web device approves or denies another device of the same account that waits for confirmation on this desktop
+  // (security.md "Approving a device from the web"). Each call spends a single-use `ticket` the Worker minted for exactly
+  // this decision (`confirm` only after a fresh passkey re-auth). A confirmed device gets Read and the approver's own
+  // selection, never Control; the desktop stays the authority and can revoke it. Any confirmed device may ask: the
+  // host refuses itself, a device that is not waiting, and a ticket that is missing, spent, expired or for another decision.
+  "device.confirm": method({
+    class: "read",
+    transport: "host",
+    params: z.object({ deviceId: z.string().min(1).max(256), ticket: z.string().min(1).max(4096) }),
+    result: Json,
+  }),
+  "device.deny": method({
+    class: "read",
+    transport: "host",
+    params: z.object({ deviceId: z.string().min(1).max(256), ticket: z.string().min(1).max(4096) }),
+    result: Json,
+  }),
+
   // Cloud (architecture.md 6.6)
   "cloud.instances": method({ class: "read", transport: "app", params: Empty, result: CloudInstancesResultSchema }),
   "cloud.startOptions": method({

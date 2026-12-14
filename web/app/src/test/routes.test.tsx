@@ -75,6 +75,12 @@ const CASES: ReadonlyArray<{ url: string; route: string; params: Record<string, 
     fullPath: "/d/$desktopId/monos/$monoId/",
   },
   {
+    url: "/d/dk1/report-bug",
+    route: "/d/:desktopId/report-bug",
+    params: { desktopId: "dk1" },
+    fullPath: "/d/$desktopId/report-bug",
+  },
+  {
     url: "/d/dk1/monos/chief",
     route: "/d/:desktopId/monos/chief",
     params: { desktopId: "dk1" },
@@ -215,6 +221,8 @@ const SCREENS: Record<string, string> = {
   // U-17 (WS-C): the cloud instance list, framed by the workspace with its "Cloud" h1.
   "/d/dk1/cloud": "Cloud",
   "/d/:desktopId/cloud": "Cloud",
+  "/d/dk1/report-bug": "Report a bug",
+  "/d/:desktopId/report-bug": "Report a bug",
   // The read-only Workflows screens, each with its own h1.
   "/d/dk1/workflows": "Workflows",
   "/d/:desktopId/workflows": "Workflows",

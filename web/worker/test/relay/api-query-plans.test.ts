@@ -172,6 +172,7 @@ describe("relay API query plans", () => {
       [(GRANT_CLEANUP[2] as { sql: string }).sql, "terminal_tickets_expires_at_idx"],
       [(GRANT_CLEANUP[3] as { sql: string }).sql, "mono_reset_tickets_expires_at_idx"],
       [(GRANT_CLEANUP[4] as { sql: string }).sql, "mono_browser_tickets_expires_at_idx"],
+      [(GRANT_CLEANUP[5] as { sql: string }).sql, "device_approve_tickets_expires_at_idx"],
     ] as const) {
       const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind(1).all<{ detail: string }>();
       expect(results.map((r) => r.detail).join(" | ")).toContain(index);

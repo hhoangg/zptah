@@ -109,6 +109,27 @@ describe("Mono tasks", () => {
     expect(await screen.findByTestId("mono-task-t3")).toBeInTheDocument();
   });
 
+  it("asks before deleting a task, and cancelling deletes nothing", async () => {
+    const user = userEvent.setup();
+    mount(`/monos/${MONO}/profile/tasks`);
+    const row = await screen.findByTestId("mono-task-t3");
+    await user.click(within(row).getByRole("button", { name: "Delete" }));
+    expect(await screen.findByText("Delete this task?")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(updates).toEqual([]);
+    await user.click(within(screen.getByTestId("mono-task-t3")).getByRole("button", { name: "Delete" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(updates.at(-1)).toEqual({ monoId: MONO, id: "t3", action: "delete" }));
+  });
+
+  it("counts every closed item, not just the ones sent", async () => {
+    const user = userEvent.setup();
+    handlers["mono.board"] = () => ({ ...board(true), closed: 120 });
+    mount(`/monos/${MONO}/profile/tasks`);
+    expect(await screen.findByRole("button", { name: "Show closed (120)" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Show closed (120)" }));
+  });
+
   it("is read-only on a read-only device", async () => {
     mount(`/monos/${MONO}/profile/tasks`, { permission: "read" });
     expect(await screen.findByTestId("mono-task-t1")).toBeInTheDocument();

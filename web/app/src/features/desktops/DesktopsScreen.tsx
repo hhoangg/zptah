@@ -76,12 +76,23 @@ function DesktopRow({ desktop }: { desktop: DesktopSummary }) {
           <span className="flex flex-wrap items-center gap-2 text-row text-content">
             <span className="sr-only">Open</span> {name}
             <PresenceBadge online={desktop.online} />
-            {desktop.pendingCount > 0 ? <Badge variant="brand">{`${desktop.pendingCount} to confirm`}</Badge> : null}
           </span>
           <span className="block text-meta text-muted-text">{[lastSeenLabel(desktop.lastSeenAt, desktop.online), version].filter(Boolean).join(" - ")}</span>
         </span>
         <Icon name="chevronRight" size={18} className="mr-1 shrink-0 text-faint" />
       </Link>
+      {desktop.pendingCount > 0 ? (
+        // Outside the row link above: a link cannot hold a link. It opens the Access card, which says where to confirm.
+        <Link
+          to="/settings/desktops/$id"
+          params={{ id: desktop.id }}
+          hash="desktop-access"
+          aria-label={`${desktop.pendingCount} to confirm on ${name}: see where to confirm`}
+          className="shrink-0 rounded-full active:opacity-60"
+        >
+          <Badge variant="brand">{`${desktop.pendingCount} to confirm`}</Badge>
+        </Link>
+      ) : null}
       <Link
         to="/settings/desktops/$id"
         params={{ id: desktop.id }}

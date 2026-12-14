@@ -1152,10 +1152,8 @@ impl Monos {
         }
         // A call the app would refuse anyway is refused with its own reason, and never asks.
         if let Some(reason) = self.refused_before_asking(&call, cx) {
-            let mut entry = draft(None).with(now_ms(), Outcome::Refused);
-            entry.result = Some(reason.clone());
             if logged {
-                self.audit(entry, cx);
+                self.audit(draft(None).refused(now_ms(), &reason), cx);
             }
             self.finish_call(call, Err(reason), cx);
             return;
@@ -1176,14 +1174,14 @@ impl Monos {
                 self.app_call_ready(call, mono, window, cx)
             }
             Decision::Refuse(reason) => {
-                let mut entry = draft(None).with(now_ms(), Outcome::Refused);
-                entry.result = Some(reason.clone());
-                self.audit(entry, cx);
+                if logged {
+                    self.audit(draft(None).refused(now_ms(), &reason), cx);
+                }
                 self.finish_call(call, Err(reason), cx)
             }
             Decision::Ask(ask) => {
                 let entry = draft(ask.rule.map(|rule| rule.id));
-                self.autonomy_ask(call, mono, ask, intent, entry, cx)
+                self.autonomy_ask(call, mono, ask, intent, gate_input, entry, cx)
             }
         }
     }
@@ -1201,8 +1199,12 @@ impl Monos {
             .and_then(|session| self.owner.mono_session_entity(session, cx))
             .and_then(|view| view.read(cx).mono_pending_input(cx))
         else {
+            // Nothing waits now: a card for it is bound to "no request", so it can never answer
+            // a request that arrives later.
+            input["pendingRequestId"] = Value::String(String::new());
             return input;
         };
+        input["pendingRequestId"] = Value::String(pending.id().to_owned());
         let text = match pending {
             // Only an approval needs checking; a denial changes nothing.
             Pending::Approval(a) if call.input["approve"] == true => {
@@ -1222,6 +1224,12 @@ impl Monos {
     /// chat, a session the Mono may not manage): checked before a card opens, and again when the
     /// approved call runs.
     fn refused_before_asking(&self, call: &Call, cx: &App) -> Option<String> {
+        if call.action == "projects.add" {
+            // The folder checks the app runs anyway: a path that cannot be added never asks.
+            let raw = call.input["path"].as_str().unwrap_or_default();
+            let home = monocode_core::project_add::home_dir();
+            return monocode_core::project_add::resolve(raw, home.as_deref()).err();
+        }
         if !call.action.starts_with("sessions.") {
             return None;
         }
@@ -1259,6 +1267,7 @@ impl Monos {
         mono: Mono,
         ask: mono::autonomy::Ask,
         intent: mono::autonomy::Intent,
+        shown: Value,
         mut entry: mono::action_log::Entry,
         cx: &mut Context<Self>,
     ) {
@@ -1290,7 +1299,7 @@ impl Monos {
             &mono.id,
             &mono.label(),
             &call.action,
-            &call.input,
+            &shown,
             &ask,
             &intent,
         );
@@ -1312,12 +1321,13 @@ impl Monos {
                 let _ = done.send_blocking(outcome);
             });
         }
-        let pending = (
-            mono.id.clone(),
-            call.session,
-            call.action.clone(),
-            call.input.clone(),
-        );
+        // A `sessions.answer` card is for the request the owner was shown, not for whatever the
+        // session asks by the time they approve (`answer_input` refuses when it changed).
+        let mut bound = call.input.clone();
+        if call.action == "sessions.answer" {
+            bound["boundRequest"] = shown["pendingRequestId"].clone();
+        }
+        let pending = (mono.id.clone(), call.session, call.action.clone(), bound);
         self.finish_call(call, Ok(autonomy::waiting_reply(&card, &ask)), cx);
         cx.spawn(async move |this, cx| {
             let outcome = answered.recv().await.unwrap_or(Outcome::Withdrawn);
@@ -1505,6 +1515,11 @@ impl Monos {
         if action == "sessions.start"
             && let Some(proposal) = input.get("proposalId").and_then(Value::as_str)
         {
+            // The owner approved the prompt: text added beside it was never shown to them.
+            if input.get("goal").is_some_and(|g| !g.is_null() && g != "") {
+                self.finish_call(call, Err(autonomy_goal_refused()), cx);
+                return;
+            }
             let prompt = text(&input, "prompt", 65536).unwrap_or_default();
             let draft = flag(&input, "draft", false);
             if let Err(reason) =
@@ -3007,4 +3022,9 @@ pub(super) fn launch_project(store: &Database, id: i64, cwd: &str) -> String {
         .and_then(|store| store.remote_session(id).ok().flatten())
         .and_then(|remote| remote.project.local_project)
         .unwrap_or_else(|| cwd.to_owned())
+}
+
+/// Why a start that carries a `proposalId` may not also carry a `goal`.
+fn autonomy_goal_refused() -> String {
+    "A start with a proposalId runs exactly the prompt the owner approved: put the goal in that prompt instead".into()
 }
