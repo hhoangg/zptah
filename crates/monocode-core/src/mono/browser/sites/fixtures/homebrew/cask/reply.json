@@ -1,0 +1,14 @@
+{
+  "token": "tinyviewer",
+  "full_token": "tinyviewer",
+  "tap": "homebrew/cask",
+  "name": ["TinyViewer", "Tiny Viewer Pro"],
+  "desc": "Small image and document viewer",
+  "homepage": "https://example.org/tinyviewer",
+  "url": "https://example.org/downloads/TinyViewer-5.0.dmg",
+  "version": "5.0",
+  "auto_updates": true,
+  "deprecated": false,
+  "disabled": false,
+  "artifacts": [{ "app": ["TinyViewer.app"] }]
+}

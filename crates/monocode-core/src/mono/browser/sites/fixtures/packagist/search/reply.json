@@ -1,0 +1,30 @@
+{
+  "results": [
+    {
+      "name": "demo-org/tinyparse",
+      "description": "A tiny incremental parser for PHP",
+      "url": "https://packagist.org/packages/demo-org/tinyparse",
+      "repository": "https://github.com/demo-org/tinyparse",
+      "downloads": 7311204,
+      "favers": 1520
+    },
+    {
+      "name": "acme/parser-kit",
+      "description": "Composable parser combinators",
+      "url": "https://packagist.org/packages/acme/parser-kit",
+      "repository": "https://github.com/acme/parser-kit",
+      "downloads": 912033,
+      "favers": 214
+    },
+    {
+      "name": "example/grammar-tools",
+      "description": "",
+      "url": "https://packagist.org/packages/example/grammar-tools",
+      "repository": "https://github.com/example/grammar-tools",
+      "downloads": 40512,
+      "favers": 9
+    }
+  ],
+  "total": 3,
+  "next": "https://packagist.org/search.json?q=parser&page=2&per_page=10"
+}

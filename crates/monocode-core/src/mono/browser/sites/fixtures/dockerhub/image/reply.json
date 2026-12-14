@@ -1,0 +1,16 @@
+{
+  "user": "demo-org",
+  "name": "tinyweb",
+  "namespace": "demo-org",
+  "repository_type": "image",
+  "status": 1,
+  "status_description": "active",
+  "description": "A tiny static web server",
+  "is_private": false,
+  "star_count": 342,
+  "pull_count": 18204431,
+  "last_updated": "2026-12-09T22:11:05.123456Z",
+  "last_modified": "2026-12-09T22:11:05.123456Z",
+  "date_registered": "2021-03-14T10:00:00Z",
+  "full_description": "# tinyweb\n\nA longer README that the adapter does not read."
+}

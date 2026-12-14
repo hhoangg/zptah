@@ -1,0 +1,39 @@
+schema = 1
+command = "nuget.search"
+version = "1.0.0"
+summary = "Search NuGet (.NET) packages: id, latest stable version, description, authors, tags and downloads"
+origins = ["azuresearch-usnc.nuget.org"]
+login = "none"
+channel = ["public"]
+required = ["id", "version"]
+
+[limit]
+default = 10
+max = 50
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,200}'
+description = "What to search for, such as json"
+
+[public]
+kind = "http"
+url = "https://azuresearch-usnc.nuget.org/query?q={query}&take={limit}&prerelease=false"
+select = "$.data[*]"
+map = { downloads = "$.totalDownloads", project_url = "$.projectUrl" }
+
+[fields]
+id = "string"
+version = "string"
+title = "string"
+description = "string"
+authors = "list"
+tags = "list"
+downloads = "int"
+verified = "bool"
+project_url = "url"
+
+[check]
+args = { query = "json" }
+min_count = 3
+required = ["id", "version", "downloads"]
