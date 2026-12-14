@@ -1775,9 +1775,10 @@ impl Monos {
             }
             "soul.read" | "soul.update" | "checkpoint.read" | "checkpoint.write"
             | "memory.read" | "memory.search" | "memory.add" | "memory.replace"
-            | "memory.remove" | "habits.list" | "habits.add" | "habits.export"
-            | "habits.import" | "habits.update" | "habits.run" | "habits.remove" | "notes.list"
-            | "notes.read" | "notes.write" | "worktrees.list" | "worktrees.create" => {
+            | "memory.remove" | "memory.review" | "habits.list" | "habits.add"
+            | "habits.export" | "habits.import" | "habits.update" | "habits.run"
+            | "habits.remove" | "notes.list" | "notes.read" | "notes.write" | "worktrees.list"
+            | "worktrees.create" => {
                 let caller = call.session;
                 let request = call.request_id.clone();
                 let projects = mono.projects.clone();
@@ -1787,9 +1788,7 @@ impl Monos {
                         "soul.update"=>{let body=input.get("text").and_then(Value::as_str).filter(|t|t.len()<=128*1024).ok_or("Provide text")?;let expected=text(&input,"expectedHash",128)?;json!({"hash":files::save(&root,&target,None,"SOUL.md",body,Some(&expected))?})},
                         "checkpoint.read"=>json!(monocode_core::mono::checkpoint::read(&root,&target)?),
                         "checkpoint.write"=>{let body=input.get("text").and_then(Value::as_str).ok_or("Provide text")?;json!({"hash":monocode_core::mono::checkpoint::write(&root,&target,body)?})},
-                        "memory.read"=>json!(memory::read(&root,&target,input.get("topic").and_then(Value::as_str))?),
-                        "memory.search"=>json!(memory::search(&root,&target,&text(&input,"query",4000)?,input.get("since").and_then(Value::as_str))?),
-                        "memory.add"|"memory.replace"|"memory.remove"=>{let entry=if action=="memory.remove"{None}else{Some(memory::entry(&text(&input,"fact",4000)?,&memory::date(),input.get("until").and_then(Value::as_str))?)};let find=input.get("find").and_then(Value::as_str).unwrap_or_default();let hash=memory::edit(&root,&target,input.get("topic").and_then(Value::as_str),|old|if action=="memory.add"{Ok(memory::add(old,entry.as_deref().unwrap()))}else{memory::replace(old,find,entry.as_deref(),&memory::date())})?;json!({"hash":hash})},
+                        "memory.read"|"memory.search"|"memory.add"|"memory.replace"|"memory.remove"|"memory.review"=>memory::call(&root,&target,&action,&input)?,
                         "habits.list"=>json!(habits::load(&root,&target)?),
                         "habits.add"=>{let schedule=habits::Schedule::from_cli(input.get("schedule").ok_or("Provide schedule")?)?;let h=Habit::new(text(&input,"name",480)?,text(&input,"instructions",32000)?,schedule,now_ms())?;habits::update(&root,&target,|all|{all.push(h.clone());Ok(())})?;json!(h)},
                         "habits.update"|"habits.run"|"habits.remove"=>{let id=text(&input,"id",128)?;habits::update(&root,&target,|all|{let index=all.iter().position(|h|h.id==id).ok_or("Habit not found")?;if action=="habits.remove"{all.remove(index);return Ok(json!({"removed":true}));}let h=&mut all[index];if action=="habits.run"{h.request_run()?;}else{if let Some(name)=input.get("name").and_then(Value::as_str){if name.trim().is_empty()||name.chars().count()>120{return Err("Invalid habit name".into());}h.name=name.trim().into();}

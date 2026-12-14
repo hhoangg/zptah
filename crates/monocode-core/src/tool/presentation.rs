@@ -393,6 +393,7 @@ pub fn app_activity(action: &str, running: bool) -> (&'static str, &'static str)
     let (doing, done, target) = match action {
         "memory.add" | "memory.replace" | "memory.remove" => ("Remembering", "Remembered", "that"),
         "memory.read" | "memory.search" => ("Checking", "Checked", "memory"),
+        "memory.review" => ("Reviewing", "Reviewed", "memory"),
         "recall.search" => ("Searching", "Searched", "past conversations"),
         "checkpoint.write" => ("Saving", "Saved", "a checkpoint"),
         "checkpoint.read" => ("Checking", "Checked", "the checkpoint"),
