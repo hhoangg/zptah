@@ -77,6 +77,7 @@ export const RATE_LIMIT_AUDIT_GROUPS = [
   "terminal-ticket",
   "mono-reset-ticket",
   "mono-browser-ticket",
+  "approve-ticket",
   "invite",
   "handle",
   "session",
@@ -156,6 +157,10 @@ export const AUDIT_ACTIONS = {
   "mono.browser.ticket": spec(["user"], { deviceId: Id, desktopId: Id }),
   /** The desktop consumed such a ticket: the raise is going ahead. */
   "mono.browser.ticket.consumed": spec(["desktop"], { deviceId: Id, desktopId: Id }),
+  /** A confirmed web device got a single-use ticket to confirm (fresh passkey re-auth) or deny a pending device of a desktop. `deviceId` decides, `targetDeviceId` is decided on. */
+  "device.approve.ticket": spec(["user"], { deviceId: Id, targetDeviceId: Id, desktopId: Id, decision: z.enum(["confirm", "deny"]) }),
+  /** The desktop consumed such a ticket: the decision is going ahead on the desktop. */
+  "device.approve.ticket.consumed": spec(["desktop"], { deviceId: Id, targetDeviceId: Id, desktopId: Id, decision: z.enum(["confirm", "deny"]) }),
   // Admin
   "user.block": spec(["admin"], { cascade: z.boolean(), count: Count }),
   "user.unblock": spec(["admin"], { cascade: z.boolean().optional() }),

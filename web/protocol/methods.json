@@ -152,6 +152,16 @@
       "transport": "app"
     },
     {
+      "name": "device.confirm",
+      "class": "read",
+      "transport": "host"
+    },
+    {
+      "name": "device.deny",
+      "class": "read",
+      "transport": "host"
+    },
+    {
       "name": "device.enroll",
       "class": "denied",
       "transport": "host"

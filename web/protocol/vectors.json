@@ -817,6 +817,7 @@
       "visualControls",
       "workflows",
       "hostHealth",
+      "deviceApproval",
       "monoFullAccess"
     ],
     "messages": [
@@ -849,6 +850,7 @@
           "visualControls",
           "workflows",
           "hostHealth",
+          "deviceApproval",
           "monoFullAccess"
         ],
         "desktop": {

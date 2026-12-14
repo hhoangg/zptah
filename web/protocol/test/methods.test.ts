@@ -258,6 +258,8 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
   "device.push": { params: { token: "t" }, result: null },
   "device.enroll": { params: { invitation: "x" }, result: null },
   "device.selection": { params: {}, result: { projects: ["p1"], monos: null } },
+  "device.confirm": { params: { deviceId: "dev-2", ticket: "t" }, result: {} },
+  "device.deny": { params: { deviceId: "dev-2", ticket: "t" }, result: {} },
   "cloud.instances": {
     params: {},
     result: {
@@ -367,6 +369,8 @@ describe("every method has a typed entry", () => {
     expect(host.sort()).toEqual(
       [
         "conversation.watch",
+        "device.confirm",
+        "device.deny",
         "device.enroll",
         "device.leave",
         "device.push",
@@ -653,6 +657,12 @@ describe("classify (architecture.md 7.1)", () => {
     expect(classify("cloud.delete", {})).toBe("unknown");
     expect(classify("nope.nope")).toBe("unknown");
     expect(classify("toString")).toBe("unknown");
+  });
+  it("device.confirm and device.deny are read: any confirmed device may ask, the desktop checks the ticket and the target", () => {
+    expect(classify("device.confirm", { deviceId: "d", ticket: "t" })).toBe("read");
+    expect(classify("device.deny", { deviceId: "d", ticket: "t" })).toBe("read");
+    expect(METHODS["device.confirm"].params.safeParse({ deviceId: "d" }).success).toBe(false);
+    expect(METHODS["device.deny"].params.safeParse({ deviceId: "d", ticket: "" }).success).toBe(false);
   });
   it("accounts.usage: refresh is control", () => {
     expect(classify("accounts.usage", { provider: "claude" })).toBe("read");

@@ -93,6 +93,38 @@ pub fn verify_mono_reset_ticket(
     }
 }
 
+/// `POST /api/desktop/grants/:deviceId/approve-ticket`: whether the server
+/// accepted the single-use ticket by which the web device `device_id` answers
+/// the pending device `target_device_id` with `decision` (`confirm` or `deny`;
+/// a ticket is bound to its decision) and has now consumed it. Same answers as
+/// [`verify_mono_reset_ticket`]: 404 is `Rejected`, anything else `Unreachable`.
+pub fn verify_approve_ticket(
+    base: &str,
+    token: &str,
+    device_id: &str,
+    ticket: &str,
+    target_device_id: &str,
+    decision: &str,
+) -> TicketCheck {
+    let Ok(id) = path_id(device_id) else {
+        return TicketCheck::NoIdentity;
+    };
+    let path = format!("/api/desktop/grants/{id}/approve-ticket");
+    let body = json!({"ticket": ticket, "targetDeviceId": target_device_id, "decision": decision});
+    match call(
+        "POST",
+        base,
+        &path,
+        Some(token),
+        Some(&body),
+        TICKET_TIMEOUT,
+    ) {
+        Ok(answer) if answer.status == 200 => TicketCheck::Accepted,
+        Ok(answer) if answer.status == 404 => TicketCheck::Rejected,
+        _ => TicketCheck::Unreachable,
+    }
+}
+
 /// `POST /api/desktop/grants/:deviceId/mono-browser-ticket`: whether the
 /// server accepted the single-use passkey ticket for raising `mono_id`'s
 /// browser settings (200, `Accepted`) and has now consumed it. Same answers as

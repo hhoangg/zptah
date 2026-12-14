@@ -33,6 +33,12 @@ export const CLEANUP_QUERIES: readonly CleanupQuery[] = [
     sql: "DELETE FROM mono_browser_tickets WHERE expires_at < ?1",
     bind: (now) => [now - RETENTION.monoBrowserTickets],
   },
+  {
+    // Same for device approval tickets. Uses `device_approve_tickets_expires_at_idx`.
+    name: "device_approve_tickets",
+    sql: "DELETE FROM device_approve_tickets WHERE expires_at < ?1",
+    bind: (now) => [now - RETENTION.deviceApproveTickets],
+  },
 ];
 
 export const cleanup: Cleanup = (env, now) => runCleanupQueries(env.DB, CLEANUP_QUERIES, now);

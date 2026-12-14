@@ -22,7 +22,9 @@ vi.mock("@/data/persist", async (importOriginal) => ({ ...(await importOriginal<
 const avatarImage = vi.hoisted(() => ({ prepare: vi.fn() }));
 vi.mock("./avatarImage", async (importOriginal) => ({ ...(await importOriginal<typeof AvatarImageModule>()), prepareAvatarImage: avatarImage.prepare }));
 
+import { DesktopLinkError, provideDesktopLink, resetDesktopLinks, type DesktopLink } from "@/features/settings/desktopLink";
 import { desktopKeys } from "./api";
+import { markGrantRequested } from "./storage";
 import { createFakeServer, desktop, grant, FP_A, FP_B, type FakeServer } from "./testServer";
 import { mountApp } from "./testMount";
 
@@ -54,7 +56,134 @@ beforeEach(() => {
 });
 afterEach(() => {
   restore?.();
+  resetDesktopLinks();
   vi.clearAllMocks();
+});
+
+/**
+ * A connected link whose `call` is a spy. The page also reads the selection and the workspace over the link; those calls
+ * are refused here so the page shows its own error state, and only `device.confirm` / `device.deny` are answered (`{}`
+ * unless `answer` is given). The spy sees only the decisions.
+ */
+function provideLink(answer: (method: string, params: unknown) => Promise<unknown> = () => Promise.resolve({})) {
+  const call = vi.fn(answer);
+  const routed = (method: string, params: unknown) => (method === "device.confirm" || method === "device.deny" ? call(method, params) : Promise.reject(new DesktopLinkError("not in this test", "unsupported")));
+  const link = { call: routed, reconnect: () => Promise.resolve(), status: "connected", subscribe: () => () => undefined } as unknown as DesktopLink;
+  markGrantRequested("d1", "dev1");
+  provideDesktopLink(() => link);
+  return call;
+}
+
+/** This browser is device `dev1`, confirmed on `d1`, and "Work PC" waits for confirmation. */
+function decideSetup(over: { thisState?: "confirmed" | "pending" } = {}) {
+  keys.getDeviceKeyInfo.mockResolvedValue({ keyId: "k", deviceId: "dev1", publicKey: new Uint8Array(32) });
+  install({
+    grants: {
+      d1: [
+        grant({ deviceId: "dev1", deviceName: "This phone", state: over.thisState ?? "confirmed", permission: over.thisState === "pending" ? null : "read", confirmedAt: over.thisState === "pending" ? null : 1_700_000_000 }),
+        grant({ deviceId: "p1", deviceName: "Work PC", fingerprint: FP_B, state: "pending", permission: null, confirmedAt: null, updatedAt: Math.floor(Date.now() / 1000) - 300 }),
+      ],
+    },
+  });
+}
+
+describe("approving a pending device from the web", () => {
+  it("offers Confirm and Deny only to a confirmed device with a live link, never for this device itself", async () => {
+    decideSetup();
+    provideLink();
+    mountApp("/settings/desktops/d1");
+    await screen.findByText("Work PC");
+    expect(screen.getByRole("button", { name: "Confirm Work PC" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Deny Work PC" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^(Confirm|Deny) This phone/ })).toBeNull();
+    expect(screen.getByText("1 device waits for your confirmation").closest('[role="status"]')).toHaveTextContent(/Confirming asks for your passkey and gives the device read only access/);
+  });
+
+  it("explains the desktop route and shows no buttons when this device is itself pending or has no link", async () => {
+    decideSetup({ thisState: "pending" });
+    provideLink();
+    mountApp("/settings/desktops/d1");
+    await screen.findByText("Work PC");
+    expect(screen.queryByRole("button", { name: /^(Confirm|Deny) Work PC/ })).toBeNull();
+    expect(screen.getByText("2 devices wait for your confirmation").closest('[role="status"]')).toHaveTextContent("Settings > Devices > Web app");
+  });
+
+  it("shows no buttons without a link to the desktop", async () => {
+    decideSetup();
+    mountApp("/settings/desktops/d1");
+    await screen.findByText("Work PC");
+    expect(screen.queryByRole("button", { name: /^(Confirm|Deny) Work PC/ })).toBeNull();
+  });
+
+  it("confirm names the device and its fingerprint, asks for the passkey once, and sends the ticket with device.confirm", async () => {
+    decideSetup();
+    const call = provideLink();
+    mountApp("/settings/desktops/d1");
+    await userEvent.click(await screen.findByRole("button", { name: "Confirm Work PC" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("heading", { name: "Confirm Work PC?" })).toBeInTheDocument();
+    expect(dialog).toHaveTextContent(`Device fingerprint: ${displayFingerprint(FP_B)}`);
+    expect(dialog).toHaveTextContent("read only access");
+    // Nothing was asked of the server or the desktop before the user agrees.
+    expect(server.calls.some((c) => c.path.endsWith("/approve-ticket"))).toBe(false);
+    expect(call).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirm with passkey" }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith("device.confirm", { deviceId: "p1", ticket: "ticket-1" }));
+    expect(server.reauths).toBe(1);
+    expect(webauthn.getPasskey).toHaveBeenCalledTimes(1);
+    const post = server.calls.find((c) => c.path.endsWith("/grants/dev1/approve-ticket"));
+    expect(post?.body).toEqual({ targetDeviceId: "p1", decision: "confirm" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("deny needs no passkey and sends device.deny with its own ticket", async () => {
+    decideSetup();
+    const call = provideLink();
+    mountApp("/settings/desktops/d1");
+    await userEvent.click(await screen.findByRole("button", { name: "Deny Work PC" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("heading", { name: "Deny Work PC?" })).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Deny device" }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith("device.deny", { deviceId: "p1", ticket: "ticket-1" }));
+    expect(server.reauths).toBe(0);
+    expect(webauthn.getPasskey).not.toHaveBeenCalled();
+    expect(server.calls.find((c) => c.path.endsWith("/approve-ticket"))?.body).toEqual({ targetDeviceId: "p1", decision: "deny" });
+  });
+
+  it("a closed passkey prompt is a soft notice: no ticket is spent on the desktop and the device keeps waiting", async () => {
+    webauthn.getPasskey.mockResolvedValue({ status: "cancelled" });
+    decideSetup();
+    const call = provideLink();
+    mountApp("/settings/desktops/d1");
+    await userEvent.click(await screen.findByRole("button", { name: "Confirm Work PC" }));
+    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Confirm with passkey" }));
+    expect(await screen.findByText(/passkey prompt was closed/)).toBeInTheDocument();
+    expect(call).not.toHaveBeenCalled();
+    expect(server.grants.d1?.find((item) => item.deviceId === "p1")?.state).toBe("pending");
+  });
+
+  it("says why when the desktop refuses or is too old, without echoing its message", async () => {
+    decideSetup();
+    provideLink(() => Promise.reject(new DesktopLinkError("<b>raw desktop text</b>", "unsupported")));
+    mountApp("/settings/desktops/d1");
+    await userEvent.click(await screen.findByRole("button", { name: "Confirm Work PC" }));
+    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Confirm with passkey" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText(/too old to confirm devices from here/)).toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent("raw desktop text");
+  });
+
+  it("explains a refused ticket: a device that stopped waiting is not found", async () => {
+    decideSetup();
+    const call = provideLink();
+    mountApp("/settings/desktops/d1");
+    await userEvent.click(await screen.findByRole("button", { name: "Deny Work PC" }));
+    // Decided elsewhere between the list and the tap.
+    server.grants.d1![1]!.state = "revoked";
+    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Deny device" }));
+    expect(await screen.findByText(/no longer waiting/)).toBeInTheDocument();
+    expect(call).not.toHaveBeenCalled();
+  });
 });
 
 describe("/settings/desktops/:id", () => {
@@ -214,7 +343,7 @@ describe("/settings/desktops/:id", () => {
     await screen.findByText("Control device");
     const notice = screen.getByText("2 devices wait for your confirmation").closest('[role="status"]') as HTMLElement;
     expect(notice).toHaveTextContent("Settings > Devices > Web app");
-    expect(notice).toHaveTextContent(/never from another device/);
+    expect(notice).toHaveTextContent(/Confirm it on Studio Mac itself/);
     const names = screen.getAllByText(/^(Control device|Work PC|Laptop)$/).map((node) => node.textContent);
     expect(names.indexOf("Control device")).toBeGreaterThan(names.indexOf("Work PC"));
     expect(screen.getAllByText("Asked 2 hours ago. Confirm on Studio Mac: Settings > Devices > Web app")).toHaveLength(2);
