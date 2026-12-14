@@ -1112,7 +1112,7 @@ impl Monos {
         } else {
             mono.autonomy.clone()
         };
-        let (_, level) = autonomy::level_of(&call.action, &autonomy_now, &intent);
+        let (_, level) = autonomy::level_of(&call.action, &call.input, &autonomy_now, &intent);
         let draft = |rule: Option<&str>| {
             Entry::new(
                 now_ms(),

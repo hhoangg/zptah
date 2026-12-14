@@ -545,3 +545,88 @@ fn a_secret_cut_at_the_edge_of_the_card_is_masked_first() {
     let shown = details("terminals.open", &json!({"command": command})).unwrap();
     assert!(!shown.contains("ghp_FAKE"), "{shown}");
 }
+
+#[test]
+fn a_session_call_on_a_cloud_instance_is_held_by_the_cloud_class_too() {
+    let mut autonomy = Autonomy::default();
+    autonomy.classes.insert(Class::Sessions, Level::Act);
+    autonomy.classes.insert(Class::Cloud, Level::Propose);
+    let none = Intent::default();
+    let cloud_start =
+        json!({"project": "/p", "prompt": "x", "target": {"kind": "sandbox", "instance": "new"}});
+    assert_eq!(
+        decide(
+            "sessions.start",
+            &cloud_start,
+            &autonomy,
+            &none,
+            Caller::Chat
+        ),
+        Decision::Ask(Ask {
+            class: Some(Class::Cloud),
+            level: Level::Propose,
+            rule: None
+        })
+    );
+    let cloud_stop = json!({"sessionId": 4, "cloud": "stop"});
+    assert!(matches!(
+        decide(
+            "sessions.archive",
+            &cloud_stop,
+            &autonomy,
+            &none,
+            Caller::Chat
+        ),
+        Decision::Ask(_)
+    ));
+    // A local start and a plain archive stay with Sessions.
+    for (action, input) in [
+        ("sessions.start", json!({"project": "/p", "prompt": "x"})),
+        ("sessions.archive", json!({"sessionId": 4})),
+    ] {
+        assert_eq!(
+            decide(action, &input, &autonomy, &none, Caller::Chat),
+            Decision::Allow,
+            "{action}"
+        );
+    }
+    autonomy.classes.insert(Class::Cloud, Level::Observe);
+    assert!(matches!(
+        decide(
+            "sessions.start",
+            &cloud_start,
+            &autonomy,
+            &none,
+            Caller::Chat
+        ),
+        Decision::Refuse(_)
+    ));
+    // A lower Sessions level still holds a cloud start.
+    autonomy.classes.insert(Class::Cloud, Level::Act);
+    autonomy.classes.insert(Class::Sessions, Level::Propose);
+    assert_eq!(
+        level_of("sessions.start", &cloud_start, &autonomy, &none),
+        (Some(Class::Sessions), Level::Propose)
+    );
+}
+
+#[test]
+fn the_card_shows_the_goal_the_cloud_target_and_what_a_hard_rule_matched() {
+    let start = json!({"project": "/p", "prompt": "Fix CI", "goal": "the PR is merged", "target": {"kind": "codespace"}});
+    let shown = details("sessions.start", &start).unwrap();
+    assert!(shown.contains("goal the PR is merged"), "{shown}");
+    assert!(
+        shown.contains("runs in the cloud: codespace new"),
+        "{shown}"
+    );
+    // A merge step past the 400 characters the compact JSON keeps is still shown.
+    let step = format!(
+        "{} then merge the pull request",
+        "check the logs ".repeat(40)
+    );
+    let workflow = json!({"name": "w", "steps": [{"prompt": step}]});
+    let shown = details("workflows.add", &workflow).unwrap();
+    assert!(shown.starts_with("asks: …"), "{shown}");
+    assert!(shown.contains("merge the pull request"), "{shown}");
+    assert!(hard_rule("workflows.add", &workflow).is_some());
+}
