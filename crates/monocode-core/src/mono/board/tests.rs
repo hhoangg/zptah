@@ -467,3 +467,45 @@ fn the_context_section_is_capped_stable_and_shows_the_users_notes() {
     reversed.reverse();
     assert_eq!(section(&reversed), text);
 }
+
+#[test]
+fn a_bad_note_on_add_leaves_no_item_behind() {
+    let store = store();
+    let me = mono("m1");
+    let long = "x".repeat(2001);
+    let err = handle(
+        &store,
+        &me,
+        "board.add",
+        &json!({"title": "t", "note": long}),
+        NOW,
+    );
+    assert!(err.is_err());
+    assert!(titles(&list(&store, &me, json!({"all": true}))).is_empty());
+}
+
+#[test]
+fn the_user_view_caps_closed_items_but_counts_all_of_them() {
+    let store = store();
+    let me = mono("m1");
+    let open = add(&store, &me, json!({"title": "open"}));
+    let total = SHOWN_CLOSED + 5;
+    for n in 0..total {
+        let id = add(&store, &me, json!({"title": format!("done {n}")}));
+        handle(&store, &me, "board.done", &json!({"id": id}), NOW + n as u64).unwrap();
+    }
+    // A deleted item is neither shown nor counted.
+    let gone = add(&store, &me, json!({"title": "gone"}));
+    user_action(&store, "m1", &gone, UserAction::Delete, NOW + 9_000).unwrap();
+    let view = user_view(&store, "m1", NOW).unwrap();
+    assert_eq!(view["open"], 1);
+    assert_eq!(view["closed"], total);
+    let items = view["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1 + SHOWN_CLOSED);
+    assert_eq!(items[0]["id"], open);
+    // The newest closed items are the ones kept.
+    assert!(items
+        .iter()
+        .any(|i| i["title"] == format!("done {}", total - 1)));
+    assert!(!items.iter().any(|i| i["title"] == "done 0"));
+}
