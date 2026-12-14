@@ -1098,7 +1098,7 @@ impl Monos {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use mono::action_log::{self, Approver, Entry, Outcome};
+        use mono::action_log::{self, Approver, Entry};
         use mono::autonomy::{self, Caller, Decision};
         let (_, level) = autonomy::level_of(&call.action, &mono.autonomy, &intent);
         let draft = |rule: Option<&str>| {
@@ -1237,6 +1237,7 @@ impl Monos {
     /// Opens the approval card of a call that asks and answers the call at once: nothing runs
     /// until the owner approves. The card waits on its own thread (the queue blocks); its answer
     /// runs exactly this call or tells the chat it was not approved.
+    #[allow(clippy::too_many_arguments)]
     fn autonomy_ask(
         &mut self,
         call: Call,

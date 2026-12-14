@@ -249,7 +249,10 @@ fn a_refusal_is_masked_and_clipped_like_any_text() {
     .refused(2, &format!("{token} {}", "x".repeat(1000)));
     assert_eq!(entry.outcome, Outcome::Refused);
     let result = entry.result.unwrap();
-    assert!(!result.contains(token) && result.chars().count() <= 301, "{result}");
+    assert!(
+        !result.contains(token) && result.chars().count() <= 301,
+        "{result}"
+    );
 }
 
 fn row(seq: i64) -> Entry {
@@ -276,7 +279,10 @@ fn rereading_the_newest_page_keeps_the_older_pages_already_shown() {
     let old: Vec<Entry> = (1..=8).rev().map(row).collect();
     // Two new rows arrived; the newest page of 4 reaches back to 7.
     let newest: Vec<Entry> = (7..=10).rev().map(row).collect();
-    assert_eq!(seqs(&merge_newest(old.clone(), newest)), [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
+    assert_eq!(
+        seqs(&merge_newest(old.clone(), newest)),
+        [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
+    );
     // More arrived than a page holds: the gap is not guessed at.
     let far: Vec<Entry> = (20..=23).rev().map(row).collect();
     assert_eq!(seqs(&merge_newest(old.clone(), far)), [23, 22, 21, 20]);

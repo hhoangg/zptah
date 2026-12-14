@@ -259,7 +259,8 @@ impl Entry {
 /// (`old` ends above `newest`'s oldest row would leave a gap), the gap is not guessed at and only
 /// `newest` is kept.
 pub fn merge_newest(old: Vec<Entry>, newest: Vec<Entry>) -> Vec<Entry> {
-    let (Some(oldest_new), Some(top_old)) = (newest.last().map(|e| e.seq), old.first().map(|e| e.seq))
+    let (Some(oldest_new), Some(top_old)) =
+        (newest.last().map(|e| e.seq), old.first().map(|e| e.seq))
     else {
         return newest;
     };
