@@ -96,8 +96,9 @@ Every app action of a Mono that changes something writes rows to the Mono's acti
 - Outcomes: done, failed, refused (Observe, or no card could be shown), waiting for you (a card opened), declined,
   no answer (the card timed out or was withdrawn). A card writes its waiting row when it opens and a second row when
   it ends, so nothing waits in memory for an answer.
-- Append-only: the table's triggers abort every UPDATE and DELETE, so the app cannot change or remove a row. A row is
-  written off the UI thread and never blocks or fails the action; a read-only store drops it.
+- Never changed, only expired: a trigger aborts every UPDATE, so a row is never rewritten. Rows are kept 180 days and
+  at most 5000 per Mono (older ones are deleted as the Mono writes), and a deleted Mono's rows go with it. Terminal
+  input is stored only as its length. "Show older" pages back past the first 200 rows. A row is written off the UI thread and never blocks or fails the action; a read-only store drops it.
 - No secrets: every text is masked with the terminal-output redaction (vendor tokens, private keys, `password=...`)
   and clipped before it is written.
 - Desktop: the Mono's Settings > Action log page, filtered by class and outcome, newest first, with "Show older".
