@@ -205,6 +205,14 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     if action == "sessions.answer" {
         super::needs_input::validate_input(input)?;
     }
+    // One rule, one message: the handler's range (1 to 168 hours) is checked here too.
+    if action == "usage.recent"
+        && input["hours"]
+            .as_u64()
+            .is_some_and(|h| !(1..=super::playbook::USAGE_MAX_HOURS).contains(&h))
+    {
+        return Err("hours must be 1 to 168".into());
+    }
     if input.get("modelSettings").is_some_and(|value| {
         value
             .as_object()

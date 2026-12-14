@@ -139,3 +139,22 @@ fn usage_lists_the_heaviest_sessions_first_and_skips_idle_ones() {
     assert_eq!(reply["total"]["turns"], 4);
     assert_eq!(reply["hours"], 24);
 }
+
+#[test]
+fn only_the_nightly_check_starts_read_only() {
+    use crate::agent::AccessMode::*;
+    assert_eq!(run_access(NIGHTLY_ID, false, Supervised), ReadOnly);
+    // Even when it was inherited as something wider, or flagged as triage.
+    assert_eq!(run_access(NIGHTLY_ID, false, FullAccess), ReadOnly);
+    assert_eq!(run_access(NIGHTLY_ID, true, FullAccess), ReadOnly);
+    // Other habit runs keep full access; a triage run keeps what it inherited.
+    assert_eq!(run_access("morning-digest", false, Supervised), FullAccess);
+    assert_eq!(run_access("heartbeat", true, Supervised), Supervised);
+}
+
+#[test]
+fn the_nightly_text_does_not_send_the_run_to_tools_it_lacks() {
+    assert!(NIGHTLY_INSTRUCTIONS.contains("read-only access"));
+    assert!(!NIGHTLY_INSTRUCTIONS.contains("with the tools you have"));
+    assert!(NIGHTLY_INSTRUCTIONS.contains("could not check"));
+}

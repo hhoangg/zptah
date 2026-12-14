@@ -1127,6 +1127,17 @@ impl Monos {
         };
         let key = (call.session, call.request_id.clone());
         let logged = action_log::logged(&call.action);
+        // The nightly check reads untrusted PR and session text, so it writes nothing at all, its
+        // own notes (soul, memory, board) included: it only reports. Checked before the Chief's
+        // `proposalId` path, so it cannot spend an approved proposal either.
+        if nightly && !matches!(autonomy::kind_of(&call.action), Some(autonomy::Kind::Read)) {
+            let reason = mono::playbook::NIGHTLY_REFUSED.to_owned();
+            if logged {
+                self.audit(draft(None).refused(now_ms(), &reason), cx);
+            }
+            self.finish_call(call, Err(reason), cx);
+            return;
+        }
         // An owner's command relayed by the Chief was approved on its own card; the app checks
         // the proposal before anything runs (`chief_check_bound`), so a made-up id gets nowhere.
         if matches!(call.action.as_str(), "sessions.send" | "sessions.start")
@@ -1136,18 +1147,6 @@ impl Monos {
             entry.approver = Some(Approver::Chief);
             self.audit_drafts.insert(key, entry);
             self.app_call_ready(call, mono, window, cx);
-            return;
-        }
-        // The nightly check reads untrusted PR and session text, so it writes nothing at all, its
-        // own notes (soul, memory, board) included: it only reports.
-        if nightly && !matches!(autonomy::kind_of(&call.action), Some(autonomy::Kind::Read)) {
-            let reason = mono::playbook::NIGHTLY_REFUSED.to_owned();
-            let mut entry = draft(None).with(now_ms(), Outcome::Refused);
-            entry.result = Some(reason.clone());
-            if logged {
-                self.audit(entry, cx);
-            }
-            self.finish_call(call, Err(reason), cx);
             return;
         }
         // A call the app would refuse anyway is refused with its own reason, and never asks.

@@ -10,6 +10,7 @@
 //! the playbook, and reports only what needs the user; a quiet run returns `NOTHING_TO_REPORT`.
 //! It runs at Observe whatever the Mono's autonomy (`nightly_autonomy`): it reads and reports.
 use super::autonomy::{Autonomy, Level};
+use crate::agent::AccessMode;
 use super::habits::{self, Habit, Schedule};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -53,7 +54,20 @@ pub const NIGHTLY_TIME: &str = "02:00";
 /// Why the nightly check's run is refused anything but a read.
 pub const NIGHTLY_REFUSED: &str = "The nightly check only reads and reports: nothing was done, your own notes included. Put what you would change in your report.";
 /// What the nightly check is told to do.
-pub const NIGHTLY_INSTRUCTIONS: &str = "Review your work against your playbook (playbook.read) and report only what needs the user. Read-only: this run may only read, so change nothing, your own notes included.\n\n1. Board: board.list. Flag items waiting for the user for more than a day, checks that are overdue, and items with no progress for three days.\n2. PRs: for each PR on your board or in your playbook, check its state (CI, reviews, conflicts) with the tools you have. Flag failing CI, requested changes, conflicts, and PRs merged or closed while still open on your board.\n3. Sessions: sessions.list for your projects. Flag sessions that failed, stopped with a goal not met, or wait for an answer.\n4. Costs: usage.recent for the last 24 hours, and cloud.list for your projects. Flag a session that used far more tokens than the others, a total well above the usual, and cloud workspaces still running with no active session.\n5. Playbook: flag steps that were skipped and references (paths, ids, links) that no longer exist. Propose a playbook change as a diff when one is needed.\n\nWrite one short report with only the items that need attention, most urgent first, each with what to do. If nothing needs attention, reply exactly NOTHING_TO_REPORT.";
+pub const NIGHTLY_INSTRUCTIONS: &str = "Review your work against your playbook (playbook.read) and report only what needs the user. Read-only: this run starts with read-only access and the app refuses every change, so change nothing, your own notes included.\n\n1. Board: board.list. Flag items waiting for the user for more than a day, checks that are overdue, and items with no progress for three days.\n2. PRs: for each PR on your board or in your playbook, check its state (CI, reviews, conflicts) with the read-only tools this run has (your board, sessions.read, files). It cannot change anything, so a check that needs a command that writes or a login is not possible: say "could not check" in the report and do not guess. Flag failing CI, requested changes, conflicts, and PRs merged or closed while still open on your board.\n3. Sessions: sessions.list for your projects. Flag sessions that failed, stopped with a goal not met, or wait for an answer.\n4. Costs: usage.recent for the last 24 hours, and cloud.list for your projects. Flag a session that used far more tokens than the others, a total well above the usual, and cloud workspaces still running with no active session.\n5. Playbook: flag steps that were skipped and references (paths, ids, links) that no longer exist. Propose a playbook change as a diff when one is needed.\n\nWrite one short report with only the items that need attention, most urgent first, each with what to do. If nothing needs attention, reply exactly NOTHING_TO_REPORT.";
+
+/// The provider access a habit run starts with. The nightly check reads untrusted PR and session
+/// text, so its own shell and file tools are read only too, not just its app actions (the gate
+/// holds those at Observe). Every other habit keeps full access; a triage run keeps what it has.
+pub fn run_access(habit_id: &str, triage: bool, inherited: AccessMode) -> AccessMode {
+    if habit_id == NIGHTLY_ID {
+        AccessMode::ReadOnly
+    } else if triage {
+        inherited
+    } else {
+        AccessMode::FullAccess
+    }
+}
 
 /// The nightly check habit, as the toggle adds it.
 pub fn nightly_habit(now: u64) -> Result<Habit, String> {
