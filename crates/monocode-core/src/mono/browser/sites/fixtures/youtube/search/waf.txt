@@ -1,0 +1,4 @@
+- main
+  - heading "Before you continue to YouTube" [level=1]
+  - StaticText "Google uses cookies and data to deliver and maintain services."
+  - button "Accept all" [ref=e5]

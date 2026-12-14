@@ -1,0 +1,37 @@
+schema = 1
+command = "rubygems.search"
+version = "1.0.0"
+summary = "Search RubyGems gems: name, latest version, summary, authors, licenses and downloads"
+origins = ["rubygems.org"]
+login = "none"
+channel = ["public"]
+required = ["name", "version"]
+
+[limit]
+default = 10
+max = 30
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,200}'
+description = "What to search for, such as redis"
+
+[public]
+kind = "http"
+url = "https://rubygems.org/api/v1/search.json?query={query}&page=1"
+select = "$[*]"
+map = { summary = "$.info", licenses = "$.licenses", url = "$.project_uri" }
+
+[fields]
+name = "string"
+version = "string"
+summary = "text"
+authors = "string"
+licenses = "list"
+downloads = "int"
+url = "url"
+
+[check]
+args = { query = "rake" }
+min_count = 3
+required = ["name", "version", "downloads"]

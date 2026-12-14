@@ -1,0 +1,43 @@
+schema = 1
+command = "hf.datasets"
+version = "1.0.0"
+summary = "Search Hugging Face datasets: id, author, downloads, likes, dates and tags"
+origins = ["huggingface.co"]
+login = "none"
+channel = ["public"]
+required = ["id"]
+
+[limit]
+default = 10
+max = 50
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,200}'
+description = "What to search for in dataset names, such as squad or code"
+
+[args.sort]
+type = "string"
+pattern = 'downloads|likes|trendingScore|createdAt|lastModified'
+default = "downloads"
+description = "downloads, likes, trendingScore, createdAt or lastModified"
+
+[public]
+kind = "http"
+url = "https://huggingface.co/api/datasets?search={query}&sort={sort}&direction=-1&limit={limit}"
+select = "$[*]"
+map = { created = "$.createdAt", modified = "$.lastModified" }
+
+[fields]
+id = "string"
+author = "string"
+downloads = "int"
+likes = "int"
+created = "datetime"
+modified = "datetime"
+tags = "list"
+
+[check]
+args = { query = "squad" }
+min_count = 3
+required = ["id", "downloads", "likes"]

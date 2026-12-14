@@ -24,6 +24,8 @@ pub use upstream::{browser_working, end_conversation_everywhere, ArdiaUpstream};
 #[cfg(test)]
 mod act_tests;
 #[cfg(test)]
+mod bundled_reads_tests;
+#[cfg(test)]
 mod commands_tests;
 #[cfg(test)]
 mod fake_page;
