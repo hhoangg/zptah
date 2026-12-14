@@ -28,7 +28,7 @@ impl Monos {
         let nightly = card()
             .child(switch_setting(
                 "Nightly check",
-                "Off by default. Each night at 02:00 the Mono reviews its board, PRs, sessions and token use against this playbook and reports only what needs you. The run starts with read-only access and cannot change anything; a check that needs a command that writes, or a login, is reported as "could not check". Change the time in Habits.",
+                "Off by default. Each night at 02:00 the Mono reviews its board, PRs, sessions and token use against this playbook and reports only what needs you. The run starts with read-only access and cannot change anything; a check that needs a command that writes, or a login, is reported as \"could not check\". Change the time in Habits.",
                 false,
                 toggle.into_any_element(),
             ))
