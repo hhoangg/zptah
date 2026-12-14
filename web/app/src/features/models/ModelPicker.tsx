@@ -37,6 +37,8 @@ export interface ModelPickerProps {
   busy?: boolean;
   /** Hide the access row (default-model editor sets access elsewhere). */
   showAccess?: boolean;
+  /** Offers "Full access" in the options' access menu (a Mono's own chat): see `AccessPicker.onFullAccess`. */
+  onFullAccess?: (() => void) | undefined;
 }
 
 const NO_USAGE = { accounts: {}, refreshing: false, error: null, refresh: () => undefined };
@@ -65,7 +67,7 @@ export function ModelPicker(props: ModelPickerProps) {
   );
 }
 
-function OptionsView({ catalog, value, onChange, disabled, busy, showAccess, onBack }: ModelPickerProps & { onBack: () => void }) {
+function OptionsView({ catalog, value, onChange, disabled, busy, showAccess, onFullAccess, onBack }: ModelPickerProps & { onBack: () => void }) {
   const model = catalog.models.find((entry) => entry.id === value.model);
   return (
     <div className="flex flex-col gap-3">
@@ -73,7 +75,7 @@ function OptionsView({ catalog, value, onChange, disabled, busy, showAccess, onB
         <ChevronLeft size={16} />
         Models
       </button>
-      <ModelOptions model={model} value={value} onChange={onChange} showAccess={showAccess ?? true} disabled={disabled ?? false} busy={busy ?? false} />
+      <ModelOptions model={model} value={value} onChange={onChange} showAccess={showAccess ?? true} disabled={disabled ?? false} busy={busy ?? false} onFullAccess={onFullAccess} />
     </div>
   );
 }

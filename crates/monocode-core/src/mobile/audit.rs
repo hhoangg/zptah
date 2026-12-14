@@ -215,6 +215,9 @@ pub enum Lifecycle {
     TerminalClose,
     /// The user switched "Allow web terminal" for a device.
     TerminalToggle,
+    /// A web device's answer to a pending device (`device.confirm`, `device.deny`) was refused for
+    /// its ticket. The ticket is never logged; the detail names the decision and the target.
+    ApproveTicketRefused,
     /// A web Mono reset was refused for its ticket. The ticket is never logged.
     MonoResetTicketRefused,
     /// A web Mono browser setup was refused: for its ticket (never logged), or because the rules
@@ -249,6 +252,7 @@ impl Lifecycle {
             Lifecycle::TerminalOpen => "terminal_open",
             Lifecycle::TerminalClose => "terminal_close",
             Lifecycle::TerminalToggle => "terminal_toggle",
+            Lifecycle::ApproveTicketRefused => "approve_ticket_refused",
             Lifecycle::MonoResetTicketRefused => "mono_reset_ticket_refused",
             Lifecycle::MonoBrowserTicketRefused => "mono_browser_ticket_refused",
             Lifecycle::MonoBrowserChanged => "mono_browser_changed",
@@ -409,7 +413,11 @@ pub struct ChiefCommand<'a> {
 fn param_dependent(method: &str) -> bool {
     matches!(
         method,
-        "device.selection" | "project.gitAction" | "session.start"
+        "device.selection"
+            | "device.confirm"
+            | "device.deny"
+            | "project.gitAction"
+            | "session.start"
     )
 }
 
@@ -1698,6 +1706,7 @@ mod tests {
             (Lifecycle::SelectionWiden, "selection_widen"),
             (Lifecycle::SelectionNarrow, "selection_narrow"),
             (Lifecycle::SelectionWidenRefused, "selection_widen_refused"),
+            (Lifecycle::ApproveTicketRefused, "approve_ticket_refused"),
         ];
         for (kind, _) in kinds {
             log.record_lifecycle(kind, "dev-1", "abcdef0123456789", Transport::Web, None);

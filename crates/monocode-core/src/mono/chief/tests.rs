@@ -1013,6 +1013,7 @@ fn chief_files() -> files::AgentFiles {
         memory_hash: String::new(),
         memory_path: String::new(),
         checkpoint: String::new(),
+        board: String::new(),
         topics: Vec::new(),
     }
 }

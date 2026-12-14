@@ -91,6 +91,10 @@ pub struct AgentFiles {
     /// CHECKPOINT.md: the Mono's working state, empty until it writes one. Not memory.
     #[serde(default)]
     pub checkpoint: String,
+    /// The `<board>` block of the Mono's open task board items (`board::section`), filled in by
+    /// the app from the store; empty when nothing is open. Not a file.
+    #[serde(default)]
+    pub board: String,
     /// Topic notes under memory/, by name without `.md`; not the archive.
     pub topics: Vec<String>,
 }
@@ -281,6 +285,7 @@ pub fn load(root: &Path, mono: &str, legacy_project: Option<&str>) -> Result<Age
         memory,
         memory_path: memory_path.to_string_lossy().into_owned(),
         checkpoint,
+        board: String::new(),
         topics: topics(&dir),
         dir: dir.to_string_lossy().into_owned(),
     })

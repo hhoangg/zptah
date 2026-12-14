@@ -528,7 +528,13 @@ fn run_turn_using(
             let files = if chief.is_some() {
                 monocode_core::mono::load_chief_files(&mono.root)?
             } else {
-                monocode_core::mono::load_files(&mono.root, &mono.mono)?
+                let mut files = monocode_core::mono::load_files(&mono.root, &mono.mono)?;
+                // A board the store cannot read leaves the block out rather than failing the turn.
+                files.board = locked(&store)?
+                    .mono_board_items(&mono.mono.id, false)
+                    .map(|items| monocode_core::mono::board::section(&items))
+                    .unwrap_or_default();
+                files
             };
             let rotated = provider_id.is_some() && context.ratio().is_some_and(|r| r >= 0.8);
             if rotated {

@@ -75,6 +75,12 @@ const CASES: ReadonlyArray<{ url: string; route: string; params: Record<string, 
     fullPath: "/d/$desktopId/monos/$monoId/",
   },
   {
+    url: "/d/dk1/report-bug",
+    route: "/d/:desktopId/report-bug",
+    params: { desktopId: "dk1" },
+    fullPath: "/d/$desktopId/report-bug",
+  },
+  {
     url: "/d/dk1/monos/chief",
     route: "/d/:desktopId/monos/chief",
     params: { desktopId: "dk1" },
@@ -109,6 +115,12 @@ const CASES: ReadonlyArray<{ url: string; route: string; params: Record<string, 
     route: "/d/:desktopId/monos/:monoId/profile/habit/:id",
     params: { desktopId: "dk1", monoId: "m1", id: "h3" },
     fullPath: "/d/$desktopId/monos/$monoId/profile/habit/$id",
+  },
+  {
+    url: "/d/dk1/monos/m1/profile/tasks",
+    route: "/d/:desktopId/monos/:monoId/profile/tasks",
+    params: { desktopId: "dk1", monoId: "m1" },
+    fullPath: "/d/$desktopId/monos/$monoId/profile/tasks",
   },
   {
     url: "/d/dk1/monos/m1/profile/documents",
@@ -203,6 +215,8 @@ const SCREENS: Record<string, string> = {
   // U-17 (WS-C): the cloud instance list, framed by the workspace with its "Cloud" h1.
   "/d/dk1/cloud": "Cloud",
   "/d/:desktopId/cloud": "Cloud",
+  "/d/dk1/report-bug": "Report a bug",
+  "/d/:desktopId/report-bug": "Report a bug",
   // The read-only Workflows screens, each with its own h1.
   "/d/dk1/workflows": "Workflows",
   "/d/:desktopId/workflows": "Workflows",
@@ -235,6 +249,8 @@ const SCREENS: Record<string, string> = {
   "/d/:desktopId/monos/:monoId/profile/edit": "Edit Mono",
   "/d/dk1/monos/m1/profile/habit/h3": "Habit",
   "/d/:desktopId/monos/:monoId/profile/habit/:id": "Habit",
+  "/d/dk1/monos/m1/profile/tasks": "Mono tasks",
+  "/d/:desktopId/monos/:monoId/profile/tasks": "Mono tasks",
   "/d/dk1/monos/m1/profile/documents": "Documents",
   "/d/:desktopId/monos/:monoId/profile/documents": "Documents",
   "/d/dk1/monos/m1/profile/file/notes.md": "Document",
