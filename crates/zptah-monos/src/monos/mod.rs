@@ -35,6 +35,7 @@ pub mod host;
 pub mod hotkeys;
 #[allow(unused_imports)]
 pub(crate) use zptah_widgets::{color_picker, html};
+mod board_ui;
 mod memory_ui;
 mod mobile;
 mod mobile_browser;
@@ -138,7 +139,7 @@ pub struct OverviewChrome {
     active: Option<String>,
     tab: OverviewTab,
     routed: bool,
-    counts: (usize, usize, usize, usize),
+    counts: (usize, usize, usize, usize, usize),
 }
 pub struct RunningHabit {
     pub mono: String,
@@ -247,6 +248,7 @@ pub struct Monos {
     memory_edit: Option<String>,
     pub memory_adding: bool,
     memory_pending: HashSet<String>,
+    board: board_ui::BoardUi,
     field_blurs: HashSet<gpui::EntityId>,
     file_versions: HashMap<String, (String, String)>,
     saving_files: HashSet<String>,
@@ -818,6 +820,7 @@ impl Monos {
             memory_edit: None,
             memory_adding: false,
             memory_pending: HashSet::new(),
+            board: board_ui::BoardUi::default(),
             field_blurs: HashSet::new(),
             file_versions: HashMap::new(),
             saving_files: HashSet::new(),
@@ -1009,8 +1012,9 @@ impl Monos {
         }
     }
     pub fn overview_chrome(&self) -> OverviewChrome {
-        let counts = self.current().map_or((0, 0, 0, 0), |mono| {
+        let counts = self.current().map_or((0, 0, 0, 0, 0), |mono| {
             (
+                self.board.open_count(&mono.id),
                 mono.launches.len(),
                 mono.documents.len(),
                 self.habits.len(),

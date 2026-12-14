@@ -150,6 +150,20 @@ function Overview({ desktopId, monoId, name, profile }: { desktopId: string; mon
         </div>
       </section>
 
+      <section aria-label="Mono tasks" className="flex flex-col gap-1.5">
+        <Link
+          to="/d/$desktopId/monos/$monoId/profile/tasks"
+          params={{ desktopId, monoId }}
+          className="flex min-h-12 items-center gap-3 rounded-card bg-surface px-3 hover:bg-selection"
+          data-testid="mono-tasks-link"
+        >
+          <Icon name="list" size={18} />
+          <span className="min-w-0 flex-1 truncate text-row">Mono tasks</span>
+          <span className="text-meta text-muted-text">Work it tracks, apart from Today</span>
+          <Icon name="chevronRight" size={16} />
+        </Link>
+      </section>
+
       <Group title="Contributions">
         <div className="flex flex-col gap-2 p-2">
           <p className="flex flex-wrap items-baseline gap-x-2">

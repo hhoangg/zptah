@@ -12,6 +12,7 @@ mod cloud_rows;
 pub use cloud_rows::{AppendOutcome, RowAnchor};
 mod automation_cleanup;
 mod host_queue;
+mod mono_board;
 mod monocode_import;
 pub mod monoptah_import;
 mod monos;

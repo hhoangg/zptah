@@ -626,6 +626,32 @@ export const CloudRemovalPlanSchema = z.looseObject({
 export type CloudSettingsState = z.infer<typeof CloudSettingsStateSchema>;
 export type CloudRemovalPlan = z.infer<typeof CloudRemovalPlanSchema>;
 
+export const MonoBoardState = z.enum(["todo", "doing", "waiting", "done", "dropped"]);
+export const MonoBoardPriority = z.enum(["high", "normal", "low"]);
+export const MonoBoardItemSchema = z.looseObject({
+  id: z.string(),
+  title: z.string(),
+  state: MonoBoardState,
+  priority: MonoBoardPriority,
+  waitingOn: z.string().nullable().optional(),
+  checkAt: z.string().nullable().optional(),
+  checkDue: z.boolean().optional(),
+  needsUser: z.boolean().optional(),
+  links: z.array(z.string()).optional(),
+  notes: z
+    .array(z.looseObject({ at: z.number(), by: z.enum(["mono", "habit", "user"]), body: z.string() }))
+    .optional(),
+  createdAt: z.number().optional(),
+  updatedAt: z.number().optional(),
+  closedAt: z.number().nullable().optional(),
+});
+export const MonoBoardSchema = z.looseObject({
+  items: z.array(MonoBoardItemSchema),
+  open: z.number().int().nonnegative(),
+  closed: z.number().int().nonnegative(),
+});
+export type MonoBoardItem = z.infer<typeof MonoBoardItemSchema>;
+
 export const METHODS = {
   // The `/` menu (capability `slashCommands`)
   "commands.list": method({
@@ -1087,6 +1113,28 @@ export const METHODS = {
     params: z.object({ monoId: z.string().min(1), file: MonoFile }),
     result: z.looseObject({ text: z.string(), hash: z.string() }),
   }),
+  // A Mono's task board: the work state it tracks (open PRs, waiting for CI or review, waiting for the user's
+  // decision), apart from Today. Read lists every open item and the newest closed ones; the update is the user's
+  // change to one item (done, reopen, delete, priority, or a note for the Mono). Items are never deleted from the
+  // desktop's event log; a delete hides the item everywhere.
+  "mono.board": method({
+    class: "read",
+    transport: "app",
+    params: z.object({ monoId: z.string().min(1).max(256) }),
+    result: MonoBoardSchema,
+  }),
+  "mono.boardUpdate": method({
+    class: "control",
+    transport: "app",
+    params: z.object({
+      monoId: z.string().min(1).max(256),
+      id: z.string().min(1).max(64),
+      action: z.enum(["done", "reopen", "delete", "priority", "note"]),
+      priority: MonoBoardPriority.optional(),
+      body: z.string().max(2000).optional(),
+    }),
+    result: MonoBoardSchema,
+  }),
   "mono.create": method({ class: "control", transport: "app", params: Empty, result: z.looseObject({ monoId: z.string() }) }),
   "mono.update": method({
     class: "control",
@@ -1208,6 +1256,24 @@ export const METHODS = {
       ticket: z.string().max(256).optional(),
     }),
     result: DeviceSelectionSchema,
+  }),
+
+  // A web device approves or denies another device of the same account that waits for confirmation on this desktop
+  // (security.md "Approving a device from the web"). Each call spends a single-use `ticket` the Worker minted for exactly
+  // this decision (`confirm` only after a fresh passkey re-auth). A confirmed device gets Read and the approver's own
+  // selection, never Control; the desktop stays the authority and can revoke it. Any confirmed device may ask: the
+  // host refuses itself, a device that is not waiting, and a ticket that is missing, spent, expired or for another decision.
+  "device.confirm": method({
+    class: "read",
+    transport: "host",
+    params: z.object({ deviceId: z.string().min(1).max(256), ticket: z.string().min(1).max(4096) }),
+    result: Json,
+  }),
+  "device.deny": method({
+    class: "read",
+    transport: "host",
+    params: z.object({ deviceId: z.string().min(1).max(256), ticket: z.string().min(1).max(4096) }),
+    result: Json,
   }),
 
   // Cloud (architecture.md 6.6)
