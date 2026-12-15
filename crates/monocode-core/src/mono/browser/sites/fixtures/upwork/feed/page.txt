@@ -1,0 +1,17 @@
+- main
+  - article
+    - StaticText "Posted 2 hours ago"
+    - heading "Rust developer for a CLI tool" [level=2]
+      - link "Rust developer for a CLI tool" [ref=e30]
+    - StaticText "Hourly: $40.00 - $70.00 - Intermediate"
+    - paragraph
+      - StaticText "We need help with a small command line tool."
+  - article
+    - StaticText "Posted yesterday"
+    - heading "Data pipeline cleanup" [level=2]
+      - link "Data pipeline cleanup" [ref=e40]
+    - StaticText "Fixed-price - Expert - Est. budget: $900"
+  - article
+    - StaticText "Posted 3 days ago"
+    - heading "Landing page copy review" [level=2]
+      - link "Landing page copy review" [ref=e50]

@@ -1,0 +1,12 @@
+- main
+  - heading "Events" [level=1]
+  - StaticText "SAT, MAR 14 AT 7:00 PM"
+  - link "Rust Berlin Meetup" [ref=e30]
+  - StaticText "Co-Up, Berlin"
+  - StaticText "120 interested"
+  - StaticText "SUN, MAR 15 AT 10:00 AM"
+  - link "Sunday Parser Workshop" [ref=e40]
+  - StaticText "45 people interested"
+  - StaticText "TOMORROW AT 6:30 PM"
+  - heading "Demo Night" [level=3]
+  - StaticText "Online"

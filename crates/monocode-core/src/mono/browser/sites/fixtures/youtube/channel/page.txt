@@ -1,0 +1,14 @@
+- main
+  - heading "Demo Channel" [level=1]
+  - heading "Release day recap" [level=3]
+    - link "Release day recap" [ref=e40]
+  - StaticText "83K views"
+  - StaticText "4 days ago"
+  - heading "Roadmap Q&A" [level=3]
+    - link "Roadmap Q&A" [ref=e50]
+  - StaticText "1.5M views"
+  - StaticText "2 months ago"
+  - heading "Behind the scenes" [level=3]
+    - link "Behind the scenes" [ref=e60]
+  - StaticText "12,030 views"
+  - StaticText "Streamed 1 year ago"

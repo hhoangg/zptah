@@ -1,0 +1,18 @@
+[
+  {
+    "subject": "Weekly report",
+    "from": "Ada Byron",
+    "date": "Dec 9, 2026, 9:41 AM",
+    "body": "Hi team, the numbers for the week are in and they look good overall."
+  },
+  {
+    "from": "Grace Hopper",
+    "date": "Dec 9, 2026, 10:02 AM",
+    "body": "Thanks Ada. I will review the draft this afternoon and reply."
+  },
+  {
+    "from": "Ada Byron",
+    "date": "Dec 9, 2026, 10:15 AM",
+    "body": "Great, no rush. Let me know if the charts are unclear to you."
+  }
+]

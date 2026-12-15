@@ -1,0 +1,31 @@
+schema = 1
+command = "substack.feed"
+version = "1.0.0"
+summary = "Posts on the Substack home feed (title, author, read time)"
+origins = ["substack.com"]
+login = "optional"
+default_enabled = false
+channel = ["browser"]
+required = ["title", "author"]
+
+[limit]
+default = 20
+max = 50
+
+[browser]
+open = "https://substack.com/"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- heading "(?P<title>[^"\n]+)" \[level=\d\]\n(?:[ \t]*- link "[^"\n]*" \[ref=e\d+\][^\n]*\n)?(?:[ \t]*- (?:StaticText|link|button|generic|img|paragraph|text|time|group|listitem|list|cell|gridcell)[^\n]*\n){0,6}?[ \t]*- StaticText "(?P<author>[^"\n]+?) [∙·•] (?P<read_time>\d+ min (?:read|watch|listen))"'
+
+[fields]
+title = "string"
+author = "string"
+read_time = "string"
+
+[detect]
+login_required = { text = ["Sign in to Substack", "Create your account"] }
+waf = { text = ["Just a moment...", "Verify you are human by completing the action below"] }
+
+[check]
+min_count = 3
+required = ["title", "author"]

@@ -1,0 +1,4 @@
+- main
+  - heading "Security Verification" [level=1]
+  - StaticText "Let us do a quick security check to keep your account safe."
+  - button "Start puzzle" [ref=e5]

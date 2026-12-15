@@ -1,0 +1,7 @@
+- main
+  - heading "Ada Lovelace" [level=1]
+  - StaticText "Staff Engineer at Acme Corp"
+  - StaticText "Berlin, Germany"
+  - link "Contact info" [ref=e22]
+  - link "500+ connections" [ref=e23]
+  - StaticText "1,204 followers"

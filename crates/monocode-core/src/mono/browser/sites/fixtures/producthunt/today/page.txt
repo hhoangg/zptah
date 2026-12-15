@@ -1,0 +1,17 @@
+- main
+  - heading "Top products launching today" [level=2]
+  - list
+    - listitem
+      - link "1. Tinyparse" [ref=e30]
+      - link "A tiny parser generator for Rust" [ref=e31]
+      - link "Developer Tools" [ref=e32]
+      - button "Upvote 418" [ref=e34]
+    - listitem
+      - link "2. Notekeeper" [ref=e40]
+      - link "Plain text notes that sync everywhere" [ref=e41]
+      - link "Productivity" [ref=e42]
+      - button "Upvote 305" [ref=e44]
+    - listitem
+      - link "3. Gridly" [ref=e50]
+      - link "Spreadsheets for small teams" [ref=e51]
+      - button "2,104" [ref=e54]
