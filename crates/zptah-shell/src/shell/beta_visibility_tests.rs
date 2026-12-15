@@ -7,16 +7,13 @@ use monocode_core::mono::workflows::{
 };
 use serde_json::json;
 
-/// `classic` + `rail`: full rail, compact rail; `!classic`: the new layout.
-fn setup(cx: &mut TestAppContext, classic: bool, rail: bool) -> WindowHandle<Shell> {
+fn setup(cx: &mut TestAppContext) -> WindowHandle<Shell> {
     cx.update(|cx| cx.set_reduce_motion(true));
     let (window, _, session) = super::tests::window(cx);
     cx.simulate_window_resize(window.into(), gpui::size(px(1500.), px(900.)));
     window
         .update(cx, |shell, window, cx| {
-            shell.workspace.classic_layout = classic;
             shell.workspace.sidebar_visible = true;
-            shell.workspace.project_rail_open = rail;
             shell.workspace.right_panel_open = false;
             shell.open(session, window, cx);
             shell.layout_changed(cx);
@@ -26,24 +23,9 @@ fn setup(cx: &mut TestAppContext, classic: bool, rail: bool) -> WindowHandle<She
     window
 }
 
-/// `(layout, classic, rail, Workflows row, a row that is always there)`.
-const LAYOUTS: [(&str, bool, bool, &str, &str); 3] = [
-    (
-        "new layout",
-        false,
-        true,
-        "sidebar-navigation-Workflows",
-        "sidebar-navigation-Today",
-    ),
-    (
-        "full rail",
-        true,
-        true,
-        "sidebar-navigation-Workflows",
-        "sidebar-navigation-Today",
-    ),
-    ("compact rail", true, false, "rail-workflows", "rail-today"),
-];
+/// The Workflows row and a row that is always there.
+const WORKFLOWS_ROW: &str = "sidebar-navigation-Workflows";
+const ALWAYS_ROW: &str = "sidebar-navigation-Today";
 
 fn one_workflow() -> monocode_core::mono::workflows::model::Workflow {
     parse_workflow(&Json::from(&json!({
@@ -67,9 +49,10 @@ fn a_fresh_workspace_hides_workflows() {
 }
 
 #[gpui::test]
-fn a_fresh_profile_shows_no_workflows_row_in_any_layout(cx: &mut TestAppContext) {
-    for (name, classic, rail, workflows, always) in LAYOUTS {
-        let window = setup(cx, classic, rail);
+fn a_fresh_profile_shows_no_workflows_row(cx: &mut TestAppContext) {
+    {
+        let (name, workflows, always) = ("focus", WORKFLOWS_ROW, ALWAYS_ROW);
+        let window = setup(cx);
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         window
             .read_with(visual, |shell, _| {
@@ -87,7 +70,7 @@ fn a_fresh_profile_shows_no_workflows_row_in_any_layout(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn a_hidden_workflows_page_still_opens_and_its_runner_is_alive(cx: &mut TestAppContext) {
-    let window = setup(cx, false, true);
+    let window = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     window
         .update(visual, |shell, window, cx| {
@@ -106,27 +89,12 @@ fn a_hidden_workflows_page_still_opens_and_its_runner_is_alive(cx: &mut TestAppC
 fn showing_workflows_from_the_options_menu_adds_the_row_with_a_beta_badge_and_saves(
     cx: &mut TestAppContext,
 ) {
-    for (name, classic, rail, workflows, _) in LAYOUTS {
-        let window = setup(cx, classic, rail);
+    {
+        let (name, workflows) = ("focus", WORKFLOWS_ROW);
+        let window = setup(cx);
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         assert!(visual.debug_bounds(workflows).is_none(), "{name}");
-        // The Focused sidebar has the button in its header; the classic rails in their footer.
-        let button = if classic {
-            "rail-sidebar-options"
-        } else {
-            "sidebar-options"
-        };
-        assert!(
-            visual
-                .debug_bounds(if classic {
-                    "sidebar-options"
-                } else {
-                    "rail-sidebar-options"
-                })
-                .is_none(),
-            "{name}: one control per layout"
-        );
-        let options = visual.debug_bounds(button).expect(name);
+        let options = visual.debug_bounds("sidebar-options").expect(name);
         visual.simulate_click(options.center(), Default::default());
         visual.run_until_parked();
         // The menu row says Workflows and carries the shared badge.
@@ -144,22 +112,15 @@ fn showing_workflows_from_the_options_menu_adds_the_row_with_a_beta_badge_and_sa
                 assert!(saved(shell).sidebar_workflows_visible, "{name}");
             })
             .unwrap();
-        // The pill sits on the row in the layouts that have room for it.
-        if workflows != "rail-workflows" {
-            let place = if classic && rail {
-                "beta-badge-workflows-rail"
-            } else {
-                "beta-badge-workflows-nav"
-            };
-            let badge = visual.debug_bounds(place).expect(name);
-            assert!(shown.contains(&badge.center()), "{name}");
-        }
+        // The pill sits on the row.
+        let badge = visual.debug_bounds("beta-badge-workflows-nav").expect(name);
+        assert!(shown.contains(&badge.center()), "{name}");
     }
 }
 
 #[gpui::test]
 fn the_menu_toggle_hides_workflows_again_and_the_choice_is_saved(cx: &mut TestAppContext) {
-    let window = setup(cx, false, true);
+    let window = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     for expected in [true, false] {
         let options = visual.debug_bounds("sidebar-options").unwrap();
@@ -196,7 +157,7 @@ fn settle(
     saved_visible: bool,
     workflows: bool,
 ) -> (bool, bool, Workspace) {
-    let window = setup(cx, false, true);
+    let window = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     window
         .update(visual, |shell, _, cx| {
@@ -247,7 +208,7 @@ fn a_user_who_had_turned_it_off_stays_off_even_with_workflows(cx: &mut TestAppCo
 
 #[gpui::test]
 fn once_settled_the_step_never_overrides_a_later_choice(cx: &mut TestAppContext) {
-    let window = setup(cx, false, true);
+    let window = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     window
         .update(visual, |shell, _, cx| {
@@ -263,7 +224,7 @@ fn once_settled_the_step_never_overrides_a_later_choice(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn an_unreadable_workflow_entry_counts_as_a_workflow(cx: &mut TestAppContext) {
-    let window = setup(cx, false, true);
+    let window = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     window
         .update(visual, |shell, _, cx| {
@@ -286,7 +247,7 @@ fn a_workflows_file_that_cannot_be_judged_keeps_the_entry_for_an_existing_user(
     cx: &mut TestAppContext,
 ) {
     for broken in ["garbage", "directory"] {
-        let window = setup(cx, false, true);
+        let window = setup(cx);
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         window
             .update(visual, |shell, _, cx| {
@@ -319,7 +280,7 @@ fn a_workflows_file_that_cannot_be_judged_keeps_the_entry_for_an_existing_user(
 #[gpui::test]
 fn lost_saved_state_with_a_workflow_on_disk_shows_the_entry(cx: &mut TestAppContext) {
     let (visible, migrated, saved_state) = {
-        let window = setup(cx, false, true);
+        let window = setup(cx);
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         window
             .update(visual, |shell, _, cx| {

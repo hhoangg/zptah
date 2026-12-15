@@ -20,7 +20,6 @@ pub(crate) enum Command {
     Panel,
     Terminal,
     TerminalHome,
-    Layout,
     WorkspaceStyle,
     Plan,
     Operator,
@@ -35,7 +34,6 @@ const COMMANDS: &[(Command, &str, &str)] = &[
     (Command::Panel, "Toggle files and changes", "⌘⇧B"),
     (Command::Terminal, "Toggle terminal", "⌘J"),
     (Command::TerminalHome, "New terminal in home", "⌘⌥J"),
-    (Command::Layout, "Switch workspace layout", "⌘⇧L"),
     (
         Command::WorkspaceStyle,
         "Switch rounded or boxy workspace",

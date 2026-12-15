@@ -5,7 +5,7 @@ use crate::conversation::Conversation;
 use crate::pane_layout::Edge;
 use crate::runtime::Database;
 use crate::workflows::{WaitChoice, WorkflowDefaults};
-use gpui::{AnyElement, App, AsyncApp, Entity, SharedString, Task, Window};
+use gpui::{AnyElement, App, Entity, SharedString, Task, Window};
 use monocode_core::{
     agent::Settings,
     app_update::remote::Request,
@@ -345,8 +345,6 @@ pub trait ShellAccess: 'static {
     fn open(&self, id: i64, window: &mut Window, cx: &mut App) -> gpui::Result<()>;
     fn close_mono_tab(&self, id: &str, window: &mut Window, cx: &mut App) -> gpui::Result<()>;
     fn click_mono_tab(&self, id: &str, window: &mut Window, cx: &mut App) -> gpui::Result<()>;
-    /// `Shell::close_mono_overview` from a task: in the window the shell is shown in.
-    fn close_mono_overview_in(&self, cx: &mut AsyncApp) -> gpui::Result<()>;
     fn preview_local_path(&self, raw: &str, window: &mut Window, cx: &mut App) -> gpui::Result<()>;
 }
 

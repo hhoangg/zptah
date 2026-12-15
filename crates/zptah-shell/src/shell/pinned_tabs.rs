@@ -458,16 +458,16 @@ mod tests {
         let (store, summaries, saved) = window
             .update(cx, |shell, w, cx| {
                 let [a, b, c] = [first, second, third].map(TitleTab::Session);
-                shell.run_menu(MenuTarget::Tab(third), "pin", None, w, cx);
-                shell.run_menu(MenuTarget::Tab(second), "pin", None, w, cx);
+                shell.run_menu(MenuTarget::Tab(third), "pin", w, cx);
+                shell.run_menu(MenuTarget::Tab(second), "pin", w, cx);
                 assert_eq!(shell.visible_tabs(cx), [c.clone(), b.clone(), a.clone()]);
                 assert_eq!(shell.strip_tabs(cx), std::slice::from_ref(&a));
                 // Dropping onto the strip counts only its own slots.
                 shell.reorder_title_tab(&a, 0, cx);
                 assert_eq!(shell.visible_tabs(cx), [c.clone(), b.clone(), a.clone()]);
-                shell.run_menu(MenuTarget::Tab(first), "others", None, w, cx);
+                shell.run_menu(MenuTarget::Tab(first), "others", w, cx);
                 assert_eq!(shell.visible_tabs(cx), [c.clone(), b.clone(), a.clone()]);
-                shell.run_menu(MenuTarget::Tab(second), "unpin", None, w, cx);
+                shell.run_menu(MenuTarget::Tab(second), "unpin", w, cx);
                 assert_eq!(shell.workspace.pinned_tabs, std::slice::from_ref(&c));
                 assert_eq!(shell.strip_tabs(cx), [b.clone(), a.clone()]);
                 let db = locked(&shell.store).unwrap();

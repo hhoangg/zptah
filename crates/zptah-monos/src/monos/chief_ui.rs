@@ -428,12 +428,7 @@ impl Monos {
     // ---- The rail ----
 
     /// The Chief's entry in the Monos rail, pinned above a thin divider. `None` while it is off.
-    pub(super) fn chief_rail_entry(
-        &self,
-        original: bool,
-        compact: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    pub(super) fn chief_rail_entry(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let chief = self
             .roster
             .chief
@@ -455,7 +450,6 @@ impl Monos {
             div()
                 .flex()
                 .flex_col()
-                .when(compact, |d| d.items_center().gap(px(6.)))
                 .child(
                     div()
                         .id("chief-rail")
@@ -463,8 +457,6 @@ impl Monos {
                         .role(Role::Button)
                         .aria_label(label)
                         .h(px(32.))
-                        .when(original && !compact, |d| d.ml(px(6.)).mr_2())
-                        .when(compact, |d| d.w(px(32.)))
                         .px_2()
                         .rounded_md()
                         .relative()
@@ -492,30 +484,21 @@ impl Monos {
                                     )
                                 }),
                         )
-                        .when(!compact, |d| {
-                            d.child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(14.))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child(name),
-                            )
-                            .child(chief_tags("chief-rail"))
-                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(14.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(name),
+                        )
+                        .child(chief_tags("chief-rail"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open(CHIEF_ID, window, cx);
                         })),
                 )
-                .child(
-                    div()
-                        .h(px(1.))
-                        .my_1()
-                        .when(!compact, |d| d.mx(px(10.)))
-                        .when(compact, |d| d.w(px(20.)))
-                        .bg(content(0.1)),
-                )
+                .child(div().h(px(1.)).my_1().mx(px(10.)).bg(content(0.1)))
                 .into_any_element(),
         )
     }

@@ -673,7 +673,6 @@ mod tests {
             window
                 .update(cx, |shell, w, cx| {
                     cx.set_reduce_motion(true);
-                    shell.workspace.classic_layout = false;
                     shell.workspace.new_layout_boxy = true;
                     shell.layout_changed(cx);
                     shell.workspace.preferences.set_terminal_placement("panel");
@@ -784,7 +783,7 @@ mod tests {
             .update(&mut visual, |shell, window, cx| {
                 assert!(shell.menu_open(&MenuTarget::NewTab));
                 shell.close_menu(cx);
-                shell.run_menu(MenuTarget::NewTab, "terminal", None, window, cx);
+                shell.run_menu(MenuTarget::NewTab, "terminal", window, cx);
                 assert_eq!(shell.workspace.terminal_panes.len(), 3);
                 assert!(
                     first

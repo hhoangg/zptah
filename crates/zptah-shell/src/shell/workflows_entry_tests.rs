@@ -3,16 +3,13 @@
 use super::*;
 use gpui::{TestAppContext, VisualTestContext, WindowHandle};
 
-/// `classic` + `rail`: full rail, compact rail; `!classic`: the new layout.
-fn setup(cx: &mut TestAppContext, classic: bool, rail: bool) -> (WindowHandle<Shell>, i64) {
+fn setup(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let (window, _, session) = super::tests::window(cx);
     cx.simulate_window_resize(window.into(), gpui::size(px(1500.), px(900.)));
     window
         .update(cx, |shell, window, cx| {
-            shell.workspace.classic_layout = classic;
             shell.workspace.sidebar_visible = true;
-            shell.workspace.project_rail_open = rail;
             shell.workspace.right_panel_open = false;
             // Workflows is hidden by default (Beta); these tests need its entry.
             shell.workspace.sidebar_workflows_visible = true;
@@ -24,12 +21,6 @@ fn setup(cx: &mut TestAppContext, classic: bool, rail: bool) -> (WindowHandle<Sh
     (window, session)
 }
 
-const LAYOUTS: [(&str, bool, bool, &str); 3] = [
-    ("new layout", false, true, "sidebar-navigation-Workflows"),
-    ("full rail", true, true, "sidebar-navigation-Workflows"),
-    ("compact rail", true, false, "rail-workflows"),
-];
-
 fn shown(window: WindowHandle<Shell>, visual: &mut VisualTestContext) -> bool {
     window
         .read_with(visual, |shell, _| {
@@ -39,9 +30,10 @@ fn shown(window: WindowHandle<Shell>, visual: &mut VisualTestContext) -> bool {
 }
 
 #[gpui::test]
-fn the_sidebar_entry_opens_the_workflows_page_in_every_layout(cx: &mut TestAppContext) {
-    for (name, classic, rail, selector) in LAYOUTS {
-        let (window, _) = setup(cx, classic, rail);
+fn the_sidebar_entry_opens_the_workflows_page(cx: &mut TestAppContext) {
+    {
+        let (name, selector) = ("focus", "sidebar-navigation-Workflows");
+        let (window, _) = setup(cx);
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         assert!(!shown(window, visual), "{name}");
         let entry = visual.debug_bounds(selector).expect(name);
@@ -59,7 +51,7 @@ fn the_sidebar_entry_opens_the_workflows_page_in_every_layout(cx: &mut TestAppCo
 fn the_workflows_entry_has_a_visibility_toggle_and_no_automations_entry_remains(
     cx: &mut TestAppContext,
 ) {
-    let (window, _) = setup(cx, false, true);
+    let (window, _) = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     window
         .read_with(visual, |shell, _| {

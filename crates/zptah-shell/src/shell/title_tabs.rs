@@ -84,8 +84,7 @@ impl Shell {
             .filter(|tab| match tab {
                 TitleTab::Search => !self.workspace.preferences.search_panel,
                 TitleTab::App(view) => {
-                    !self.workspace.classic_layout
-                        && (*view != app_views::AppView::Notes || self.workspace.preferences.notes)
+                    *view != app_views::AppView::Notes || self.workspace.preferences.notes
                 }
                 TitleTab::Session(tab) => {
                     self.workspace.tabs.contains(tab) && {
@@ -107,8 +106,7 @@ impl Shell {
                     project,
                     worktree,
                 } => {
-                    !self.workspace.classic_layout
-                        && *project == self.workspace.project
+                    *project == self.workspace.project
                         && path_key(worktree) == path_key(self.working_copy())
                         && self.workspace.preferences.monos
                         && self
@@ -148,9 +146,6 @@ impl Shell {
     }
 
     pub(super) fn remember_title_tab(&mut self, tab: TitleTab) {
-        if self.workspace.classic_layout && matches!(tab, TitleTab::Mono { .. }) {
-            return;
-        }
         if !self.workspace.title_order.contains(&tab) {
             self.workspace.title_order.push(tab.clone());
         }
@@ -233,16 +228,6 @@ impl Shell {
     }
 
     pub(crate) fn close_mono_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace.classic_layout {
-            if self
-                .monos
-                .as_ref()
-                .is_some_and(|m| m.read(cx).active.as_deref() == Some(id))
-            {
-                self.classic_rail_back(window, cx);
-            }
-            return;
-        }
         self.close_title_tabs(&[self.mono_tab(id.into())], None, window, cx);
     }
 
@@ -603,7 +588,7 @@ mod tests {
                 let TitleTab::Mono { id, .. } = &mono_feature else {
                     panic!("expected a Mono");
                 };
-                shell.run_menu(MenuTarget::MonoTab(id.clone()), "others", None, w, cx);
+                shell.run_menu(MenuTarget::MonoTab(id.clone()), "others", w, cx);
                 assert_eq!(
                     shell.visible_tabs(cx).as_slice(),
                     std::slice::from_ref(&mono_feature)

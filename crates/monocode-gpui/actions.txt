@@ -161,7 +161,6 @@ workspace::SplitDown
 workspace::SplitRight
 workspace::SplitTerminal
 workspace::SwitchModel
-workspace::ToggleLayout
 workspace::ToggleRightPanel
 workspace::ToggleSidebar
 workspace::ToggleTerminal

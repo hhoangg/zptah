@@ -377,7 +377,6 @@ impl Shell {
         let sessions = self.project_sessions(path);
         self.leave_project(path, window, cx);
         self.workspace.archived_projects.retain(|p| p != path);
-        self.workspace.project_rail_assignments.remove(path);
         self.workspace.project_appearance.remove(path);
         self.workspace.project_focus.remove(path);
         self.workspace.collapsed.remove(path);
@@ -923,7 +922,6 @@ impl Shell {
             self.close_pane(pane, window, cx);
         }
         self.workspace.projects.retain(|p| p != path);
-        self.workspace.project_rail_pinned.remove(path);
         if self.workspace.project == path {
             let next = self
                 .workspace
@@ -995,7 +993,7 @@ mod tests {
         let (window, a, _, calls) = setup(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell.run_menu(MenuTarget::Session(a), "delete", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "delete", w, cx);
                 let dialog = shell.delete_dialog.as_ref().expect("a confirmation");
                 assert_eq!(dialog.ids, [a]);
                 assert_eq!(dialog.provider_files, Some(ProviderFiles::Codex));
@@ -1028,7 +1026,7 @@ mod tests {
         let (window, a, _, _) = setup(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell.run_menu(MenuTarget::Tab(a), "delete", None, w, cx);
+                shell.run_menu(MenuTarget::Tab(a), "delete", w, cx);
                 assert_eq!(shell.delete_dialog.as_ref().unwrap().ids, [a]);
             })
             .unwrap();
@@ -1039,7 +1037,7 @@ mod tests {
         let (window, a, b, calls) = setup(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell.run_menu(MenuTarget::Session(a), "delete", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "delete", w, cx);
                 shell.delete_dialog.as_mut().unwrap().delete_provider_files = false;
                 shell.confirm_delete_dialog(w, cx);
                 assert!(shell.delete_dialog.is_none());
@@ -1060,7 +1058,7 @@ mod tests {
         let (window, a, _, calls) = setup(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell.run_menu(MenuTarget::Session(a), "delete", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "delete", w, cx);
                 shell.confirm_delete_dialog(w, cx);
             })
             .unwrap();
@@ -1085,7 +1083,7 @@ mod tests {
                     seen.store(true, std::sync::atomic::Ordering::SeqCst);
                     CleanupReport::default()
                 });
-                shell.run_menu(MenuTarget::Session(a), "delete", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "delete", w, cx);
                 shell.confirm_delete_dialog(w, cx);
             })
             .unwrap();
@@ -1158,7 +1156,7 @@ mod tests {
                 if let Some(view) = shell.sessions.get(&a) {
                     view.update(cx, |v, _| v.summary.provider_id = None);
                 }
-                shell.run_menu(MenuTarget::Session(a), "delete", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "delete", w, cx);
                 let dialog = shell.delete_dialog.as_mut().unwrap();
                 assert_eq!(dialog.provider_files, None);
                 // A stale "on" must not request cleanup for a hidden box.
@@ -1179,7 +1177,7 @@ mod tests {
                 if let Some(view) = shell.sessions.get(&a) {
                     view.update(cx, |v, _| v.summary.cwd = "remote://box/srv/app".into());
                 }
-                shell.run_menu(MenuTarget::Session(a), "delete", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "delete", w, cx);
                 assert_eq!(shell.delete_dialog.as_ref().unwrap().provider_files, None);
                 shell.confirm_delete_dialog(w, cx);
             })
@@ -1193,7 +1191,7 @@ mod tests {
         let (window, a, _, _) = setup(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell.run_menu(MenuTarget::Session(a), "delete", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "delete", w, cx);
             })
             .unwrap();
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
@@ -1719,7 +1717,8 @@ mod tests {
                 let one = history_row(shell);
                 put_folders(shell, &[("f", &[one])]);
                 let before: HashSet<i64> = shell.session_summaries.keys().copied().collect();
-                shell.create_in_folder("f".into(), cx);
+                let choice = shell.default_choice();
+                shell.create_session_target(choice, false, Some("f".into()), cx);
                 // A delete finishes before the new row exists to be filed.
                 shell
                     .groups

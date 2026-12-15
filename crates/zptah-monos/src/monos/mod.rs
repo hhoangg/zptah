@@ -236,7 +236,6 @@ pub struct Monos {
     pub browser_ui: browser_ui::BrowserUi,
     notice_region: AnchorSlot,
     pub details: Entity<overview::Overview>,
-    original_chrome: bool,
     pub overview_tab: OverviewTab,
     pub overview_previous: OverviewTab,
     /// When the Overview tab last appeared for a Mono, so its graph draws in.
@@ -820,7 +819,6 @@ impl Monos {
             browser_ui: browser_ui::BrowserUi::new(),
             notice_region,
             details,
-            original_chrome: false,
             overview_tab: OverviewTab::Overview,
             overview_previous: OverviewTab::Overview,
             dashboard_shown: None,
@@ -1015,15 +1013,6 @@ impl Monos {
             chat.update(cx, |chat, cx| chat.sweep_auto_resume(cx));
         }
     }
-    pub fn set_original_chrome(&mut self, original: bool, cx: &mut Context<Self>) {
-        if self.original_chrome == original {
-            return;
-        }
-        self.original_chrome = original;
-        self.details
-            .update(cx, |view, cx| view.set_original_chrome(original, cx));
-        cx.notify();
-    }
     /// The session the details panel shows as a page, if any.
     pub fn routed_session(&self) -> Option<i64> {
         match self.route {
@@ -1052,63 +1041,6 @@ impl Monos {
         if let Some(id) = self.active.clone() {
             cx.emit(ShowDetails(id));
         }
-    }
-    /// TitleBar.tsx's MonoTitle, used by the original full-width Mono view.
-    pub fn original_title(&self, inset: f32, cx: &App) -> AnyElement {
-        let Some(mono) = self.active_identity() else {
-            return div().flex_1().min_w_0().into_any_element();
-        };
-        let state = self
-            .chat_for(&mono.id)
-            .map(|chat| chat.read(cx).mono_status())
-            .unwrap_or("idle");
-        let status = match state {
-            "working" => "Working",
-            "needs-you" => "Needs you",
-            _ => "Idle",
-        };
-        div()
-            .id("original-mono-title")
-            .debug_selector(|| "original-mono-title".into())
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .pl(px(inset))
-            .pr_4()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(avatar::avatar(
-                &mono.mascot,
-                mono.color,
-                state,
-                16.,
-                state == "idle",
-            ))
-            .child(
-                div()
-                    .debug_selector(|| "original-mono-name".into())
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(13.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(content(1.))
-                    .child(mono.label()),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "original-mono-status".into())
-                    .flex_shrink_0()
-                    .text_size(px(12.))
-                    .font_weight(gpui::FontWeight::NORMAL)
-                    .text_color(if state == "needs-you" {
-                        accent_color()
-                    } else {
-                        content(0.45)
-                    })
-                    .child(status),
-            )
-            .into_any_element()
     }
     pub fn open_current_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.active.clone() else {
@@ -2080,20 +2012,6 @@ impl Monos {
         .detach();
     }
     pub fn rail(&mut self, project: Option<String>, cx: &mut Context<Self>) -> AnyElement {
-        self.rail_impl(project, false, false, cx)
-    }
-    /// Original navigation lists every Mono, before the projects; the inset
-    /// layout continues to list only the current project's Monos.
-    pub fn project_navigation_rail(&mut self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
-        self.rail_impl(None, true, compact, cx)
-    }
-    fn rail_impl(
-        &mut self,
-        project: Option<String>,
-        original: bool,
-        compact: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
         if !self.prefs.monos {
             return div().into_any_element();
         }
@@ -2105,65 +2023,32 @@ impl Monos {
             .cloned()
             .collect();
         self.rail_ids = roster.iter().map(|m| m.id.clone()).collect();
-        let hidden = self.hidden_group(project.as_ref(), compact, cx);
+        let hidden = self.hidden_group(project.as_ref(), cx);
         for mono in &roster {
             self.rail_bounds.entry(mono.id.clone()).or_default();
         }
-        let count = roster.len();
-        let has = count > 0;
+        let has = !roster.is_empty();
         // The Chief heads every Monos rail, whether it lists every Mono or only one project's,
         // above its own divider.
-        let chief = self.chief_rail_entry(original, compact, cx);
-        if original && !has && compact && chief.is_none() {
-            return div().into_any_element();
-        }
+        let chief = self.chief_rail_entry(cx);
         let add_project = project.clone();
-        let heading = if original {
-            div()
-                .h(px(30.))
-                .pl(px(10.))
-                .pr_3()
-                .pt_1()
-                .pb(px(6.))
-                .flex()
-                .items_center()
-                .gap_1()
-                .when(compact, |d| d.px(px(14.)))
-                .when(!compact, |d| {
-                    d.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .px_1()
-                            .text_size(px(12.))
-                            .line_height(px(20.))
-                            .text_color(content(0.5))
-                            .child("Monos"),
-                    )
-                })
-        } else {
-            section_label("Monos")
-        }
-        .when(has, |d| {
+        let heading = section_label("Monos").when(has, |d| {
             d.child(
                 icon_button("new-mono", "New mono", "plus")
                     .debug_selector(|| "sidebar-mono-button".into())
                     .size(px(20.))
                     // Centred on the sidebar's trailing column, with the
                     // session filter and the navigation hints and counts.
-                    .when(!original, |d| d.mr(px(-3.)))
+                    .mr(px(-3.))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.create(add_project.clone().into_iter().collect(), w, cx)
                     })),
             )
         });
         div()
-            .when(!original, |d| d.px_2().pb_3())
-            .when(original && !compact, |d| d.pb_2())
-            .when(compact, |d| {
-                d.w_full().flex().flex_col().items_center().gap(px(6.))
-            })
-            .when(!compact, |d| d.child(heading))
+            .px_2()
+            .pb_3()
+            .child(heading)
             .children(chief)
             .when(!has, |d| {
                 d.child(
@@ -2173,9 +2058,6 @@ impl Monos {
                         .role(Role::Button)
                         .aria_label("New mono")
                         .h(px(32.))
-                        .when(original, |d| {
-                            d.ml(px(6.)).mr_2().font_weight(gpui::FontWeight::MEDIUM)
-                        })
                         .px_2()
                         .rounded_md()
                         .flex()
@@ -2191,7 +2073,7 @@ impl Monos {
                         })),
                 )
             })
-            .children(roster.into_iter().enumerate().map(|(index, mono)| {
+            .children(roster.into_iter().map(|mono| {
                 let active = self.active.as_deref() == Some(&mono.id);
                 let state = self
                     .chats
@@ -2240,9 +2122,6 @@ impl Monos {
                     .role(Role::Button)
                     .aria_label(label)
                     .h(px(32.))
-                    .when(original && !compact, |d| d.ml(px(6.)).mr_2())
-                    .when(original && !compact && index + 1 < count, |d| d.mb_px())
-                    .when(compact, |d| d.w(px(32.)))
                     .px_2()
                     .rounded_md()
                     .relative()
@@ -2257,41 +2136,20 @@ impl Monos {
                             .size(px(16.))
                             .relative()
                             .flex_shrink_0()
-                            .child(avatar::avatar(&mono.mascot, mono.color, state, 16., true))
-                            .when(original, |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .right(px(-2.))
-                                        .top(px(-2.))
-                                        .size(px(6.))
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(rgb(crate::right_panel::BACKGROUND_BASE))
-                                        .bg(if state == "working" {
-                                            rgb(mono.color).into()
-                                        } else if state == "needs-you" {
-                                            accent_color()
-                                        } else {
-                                            content(0.3)
-                                        }),
-                                )
-                            }),
+                            .child(avatar::avatar(&mono.mascot, mono.color, state, 16., true)),
                     )
-                    .when(!compact, |d| {
-                        d.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .when(unread > 0, |d| d.pr(px(24.)))
-                                .group_hover("mono-rail-row", |s| s.pr(px(24.)))
-                                .text_size(px(14.))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(mono.label()),
-                        )
-                    })
-                    .when(unread > 0 && !compact, |d| {
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(unread > 0, |d| d.pr(px(24.)))
+                            .group_hover("mono-rail-row", |s| s.pr(px(24.)))
+                            .text_size(px(14.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(mono.label()),
+                    )
+                    .when(unread > 0, |d| {
                         d.child(
                             div()
                                 .absolute()
@@ -2308,52 +2166,34 @@ impl Monos {
                                             let id = mono.id.clone();
                                             move || format!("mono-rail-unread-{id}")
                                         })
-                                        .when(!original, |d| d.size(px(6.)))
-                                        .when(original, |d| {
-                                            d.h(px(16.))
-                                                .min_w(px(16.))
-                                                .px_1()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .text_size(px(10.))
-                                                .font_weight(gpui::FontWeight::MEDIUM)
-                                                .text_color(rgb(0xffffff))
-                                                .child(if unread > 99 {
-                                                    "99+".into()
-                                                } else {
-                                                    unread.to_string()
-                                                })
-                                        })
+                                        .size(px(6.))
                                         .rounded_full()
                                         .bg(accent_color()),
                                 ),
                         )
                     })
-                    .when(!compact, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .right_1()
-                                .top(px(4.))
-                                .invisible()
-                                .group_hover("mono-rail-row", |s| s.visible())
-                                .child(
-                                    icon_button("mono-options", "Mono options", "more-horizontal")
-                                        .debug_selector({
-                                            let id = mono.id.clone();
-                                            move || format!("mono-rail-options-{id}")
-                                        })
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .on_click(cx.listener(move |this, _, w, cx| {
-                                            cx.stop_propagation();
-                                            this.open_options(&options, None, w, cx);
-                                        })),
-                                ),
-                        )
-                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .right_1()
+                            .top(px(4.))
+                            .invisible()
+                            .group_hover("mono-rail-row", |s| s.visible())
+                            .child(
+                                icon_button("mono-options", "Mono options", "more-horizontal")
+                                    .debug_selector({
+                                        let id = mono.id.clone();
+                                        move || format!("mono-rail-options-{id}")
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        cx.stop_propagation();
+                                        this.open_options(&options, None, w, cx);
+                                    })),
+                            ),
+                    )
                     .child(slot.probe())
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if std::mem::take(&mut this.skip_click) {
@@ -2389,7 +2229,6 @@ impl Monos {
     pub fn hidden_group(
         &mut self,
         project: Option<&String>,
-        compact: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let hidden: Vec<Mono> = self
@@ -2399,7 +2238,7 @@ impl Monos {
             .filter(|m| m.hidden && project.is_none_or(|p| m.listed_under(p)))
             .cloned()
             .collect();
-        if compact || hidden.is_empty() {
+        if hidden.is_empty() {
             return None;
         }
         let open = self.hidden_open;
@@ -2612,7 +2451,7 @@ impl gpui::Render for Monos {
                             d
                         }
                     })
-                    .when(!self.original_chrome, |d| d.child(self.topbar(&mono, cx))),
+                    .child(self.topbar(&mono, cx)),
             )
             .children(self.settings_modal(&mono, window, cx))
             .children(self.reset_modal(window, cx))

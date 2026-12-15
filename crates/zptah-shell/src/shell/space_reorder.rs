@@ -240,7 +240,6 @@ mod tests {
         visual.simulate_resize(size(px(1400.), px(900.)));
         window
             .update(&mut visual, |shell, _, cx| {
-                shell.workspace.classic_layout = false;
                 shell.workspace.projects = PROJECTS.map(str::to_owned).to_vec();
                 shell.workspace.project = "/work/a".into();
                 shell.spaces_start = 0;
@@ -371,11 +370,10 @@ mod tests {
             .update(visual, |shell, window, cx| {
                 let target = MenuTarget::Project {
                     path: "/work/c".into(),
-                    rail: false,
                 };
-                shell.run_menu(target.clone(), "move:start", None, window, cx);
+                shell.run_menu(target.clone(), "move:start", window, cx);
                 assert_eq!(shell.workspace.projects[0], "/work/c");
-                shell.run_menu(target, "move:end", None, window, cx);
+                shell.run_menu(target, "move:end", window, cx);
                 assert_eq!(shell.workspace.projects[6], "/work/c");
                 shell.select_project("/work/c".into(), window, cx);
             })

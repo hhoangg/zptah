@@ -267,10 +267,10 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "translucent transparency body window",
     ),
     (
-        "inset-layout",
+        "new-layout-style",
         Section::Appearance,
-        "Layout",
-        "classic focused new preview sidebar navigation tabs inset workspace card rounded floating linear frame",
+        "Workspace style",
+        "boxy rounded sidebar navigation inset workspace card floating linear frame layout",
     ),
     (
         "interface-scale",

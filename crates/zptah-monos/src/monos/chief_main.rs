@@ -26,11 +26,6 @@ impl Monos {
         self.active.as_deref() == Some(CHIEF_ID)
     }
 
-    /// The identity of what the main window shows: a Mono, or the Chief's stand-in.
-    pub(super) fn active_identity(&self) -> Option<Mono> {
-        self.active.as_deref().and_then(|id| self.identity_for(id))
-    }
-
     fn chief_state(&self, cx: &App) -> &'static str {
         match self.chief_chat().map(|c| c.read(cx).mono_status()) {
             Some("working") => "working",
@@ -87,7 +82,6 @@ impl Monos {
         note: Option<&str>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let original = self.original_chrome;
         let open = self.chief_open_count();
         div()
             .flex_shrink_0()
@@ -100,23 +94,21 @@ impl Monos {
             .pr(px(10.))
             .border_b_1()
             .border_color(content(0.07))
-            .when(!original, |d| {
-                d.child(avatar::avatar(
-                    &chief.mascot,
-                    chief.color,
-                    state,
-                    24.,
-                    state == "idle",
-                ))
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(13.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(chief.label()),
-                )
-                .child(super::chief_ui::chief_tags("chief-main-header"))
-            })
+            .child(avatar::avatar(
+                &chief.mascot,
+                chief.color,
+                state,
+                24.,
+                state == "idle",
+            ))
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(13.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(chief.label()),
+            )
+            .child(super::chief_ui::chief_tags("chief-main-header"))
             .child(
                 div()
                     .debug_selector(|| "chief-main-status".into())

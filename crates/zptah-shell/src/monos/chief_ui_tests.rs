@@ -395,14 +395,12 @@ fn picking_the_chief_in_the_rail_opens_its_chat(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("floating-mono-button-chief").is_none());
 }
 
-/// Draws the Shell's sidebar in the focus layout (`classic` false) or the classic one.
-fn sidebar(w: &World, classic: bool, cx: &mut TestAppContext) -> VisualTestContext {
+/// Draws the Shell's sidebar.
+fn sidebar(w: &World, cx: &mut TestAppContext) -> VisualTestContext {
     cx.simulate_window_resize(w.window.into(), gpui::size(px(1500.), px(900.)));
     w.window
         .update(cx, |shell, _, cx| {
-            shell.workspace.classic_layout = classic;
             shell.workspace.sidebar_visible = true;
-            shell.workspace.project_rail_open = true;
             cx.notify();
         })
         .unwrap();
@@ -416,13 +414,13 @@ fn sidebar(w: &World, classic: bool, cx: &mut TestAppContext) -> VisualTestConte
 #[gpui::test]
 fn the_sidebar_rail_pins_the_chief_above_the_monos(cx: &mut TestAppContext) {
     let w = world(cx, "claude");
-    for classic in [false, true] {
-        let mut visual = sidebar(&w, classic, cx);
+    {
+        let mut visual = sidebar(&w, cx);
         let chief = visual
             .debug_bounds("chief-rail")
-            .unwrap_or_else(|| panic!("the Chief is in the rail (classic: {classic})"));
+            .expect("the Chief is in the rail");
         let mono = bounds(&mut visual, format!("mono-rail-{}", w.mono)).unwrap();
-        assert!(chief.top() < mono.top(), "classic: {classic}");
+        assert!(chief.top() < mono.top());
         assert!(visual.debug_bounds("chief-tag").is_some());
         beta_beside_the_chief_tag(&mut visual, "beta-badge-chief-rail");
     }
@@ -431,7 +429,7 @@ fn the_sidebar_rail_pins_the_chief_above_the_monos(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_focus_sidebar_lists_the_chief_only_while_it_is_enabled(cx: &mut TestAppContext) {
     let w = world(cx, "claude");
-    let mut visual = sidebar(&w, false, cx);
+    let mut visual = sidebar(&w, cx);
     assert!(visual.debug_bounds("chief-rail").is_some());
     assert!(visual.debug_bounds("chief-rail-badge").is_none());
     propose(&w, w.free, None, cx).unwrap();
@@ -460,7 +458,7 @@ fn the_focus_sidebar_lists_the_chief_for_a_project_with_no_monos(cx: &mut TestAp
         m.roster.monos.clear();
         cx.notify();
     });
-    let mut visual = sidebar(&w, false, cx);
+    let mut visual = sidebar(&w, cx);
     assert!(visual.debug_bounds("chief-rail").is_some());
     assert!(
         visual.debug_bounds("new-mono").is_some(),

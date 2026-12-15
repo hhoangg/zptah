@@ -226,7 +226,6 @@ pub struct RightPanel {
     tab: RightTab,
     order: Vec<RightTab>,
     shown: bool,
-    sidebar_tab: Option<RightTab>,
     /// Whether the Terminal tab follows the others; the shell draws its pane.
     terminal_tab: bool,
     /// Classic reserves the title bar's height; rounded content starts at
@@ -285,7 +284,6 @@ impl RightPanel {
             tab,
             order: RightTab::normalize(&order),
             shown: false,
-            sidebar_tab: None,
             terminal_tab: false,
             top_inset: 0.,
             cloud: None,
@@ -390,19 +388,9 @@ impl RightPanel {
         cx.emit(PanelEvent::Tab(tab));
         cx.notify();
     }
-    pub fn set_sidebar_tab(&mut self, tab: Option<RightTab>, cx: &mut Context<Self>) {
-        if self.sidebar_tab != tab {
-            self.sidebar_tab = tab;
-            self.sync_panes(cx);
-        }
-    }
     fn sync_panes(&mut self, cx: &mut Context<Self>) {
-        let (shown, tab) = match self.sidebar_tab {
-            Some(tab) => (true, tab),
-            None => (self.shown, self.tab),
-        };
-        // Cloud workspaces are watched only while Files or Changes is on screen, in the panel or
-        // in the classic layout's sidebar.
+        let (shown, tab) = (self.shown, self.tab);
+        // Cloud workspaces are watched only while Files or Changes is on screen in the panel.
         let visible = status_visible(shown, tab);
         self.git
             .update(cx, |git, cx| git.set_panel_visible(visible, cx));
@@ -899,37 +887,6 @@ impl RightPanel {
             .child(pane)
             .into_any_element()
     }
-    /// The Files or Changes tool of the classic sidebar, with the same cloud chrome as the right
-    /// panel: banner, Cloud | Local switch, connection strip, and the placeholder while the
-    /// workspace is being created (never a writable local tree for a pending root).
-    pub fn classic_tool(&self, tab: RightTab, cx: &mut Context<Self>) -> AnyElement {
-        let chrome = self.cloud.clone();
-        let placeholder = chrome.as_ref().is_some_and(|chrome| chrome.placeholder);
-        let pane: AnyElement = match tab {
-            _ if placeholder => workspace_placeholder(),
-            RightTab::Changes => self
-                .changes
-                .clone()
-                .cached(StyleRefinement::default().size_full())
-                .into_any_element(),
-            _ => self
-                .explorer
-                .clone()
-                .cached(StyleRefinement::default().size_full())
-                .into_any_element(),
-        };
-        let pane = self.remembered(pane);
-        let Some(chrome) = chrome else {
-            return pane;
-        };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(self.cloud_header(&chrome, cx))
-            .child(div().flex_1().min_h_0().child(pane))
-            .into_any_element()
-    }
 }
 
 impl Render for RightPanel {
@@ -1015,21 +972,16 @@ mod tests {
         assert_eq!(format_integer(12), "12");
     }
 
-    /// Draws the classic sidebar's tool the way the shell does.
-    struct ClassicProbe(Entity<RightPanel>);
-    impl Render for ClassicProbe {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let tool = self
-                .0
-                .update(cx, |panel, cx| panel.classic_tool(RightTab::Files, cx));
-            div().size_full().child(tool)
+    /// Draws the panel the way the shell does.
+    struct PanelProbe(Entity<RightPanel>);
+    impl Render for PanelProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
         }
     }
 
     #[gpui::test]
-    fn the_classic_sidebar_shows_the_banner_the_strip_and_the_placeholder(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn the_panel_shows_the_banner_the_strip_and_the_placeholder(cx: &mut gpui::TestAppContext) {
         use crate::panel_root::{ActiveSession, PanelRoot, resolve};
         use monocode_core::cloud_sessions::CloudRef;
         let mut panel = None;
@@ -1038,7 +990,7 @@ mod tests {
                 let git = cx.new(|cx| ProjectGit::new("~".into(), cx));
                 let entity = cx.new(|cx| RightPanel::new(git, RightTab::Files, vec![], window, cx));
                 panel = Some(entity.clone());
-                cx.new(|_| ClassicProbe(entity))
+                cx.new(|_| PanelProbe(entity))
             })
             .unwrap()
         });
@@ -1105,7 +1057,7 @@ mod tests {
                 let git = cx.new(|cx| ProjectGit::new("~".into(), cx));
                 let entity = cx.new(|cx| RightPanel::new(git, RightTab::Files, vec![], window, cx));
                 panel = Some(entity.clone());
-                cx.new(|_| ClassicProbe(entity))
+                cx.new(|_| PanelProbe(entity))
             })
             .unwrap()
         });
@@ -1214,7 +1166,7 @@ mod tests {
                 let panel =
                     cx.new(|cx| RightPanel::new(git.clone(), RightTab::Files, vec![], window, cx));
                 parts = Some((git, panel.clone()));
-                cx.new(|_| ClassicProbe(panel))
+                cx.new(|_| PanelProbe(panel))
             })
             .unwrap()
         });
@@ -1223,7 +1175,7 @@ mod tests {
             |cx: &mut gpui::TestAppContext| git.update(cx, |g, _| g.panel_visible_for_test());
         // Closed: nothing is on screen.
         assert!(!visible(cx));
-        // The right panel (modern layout).
+        // The right panel.
         panel.update(cx, |p, cx| p.set_shown(true, cx));
         assert!(visible(cx));
         panel.update(cx, |p, cx| p.select(RightTab::Changes, cx));
@@ -1235,17 +1187,11 @@ mod tests {
         assert!(!visible(cx));
         panel.update(cx, |p, cx| p.select(RightTab::Graph, cx));
         assert!(!visible(cx));
-        // The classic layout: the panel is closed, the left sidebar shows Files or Changes.
+        // Closed again: nothing is on screen.
         panel.update(cx, |p, cx| {
             p.set_shown(false, cx);
             p.select(RightTab::Files, cx);
         });
-        assert!(!visible(cx));
-        panel.update(cx, |p, cx| p.set_sidebar_tab(Some(RightTab::Files), cx));
-        assert!(visible(cx));
-        panel.update(cx, |p, cx| p.set_sidebar_tab(Some(RightTab::Changes), cx));
-        assert!(visible(cx));
-        panel.update(cx, |p, cx| p.set_sidebar_tab(None, cx));
         assert!(!visible(cx));
     }
 

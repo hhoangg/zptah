@@ -339,12 +339,8 @@ fn a_report_that_fails_while_the_dock_is_off_shows_when_it_is_turned_on(cx: &mut
 fn hidden_monos_stay_reachable_from_the_hidden_group(cx: &mut TestAppContext) {
     let s = setup(cx);
     s.manager.update(cx, |m, cx| {
-        assert!(m.hidden_group(None, false, cx).is_none(), "nothing hidden");
+        assert!(m.hidden_group(None, cx).is_none(), "nothing hidden");
         m.roster.get_mut(&s.id).unwrap().hidden = true;
-        assert!(m.hidden_group(None, false, cx).is_some());
-        assert!(
-            m.hidden_group(None, true, cx).is_none(),
-            "not on the compact rail"
-        );
+        assert!(m.hidden_group(None, cx).is_some());
     });
 }

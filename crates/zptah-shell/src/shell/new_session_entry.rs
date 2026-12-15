@@ -21,16 +21,6 @@ impl Shell {
         self.new_chat(cx);
     }
 
-    /// The same from a folder's New session row; the session joins the folder.
-    pub(super) fn request_new_session_in_folder(
-        &mut self,
-        folder: String,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.create_in_folder(folder, cx);
-    }
-
     /// Where the CLIs are looked for is the picker's: an installed CLI, or one
     /// still unknown. Resolving scans the disk, so it happens in the background.
     pub(super) fn probe_installed_providers(&mut self, cx: &mut Context<Self>) {

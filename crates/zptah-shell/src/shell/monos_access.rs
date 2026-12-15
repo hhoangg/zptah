@@ -8,7 +8,7 @@ use crate::monos::{
     UpdateReply, shell_access::Placement,
 };
 use crate::workflows::{WaitChoice, WorkflowDefaults};
-use gpui::{AnyElement, App, AsyncApp, Entity, Task, WeakEntity, Window};
+use gpui::{AnyElement, App, Entity, Task, WeakEntity, Window};
 use monocode_core::{
     agent::Settings,
     app_update::remote::Request,
@@ -449,11 +449,6 @@ impl ShellAccess for ShellLink {
     fn click_mono_tab(&self, id: &str, window: &mut Window, cx: &mut App) -> gpui::Result<()> {
         self.0
             .update(cx, |shell, cx| shell.click_mono_tab(id, window, cx))
-    }
-    fn close_mono_overview_in(&self, cx: &mut AsyncApp) -> gpui::Result<()> {
-        self.0.update_in(cx, |shell, window, cx| {
-            shell.close_mono_overview(window, cx)
-        })
     }
     fn preview_local_path(&self, raw: &str, window: &mut Window, cx: &mut App) -> gpui::Result<()> {
         self.0
