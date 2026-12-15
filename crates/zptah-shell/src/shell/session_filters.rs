@@ -555,6 +555,97 @@ mod tests {
             .unwrap();
     }
 
+    /// The sessions the store holds for `cwd`.
+    fn sessions_in(shell: &Shell, cwd: &str) -> Vec<i64> {
+        shell
+            .session_summaries
+            .values()
+            .filter(|s| s.cwd == cwd)
+            .map(|s| s.id)
+            .collect()
+    }
+
+    #[gpui::test]
+    fn new_session_under_a_project_filter_opens_in_the_filtered_project(cx: &mut TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        let (x, y) = (folder("x"), folder("y"));
+        window
+            .update(cx, |shell, _, cx| {
+                shell.workspace.add_project(&x);
+                shell.workspace.add_project(&y);
+                shell.workspace.project = x.clone();
+                shell.workspace.active = None;
+                shell.change_session_filter(&format!("project:{y}"), cx);
+                shell.new_chat(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| {
+                assert_eq!(
+                    shell.workspace.project, y,
+                    "the filtered project is current"
+                );
+                let new = sessions_in(shell, &y);
+                assert_eq!(new.len(), 1);
+                assert_eq!(shell.workspace.active, Some(new[0]), "and the chat is open");
+                assert!(sessions_in(shell, &x).is_empty());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn new_session_under_all_uses_the_current_project(cx: &mut TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        let (x, y) = (folder("x"), folder("y"));
+        window
+            .update(cx, |shell, _, cx| {
+                shell.workspace.add_project(&x);
+                shell.workspace.add_project(&y);
+                shell.workspace.project = x.clone();
+                shell.workspace.active = None;
+                shell.new_chat(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| {
+                assert_eq!(shell.workspace.project, x);
+                let new = sessions_in(shell, &x);
+                assert_eq!(new.len(), 1);
+                assert_eq!(shell.workspace.active, Some(new[0]));
+                assert!(sessions_in(shell, &y).is_empty());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn switching_project_under_a_filter_makes_no_empty_session_in_the_filtered_project(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, _, _) = super::super::tests::window(cx);
+        let (x, y) = (folder("x"), folder("y"));
+        window
+            .update(cx, |shell, w, cx| {
+                shell.workspace.add_project(&x);
+                shell.workspace.add_project(&y);
+                shell.workspace.project = y.clone();
+                shell.change_session_filter(&format!("project:{y}"), cx);
+                shell.select_project(x.clone(), w, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| {
+                assert_eq!(shell.workspace.project, x);
+                assert!(sessions_in(shell, &y).is_empty(), "no blank leaked into Y");
+                let blanks = sessions_in(shell, &x);
+                assert_eq!(blanks.len(), 1);
+                assert_eq!(shell.workspace.active, Some(blanks[0]));
+            })
+            .unwrap();
+    }
+
     #[gpui::test]
     fn typing_in_the_session_search_narrows_the_list(cx: &mut TestAppContext) {
         let (window, _, _) = super::super::tests::window(cx);

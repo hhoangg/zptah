@@ -5310,17 +5310,22 @@ impl Shell {
         let store = self.store.clone();
         // Under a Project filter the new chat goes to the filtered project, so it does not vanish
         // from the list it was started in.
+        // Only an explicit new chat follows the filter; the blank a project switch keeps ready
+        // (`only_if_empty`) always belongs to the project being opened.
+        let origin = self.workspace.project.clone();
         let cwd = self
             .workspace
             .session_filters
             .project
             .clone()
             .filter(|project| {
-                !self.project_archived(project)
+                !only_if_empty
+                    && !self.project_archived(project)
                     && !monocode_core::files::is_unscoped_folder(project)
                     && !monocode_core::files::folder_missing(project)
             })
-            .unwrap_or_else(|| self.workspace.project.clone());
+            .unwrap_or_else(|| origin.clone());
+        let switch_project = cwd != origin;
         // The folder as it is now: a delete may remove it before the row exists,
         // and the session must still end up in it.
         let folder = folder.and_then(|id| self.groups.folder(&id).cloned());
@@ -5365,6 +5370,18 @@ impl Shell {
                             view.update(cx, |view, cx| view.seed_new_settings(settings, cx));
                         }
                         this.seed_worktree(id, copy.as_ref(), cx);
+                        // A new chat started under a Project filter makes its project current,
+                        // unless the user navigated elsewhere meanwhile.
+                        if switch_project
+                            && this.workspace.project == origin
+                            && this.navigation_revision == navigation_revision
+                        {
+                            this.workspace.project = cwd.clone();
+                            this.workspace.active = None;
+                            this.workspace.collapsed.remove(&cwd);
+                            this.selected_sessions.clear();
+                            this.selection_anchor = None;
+                        }
                         // A pending blank belongs to the copy that requested it;
                         // navigation to another copy must never redirect that request.
                         if this.workspace.project != cwd

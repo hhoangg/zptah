@@ -2819,8 +2819,15 @@ impl Shell {
                 folders::Op::Create { .. } => None,
             };
             if let Some(folder) = target.and_then(|id| self.groups.folder(id)) {
+                // A device with a Mono selection never counts a Mono's session as visible
+                // (the catalog hides the sessions of Monos it did not select).
                 let sees = |id: &i64| {
                     listed.contains(id)
+                        && (device.monos.is_none()
+                            || !self
+                                .monos
+                                .as_ref()
+                                .is_some_and(|m| m.read(cx).owned_by_a_mono(*id)))
                         && self
                             .mobile_session_project(*id, cx)
                             .is_some_and(|project| selected.contains(&project))

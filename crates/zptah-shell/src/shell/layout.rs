@@ -173,6 +173,9 @@ impl Shell {
         self.drop_peek();
         if !self.query.is_empty() {
             self.query.clear();
+            // The field follows, so it never shows text that no longer filters the list.
+            self.session_search
+                .update(cx, |input, cx| input.set_text(String::new(), cx));
         }
         self.sync_right_panel(cx);
         self.fit_sidebar(cx);
