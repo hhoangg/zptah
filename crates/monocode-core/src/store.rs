@@ -89,6 +89,8 @@ fn upsert_rows(
 /// Upsert of a session's agent settings JSON. `Settings` does not carry the
 /// `surface` key that the removed terminal mode stored, and a saved `tui` there is
 /// what keeps an old terminal session listed, so a stored one is kept.
+/// Where the global session folders live. Distinct from the old per-project `groups:<path>` keys.
+const GLOBAL_GROUPS_KEY: &str = "folders:global";
 const SAVE_AGENT_SETTINGS: &str = "INSERT INTO native_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=CASE WHEN json_valid(native_settings.value) AND json_type(native_settings.value,'$.surface')='text' THEN json_set(excluded.value,'$.surface',json_extract(native_settings.value,'$.surface')) ELSE excluded.value END";
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -1137,37 +1139,100 @@ impl Store {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
-    /// A project's folders and folded groups.
-    pub fn groups(&self, cwd: &str) -> Result<crate::session_groups::Groups, String> {
-        if self.shared.is_some() {
-            return self.shared_groups(cwd);
+    /// The one global set of session folders and the folded groups. The first read after an
+    /// upgrade builds it from the per-project folders of older versions (`projects` gives their
+    /// order) and saves it; later reads never look at the old rows again. The old
+    /// `groups:<project>` rows are never deleted or changed, so a downgrade still finds them.
+    pub fn groups(&self, projects: &[String]) -> Result<crate::session_groups::Groups, String> {
+        let saved = if self.shared.is_some() {
+            self.shared_setting(GLOBAL_GROUPS_KEY)?
+        } else {
+            use rusqlite::OptionalExtension;
+            self.conn
+                .query_row(
+                    "SELECT value FROM native_settings WHERE key=?1",
+                    [GLOBAL_GROUPS_KEY],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+        };
+        if let Some(text) = saved {
+            return Ok(serde_json::from_str(&text).unwrap_or_default());
         }
-
-        use rusqlite::OptionalExtension;
-        let text: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT value FROM native_settings WHERE key=?1",
-                [format!("groups:{cwd}")],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        Ok(text
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default())
+        let migrated = crate::session_groups::merge_project_groups(&self.legacy_groups(projects));
+        // A read-only store (or a failed write) just migrates again next time: same result.
+        if migrated != Default::default() {
+            let _ = self.save_groups(&migrated);
+        }
+        Ok(migrated)
     }
-    pub fn save_groups(
-        &self,
-        cwd: &str,
-        groups: &crate::session_groups::Groups,
-    ) -> Result<(), String> {
+    pub fn save_groups(&self, groups: &crate::session_groups::Groups) -> Result<(), String> {
         if self.shared.is_some() {
-            return self.shared_save_setting(&format!("groups:{cwd}"), &shared::encode(groups)?);
+            return self.shared_save_setting(GLOBAL_GROUPS_KEY, &shared::encode(groups)?);
         }
 
-        self.conn.execute("INSERT INTO native_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![format!("groups:{cwd}"), serde_json::to_string(groups).map_err(|e| e.to_string())?]).map_err(|e| e.to_string())?;
+        self.conn.execute("INSERT INTO native_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![GLOBAL_GROUPS_KEY, serde_json::to_string(groups).map_err(|e| e.to_string())?]).map_err(|e| e.to_string())?;
         Ok(())
+    }
+    /// Every project's folders as older versions saved them, `projects` first in their order,
+    /// then any other project that had folders, sorted by path.
+    fn legacy_groups(&self, projects: &[String]) -> Vec<(String, crate::session_groups::Groups)> {
+        let mut saved: Vec<(String, crate::session_groups::Groups)> = Vec::new();
+        if self.shared.is_some() {
+            for (project, raw) in self
+                .shared_settings_with_key_prefix("groups:")
+                .unwrap_or_default()
+            {
+                if let Ok(groups) = serde_json::from_str(&raw) {
+                    saved.push((project, groups));
+                }
+            }
+            if let Some(preferences) = self.desktop_preferences() {
+                let mut candidates: Vec<String> = projects.to_vec();
+                candidates.extend(preferences.folder_projects());
+                for project in candidates {
+                    let key = crate::files::path_key(&project);
+                    if saved
+                        .iter()
+                        .any(|(known, _)| crate::files::path_key(known) == key)
+                    {
+                        continue;
+                    }
+                    if let Some(groups) =
+                        preferences.groups(&project, |id| self.resolve_existing_session_id(id))
+                    {
+                        saved.push((project, groups));
+                    }
+                }
+            }
+        } else if let Ok(mut stmt) = self
+            .conn
+            .prepare("SELECT key,value FROM native_settings WHERE key LIKE 'groups:%'")
+        {
+            if let Ok(rows) =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            {
+                for (key, raw) in rows.flatten() {
+                    if let (Some(project), Ok(groups)) =
+                        (key.strip_prefix("groups:"), serde_json::from_str(&raw))
+                    {
+                        saved.push((project.to_owned(), groups));
+                    }
+                }
+            }
+        }
+        let rank = |project: &str| projects.iter().position(|p| p == project);
+        saved.retain(|(_, groups): &(String, crate::session_groups::Groups)| {
+            *groups != Default::default()
+        });
+        saved.sort_by(|(a, _), (b, _)| match (rank(a), rank(b)) {
+            (Some(x), Some(y)) => x.cmp(&y),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.cmp(b),
+        });
+        saved
     }
     pub fn reminders(&self) -> Result<Vec<Reminder>, String> {
         if self.shared.is_some() {
@@ -1839,7 +1904,7 @@ mod tests {
         let mut groups = crate::session_groups::Groups::default();
         groups.create_folder(&[keep.id, gone.id], "f".into());
         groups.pinned_collapsed = true;
-        store.save_groups("/project", &groups).unwrap();
+        store.save_groups(&groups).unwrap();
         store.set_reminders(&[keep.id, gone.id], 100).unwrap();
         store.set_reminders(&[keep.id], 200).unwrap();
         drop(store);
@@ -1852,8 +1917,8 @@ mod tests {
             .unwrap();
         assert!(saved.pinned);
         assert_eq!(saved.work_item, Some(item));
-        assert_eq!(store.groups("/project").unwrap(), groups);
-        assert_eq!(store.groups("/other").unwrap(), Default::default());
+        assert_eq!(store.groups(&["/project".into()]).unwrap(), groups);
+        assert_eq!(store.groups(&[]).unwrap(), groups, "folders are global");
         let due = store.take_due_reminders(150).unwrap();
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].session_id, gone.id);
@@ -1877,6 +1942,115 @@ mod tests {
         store.set_pinned(&[keep.id], false).unwrap();
         let saved = &store.sessions().unwrap()[0];
         assert!(!saved.pinned && saved.work_item.is_none());
+    }
+    fn legacy_folder(
+        id: &str,
+        name: &str,
+        sessions: &[i64],
+        color: usize,
+    ) -> crate::session_groups::Folder {
+        crate::session_groups::Folder {
+            id: id.into(),
+            name: name.into(),
+            session_ids: sessions.to_vec(),
+            collapsed: color == 2,
+            color_index: Some(color),
+            custom_color: None,
+        }
+    }
+    fn save_legacy(store: &Store, project: &str, folders: Vec<crate::session_groups::Folder>) {
+        let groups = crate::session_groups::Groups {
+            folders,
+            ..Default::default()
+        };
+        store
+            .conn
+            .execute(
+                "INSERT INTO native_settings(key,value) VALUES(?1,?2)",
+                params![
+                    format!("groups:{project}"),
+                    serde_json::to_string(&groups).unwrap()
+                ],
+            )
+            .unwrap();
+    }
+    fn legacy_rows(store: &Store) -> Vec<(String, String)> {
+        let mut stmt = store
+            .conn
+            .prepare("SELECT key,value FROM native_settings WHERE key LIKE 'groups:%' ORDER BY key")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+    #[test]
+    fn per_project_folders_migrate_into_one_global_set_without_losing_anything() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        save_legacy(
+            &store,
+            "/work/alpha",
+            vec![
+                legacy_folder("a1", "Docs", &[1, 2], 1),
+                legacy_folder("a2", "Alpha only", &[3], 2),
+            ],
+        );
+        save_legacy(
+            &store,
+            "/work/beta",
+            vec![
+                legacy_folder("b1", "docs", &[4], 3),
+                legacy_folder("a1", "Beta only", &[5, 6], 4),
+            ],
+        );
+        let before = legacy_rows(&store);
+        // Beta is listed before alpha, so its folders come first.
+        let projects = ["/work/beta".to_string(), "/work/alpha".to_string()];
+        let groups = store.groups(&projects).unwrap();
+        let names: Vec<_> = groups.folders.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["docs (beta)", "Beta only", "Docs (alpha)", "Alpha only"]
+        );
+        let mut sessions: Vec<i64> = groups
+            .folders
+            .iter()
+            .flat_map(|f| f.session_ids.clone())
+            .collect();
+        sessions.sort();
+        assert_eq!(sessions, [1, 2, 3, 4, 5, 6], "every assignment is kept");
+        let ids: std::collections::HashSet<_> =
+            groups.folders.iter().map(|f| f.id.clone()).collect();
+        assert_eq!(ids.len(), 4, "ids stay unique");
+        assert_eq!(groups.folder_of(5).unwrap().color_index, Some(4));
+        assert!(
+            groups.folder_of(3).unwrap().collapsed,
+            "collapse state kept"
+        );
+        assert_eq!(groups.folder_of(1).unwrap().color_index, Some(1));
+        assert_eq!(
+            legacy_rows(&store),
+            before,
+            "the old rows are left as they were"
+        );
+        // Running again, even with another project order, changes nothing.
+        assert_eq!(store.groups(&projects).unwrap(), groups);
+        assert_eq!(store.groups(&[]).unwrap(), groups);
+        assert_eq!(legacy_rows(&store), before);
+    }
+    #[test]
+    fn folders_without_a_name_clash_keep_their_names_and_unlisted_projects_follow() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        save_legacy(&store, "/z/zeta", vec![legacy_folder("z", "Zed", &[9], 1)]);
+        save_legacy(&store, "/a/alpha", vec![legacy_folder("a", "Aye", &[8], 1)]);
+        save_legacy(&store, "/m/mid", vec![legacy_folder("m", "Em", &[7], 1)]);
+        let groups = store.groups(&["/m/mid".into()]).unwrap();
+        let names: Vec<_> = groups.folders.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Em", "Aye", "Zed"],
+            "listed projects first, the rest by path"
+        );
     }
     #[test]
     fn old_native_schema_migrates_idempotently_and_recovers_recorded_times() {

@@ -371,12 +371,7 @@ fn operator_archive_delete_and_folder_actions_settle_after_persistence(cx: &mut 
             assert!(shell.session_summaries[&archived].archived);
             assert!(!shell.session_summaries.contains_key(&deleted));
             assert!(shell.workspace.tab_of(deleted).is_none());
-            assert!(
-                shell
-                    .groups
-                    .values()
-                    .all(|g| g.folder_of(deleted).is_none())
-            );
+            assert!(shell.groups.folder_of(deleted).is_none());
             let db = locked(&shell.store).unwrap();
             assert!(
                 db.sessions()

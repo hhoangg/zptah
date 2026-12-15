@@ -806,7 +806,8 @@ pub(crate) struct Shell {
     archive_shortcut_held: bool,
     /// Editors offered by a project's "Open in editor"; `None` while scanning.
     external_editors: Option<Vec<monocode_core::external_editor::ExternalEditor>>,
-    groups: HashMap<String, monocode_core::session_groups::Groups>,
+    /// The one global set of session folders (a folder holds sessions of any project).
+    groups: monocode_core::session_groups::Groups,
     reminders: Vec<monocode_core::store::Reminder>,
     renaming: Option<session_groups::Renaming>,
     link_dialog: Option<session_groups::LinkDialog>,
@@ -5286,7 +5287,7 @@ impl Shell {
         let cwd = self.workspace.project.clone();
         // The folder as it is now: a delete may remove it before the row exists,
         // and the session must still end up in it.
-        let folder = folder.and_then(|id| self.groups.get(&cwd)?.folder(&id).cloned());
+        let folder = folder.and_then(|id| self.groups.folder(&id).cloned());
         let focus = self.worktree_focus.get(&cwd).cloned();
         // The project folder as a selected checkout is not a separate worktree.
         let copy = focus.clone().filter(|f| {
@@ -5318,12 +5319,10 @@ impl Shell {
                         let id = summary.id;
                         this.add(summary, cx);
                         if let Some(folder) = &folder {
-                            let groups = this.groups.entry(cwd.clone()).or_default();
-                            groups.add_or_restore(folder, id);
-                            let groups = groups.clone();
-                            let project = cwd.clone();
+                            this.groups.add_or_restore(folder, id);
+                            let groups = this.groups.clone();
                             this.store_write("save folders", cx, move |store| {
-                                store.save_groups(&project, &groups)
+                                store.save_groups(&groups)
                             });
                         }
                         if let Some(view) = this.sessions.get(&id) {

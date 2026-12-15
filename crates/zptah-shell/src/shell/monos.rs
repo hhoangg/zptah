@@ -181,23 +181,22 @@ impl Shell {
     pub(crate) fn mono_started_by(&self, id: i64) -> Option<i64> {
         self.started_by.get(&id).copied()
     }
-    pub(crate) fn mono_groups(&self, project: &str) -> monocode_core::session_groups::Groups {
-        self.groups.get(project).cloned().unwrap_or_default()
+    /// The global folders. `project` is kept for the Monos trait: folders no longer belong to one.
+    pub(crate) fn mono_groups(&self, _project: &str) -> monocode_core::session_groups::Groups {
+        self.groups.clone()
     }
     /// Shows the groups now and saves them through the same queue as deletes,
     /// so an older snapshot can never land after a newer one. The receiver says
     /// how the save went; a failure also shows in the error line.
     pub(crate) fn mono_apply_groups(
         &mut self,
-        project: String,
+        _project: String,
         groups: monocode_core::session_groups::Groups,
         cx: &mut Context<Self>,
     ) -> async_channel::Receiver<Result<(), String>> {
-        self.groups.insert(project.clone(), groups.clone());
+        self.groups = groups.clone();
         self.invalidate_chrome(cx);
-        self.store_write_reporting("save folders", cx, move |store| {
-            store.save_groups(&project, &groups)
-        })
+        self.store_write_reporting("save folders", cx, move |store| store.save_groups(&groups))
     }
     /// Deletes a session for a Mono and answers on `report` once the provider
     /// files are dealt with. Files are only requested for a session this

@@ -1031,16 +1031,8 @@ impl Shell {
             })
             .collect();
         // Each rail project's folders, in the sidebar's order; web devices get them.
-        let project_folders: Vec<(String, monocode_core::session_groups::Folder)> = paths
-            .iter()
-            .flat_map(|path| {
-                let id = project_id(path);
-                self.groups_of_project(path)
-                    .folders
-                    .into_iter()
-                    .map(move |folder| (id.clone(), folder))
-            })
-            .collect();
+        let project_folders: Vec<monocode_core::session_groups::Folder> =
+            self.groups.folders.clone();
         let monos: Vec<(monocode_core::mono::Mono, Option<Value>)> = self
             .monos
             .as_ref()
@@ -1142,7 +1134,7 @@ impl Shell {
             // The host cuts each folder to the sessions a device sees.
             let folders: Vec<Value> = project_folders
                 .iter()
-                .map(|(project, folder)| folders::folder_card(project, folder, |id| ids.get(&id).cloned()))
+                .map(|folder| folders::folder_card(folder, |id| ids.get(&id).cloned()))
                 .collect();
             let monos: Vec<Value> = monos
                 .into_iter()
@@ -2752,27 +2744,6 @@ impl Shell {
         }
     }
 
-    /// The folders the sidebar keeps for a project path (matched like the
-    /// catalog matches a session's folder: by path key).
-    pub(super) fn groups_of_project(&self, path: &str) -> monocode_core::session_groups::Groups {
-        self.groups_key_of_project(path)
-            .and_then(|key| self.groups.get(&key).cloned())
-            .unwrap_or_default()
-    }
-
-    fn groups_key_of_project(&self, path: &str) -> Option<String> {
-        // The key the sidebar saves under, else the smallest key of the same path.
-        if self.groups.contains_key(path) {
-            return Some(path.to_owned());
-        }
-        let key = monocode_core::files::path_key(path);
-        self.groups
-            .keys()
-            .filter(|candidate| monocode_core::files::path_key(candidate) == key)
-            .min()
-            .cloned()
-    }
-
     /// `folder.create`, `folder.rename`, `folder.move` and `folder.delete`: the
     /// sidebar's own folder edits (`Groups`), applied to the project the device
     /// names. The project and every session must be in the device's selection
@@ -2836,13 +2807,11 @@ impl Shell {
                 folder: folder_id.clone(),
             },
         };
-        let key = self.groups_key_of_project(&path).unwrap_or(path);
-        let mut groups = self.groups.get(&key).cloned().unwrap_or_default();
+        let _ = path;
+        let mut groups = self.groups.clone();
         let reply = folders::apply(&mut groups, op)?;
-        self.groups.insert(key.clone(), groups.clone());
-        self.store_write("save folders", cx, move |store| {
-            store.save_groups(&key, &groups)
-        });
+        self.groups = groups.clone();
+        self.store_write("save folders", cx, move |store| store.save_groups(&groups));
         self.invalidate_chrome(cx);
         cx.notify();
         Ok(reply)
@@ -4975,7 +4944,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (window, a, b) = super::super::tests::window(cx);
-        let (path, folder) = window
+        let (_path, folder) = window
             .update(cx, |shell, _, cx| {
                 let project_of = |shell: &Shell, id: i64| {
                     let key = monocode_core::files::path_key(&shell.session_summaries[&id].cwd);
@@ -5008,7 +4977,7 @@ mod tests {
                 )
                 .unwrap();
                 let folder = reply["folderId"].as_str().unwrap().to_owned();
-                let groups = shell.groups_of_project(&path);
+                let groups = shell.groups.clone();
                 assert_eq!(groups.folder(&folder).unwrap().name, "Docs");
                 assert_eq!(groups.folder_of(a).unwrap().id, folder);
 
@@ -5022,7 +4991,10 @@ mod tests {
                 policy::filter_reply(&device, "workspace.list", &mut visible);
                 let wire = visible["folders"][0].clone();
                 assert_eq!(wire["name"], "Docs");
-                assert_eq!(wire["projectId"], project);
+                assert!(
+                    wire.get("projectId").is_none(),
+                    "folders are global: no project"
+                );
                 assert_eq!(wire["sessionIds"], json!([wire_a]));
                 assert_eq!(wire["collapsed"], false);
                 let mut other_device = catalog.clone();
@@ -5045,10 +5017,7 @@ mod tests {
                     cx,
                 )
                 .unwrap();
-                assert_eq!(
-                    shell.groups_of_project(&path).folder(&folder).unwrap().name,
-                    "Specs"
-                );
+                assert_eq!(shell.groups.clone().folder(&folder).unwrap().name, "Specs");
                 run(
                     shell,
                     &device,
@@ -5057,7 +5026,7 @@ mod tests {
                     cx,
                 )
                 .unwrap();
-                assert!(shell.groups_of_project(&path).folders.is_empty());
+                assert!(shell.groups.clone().folders.is_empty());
                 run(
                     shell,
                     &device,
@@ -5066,8 +5035,8 @@ mod tests {
                     cx,
                 )
                 .unwrap();
-                let second = shell.groups_of_project(&path).folders[0].id.clone();
-                assert_eq!(shell.groups_of_project(&path).folders[0].name, "New folder");
+                let second = shell.groups.clone().folders[0].id.clone();
+                assert_eq!(shell.groups.clone().folders[0].name, "New folder");
                 run(
                     shell,
                     &device,
@@ -5076,7 +5045,7 @@ mod tests {
                     cx,
                 )
                 .unwrap();
-                assert!(shell.groups_of_project(&path).folders.is_empty());
+                assert!(shell.groups.clone().folders.is_empty());
                 run(
                     shell,
                     &device,
@@ -5147,33 +5116,28 @@ mod tests {
                     Err(Failure::from("Session is no longer available"))
                 );
 
-                // A folder of another shared project is not found under this one.
-                shell
-                    .groups
-                    .entry(other.clone())
-                    .or_default()
-                    .create_folder(&[b], "f2".into());
-                let before = shell.groups_of_project(&other);
-                for (method, params) in [
-                    (
-                        "folder.rename",
-                        json!({"projectId": project, "folderId": "f2", "name": "X"}),
-                    ),
-                    (
-                        "folder.delete",
-                        json!({"projectId": project, "folderId": "f2"}),
-                    ),
-                    (
-                        "folder.move",
-                        json!({"projectId": project, "conversationId": wire_a, "folderId": "f2"}),
-                    ),
-                ] {
-                    let answer = run(shell, &device, method, params, cx);
-                    assert_eq!(answer, Err(Failure::from("Folder not found")), "{method}");
-                }
-                assert_eq!(shell.groups_of_project(&other), before);
-                shell.groups.remove(&other);
-                let folder = shell.groups_of_project(&path).folders[0].id.clone();
+                // Folders are global: a folder holding another project's session is found and
+                // edited through any project the device may use.
+                shell.groups.create_folder(&[b], "f2".into());
+                let renamed = run(
+                    shell,
+                    &device,
+                    "folder.rename",
+                    json!({"projectId": project, "folderId": "f2", "name": "X"}),
+                    cx,
+                );
+                assert!(renamed.is_ok(), "{renamed:?}");
+                assert_eq!(shell.groups.folder("f2").unwrap().name, "X");
+                assert_eq!(shell.groups.folder("f2").unwrap().session_ids, [b]);
+                let deleted = run(
+                    shell,
+                    &device,
+                    "folder.delete",
+                    json!({"projectId": project, "folderId": "f2"}),
+                    cx,
+                );
+                assert!(deleted.is_ok(), "{deleted:?}");
+                let folder = shell.groups.clone().folders[0].id.clone();
                 (path, folder)
             })
             .unwrap();
@@ -5181,8 +5145,8 @@ mod tests {
         cx.run_until_parked();
         window
             .update(cx, |shell, _, _| {
-                let saved = locked(&shell.store).unwrap().groups(&path).unwrap();
-                assert_eq!(saved, shell.groups_of_project(&path));
+                let saved = locked(&shell.store).unwrap().groups(&[]).unwrap();
+                assert_eq!(saved, shell.groups.clone());
                 assert_eq!(saved.folder(&folder).unwrap().name, "Keep");
                 assert_eq!(saved.folder(&folder).unwrap().session_ids, [a]);
             })

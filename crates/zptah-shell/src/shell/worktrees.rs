@@ -587,8 +587,6 @@ mod tests {
                 shell.open(main_session, w, cx);
                 shell
                     .groups
-                    .entry(project.into())
-                    .or_default()
                     .create_folder(&[main_session], "saved-folder".into());
                 shell.select_worktree(Some(feature.clone()), w, cx);
                 assert_eq!(shell.workspace.project, project);

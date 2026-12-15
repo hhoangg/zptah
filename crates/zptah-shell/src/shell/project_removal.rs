@@ -1503,26 +1503,22 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        locked(&shell.store)
-            .unwrap()
-            .save_groups(PROJECT, &groups)
-            .unwrap();
-        shell.groups.insert(PROJECT.into(), groups);
+        locked(&shell.store).unwrap().save_groups(&groups).unwrap();
+        shell.groups = groups;
     }
 
     fn folder_ids(shell: &Shell) -> (Vec<String>, Vec<String>) {
         let ids = |groups: &Groups| groups.folders.iter().map(|f| f.id.clone()).collect();
         (
-            ids(shell.groups.get(PROJECT).unwrap()),
-            ids(&locked(&shell.store).unwrap().groups(PROJECT).unwrap()),
+            ids(&shell.groups),
+            ids(&locked(&shell.store).unwrap().groups(&[]).unwrap()),
         )
     }
 
     fn members(shell: &Shell, folder: &str) -> Vec<i64> {
         shell
             .groups
-            .get(PROJECT)
-            .and_then(|g| g.folder(folder))
+            .folder(folder)
             .map(|f| f.session_ids.clone())
             .unwrap_or_default()
     }
@@ -1687,7 +1683,7 @@ mod tests {
                 assert_eq!(
                     locked(&shell.store)
                         .unwrap()
-                        .groups(PROJECT)
+                        .groups(&[])
                         .unwrap()
                         .folder("f")
                         .map(|f| f.session_ids.clone()),
@@ -1704,8 +1700,8 @@ mod tests {
             .update(cx, |shell, w, cx| {
                 let (parent, child) = (history_row(shell), history_row(shell));
                 put_folders(shell, &[("f", &[parent]), ("empty", &[])]);
-                shell.groups.get_mut(PROJECT).unwrap().toggle_folder("f");
-                assert!(shell.groups[PROJECT].folder("f").unwrap().collapsed);
+                shell.groups.toggle_folder("f");
+                assert!(shell.groups.folder("f").unwrap().collapsed);
                 shell.started_by.insert(child, parent);
                 shell.delete_session(parent, w, cx);
                 child
@@ -1715,7 +1711,7 @@ mod tests {
         window
             .update(cx, |shell, _, _| {
                 assert_eq!(members(shell, "f"), [child]);
-                assert!(shell.groups[PROJECT].folder("f").unwrap().collapsed);
+                assert!(shell.groups.folder("f").unwrap().collapsed);
                 assert_eq!(folder_ids(shell).0, ["f", "empty"]);
             })
             .unwrap();
@@ -1732,12 +1728,8 @@ mod tests {
                 let choice = shell.default_choice();
                 shell.create_session_target(choice, false, Some("f".into()), cx);
                 // A delete finishes before the new row exists to be filed.
-                shell
-                    .groups
-                    .get_mut(PROJECT)
-                    .unwrap()
-                    .remove_deleted_session(one);
-                assert!(shell.groups[PROJECT].folder("f").is_none());
+                shell.groups.remove_deleted_session(one);
+                assert!(shell.groups.folder("f").is_none());
                 before
             })
             .unwrap();
@@ -1752,7 +1744,7 @@ mod tests {
                     .collect();
                 assert_eq!(new.len(), 1);
                 assert_eq!(members(shell, "f"), new, "same folder id, refilled");
-                assert_eq!(shell.groups[PROJECT].folder("f").unwrap().name, "f");
+                assert_eq!(shell.groups.folder("f").unwrap().name, "f");
             })
             .unwrap();
     }
@@ -1801,7 +1793,7 @@ mod tests {
             .update(cx, |shell, w, cx| {
                 let (one, two) = (history_row(shell), history_row(shell));
                 put_folders(shell, &[("f", &[one, two])]);
-                let mut moved = shell.groups[PROJECT].clone();
+                let mut moved = shell.groups.clone();
                 moved.create_folder(&[two], "g".into());
                 let rx = shell.mono_apply_groups(PROJECT.into(), moved, cx);
                 shell.delete_session(one, w, cx);
@@ -1813,13 +1805,10 @@ mod tests {
         window
             .update(cx, |shell, _, _| {
                 assert!(!shell.session_summaries.contains_key(&one));
-                let memory = shell.groups[PROJECT].clone();
+                let memory = shell.groups.clone();
                 assert_eq!(memory.folders.len(), 1, "f went with its last session");
                 assert!(memory.folder("g").is_some());
-                assert_eq!(
-                    locked(&shell.store).unwrap().groups(PROJECT).unwrap(),
-                    memory
-                );
+                assert_eq!(locked(&shell.store).unwrap().groups(&[]).unwrap(), memory);
             })
             .unwrap();
     }

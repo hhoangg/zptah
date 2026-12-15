@@ -312,6 +312,93 @@ mod tests {
             .unwrap();
     }
 
+    fn folder_members(shell: &Shell, cx: &mut Context<Shell>, folder: &str) -> Option<Vec<i64>> {
+        let ids = shell.sidebar_session_ids(cx);
+        shell
+            .session_entries(&ids, cx)
+            .into_iter()
+            .find_map(|entry| match entry {
+                monocode_core::session_groups::Entry::Folder { id, sessions } if id == folder => {
+                    Some(sessions)
+                }
+                _ => None,
+            })
+    }
+
+    #[gpui::test]
+    fn a_folder_holds_sessions_of_two_projects_and_the_filter_narrows_what_it_shows(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, _, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                clear(shell);
+                let (x, y) = ("/work/proj-x", "/work/proj-y");
+                shell.workspace.add_project(x);
+                shell.workspace.add_project(y);
+                shell.workspace.project = x.into();
+                let in_x = seed(shell, x, "codex", cx);
+                let in_y = seed(shell, y, "claude", cx);
+                let only_y = seed(shell, y, "claude", cx);
+                shell.update_groups(cx, |g| {
+                    g.create_folder(&[in_x, in_y], "shared".into());
+                    g.create_folder(&[only_y], "y-only".into());
+                });
+                // Under All the folder shows every session, whatever its project.
+                let all = folder_members(shell, cx, "shared").unwrap();
+                assert_eq!(HashSet::<i64>::from_iter(all), HashSet::from([in_x, in_y]));
+                assert!(folder_members(shell, cx, "y-only").is_some());
+                // Under a project only that project's sessions, and a folder with none is hidden.
+                shell.change_session_filter("project:/work/proj-x", cx);
+                assert_eq!(folder_members(shell, cx, "shared"), Some(vec![in_x]));
+                assert_eq!(folder_members(shell, cx, "y-only"), None);
+                shell.change_session_filter("project:/work/proj-y", cx);
+                assert_eq!(folder_members(shell, cx, "shared"), Some(vec![in_y]));
+                assert_eq!(folder_members(shell, cx, "y-only"), Some(vec![only_y]));
+                // The folders are the same set whichever project is current or filtered.
+                shell.workspace.project = x.into();
+                assert_eq!(shell.project_groups().folders.len(), 2);
+                shell.change_session_filter("project:", cx);
+                shell.workspace.project = y.into();
+                assert_eq!(folder_members(shell, cx, "shared").unwrap().len(), 2);
+                shell.workspace.project = x.into();
+                assert_eq!(folder_members(shell, cx, "shared").unwrap().len(), 2);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_session_of_another_project_moves_into_a_folder(cx: &mut TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                clear(shell);
+                let (x, y) = ("/work/proj-x", "/work/proj-y");
+                shell.workspace.add_project(x);
+                shell.workspace.add_project(y);
+                shell.workspace.project = x.into();
+                let in_x = seed(shell, x, "codex", cx);
+                let in_y = seed(shell, y, "claude", cx);
+                shell.update_groups(cx, |g| {
+                    g.create_folder(&[in_x], "f".into());
+                });
+                shell.run_session_menu(in_y, "folder-add:f", w, cx);
+                assert_eq!(shell.project_groups().folder_of(in_y).unwrap().id, "f");
+                assert_eq!(
+                    HashSet::<i64>::from_iter(folder_members(shell, cx, "f").unwrap()),
+                    HashSet::from([in_x, in_y])
+                );
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| {
+                let saved = locked(&shell.store).unwrap().groups(&[]).unwrap();
+                assert_eq!(saved, shell.project_groups(), "saved as the one global set");
+            })
+            .unwrap();
+    }
+
     #[gpui::test]
     fn the_project_section_lists_unarchived_projects_and_those_only_sessions_know(
         cx: &mut TestAppContext,

@@ -5,6 +5,16 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
 impl DesktopPreferences {
+    /// The project paths the desktop app saved session folders for.
+    pub fn folder_projects(&self) -> Vec<String> {
+        if !self.is_available() {
+            return Vec::new();
+        }
+        self.json("monocode.sessionFolders")
+            .and_then(|value| value.as_object().map(|m| m.keys().cloned().collect()))
+            .unwrap_or_default()
+    }
+
     /// A native groups sidecar, when present, is the deliberate native override.
     /// The callback must resolve existing database IDs, never invent sessions for
     /// stale folder members or reinterpret numeric-looking canonical strings.

@@ -3194,7 +3194,7 @@ fn start_files_into_an_existing_folder_without_renaming_it(cx: &mut TestAppConte
     assert_eq!(groups.folders[0].name, "Ticket 1");
     assert_eq!(groups.folders[0].session_ids, vec![9001, child]);
     assert_eq!(
-        locked(&s.store).unwrap().groups(&s.project).unwrap(),
+        locked(&s.store).unwrap().groups(&[]).unwrap(),
         groups,
         "the folder is saved"
     );
@@ -6491,10 +6491,7 @@ fn filing_into_a_folder_a_delete_removed_recreates_it_with_the_same_id_and_name(
     let folder = groups.folder("f1").expect("the folder is back");
     assert_eq!(folder.name, "Ticket 1");
     assert_eq!(folder.session_ids, vec![session]);
-    assert_eq!(
-        locked(&s.store).unwrap().groups(&s.project).unwrap(),
-        groups
-    );
+    assert_eq!(locked(&s.store).unwrap().groups(&[]).unwrap(), groups);
 }
 
 #[test]
@@ -6528,10 +6525,7 @@ fn folders_move_applies_at_once_saves_and_replies_after_the_save(cx: &mut TestAp
     assert_eq!(reply.unwrap(), json!({"moved":true}));
     let groups = groups_of(&s, cx);
     assert_eq!(groups.folder_of(id).unwrap().name, "Work");
-    assert_eq!(
-        locked(&s.store).unwrap().groups(&s.project).unwrap(),
-        groups
-    );
+    assert_eq!(locked(&s.store).unwrap().groups(&[]).unwrap(), groups);
 }
 
 #[gpui::test]
@@ -6601,10 +6595,7 @@ fn a_move_racing_a_delete_cannot_bring_the_deleted_session_back(cx: &mut TestApp
     let groups = groups_of(&s, cx);
     assert!(!stored(&s, one));
     assert_eq!(groups.folder("f").unwrap().session_ids, vec![two]);
-    assert_eq!(
-        locked(&s.store).unwrap().groups(&s.project).unwrap(),
-        groups
-    );
+    assert_eq!(locked(&s.store).unwrap().groups(&[]).unwrap(), groups);
 }
 
 #[gpui::test]

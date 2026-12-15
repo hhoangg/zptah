@@ -11,7 +11,7 @@ pub struct SessionSidebarMetadata {
     pub sidebar_hidden: HashSet<i64>,
     pub started_by: HashMap<i64, i64>,
     pub orchestrations: HashMap<i64, orchestration::Summary>,
-    pub groups: HashMap<String, session_groups::Groups>,
+    pub groups: session_groups::Groups,
     pub reminders: Vec<super::Reminder>,
 }
 
@@ -101,14 +101,7 @@ impl Store {
             },
             started_by: self.started_links().unwrap_or_default(),
             orchestrations: self.orchestration_summaries().unwrap_or_default(),
-            groups: projects
-                .iter()
-                .filter_map(|project| {
-                    self.groups(project)
-                        .ok()
-                        .map(|groups| (project.clone(), groups))
-                })
-                .collect(),
+            groups: self.groups(projects).unwrap_or_default(),
             reminders: self.reminders().unwrap_or_default(),
         }
     }
@@ -185,7 +178,6 @@ mod tests {
         assert!(snapshot.worktrees.contains_key(&second.id));
         assert!(snapshot.details.contains_key(&first.id));
         assert!(snapshot.details.contains_key(&second.id));
-        assert!(snapshot.groups.contains_key("/work/first"));
-        assert!(!snapshot.groups.contains_key("/work/second"));
+        assert!(snapshot.groups.folders.is_empty());
     }
 }

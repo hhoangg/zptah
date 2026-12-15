@@ -958,12 +958,12 @@ impl Shell {
                 return;
             }
             "folders.list" => Ok(
-                json!({"cwd":project,"folders":self.groups.get(&project).cloned().unwrap_or_default().folders.iter().map(|f|json!({"id":f.id,"name":f.name,"sessionIds":f.session_ids})).collect::<Vec<_>>()}),
+                json!({"cwd":project,"folders":self.groups.folders.iter().map(|f|json!({"id":f.id,"name":f.name,"sessionIds":f.session_ids})).collect::<Vec<_>>()}),
             ),
             "folders.move" => match self.app_target(&input, call.session, &project, false, cx) {
                 Err(e) => Err(e),
                 Ok(id) => {
-                    let mut groups = self.groups.get(&project).cloned().unwrap_or_default();
+                    let mut groups = self.groups.clone();
                     let folder = app::optional_text(&input, "folderId", 256);
                     let name = app::optional_text(&input, "newFolderName", 100);
                     match folder.and_then(|f| name.map(|n| (f, n))) {
@@ -989,13 +989,13 @@ impl Shell {
                                     // Apply now, on this thread, and save through the shared
                                     // queue: a delete finishing while the save runs would
                                     // otherwise be overwritten by this snapshot.
-                                    self.groups.insert(project.clone(), groups.clone());
+                                    self.groups = groups.clone();
                                     self.invalidate_chrome(cx);
                                     cx.notify();
                                     let saved = self.store_write_reporting(
                                         "save folders",
                                         cx,
-                                        move |store| store.save_groups(&project, &groups),
+                                        move |store| store.save_groups(&groups),
                                     );
                                     let value =
                                         json!({"sessionId":id,"folderId":folder,"folderName":name});

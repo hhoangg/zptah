@@ -217,13 +217,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let project = self.sessions[&id].read(cx).summary.cwd.clone();
-        let folders = self
-            .groups
-            .get(&project)
-            .cloned()
-            .unwrap_or_default()
-            .folders;
+        let folders = self.groups.folders.clone();
         // What the picker showed: a folder removed since then is brought back.
         let shown = folders.clone();
         let picker = cx.new(|cx| Picker::new(folders, cx));
@@ -232,7 +226,7 @@ impl Shell {
             window,
             move |this, _, target: &Target, window, cx| {
                 if !matches!(target, Target::Dismiss) && this.sessions.contains_key(&id) {
-                    let groups = this.groups.entry(project.clone()).or_default();
+                    let groups = &mut this.groups;
                     match target {
                         Target::Existing(folder) => match shown.iter().find(|f| f.id == *folder) {
                             Some(snapshot) => groups.add_or_restore(snapshot, id),
@@ -246,9 +240,8 @@ impl Shell {
                         Target::Dismiss => {}
                     }
                     let groups = groups.clone();
-                    let project = project.clone();
                     this.store_write("save the session folder", cx, move |store| {
-                        store.save_groups(&project, &groups)
+                        store.save_groups(&groups)
                     });
                     this.sessions[&id].update(cx, |session, cx| session.folder_chosen(cx));
                     this.invalidate_chrome(cx);
@@ -323,7 +316,7 @@ mod tests {
             crate::input::bind(cx);
         });
         let (window, other, id) = super::super::tests::window(cx);
-        let project = window
+        window
             .update(cx, |shell, _, cx| {
                 let project = shell.workspace.project.clone();
                 shell.sessions[&id].update(cx, |view, cx| {
@@ -331,17 +324,8 @@ mod tests {
                     view.input
                         .update(cx, |i, cx| i.set_text("/add-to-folder ".into(), cx));
                 });
-                shell
-                    .groups
-                    .entry(project.clone())
-                    .or_default()
-                    .create_folder(&[other], "old-id".into());
-                shell
-                    .groups
-                    .get_mut(&project)
-                    .unwrap()
-                    .rename_folder("old-id", "Old");
-                project
+                shell.groups.create_folder(&[other], "old-id".into());
+                shell.groups.rename_folder("old-id", "Old");
             })
             .unwrap();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -351,26 +335,22 @@ mod tests {
         // The folder's only session is deleted while the picker is still open.
         window
             .update(visual, |shell, _, _| {
-                shell
-                    .groups
-                    .get_mut(&project)
-                    .unwrap()
-                    .remove_deleted_session(other);
-                assert!(shell.groups[&project].folder("old-id").is_none());
+                shell.groups.remove_deleted_session(other);
+                assert!(shell.groups.folder("old-id").is_none());
             })
             .unwrap();
         visual.simulate_keystrokes("enter");
         visual.run_until_parked();
         window
             .update(visual, |shell, _, _| {
-                let folder = shell.groups[&project].folder("old-id").expect("restored");
+                let folder = shell.groups.folder("old-id").expect("restored");
                 assert_eq!(
                     (folder.name.as_str(), &folder.session_ids),
                     ("Old", &vec![id])
                 );
                 assert_eq!(
-                    locked(&shell.store).unwrap().groups(&project).unwrap(),
-                    shell.groups[&project]
+                    locked(&shell.store).unwrap().groups(&[]).unwrap(),
+                    shell.groups
                 );
             })
             .unwrap();
@@ -403,13 +383,12 @@ mod tests {
         window
             .update(visual, |shell, w, cx| {
                 assert!(shell.folder_picker.is_none());
-                let project = shell.workspace.project.clone();
-                let groups = &shell.groups[&project];
+                let groups = &shell.groups;
                 assert_eq!(groups.folder_of(id).unwrap().name, "Migration");
                 assert_eq!(
                     locked(&shell.store)
                         .unwrap()
-                        .groups(&project)
+                        .groups(&[])
                         .unwrap()
                         .folder_of(id)
                         .unwrap()

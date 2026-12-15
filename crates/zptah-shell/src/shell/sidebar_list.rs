@@ -1256,18 +1256,15 @@ mod tests {
                     "the oldest conversation is reachable"
                 );
                 let members = shell.sidebar_session_ids(cx);
-                shell.groups.insert(
-                    "/work/many-sessions".into(),
-                    monocode_core::session_groups::Groups {
-                        folders: vec![monocode_core::session_groups::Folder {
-                            id: "large-folder".into(),
-                            name: "All history".into(),
-                            session_ids: members,
-                            ..Default::default()
-                        }],
+                shell.groups = monocode_core::session_groups::Groups {
+                    folders: vec![monocode_core::session_groups::Folder {
+                        id: "large-folder".into(),
+                        name: "All history".into(),
+                        session_ids: members,
                         ..Default::default()
-                    },
-                );
+                    }],
+                    ..Default::default()
+                };
                 shell.notify_sidebar(cx);
             })
             .unwrap();

@@ -38,14 +38,9 @@ fn is_hex_color(color: &str) -> bool {
 
 /// The catalog card of one folder. `wire` turns a session id of the store
 /// into the id devices know it by; a session without one is left out.
-pub fn folder_card(
-    project_id: &str,
-    folder: &Folder,
-    wire: impl Fn(i64) -> Option<String>,
-) -> Value {
+pub fn folder_card(folder: &Folder, wire: impl Fn(i64) -> Option<String>) -> Value {
     let mut card = json!({
         "id": folder.id,
-        "projectId": project_id,
         "name": folder.name,
         "sessionIds": folder.session_ids.iter().filter_map(|id| wire(*id)).collect::<Vec<_>>(),
         "collapsed": folder.collapsed,
@@ -73,8 +68,9 @@ pub fn foldered_session_ids(catalog: &Value) -> HashSet<String> {
 }
 
 /// Cuts the reply's folders to what the device sees: a folder keeps only the
-/// sessions of the reply that belong to the folder's own project, and a
-/// folder left with none goes (the desktop drops empty folders too). Run
+/// sessions of the reply (a folder is global and has no project, but one that
+/// names a `projectId` keeps only that project's sessions), and a folder left
+/// with none goes (the desktop drops empty folders too). Run
 /// after the reply's sessions were narrowed to the device's selection.
 pub fn scope(reply: &mut Value) {
     let project_of: HashMap<String, String> = reply["sessions"]
@@ -92,14 +88,14 @@ pub fn scope(reply: &mut Value) {
         return;
     };
     folders.retain_mut(|folder| {
-        let project = folder["projectId"].as_str().unwrap_or("").to_owned();
+        let project = folder["projectId"].as_str().map(str::to_owned);
         let Some(ids) = folder.get_mut("sessionIds").and_then(Value::as_array_mut) else {
             return false;
         };
         ids.retain(|id| {
             id.as_str()
                 .and_then(|id| project_of.get(id))
-                .is_some_and(|owner| *owner == project)
+                .is_some_and(|owner| project.as_ref().is_none_or(|project| owner == project))
         });
         !ids.is_empty()
     });
@@ -291,19 +287,19 @@ mod tests {
         f.collapsed = true;
         f.color_index = Some(4);
         let wire = |id: i64| (id != 2).then(|| format!("s{id}"));
-        let value = folder_card("p", &f, wire);
+        let value = folder_card(&f, wire);
         assert_eq!(
             value,
-            json!({"id":"f1","projectId":"p","name":"Docs","sessionIds":["s1","s3"],"collapsed":true,"colorIndex":4})
+            json!({"id":"f1","name":"Docs","sessionIds":["s1","s3"],"collapsed":true,"colorIndex":4})
         );
         // The default wash and a bad custom color are not passed on.
         f.color_index = Some(0);
         f.custom_color = Some("red; background:url(x)".into());
-        let value = folder_card("p", &f, |id| Some(id.to_string()));
+        let value = folder_card(&f, |id| Some(id.to_string()));
         assert!(value.get("colorIndex").is_none() && value.get("customColor").is_none());
         f.custom_color = Some("#a1B2c3".into());
         assert_eq!(
-            folder_card("p", &f, |id| Some(id.to_string()))["customColor"],
+            folder_card(&f, |id| Some(id.to_string()))["customColor"],
             "#a1B2c3"
         );
     }
@@ -329,6 +325,21 @@ mod tests {
         let mut plain = json!({"sessions": []});
         scope(&mut plain);
         assert!(plain.get("folders").is_none());
+    }
+
+    #[test]
+    fn scope_keeps_every_visible_session_of_a_global_folder() {
+        let mut reply = json!({
+            "sessions": [card("a", "p"), card("c", "q")],
+            "folders": [
+                {"id":"g","name":"Global","sessionIds":["a","hidden","c"]},
+                {"id":"e","name":"Empty","sessionIds":["hidden"]},
+            ],
+        });
+        scope(&mut reply);
+        let folders = reply["folders"].as_array().unwrap();
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0]["sessionIds"], json!(["a", "c"]));
     }
 
     #[test]

@@ -337,33 +337,19 @@ impl Shell {
         }
         self.notify_sidebar(cx);
     }
-    /// The project whose folders the list shows and edits: the one picked in the Project
-    /// filter, else (under All) the current project.
-    fn groups_project(&self) -> String {
-        self.workspace
-            .session_filters
-            .project
-            .clone()
-            .unwrap_or_else(|| self.workspace.project.clone())
-    }
+    /// The global folders. The Project filter only narrows which sessions the list shows
+    /// (`build_list` hides a folder none of whose sessions pass it); it never picks the folders.
     pub(super) fn project_groups(&self) -> Groups {
-        self.groups
-            .get(&self.groups_project())
-            .cloned()
-            .unwrap_or_default()
+        self.groups.clone()
     }
     pub(super) fn update_groups(
         &mut self,
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Groups),
     ) {
-        let project = self.groups_project();
-        let groups = self.groups.entry(project.clone()).or_default();
-        change(groups);
-        let groups = groups.clone();
-        self.store_write("save folders", cx, move |store| {
-            store.save_groups(&project, &groups)
-        });
+        change(&mut self.groups);
+        let groups = self.groups.clone();
+        self.store_write("save folders", cx, move |store| store.save_groups(&groups));
         self.invalidate_chrome(cx);
         // A folder picker left open follows the change (a folder created or renamed under it).
         self.refresh_folder_picker(cx);
@@ -948,10 +934,7 @@ impl Shell {
                     due_at,
                     fired_at: None,
                 }));
-                let project = self.groups_project();
-                if let Some(groups) = self.groups.get_mut(&project) {
-                    groups.reminders_collapsed = false;
-                }
+                self.groups.reminders_collapsed = false;
                 self.update_groups(cx, |_| {});
                 self.store_write("set the reminder", cx, move |s| {
                     s.set_reminders(&ids, due_at)
@@ -1453,12 +1436,6 @@ impl Shell {
         {
             self.renaming = None;
         }
-        let projects: Vec<String> = self
-            .groups
-            .iter()
-            .filter(|(_, g)| g.folder_of(id).is_some())
-            .map(|(p, _)| p.clone())
-            .collect();
         // A child with no folder of its own shows under its parent, inside the
         // parent's folder. File it there first so the folder survives and the
         // child stays where it was on screen.
@@ -1472,18 +1449,15 @@ impl Shell {
             })
             .map(|(child, _)| *child)
             .collect();
-        for project in projects {
-            let groups = self.groups.get_mut(&project).unwrap();
-            if let Some(folder) = groups.folder_of(id).map(|f| f.id.clone()) {
+        if self.groups.folder_of(id).is_some() {
+            if let Some(folder) = self.groups.folder_of(id).map(|f| f.id.clone()) {
                 for &child in &children {
-                    groups.push_unfiled(&folder, child);
+                    self.groups.push_unfiled(&folder, child);
                 }
             }
-            groups.remove_deleted_session(id);
-            let groups = groups.clone();
-            self.store_write("save folders", cx, move |s| {
-                s.save_groups(&project, &groups)
-            });
+            self.groups.remove_deleted_session(id);
+            let groups = self.groups.clone();
+            self.store_write("save folders", cx, move |s| s.save_groups(&groups));
         }
         self.persist(cx);
     }
@@ -2201,18 +2175,15 @@ mod tests {
                         .update(cx, |chat, _| chat.summary.has_messages = true);
                 }
                 let (plain, child) = (ids[0], ids[1]);
-                shell.groups.insert(
-                    shell.workspace.project.clone(),
-                    Groups {
-                        folders: vec![monocode_core::session_groups::Folder {
-                            id: "visual-folder".into(),
-                            name: "Review work".into(),
-                            session_ids: vec![a, b],
-                            ..Default::default()
-                        }],
+                shell.groups = Groups {
+                    folders: vec![monocode_core::session_groups::Folder {
+                        id: "visual-folder".into(),
+                        name: "Review work".into(),
+                        session_ids: vec![a, b],
                         ..Default::default()
-                    },
-                );
+                    }],
+                    ..Default::default()
+                };
                 shell.started_by.insert(child, a);
                 shell.workspace.active = Some(a);
                 shell.invalidate_chrome(cx);
@@ -2852,10 +2823,7 @@ mod tests {
         cx.run_until_parked();
         window
             .update(cx, |shell, w, cx| {
-                let saved = locked(&shell.store)
-                    .unwrap()
-                    .groups(&shell.workspace.project)
-                    .unwrap();
+                let saved = locked(&shell.store).unwrap().groups(&[]).unwrap();
                 let saved = saved.folder(&folder).unwrap();
                 assert_eq!(saved.name, "Work");
                 assert_eq!(saved.color_index, Some(3));
@@ -2876,7 +2844,7 @@ mod tests {
                 assert!(
                     locked(&shell.store)
                         .unwrap()
-                        .groups(&shell.workspace.project)
+                        .groups(&[])
                         .unwrap()
                         .folders
                         .is_empty()
@@ -3136,13 +3104,7 @@ mod tests {
                 assert!(!store.sessions().unwrap().iter().any(|s| s.id == a));
                 assert!(store.load(a).unwrap().rows.is_empty());
                 assert!(store.reminders().unwrap().is_empty());
-                assert!(
-                    store
-                        .groups(&shell.workspace.project)
-                        .unwrap()
-                        .folders
-                        .is_empty()
-                );
+                assert!(store.groups(&[]).unwrap().folders.is_empty());
             })
             .unwrap();
     }
@@ -3191,16 +3153,13 @@ mod tests {
                         ..Default::default()
                     }
                 };
-                shell.groups.insert(
-                    shell.workspace.project.clone(),
-                    Groups {
-                        folders: vec![
-                            folder("tinted", a, Some(3), None),
-                            folder("plain", b, None, None),
-                        ],
-                        ..Default::default()
-                    },
-                );
+                shell.groups = Groups {
+                    folders: vec![
+                        folder("tinted", a, Some(3), None),
+                        folder("plain", b, None, None),
+                    ],
+                    ..Default::default()
+                };
                 shell.invalidate_chrome(cx);
             })
             .unwrap();
@@ -3308,10 +3267,7 @@ mod tests {
         visual.run_until_parked();
         window
             .update(visual, |shell, _, _| {
-                let saved = locked(&shell.store)
-                    .unwrap()
-                    .groups(&shell.workspace.project)
-                    .unwrap();
+                let saved = locked(&shell.store).unwrap().groups(&[]).unwrap();
                 assert_eq!(saved.folders[0].id, "first");
                 assert_eq!(saved.folder("first").unwrap().color_index, Some(3));
             })
