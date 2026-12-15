@@ -1260,17 +1260,13 @@ impl Monos {
             .filter(|c| c.session_id == autonomy::CARD_SESSION)
             .count();
         if open >= autonomy::MAX_OPEN_CARDS {
-            entry = entry.with(now_ms(), Logged::Refused);
-            entry.result = Some(autonomy::TOO_MANY_CARDS.into());
-            self.audit(entry, cx);
+            self.audit(entry.refused(now_ms(), autonomy::TOO_MANY_CARDS), cx);
             self.finish_call(call, Err(autonomy::TOO_MANY_CARDS.into()), cx);
             return;
         }
         if !queue.has_listener() {
             let reason = "Autonomy: this needs the owner's approval, but no approval card can be shown right now. Nothing was done; ask the owner in your reply.";
-            entry = entry.with(now_ms(), Logged::Refused);
-            entry.result = Some(reason.into());
-            self.audit(entry, cx);
+            self.audit(entry.refused(now_ms(), reason), cx);
             self.finish_call(call, Err(reason.into()), cx);
             return;
         }
