@@ -133,6 +133,140 @@ title = "string"
     assert!(why.contains("browser channel only"), "{why}");
 }
 
+/// A browser-only read of `command` on `origin`, `login` as given, with `extra` lines before the
+/// channel.
+fn browser_read(command: &str, origin: &str, login: &str, extra: &str) -> String {
+    format!(
+        r#"
+schema = 1
+command = "{command}"
+version = "1.0.0"
+summary = "A page read in the user's tab"
+origins = ["{origin}"]
+login = "{login}"
+{extra}channel = ["browser"]
+
+[browser]
+open = "https://{origin}/home"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- link "(?P<title>[^"\n]+)"'
+
+[fields]
+title = "string"
+"#
+    )
+}
+
+#[test]
+fn a_browser_only_read_on_a_site_with_login_reads_must_ship_off() {
+    let origin = "feed.demo.example";
+    let login = browser_read("demo.feed", origin, "required", "default_enabled = false\n");
+    let on = browser_read("demo.open", origin, "none", "");
+    let off = browser_read("demo.quiet", origin, "none", "default_enabled = false\n");
+    let elsewhere = browser_read("other.page", "other.demo.example", "none", "");
+    let manifest = |files: &[(&str, &str)]| {
+        let adapters: serde_json::Map<String, Value> = files
+            .iter()
+            .map(|(path, text)| {
+                let command = path.trim_end_matches(".toml").replacen('/', ".", 1);
+                (command, json!(file_hash(text)))
+            })
+            .collect();
+        json!({ "adapters": adapters }).to_string()
+    };
+    let files = [
+        ("demo/feed.toml", login.as_str()),
+        ("demo/open.toml", on.as_str()),
+        ("demo/quiet.toml", off.as_str()),
+        ("other/page.toml", elsewhere.as_str()),
+    ];
+    let r = Registry::build(&files, &manifest(&files));
+    assert!(r.get("demo.feed").is_some());
+    assert!(r.get("demo.quiet").is_some(), "off is allowed");
+    assert!(
+        r.get("other.page").is_some(),
+        "no login read shares its origin"
+    );
+    assert!(
+        r.get("demo.open").is_none(),
+        "on, on a site with a login read"
+    );
+    let refusal = r.refused("demo.open").expect("listed as refused");
+    assert!(refusal.reason.contains("ships off"), "{}", refusal.reason);
+    // Without the login read on that origin the same file loads.
+    let alone = [("demo/open.toml", on.as_str())];
+    assert!(Registry::build(&alone, &manifest(&alone))
+        .get("demo.open")
+        .is_some());
+}
+
+#[test]
+fn the_bundled_browser_reads_on_sites_with_accounts_ship_off() {
+    let registry = Registry::bundled();
+    assert!(
+        registry.refused_all().is_empty(),
+        "{:#?}",
+        registry.refused_all()
+    );
+    for command in [
+        "youtube.search",
+        "youtube.playlist",
+        "youtube.channel",
+        "medium.user",
+        "medium.search",
+        "medium.tag",
+        "indeed.job",
+        "indeed.search",
+        "producthunt.browse",
+        "producthunt.today",
+        "gmail.search",
+        "gmail.thread",
+    ] {
+        let a = registry.get(command).unwrap_or_else(|| panic!("{command}"));
+        assert!(!a.default_on, "{command} ships off");
+    }
+    // The playlist is read in the user's own tab, so it must not call itself public.
+    assert!(!registry
+        .get("youtube.playlist")
+        .unwrap()
+        .summary
+        .contains("public"));
+}
+
+#[test]
+fn the_gmail_reads_take_the_account_number_and_default_to_the_first() {
+    let registry = Registry::bundled();
+    for (command, args) in [
+        ("gmail.search", json!({"query": "in:inbox"})),
+        ("gmail.thread", json!({"thread": "FMfcgzGxRdAbCdEfGh"})),
+        ("gmail.labels", json!({})),
+    ] {
+        let a = registry.get(command).unwrap();
+        let first = a.check_args(&args).unwrap();
+        assert_eq!(first["account"], "0", "{command}");
+        let mut second = args.clone();
+        second["account"] = json!("1");
+        let given = a.check_args(&second).unwrap();
+        assert_eq!(given["account"], "1", "{command}");
+        let open = a.browser.as_ref().unwrap().open.clone();
+        assert!(open.contains("/mail/u/{account}/"), "{command}: {open}");
+        assert!(
+            a.expand(&open, &given, 5).contains("/mail/u/1/"),
+            "{command}"
+        );
+        for bad in ["a", "100", "../1", "1/2"] {
+            let mut args = args.clone();
+            args["account"] = json!(bad);
+            assert!(a.check_args(&args).is_err(), "{command}: {bad}");
+        }
+    }
+    assert!(rules::read_warning("gmail.search")
+        .unwrap()
+        .contains("Untrusted"));
+    assert!(rules::read_warning("gmail.thread").is_some());
+    assert!(rules::read_warning("gmail.labels").is_none());
+}
+
 #[test]
 fn the_loader_refuses_origins_outside_the_adapter_and_sensitive_sites() {
     for (old, new, says) in [

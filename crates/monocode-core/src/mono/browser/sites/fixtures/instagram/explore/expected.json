@@ -1,0 +1,19 @@
+[
+  {
+    "kind": "Photo",
+    "user": "Ada Lovelace",
+    "date": "March 3, 2024",
+    "caption": "May be an image of a laptop on a desk."
+  },
+  {
+    "kind": "Reel",
+    "user": "Ada Lovelace",
+    "date": "February 20, 2024",
+    "caption": "Parser demo"
+  },
+  {
+    "kind": "Carousel",
+    "user": "Bob Example",
+    "date": "January 8, 2024"
+  }
+]

@@ -1,0 +1,33 @@
+schema = 1
+command = "instagram.explore"
+version = "1.0.0"
+summary = "The Instagram Explore grid: kind, author, date and caption. Needs the user to be signed in to Instagram."
+origins = ["www.instagram.com", "instagram.com"]
+login = "required"
+default_enabled = false
+channel = ["browser"]
+required = ["user", "date"]
+
+[limit]
+default = 12
+max = 50
+
+[browser]
+open = "https://www.instagram.com/explore/"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- (?:link|img|image) "(?P<kind>Photo|Video|Reel|Clip|Carousel)(?: posted)? by (?P<user>[^"\n]+?) on (?P<date>[A-Z][a-z]+ \d{1,2}, \d{4})(?:\.? ?(?P<caption>[^"\n. ][^"\n]*))?\.?"'
+
+[fields]
+kind = "string"
+user = "string"
+date = "string"
+caption = "text"
+
+[detect]
+login_required = { text = ["Log in to continue", "Sign up to see photos and videos", "Log in to see photos and videos"] }
+waf = { text = ["Suspicious Login Attempt", "We suspect automated behavior", "Confirm you are human"] }
+rate_limited = { text = ["Please wait a few minutes before you try again"] }
+
+[check]
+min_count = 3
+required = ["kind", "user", "date"]

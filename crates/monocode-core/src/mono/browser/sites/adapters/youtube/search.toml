@@ -4,6 +4,7 @@ version = "1.0.0"
 summary = "YouTube search results: title, channel and views"
 origins = ["www.youtube.com"]
 login = "none"
+default_enabled = false
 channel = ["browser"]
 required = ["title"]
 

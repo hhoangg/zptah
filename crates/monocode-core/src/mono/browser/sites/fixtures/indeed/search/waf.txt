@@ -1,0 +1,3 @@
+- main
+  - heading "Additional Verification Required" [level=1]
+  - StaticText "Verify you are human by completing the action below."

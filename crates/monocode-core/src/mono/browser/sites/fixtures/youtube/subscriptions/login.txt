@@ -1,0 +1,4 @@
+- main
+  - heading "Don't miss new videos" [level=1]
+  - StaticText "Sign in to see updates from your favorite YouTube channels"
+  - link "Sign in" [ref=e8]
