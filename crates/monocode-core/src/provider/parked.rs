@@ -321,6 +321,8 @@ pub(super) fn key(request: &Request) -> String {
             &request.settings.browser_unavailable
         ),
         request.settings.disable_claude_hooks,
+        // A process started with the user's MCP servers must never serve an isolated run.
+        request.settings.isolate_mcp,
         crate::accounts::claude_entrypoint()
     ])
     .to_string()

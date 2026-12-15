@@ -177,6 +177,7 @@ impl Monos {
             "heartbeatIntervals": heartbeat::INTERVALS,
             "acceptPeerMessages": mono.accept_peer_messages,
             "autonomy": mono.autonomy.to_remote(),
+            "nightlyCheck": mono::playbook::nightly_on(&habits),
             "browser": browser::status::remote_status(mono.browser.as_ref(), &audit),
             "colors": monocode_core::mono::COLORS_MONO.iter().map(|c| format!("#{c:06x}")).collect::<Vec<_>>(),
             "mascots": MASCOTS,
@@ -552,6 +553,7 @@ impl Monos {
         let path = match params["file"].as_str() {
             Some("soul") => "SOUL.md",
             Some("memory") => "MEMORY.md",
+            Some("playbook") => files::PLAYBOOK_FILE,
             _ => return gpui::Task::ready(Err("Unknown file".into())),
         };
         if self.roster.get(id).is_none() {

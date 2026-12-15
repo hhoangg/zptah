@@ -14,6 +14,7 @@ mod automation_cleanup;
 mod host_queue;
 mod mono_action_log;
 mod mono_board;
+mod mono_usage;
 mod monocode_import;
 pub mod monoptah_import;
 mod monos;

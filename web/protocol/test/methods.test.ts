@@ -4,6 +4,7 @@ import {
   METHOD_CLASSES,
   METHOD_LIST,
   FolderCardSchema,
+  MonoProfileResultSchema,
   SessionCardSchema,
   SessionStartTargetSchema,
   RuntimeModeSchema,
@@ -905,6 +906,19 @@ describe("chief.machines", () => {
   });
   it("takes no parameters", () => {
     expect(METHODS["chief.machines"].params.safeParse({}).success).toBe(true);
+  });
+});
+
+describe("mono playbook", () => {
+  it("reads the playbook like the soul and memory, and saving stays denied for web", () => {
+    expect(METHODS["mono.file"].params.safeParse({ monoId: "m1", file: "playbook" }).success).toBe(true);
+    expect(METHODS["mono.file"].params.safeParse({ monoId: "m1", file: "habits" }).success).toBe(false);
+    expect(METHODS["mono.saveFile"].class).toBe("denied");
+  });
+
+  it("reports whether the nightly check is on, and ignores a malformed value", () => {
+    expect(MonoProfileResultSchema.parse({ nightlyCheck: true }).nightlyCheck).toBe(true);
+    expect(MonoProfileResultSchema.parse({ nightlyCheck: "yes" }).nightlyCheck).toBeUndefined();
   });
 });
 

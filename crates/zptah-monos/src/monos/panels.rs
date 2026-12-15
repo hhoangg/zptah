@@ -30,6 +30,7 @@ pub enum SettingsSection {
     Autonomy,
     /// The Mono's audit trail (`mono::action_log`), next to the autonomy it records.
     ActionLog,
+    Playbook,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -1599,6 +1600,7 @@ impl Monos {
             SettingsSection::SiteAdapters => self.browser_sites_page(mono, cx),
             SettingsSection::Autonomy => self.autonomy_page(mono, cx),
             SettingsSection::ActionLog => self.action_log_page(mono, cx),
+            SettingsSection::Playbook => self.playbook_page(mono, cx),
         };
         self.bind_settings_blurs(window, cx);
         let weak = cx.weak_entity();
@@ -1608,6 +1610,7 @@ impl Monos {
             (SettingsSection::Memory, "Memory", "sticky-note"),
             (SettingsSection::Autonomy, "Autonomy", "shield"),
             (SettingsSection::ActionLog, "Action log", "list-bullet"),
+            (SettingsSection::Playbook, "Playbook", "file"),
             (SettingsSection::Emoji, "Emoji", "smile"),
             (SettingsSection::Browser, "Browser", "globe"),
             (SettingsSection::SiteAdapters, "Site adapters", "globe"),

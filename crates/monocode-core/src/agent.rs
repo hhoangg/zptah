@@ -122,6 +122,11 @@ pub struct Settings {
     pub turn_model: Option<TurnInfo>,
     #[serde(skip)]
     pub disable_claude_hooks: bool,
+    /// The run gets no MCP server but the app's own: the user's servers (Claude settings and
+    /// `.mcp.json`, Codex `config.toml`, plugins and connectors) and the user's Claude settings
+    /// are left out. Set for the nightly check, which reads untrusted text unattended.
+    #[serde(skip)]
+    pub isolate_mcp: bool,
     #[serde(skip)]
     pub environment: std::collections::HashMap<String, String>,
     #[serde(skip)]
