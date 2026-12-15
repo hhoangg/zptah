@@ -18,7 +18,6 @@ import { webDir } from "../lib/paths.ts";
 const DESKTOP_ID = "11111111-1111-4111-8111-111111111111";
 const PREVIEW = "/src/features/sessions/dev/";
 const PROJECT = `${PREVIEW}?to=/d/${DESKTOP_ID}/p/proj-alpha&theme=dark`;
-const SESSION = `${PREVIEW}?to=/d/${DESKTOP_ID}/s/sess-local-1&theme=dark`;
 const SHOTS = process.env["SESSION_LIST_SHOTS"];
 
 async function freePort(): Promise<number> {
@@ -353,8 +352,8 @@ for (const env of ENVIRONMENTS) {
     }
 
     test("New session is an icon with its accessible name: no label, a tooltip on a mouse, a 44 px target on touch", async () => {
-      // From 1024 px the project URL shows the New session page itself, so the list pane's button is on a session.
-      await page.goto(`${base}${env.name === "desktop" ? SESSION : PROJECT}`);
+      // The project's page carries the button at every width (the single layout has no session-list column).
+      await page.goto(`${base}${PROJECT}`);
       const button = page.getByRole("link", { name: "New session", exact: true }).first();
       await expect(button).toBeVisible({ timeout: 60_000 });
       expect((await button.innerText()).trim()).toBe("");

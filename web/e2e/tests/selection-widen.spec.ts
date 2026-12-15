@@ -64,7 +64,11 @@ test.describe("selection widening from the web", () => {
 
     const openPicker = async () => {
       await page.goto(`/settings/desktops/${desktopId}`);
-      await page.getByRole("button", { name: /Choose projects/ }).click();
+      const row = page.getByRole("button", { name: /Choose projects/ });
+      // The row counts the projects once the link answered workspace.list. The picker reads with no retry, so opening it
+      // while a fresh page load is still connecting shows "Could not read the selection" instead of the checkboxes.
+      await expect(row).toContainText(/\d+ projects?, \d+ Monos?/, { timeout: 60_000 });
+      await row.click();
       const dialog = page.getByRole("dialog", { name: "Projects on this device" });
       await expect(dialog).toBeVisible();
       return dialog;
