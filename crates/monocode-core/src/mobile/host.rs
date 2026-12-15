@@ -1511,13 +1511,15 @@ impl MobileHost {
                     return Ok(catalog);
                 }
                 "sessions.list" => {
-                    // Scoped before paging: a phone's offsets and `hasMore`
-                    // must not count sessions it never sees.
-                    let mut scoped = json!({"sessions": inner.catalog["sessions"].clone()});
-                    cloud_policy::scope_catalog(&context, &mut scoped);
-                    let mut page = session_page(&scoped["sessions"], &params);
-                    policy::filter_reply(&context, method, &mut page);
-                    return Ok(page);
+                    // Narrowed to the device's projects and Monos, and scoped, before
+                    // paging: offsets, cursors and `hasMore` must not count sessions the
+                    // device never sees, with or without a `projectId`.
+                    let mut scoped = json!({
+                        "sessions": inner.catalog["sessions"].clone(),
+                        "monos": inner.catalog["monos"].clone(),
+                    });
+                    policy::filter_reply(&context, method, &mut scoped);
+                    return Ok(session_page(&scoped["sessions"], &params));
                 }
                 // Session folders are for web devices; a phone's catalog has none.
                 folder if folders::METHODS.contains(&folder) && via != DeviceKind::Web => {
@@ -4687,6 +4689,138 @@ mod tests {
         assert_eq!(page["hasMore"], true);
         assert!(!page.to_string().contains("webOnly"));
         assert!(!page.to_string().contains("target"));
+        std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn sessions_list_without_a_project_pages_every_visible_project_and_never_another() {
+        let (host, _events, _phone) = paired();
+        host.set_flags_for_test(true, true);
+        let mut control = web_row("wc", "web-control");
+        control.permission = Permission::Control;
+        host.add_device_for_test(control);
+        let mut narrowed = web_row("wn", "web-narrowed");
+        narrowed.permission = Permission::Control;
+        narrowed.projects = Some(vec!["a".into()]);
+        host.add_device_for_test(narrowed);
+        // Newest first, projects interleaved: a0 b0 a1 b1 a2 b2 c0 a3 b3.
+        let mut sessions: Vec<Value> = Vec::new();
+        for i in 0..4 {
+            sessions.push(json!({"id": format!("a{i}"), "projectId": "a", "title": "t"}));
+            sessions.push(json!({"id": format!("b{i}"), "projectId": "b", "title": "t"}));
+            if i == 2 {
+                sessions.push(json!({"id": "c0", "projectId": "c", "title": "t"}));
+            }
+        }
+        host.publish(json!({
+            "projects": [{"id":"a"}, {"id":"b"}, {"id":"c"}],
+            "monos": [],
+            "sessions": sessions,
+        }))
+        .unwrap();
+        let call = |params: Value| json!({"version":VERSION,"id":"x","method":"sessions.list","params":params});
+        let ids = |page: &Value| -> Vec<String> {
+            page["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        // Walk every page of `device`; returns the ids in order and each page's `hasMore`.
+        let walk = |device: &'static str, size: usize, params: Value| {
+            let host = &host;
+            async move {
+                let (mut all, mut flags, mut offset) = (Vec::new(), Vec::new(), 0);
+                loop {
+                    let mut request = params.clone();
+                    request["offset"] = json!(offset);
+                    request["limit"] = json!(size);
+                    let page = host.handle_web(device, call(request)).await.unwrap();
+                    let page_ids = ids(&page);
+                    offset += page_ids.len();
+                    all.extend(page_ids);
+                    let more = page["hasMore"].as_bool().unwrap();
+                    flags.push(more);
+                    if !more {
+                        return (all, flags);
+                    }
+                }
+            }
+        };
+        // No projectId: every project's sessions, three pages of 3 for 9 sessions.
+        let (all, flags) = walk("web-control", 3, json!({})).await;
+        assert_eq!(all, ["a0", "b0", "a1", "b1", "a2", "b2", "c0", "a3", "b3"]);
+        assert_eq!(flags, [true, true, false]);
+        // A null projectId means the same.
+        let (same, _) = walk("web-control", 3, json!({"projectId": null})).await;
+        assert_eq!(same, all);
+        // A projectId keeps today's behaviour.
+        let (only_b, _) = walk("web-control", 2, json!({"projectId": "b"})).await;
+        assert_eq!(only_b, ["b0", "b1", "b2", "b3"]);
+        // A device narrowed to "a": pages of 2 hold only "a" sessions, and `hasMore` is true
+        // exactly while more "a" sessions remain (never because of "b" or "c").
+        let (mine, flags) = walk("web-narrowed", 2, json!({})).await;
+        assert_eq!(mine, ["a0", "a1", "a2", "a3"]);
+        assert_eq!(flags, [true, false]);
+        let (mine, flags) = walk("web-narrowed", 4, json!({})).await;
+        assert_eq!(mine, ["a0", "a1", "a2", "a3"]);
+        assert_eq!(flags, [false], "no phantom page for hidden sessions");
+        let page = host
+            .handle_web("web-narrowed", call(json!({"limit": 3})))
+            .await
+            .unwrap();
+        assert_eq!(page["hasMore"], true);
+        for hidden in ["b0", "b1", "b2", "b3", "c0"] {
+            assert!(!page.to_string().contains(hidden), "{hidden} leaked");
+        }
+        // An unselected project stays refused with a projectId.
+        let failure = host
+            .handle_web("web-narrowed", call(json!({"projectId": "b"})))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code.as_deref(), Some("not_selected"));
+        std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn sessions_list_without_a_project_counts_only_the_monos_a_device_selected() {
+        let (host, _events, _phone) = paired();
+        host.set_flags_for_test(true, true);
+        let mut narrowed = web_row("wm", "web-mono");
+        narrowed.permission = Permission::Control;
+        narrowed.monos = Some(vec!["m1".into()]);
+        host.add_device_for_test(narrowed);
+        host.publish(json!({
+            "projects": [{"id":"a"}],
+            "monos": [
+                {"id":"m1","projectIds":["a"],"sessionId":"sm1"},
+                {"id":"m2","projectIds":["a"],"sessionId":"sm2"}
+            ],
+            "sessions": [
+                {"id":"sm2","projectId":"a","monoId":"m2"},
+                {"id":"x","projectId":"a"},
+                {"id":"sm1","projectId":"a","monoId":"m1"},
+                {"id":"y","projectId":"a"}
+            ],
+        }))
+        .unwrap();
+        let page = host
+            .handle_web(
+                "web-mono",
+                json!({"version":VERSION,"id":"x","method":"sessions.list","params":{"limit":2}}),
+            )
+            .await
+            .unwrap();
+        let ids: Vec<&str> = page["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["x", "sm1"]);
+        assert_eq!(page["hasMore"], true, "y remains");
+        assert!(!page.to_string().contains("sm2"));
         std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
     }
 

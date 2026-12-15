@@ -811,6 +811,12 @@ impl Shell {
     /// The catalog's sessions. A phone sees what the sidebar shows. The Chief also sees the
     /// sessions a Mono started that the sidebar hides, because who owns a session is what it
     /// asks; the chats, habit runs, workflow questions and workers stay hidden from both.
+    ///
+    /// One list serves `workspace.list` and `sessions.list`, with or without a `projectId`, so
+    /// the hidden classes are the same everywhere. Like the native All list, it leaves out the
+    /// sessions of an archived project, and (for web devices only, as `webOnly` cards) it
+    /// includes the sessions of a local folder the app has not registered as a project, filed
+    /// under that folder's own project id. Phones never see those.
     fn catalog_sessions(&self, paths: &[String], for_chief: bool, cx: &App) -> Vec<CatalogEntry> {
         let mut ids = self.order.clone();
         if for_chief {
@@ -837,6 +843,7 @@ impl Shell {
                 if summary.archived
                     || !summary.has_messages
                     || self.orchestration_worker(id)
+                    || (!for_chief && self.project_archived(self.project_of(id, &summary.cwd)))
                     // A step's session is read in its run; the phone and web list never has it.
                     // The Chief still sees it, as it sees what a Mono started.
                     || (!for_chief && self.is_workflow_step(id))
@@ -859,8 +866,27 @@ impl Shell {
                 // Only web devices are told of a session a phone never saw.
                 let web_only = rail.is_none();
                 let project =
-                    rail.or_else(|| cloud::catalog_project_of(self, id, summary, paths))?;
-                let cloud = cloud::card_view(self, id, web_only);
+                    match rail.or_else(|| cloud::catalog_project_of(self, id, summary, paths)) {
+                        Some(project) => project,
+                        // A plain local folder the app has not registered as a project (one only a
+                        // Mono or history points at): listed for web devices, as the native All
+                        // list shows it. Cloud and remote sessions have their own filing above.
+                        None if !for_chief
+                            && !summary.cwd.is_empty()
+                            && !summary
+                                .cwd
+                                .starts_with(monocode_core::remote::REMOTE_PATH_PREFIX)
+                            && !self.cloud_marks.contains_key(&id) =>
+                        {
+                            project_id(&summary.cwd)
+                        }
+                        None => return None,
+                    };
+                let mut cloud = cloud::card_view(self, id, web_only);
+                // A phone never listed this session: only web devices are told of it.
+                if let Some(view) = cloud.as_mut().filter(|_| web_only) {
+                    view.web_only = true;
+                }
                 let live = self.sessions.get(&id).map(|view| {
                     let view = view.read(cx);
                     mobile_catalog::LiveSession {
@@ -2745,9 +2771,10 @@ impl Shell {
     }
 
     /// `folder.create`, `folder.rename`, `folder.move` and `folder.delete`: the
-    /// sidebar's own folder edits (`Groups`), applied to the one global folder set. The
-    /// request's project and every session must be in the device's selection and the sessions
-    /// must belong to that project. The change is applied and
+    /// sidebar's own folder edits (`Groups`), applied to the one global folder set. `projectId`
+    /// is optional and ignored (the policy still refuses one outside the device's selection).
+    /// Every session named must be in the device's selection and listed in the catalog, and a
+    /// restricted device edits only a folder that holds a session it may see. The change is applied and
     /// saved through the queue the sidebar uses, so the desktop list refreshes
     /// and a later desktop save cannot overwrite it.
     fn mobile_folder_command(
@@ -2758,7 +2785,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Result<Value, Failure> {
         let request = folders::parse(method, params)?;
-        self.mobile_project_path(&request.project_id, device, cx)?;
+        // Folders are global: the request's `projectId`, when there is one, is only a hint and
+        // scopes nothing, but a device never names a project it did not select (the policy
+        // refuses it first on the wire; this keeps the command safe on its own).
+        if let (Some(project), Some(selected)) = (&request.project_id, &device.projects)
+            && !selected.contains(project)
+        {
+            return Err(policy::Code::NotSelected.failure());
+        }
         // Only sessions the catalog lists are the device's to file: not archived or hidden ones.
         let listed: HashSet<i64> = self
             .mobile_catalog_sessions(&self.mobile_projects(cx), cx)
@@ -2772,9 +2806,6 @@ impl Shell {
                     return Err(policy::Code::UnsupportedTarget.failure());
                 }
             };
-            if this.mobile_session_project(session, cx).as_deref() != Some(&request.project_id) {
-                return Err("Session is not in this project".into());
-            }
             if !listed.contains(&session) {
                 return Err("Session is no longer available".into());
             }
@@ -2833,7 +2864,9 @@ impl Shell {
                             .is_some_and(|project| selected.contains(&project))
                 };
                 if !folder.session_ids.iter().any(sees) {
-                    return Err("Folder not found".into());
+                    // The code the web expects; the same answer for any folder the device
+                    // may not see, so it learns nothing about the folder.
+                    return Err(policy::Code::NotSelected.failure());
                 }
             }
         }
@@ -5104,17 +5137,25 @@ mod tests {
                     )
                     .is_err()
                 );
-                let foreign = run(
+                // Folders are global: `projectId` is a hint that neither scopes nor is required,
+                // so a hint naming another project, or none, changes nothing.
+                let live = shell.groups.folder_of(a).unwrap().id.clone();
+                let hinted = run(
                     shell,
                     &device,
-                    "folder.create",
-                    json!({"projectId": project, "conversationIds": [wire_b]}),
+                    "folder.rename",
+                    json!({"projectId": other_project, "folderId": live, "name": "Keep"}),
                     cx,
                 );
-                assert_eq!(
-                    foreign,
-                    Err(Failure::from("Session is not in this project"))
+                assert!(hinted.is_ok(), "{hinted:?}");
+                let bare = run(
+                    shell,
+                    &device,
+                    "folder.rename",
+                    json!({"folderId": live, "name": "Keep"}),
+                    cx,
                 );
+                assert!(bare.is_ok(), "{bare:?}");
                 let denied = Err(policy::Code::NotSelected.failure());
                 let narrowed = web(Some(vec![other_project]), None);
                 let by_project = json!({"projectId": project, "conversationIds": [wire_a]});
@@ -5151,7 +5192,7 @@ mod tests {
                 // A device with a project selection may not touch a folder that holds none of
                 // the sessions it may see (here: only another project's session).
                 let restricted = web(Some(vec![project.clone()]), None);
-                let not_found = Err(Failure::from("Folder not found"));
+                let not_found = Err(policy::Code::NotSelected.failure());
                 assert_eq!(
                     run(
                         shell,
@@ -7311,6 +7352,50 @@ mod tests {
                         .iter()
                         .any(|entry| entry.id == saved)
                 );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_catalog_lists_unregistered_folders_for_web_only_and_never_an_archived_projects(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (window, _, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.order.clear();
+                shell.workspace.projects = vec!["/work/kept".into()];
+                shell.workspace.archived_projects = vec!["/work/old".into()];
+                let mut seed = |cwd: &str| {
+                    let mut summary = locked(&shell.store).unwrap().create("codex", cwd).unwrap();
+                    summary.has_messages = true;
+                    summary.updated_at = monocode_core::time::now_ms();
+                    let id = summary.id;
+                    shell.add_loaded(summary, cx);
+                    id
+                };
+                let kept = seed("/work/kept");
+                let loose = seed("/work/loose");
+                let old = seed("/work/old");
+                let paths = shell.mobile_projects(cx);
+                assert_eq!(paths, ["/work/kept"]);
+                let entries = shell.mobile_catalog_sessions(&paths, cx);
+                let ids: HashSet<i64> = entries.iter().map(|entry| entry.id).collect();
+                assert_eq!(ids, HashSet::from([kept, loose]), "archived stays out");
+                let of = |id: i64| entries.iter().find(|entry| entry.id == id).unwrap();
+                assert_eq!(of(kept).project, project_id("/work/kept"));
+                assert!(!of(kept).cloud.as_ref().is_some_and(|view| view.web_only));
+                // Filed under its own folder's id, and marked so a phone never lists it.
+                assert_eq!(of(loose).project, project_id("/work/loose"));
+                assert!(of(loose).cloud.as_ref().is_some_and(|view| view.web_only));
+                // The Chief's overview is unchanged: only registered projects.
+                let chief: HashSet<i64> = shell
+                    .catalog_sessions(&paths, true, cx)
+                    .iter()
+                    .map(|entry| entry.id)
+                    .collect();
+                assert!(chief.contains(&kept) && !chief.contains(&loose));
+                let _ = old;
             })
             .unwrap();
     }

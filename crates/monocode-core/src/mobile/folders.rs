@@ -125,7 +125,9 @@ pub enum Kind {
 /// A validated folder request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
-    pub project_id: String,
+    /// A hint only: folders are global, so it never scopes the request. Kept for the
+    /// older web clients that still send the session's project.
+    pub project_id: Option<String>,
     pub kind: Kind,
 }
 
@@ -153,7 +155,11 @@ fn name_field(value: &Value) -> Result<String, String> {
 
 /// Validates the params of a folder method, before anything is looked up.
 pub fn parse(method: &str, params: &Value) -> Result<Request, String> {
-    let project_id = id_field(params, "projectId")?;
+    // Optional, and never a scope: folders are global. When present it must still be sane.
+    let project_id = match &params["projectId"] {
+        Value::Null => None,
+        _ => Some(id_field(params, "projectId")?),
+    };
     let kind = match method {
         "folder.create" => {
             let ids = params["conversationIds"]
@@ -361,7 +367,7 @@ mod tests {
                 json!({"projectId":"p","conversationIds":["a","a","b"],"name":"  Docs "})
             ),
             Ok(Request {
-                project_id: "p".into(),
+                project_id: Some("p".into()),
                 kind: Kind::Create {
                     conversation_ids: vec!["a".into(), "b".into()],
                     name: Some("Docs".into())
@@ -403,7 +409,6 @@ mod tests {
                 "folder.create",
                 json!({"projectId":"p","conversationIds":["a"],"name":"  "}),
             ),
-            ("folder.create", json!({"conversationIds":["a"]})),
             (
                 "folder.rename",
                 json!({"projectId":"p","folderId":"f","name":long}),
@@ -427,6 +432,19 @@ mod tests {
         ] {
             assert!(p(method, params.clone()).is_err(), "{method} {params}");
         }
+        // The project id is optional: folders are global.
+        assert_eq!(
+            p("folder.create", json!({"conversationIds":["a"]}))
+                .unwrap()
+                .project_id,
+            None
+        );
+        assert_eq!(
+            p("folder.delete", json!({"projectId":null,"folderId":"f"}))
+                .unwrap()
+                .project_id,
+            None
+        );
         // A project id percent-encodes its path: a deep Vietnamese path is long.
         let long = "%E1%BB%87".repeat(100);
         assert!(long.len() > ID_MAX);

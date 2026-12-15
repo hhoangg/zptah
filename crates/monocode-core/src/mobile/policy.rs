@@ -2759,6 +2759,67 @@ mod tests {
     }
 
     #[test]
+    fn folder_methods_take_an_optional_project_and_refuse_one_the_device_did_not_select() {
+        let mut control = ctx(DeviceKind::Web, Permission::Control);
+        control.projects = Some(vec!["a".into()]);
+        for method in [
+            "folder.create",
+            "folder.rename",
+            "folder.move",
+            "folder.delete",
+        ] {
+            // No project hint: allowed (folders are global).
+            assert_eq!(
+                code(authorize_full(
+                    &control,
+                    method,
+                    &json!({}),
+                    &ON,
+                    true,
+                    true
+                )),
+                None,
+                "{method}"
+            );
+            let selected = json!({"projectId": "a"});
+            assert_eq!(
+                code(authorize_full(&control, method, &selected, &ON, true, true)),
+                None,
+                "{method}"
+            );
+            let other = json!({"projectId": "b"});
+            assert_eq!(
+                code(authorize_full(&control, method, &other, &ON, true, true)),
+                Some(Code::NotSelected),
+                "{method}"
+            );
+        }
+        // Sessions are listed with or without a project; an unselected one is refused.
+        assert_eq!(
+            code(authorize_full(
+                &control,
+                "sessions.list",
+                &json!({}),
+                &ON,
+                true,
+                true
+            )),
+            None
+        );
+        assert_eq!(
+            code(authorize_full(
+                &control,
+                "sessions.list",
+                &json!({"projectId": "b"}),
+                &ON,
+                true,
+                true
+            )),
+            Some(Code::NotSelected)
+        );
+    }
+
+    #[test]
     fn the_terminal_selection_still_applies() {
         let mut control = ctx(DeviceKind::Web, Permission::Control);
         control.projects = Some(vec!["a".into()]);
