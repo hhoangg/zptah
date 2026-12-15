@@ -441,7 +441,10 @@ impl Monos {
             };
         }
         // Projects as the desktop's settings add and remove them.
-        if let Some(path) = params["addPath"].as_str() {
+        // A project already there is not added again (a web retry after a partial save resends it).
+        if let Some(path) = params["addPath"].as_str()
+            && !mono.works_on(path)
+        {
             mono.projects.push(path.into());
         }
         if let Some(paths) = params["removePaths"].as_array() {

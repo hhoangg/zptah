@@ -49,6 +49,8 @@ function Form({ desktopId, onClose }: { desktopId: string; onClose: () => void }
   const chosen = picked ? picked.filter((id) => projects?.some((project) => project.id === id)) : projects?.[0] ? [projects[0].id] : [];
   // A create that went through but whose update did not: Create then retries only the update.
   const created = useRef<string | null>(null);
+  // The projects of this Mono already added, so a retry does not add one twice.
+  const added = useRef<Set<string>>(new Set());
   const busy = create.isPending || update.isPending;
   const ready = name.trim().length > 0 && chosen.length > 0 && !busy;
   const browserAvailable = useMonoBrowserAvailable();
@@ -68,9 +70,21 @@ function Form({ desktopId, onClose }: { desktopId: string; onClose: () => void }
     try {
       const monoId = created.current ?? (await create.mutateAsync({})).monoId;
       created.current = monoId;
-      const [first, ...rest] = chosen;
-      await update.mutateAsync({ monoId, name: name.trim(), mascot: look.mascot, color: look.color, addProject: first });
-      for (const projectId of rest) await update.mutateAsync({ monoId, addProject: projectId });
+      // A retry after a partial save only does what is left: it skips projects already added, and takes off one that was
+      // added and then unticked. The look goes with the first call, which always runs.
+      const toAdd = chosen.filter((id) => !added.current.has(id));
+      const toRemove = [...added.current].filter((id) => !chosen.includes(id));
+      const [first, ...rest] = toAdd;
+      await update.mutateAsync({ monoId, name: name.trim(), mascot: look.mascot, color: look.color, ...(first ? { addProject: first } : {}) });
+      if (first) added.current.add(first);
+      for (const projectId of rest) {
+        await update.mutateAsync({ monoId, addProject: projectId });
+        added.current.add(projectId);
+      }
+      for (const projectId of toRemove) {
+        await update.mutateAsync({ monoId, removeProject: projectId });
+        added.current.delete(projectId);
+      }
       await queryClient.invalidateQueries({ queryKey: catalogKey(desktopId) });
       if (offerBrowser && useBrowser) {
         setBrowserFor(monoId);

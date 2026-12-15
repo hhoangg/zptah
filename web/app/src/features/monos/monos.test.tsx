@@ -703,4 +703,28 @@ describe("A Mono needs a project (no project = invisible on the desktop)", () =>
     await waitFor(() => expect(updates).toHaveLength(2));
     expect(updates[1]).toMatchObject({ monoId: "mono-created", name: "Scout", addProject: "proj-beta" });
   });
+
+  it("after a partial save, a retry skips the project already added and removes one that was unticked", async () => {
+    const user = userEvent.setup();
+    handlers["mono.update"] = ((p: Record<string, unknown>) => {
+      updates.push(p);
+      if (p.addProject === "proj-beta" && updates.filter((u) => u.addProject === "proj-beta").length === 1) throw new FixtureError("Project is no longer available");
+      return {};
+    }) as never;
+    mount("/monos");
+    await user.click(await screen.findByRole("button", { name: "New Mono" }));
+    const dialog = await screen.findByTestId("create-mono");
+    await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "Scout");
+    const group = within(dialog).getByTestId("create-mono-projects");
+    await waitFor(() => expect(within(group).getByRole("checkbox", { name: "Example Alpha" })).toBeChecked());
+    await user.click(within(group).getByRole("checkbox", { name: "Example Beta" }));
+    await user.click(within(dialog).getByRole("button", { name: "Create" }));
+    expect(await within(dialog).findByText("Project is no longer available")).toBeInTheDocument();
+    // Alpha went through, Beta failed: untick Alpha, keep Beta, retry.
+    await user.click(within(group).getByRole("checkbox", { name: "Example Alpha" }));
+    await user.click(within(dialog).getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(updates.at(-1)).toEqual({ monoId: "mono-created", removeProject: "proj-alpha" }));
+    expect(updates.filter((u) => u.addProject === "proj-alpha")).toHaveLength(1);
+    expect(updates.filter((u) => u.addProject === "proj-beta")).toHaveLength(2);
+  });
 });
