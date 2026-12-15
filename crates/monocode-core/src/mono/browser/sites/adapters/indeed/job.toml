@@ -31,8 +31,3 @@ description = "text"
 
 [detect]
 waf = { text = ["Just a moment...", "Additional Verification Required", "Verify you are human by completing the action below"] }
-
-[check]
-args = { id = "0123456789abcdef" }
-min_count = 1
-required = ["title"]

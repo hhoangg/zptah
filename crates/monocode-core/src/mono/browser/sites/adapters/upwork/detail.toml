@@ -31,8 +31,3 @@ description = "text"
 [detect]
 login_required = { text = ["Log in to Upwork", "Username or Email"] }
 waf = { text = ["Just a moment...", "Verify you are human by completing the action below", "Verifying you are human"] }
-
-[check]
-args = { id = "~021234567890abcdef12" }
-min_count = 1
-required = ["title"]

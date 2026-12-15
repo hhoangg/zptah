@@ -375,12 +375,32 @@ fn no_owner_only_read_checks_a_fixed_account() {
             "{command}: an owner-only read must not check a fixed account"
         );
     }
-    // Reads of a post or a job by a numeric id have no known long-lived public id either.
-    for command in ["twitter.thread", "linkedin.job_detail"] {
-        assert!(
-            reg.get(command).unwrap().check.is_none(),
-            "{command}: no placeholder id as a check page"
-        );
+    // Reads of one post, job or thread by id have no known long-lived public id either. Derived,
+    // so the next id-based browser read cannot slip past: a browser-only read whose `[check]`
+    // sets `id` or `thread` has no `[check]`. `youtube.playlist` is the one real id (the uploads
+    // list of a public channel, which stays open).
+    let mut by_id = 0;
+    for adapter in reg.all() {
+        let browser_only = adapter.channels == [crate::mono::browser::sites::ChannelKind::Browser];
+        let command = adapter.command.as_str();
+        if browser_only && (adapter.args.contains_key("id") || adapter.args.contains_key("thread"))
+        {
+            by_id += 1;
+            assert!(
+                command == "youtube.playlist" || adapter.check.is_none(),
+                "{command}: no placeholder id as a check page"
+            );
+        }
+    }
+    assert!(by_id >= 7, "the by-id browser reads are found: {by_id}");
+    for command in [
+        "twitter.thread",
+        "linkedin.job_detail",
+        "gmail.thread",
+        "upwork.detail",
+        "indeed.job",
+    ] {
+        assert!(reg.get(command).unwrap().check.is_none(), "{command}");
     }
 }
 

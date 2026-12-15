@@ -38,8 +38,3 @@ body = "text"
 [detect]
 login_required = { text = ["to continue to Gmail", "Forgot email?"] }
 waf = { text = ["This browser or app may not be secure", "Our systems have detected unusual traffic"] }
-
-[check]
-args = { thread = "FMfcgzExampleThread0001" }
-min_count = 2
-required = ["from", "body"]

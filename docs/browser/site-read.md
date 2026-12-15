@@ -129,12 +129,16 @@ the shared Health, so a sound adapter would show as broken. `site_check` then an
 check page", and the fixture's `meta.json` carries the args (`"args": {...}`) its fixture test
 uses. A test enforces it.
 
-The Site adapters page shows a "Private: ..." line under only the five reads of such lists
-(`linkedin.connections`, `instagram.saved`, `reddit.saved`, `reddit.upvoted`, `twitter.bookmarks`):
-they return what the user kept for themselves, and nobody else can see it. Reads of other people's
-public pages (`twitter.followers` and `twitter.following` of a public handle, `linkedin.people_search`)
-also put third-party data into the context, but that data is what anyone signed in can open, so
-they carry the general "needs your login, off until you turn it on" row and no extra warning.
+The Site adapters page shows a "Private: ..." line under the eight reads of lists that belong to
+the user (`linkedin.connections`, `instagram.saved`, `reddit.saved`, `reddit.upvoted`,
+`twitter.bookmarks`, `youtube.history`, `youtube.watch_later`, `youtube.subscriptions`): they
+return what the user kept for themselves, and nobody else can see it. `gmail.search` and
+`gmail.thread` carry an "Untrusted content: ..." line instead, because mail bodies can carry
+instructions from whoever sent them. Reads of other people's public pages (`twitter.followers` and
+`twitter.following` of a public handle, `linkedin.people_search`) also put third-party data into
+the context, but that data is what anyone signed in can open, so they carry the general "needs
+your login, off until you turn it on" row and no extra warning. `read_warning` in
+`sites/rules.rs` is the list.
 
 Argument values are checked before anything runs: the type, the pattern, at most 300
 characters, no control characters, never starting with `-`. They are percent-encoded into
