@@ -1,7 +1,8 @@
 //! The audit trail of a Mono's actions (P2 of `docs/design/long-context-memory.md`): every app
 //! action of a Mono that changes something logs what it did, why, based on what, at which autonomy
-//! level, and who approved it and when. The store keeps it append-only (`mono_actions_log`, guarded
-//! by triggers); the user reads and filters it on the desktop and the PWA (`mono.actionLog`).
+//! level, and who approved it and when. The store never updates a row (a trigger
+//! on `mono_actions_log`), prunes rows after 180 days or 5000 per Mono, and deletes them with the
+//! Mono. The user reads and filters it on the desktop and the PWA (`mono.actionLog`).
 //!
 //! Every text is clipped and masked with the terminal-output redaction, which is pattern based: it
 //! catches known token and key shapes, not an arbitrary password. So text a person types into a
@@ -166,6 +167,15 @@ pub fn class_of(action: &str) -> &'static str {
 }
 
 impl Entry {
+    /// Records the class the gate held the call by (`autonomy::level_of`), so a session call on
+    /// a cloud instance whose level came from Cloud is filed under Cloud, like its level.
+    pub fn held_by(mut self, class: Option<autonomy::Class>) -> Self {
+        if let Some(class) = class {
+            self.class = class.id().to_owned();
+        }
+        self
+    }
+
     /// A new row for a call of `action` with `input` (masked here), before its outcome is known.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
