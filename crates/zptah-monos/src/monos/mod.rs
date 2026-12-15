@@ -384,6 +384,9 @@ pub struct Monos {
     /// The sidebar Monos list's Project filter: None is All.
     project_filter: Option<String>,
     project_filter_anchor: AnchorSlot,
+    /// Counts the filter picks, so a save that a newer pick overtook is skipped and the last
+    /// pick is the one that stays on disk.
+    project_filter_saves: std::sync::Arc<std::sync::atomic::AtomicU64>,
     project_filter_menu: Option<(Entity<Menu>, Subscription)>,
     /// The projects the filter menu offers with their labels, as the shell last passed them.
     project_choices: Vec<(String, String)>,
@@ -923,6 +926,7 @@ impl Monos {
             session_filter_anchor: AnchorSlot::default(),
             project_filter,
             project_filter_anchor: AnchorSlot::default(),
+            project_filter_saves: Default::default(),
             project_filter_menu: None,
             project_choices: Vec::new(),
             app_results: HashMap::new(),

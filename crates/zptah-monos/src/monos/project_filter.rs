@@ -37,9 +37,18 @@ impl Monos {
         self.project_filter = project;
         let store = self.store.clone();
         let text = serde_json::to_string(&self.project_filter).unwrap_or_default();
+        let saves = self.project_filter_saves.clone();
+        let mine = saves.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         cx.background_executor()
             .spawn(async move {
-                let _ = locked(&store).and_then(|db| db.save_setting(SETTING, &text));
+                // The store lock orders the writes; a save a newer pick overtook is dropped.
+                let _ = locked(&store).and_then(|db| {
+                    if saves.load(std::sync::atomic::Ordering::SeqCst) == mine {
+                        db.save_setting(SETTING, &text)
+                    } else {
+                        Ok(())
+                    }
+                });
             })
             .detach();
         cx.notify();

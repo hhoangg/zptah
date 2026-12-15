@@ -39,6 +39,9 @@ pub(super) struct SidebarList {
     /// Only anchors constructed for the last viewport, including nested rails.
     visible_anchors: RefCell<Vec<AnchorSlot>>,
     visible_rows: RefCell<Vec<usize>>,
+    /// The projects (path, label) the Monos filter menu offers. Built with the rows, so a paint
+    /// does not walk every session to find them.
+    monos_choices: Vec<(String, String)>,
 }
 
 impl SidebarList {
@@ -65,6 +68,7 @@ impl SidebarList {
             structural_rebuilds: 0,
             visible_anchors: RefCell::new(Vec::new()),
             visible_rows: RefCell::new(Vec::new()),
+            monos_choices: Vec::new(),
         }
     }
 
@@ -134,7 +138,6 @@ fn age_label(updated_at: u64, now: u64) -> &'static str {
 // Mask only the edge bands so the virtual list never needs a full-pane copy.
 fn sidebar_edge_mask(
     state: ListState,
-    top_fade: bool,
     #[cfg_attr(target_os = "macos", allow(unused_variables))] inset: bool,
     begin: bool,
 ) -> impl IntoElement {
@@ -143,7 +146,7 @@ fn sidebar_edge_mask(
         move |bounds, _, window, _| {
             let offset = state.logical_scroll_top();
             let bottom_height = px(40.).min(bounds.size.height);
-            let top_height = if top_fade && (offset.item_ix > 0 || offset.offset_in_item > px(0.)) {
+            let top_height = if offset.item_ix > 0 || offset.offset_in_item > px(0.) {
                 px(28.).min((bounds.size.height - bottom_height).max(px(0.)))
             } else {
                 px(0.)
@@ -263,14 +266,14 @@ impl Shell {
 
     /// What decides which sessions the list holds and where it starts. Under All the current
     /// project is no part of it, so switching project keeps the scroll position; only a
-    /// worktree focus on the current project narrows the list, so only that is included.
+    /// worktree focus on the filtered project narrows the list, so only that is included.
     pub(super) fn sidebar_scope(&self) -> String {
         let focus = self
             .workspace
             .session_filters
-            .project_matches(&self.workspace.project)
-            .then(|| self.worktree_focus.get(&self.workspace.project))
-            .flatten()
+            .project
+            .as_deref()
+            .and_then(|project| self.worktree_focus.get(project))
             .map_or("", |focus| focus.path.as_str());
         format!(
             "{}\0{}\0{:?}\0{}\0{}",
@@ -283,6 +286,14 @@ impl Shell {
     }
 
     pub(super) fn prepare_sidebar_list(&mut self, entries: &[Entry], cx: &App) {
+        self.sidebar_list.monos_choices = self
+            .filter_projects(cx)
+            .into_iter()
+            .map(|path| {
+                let label = self.project_label(&path);
+                (path, label)
+            })
+            .collect();
         let groups = self.project_groups();
         let now = monocode_core::time::now_ms();
         let mut rows = vec![Row::Navigation, Row::Monos];
@@ -389,6 +400,36 @@ impl Shell {
         }
     }
 
+    /// The search field above the list: what is typed narrows the list through
+    /// `session_matches_query` (title, model, harness, worktree path and branch).
+    pub(super) fn session_search_field(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("sidebar-session-search")
+            .debug_selector(|| "sidebar-session-search".into())
+            .h(px(28.))
+            .flex_shrink_0()
+            .mx_2()
+            .mb_1()
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded_md()
+            .bg(content(0.05))
+            .child(icon("search", 12.).text_color(content(0.5)))
+            .child(div().flex_1().min_w_0().child(self.session_search.clone()))
+            // The Workspace binding shadows key listeners: Escape clears the field, and with
+            // nothing typed moves on.
+            .on_action(cx.listener(|this, _: &DismissMenu, _, cx| {
+                if this.session_search.read(cx).content.is_empty() {
+                    cx.propagate();
+                } else {
+                    this.session_search
+                        .update(cx, |input, cx| input.set_text(String::new(), cx));
+                }
+            }))
+            .into_any()
+    }
     pub(super) fn virtual_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("sidebar-scroll")
@@ -400,7 +441,6 @@ impl Shell {
             .on_scroll_wheel(cx.listener(|this, _, _, cx| this.sidebar_scrolled(cx)))
             .child(sidebar_edge_mask(
                 self.sidebar_list.state.clone(),
-                true,
                 !self.workspace.boxy_layout(),
                 true,
             ))
@@ -413,7 +453,6 @@ impl Shell {
             )
             .child(sidebar_edge_mask(
                 self.sidebar_list.state.clone(),
-                true,
                 !self.workspace.boxy_layout(),
                 false,
             ))
@@ -431,14 +470,7 @@ impl Shell {
                 Row::Monos => {
                     // The Monos list is global; the project filter menu offers the same
                     // projects, with the same labels, as the session filter.
-                    let choices: Vec<(String, String)> = self
-                        .filter_projects(cx)
-                        .into_iter()
-                        .map(|path| {
-                            let label = self.project_label(&path);
-                            (path, label)
-                        })
-                        .collect();
+                    let choices = self.sidebar_list.monos_choices.clone();
                     return self
                         .monos
                         .clone()

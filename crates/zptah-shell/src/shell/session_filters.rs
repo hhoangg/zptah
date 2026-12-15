@@ -227,11 +227,22 @@ mod tests {
                 assert!(state.session_filters.status.working);
             })
             .unwrap();
-        // With the Project section the menu outgrows its popover and scrolls, so "Clear
-        // filters" sits below the fold: run its action directly.
+        // The menu scrolls: bring "Clear filters" into view by wheeling over it, then click the row.
+        visual.simulate_event(gpui::ScrollWheelEvent {
+            position: gpui::point(px(240.), px(80.)),
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., -1000.)),
+            ..Default::default()
+        });
+        visual.run_until_parked();
+        let clear = visual.debug_bounds("menu-action-clear").unwrap();
+        visual.simulate_click(clear.center(), Default::default());
+        visual.run_until_parked();
         window
             .update(visual, |shell, _, cx| {
-                shell.change_session_filter("clear", cx);
+                assert!(
+                    !shell.workspace.session_filters.status.working,
+                    "the row cleared the filters"
+                );
                 assert_eq!(shell.sidebar_session_ids(cx).len(), 2);
                 shell.sessions[&a].update(cx, |s, _| s.busy = false);
                 shell.unseen_finished.insert(a);
@@ -260,6 +271,16 @@ mod tests {
         id
     }
 
+    /// A folder that is removed when the test's thread ends, even when the test panics.
+    struct TestDir(std::path::PathBuf);
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    thread_local! {
+        static FOLDERS: std::cell::RefCell<Vec<TestDir>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
     /// A fresh project folder on disk, so it counts as a real folder.
     fn folder(name: &str) -> String {
         let dir = std::env::temp_dir().join(format!(
@@ -267,7 +288,9 @@ mod tests {
             monocode_core::mono::new_id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        dir.to_string_lossy().into_owned()
+        let path = dir.to_string_lossy().into_owned();
+        FOLDERS.with(|folders| folders.borrow_mut().push(TestDir(dir)));
+        path
     }
 
     /// The fixture's two chats move out of the way so a test owns the list.
@@ -496,6 +519,90 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_project_only_sees_the_global_folders_that_hold_its_own_sessions(cx: &mut TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                clear(shell);
+                let (x, y, z) = ("/work/proj-x", "/work/proj-y", "/work/proj-z");
+                let in_x = seed(shell, x, "codex", cx);
+                let also_x = seed(shell, x, "codex", cx);
+                let in_y = seed(shell, y, "codex", cx);
+                shell
+                    .groups
+                    .create_folder(&[in_x, in_y, also_x], "mixed".into());
+                let lone_y = seed(shell, y, "codex", cx);
+                shell.groups.create_folder(&[lone_y], "only-y".into());
+                let ids = |folders: Vec<monocode_core::session_groups::Folder>| {
+                    folders
+                        .into_iter()
+                        .map(|f| (f.id, f.session_ids))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(
+                    ids(shell.project_folders(x)),
+                    [("mixed".to_owned(), vec![in_x, also_x])]
+                );
+                assert_eq!(
+                    ids(shell.project_folders(y)),
+                    [
+                        ("only-y".to_owned(), vec![lone_y]),
+                        ("mixed".to_owned(), vec![in_y])
+                    ]
+                );
+                assert!(shell.project_folders(z).is_empty());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn typing_in_the_session_search_narrows_the_list(cx: &mut TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        let (a, b) = window
+            .update(cx, |shell, _, cx| {
+                clear(shell);
+                shell.workspace.add_project("/work/proj-x");
+                shell.workspace.project = "/work/proj-x".into();
+                let a = seed(shell, "/work/proj-x", "codex", cx);
+                let b = seed(shell, "/work/proj-x", "claude", cx);
+                shell.sessions[&a].update(cx, |s, _| s.summary.title = "Quarterly plan".into());
+                shell.sessions[&b].update(cx, |s, _| s.summary.title = "Bug triage".into());
+                shell.invalidate_chrome(cx);
+                assert_eq!(shell.sidebar_session_ids(cx).len(), 2);
+                (a, b)
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let field = visual.debug_bounds("sidebar-session-search").unwrap();
+        visual.simulate_click(field.center(), Default::default());
+        visual.simulate_input("QUARTERLY");
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, cx| {
+                assert_eq!(shell.query, "quarterly");
+                assert_eq!(shell.sidebar_session_ids(cx), [a]);
+            })
+            .unwrap();
+        // Clearing the field lists everything again; the repository matches too.
+        window
+            .update(visual, |shell, _, cx| {
+                shell
+                    .session_search
+                    .update(cx, |input, cx| input.set_text(String::new(), cx));
+            })
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, cx| {
+                assert!(shell.query.is_empty());
+                let ids: HashSet<_> = shell.sidebar_session_ids(cx).into_iter().collect();
+                assert_eq!(ids, HashSet::from([a, b]));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     fn worktree_focus_narrows_only_its_own_project(cx: &mut TestAppContext) {
         let (window, _, _) = super::super::tests::window(cx);
         window
@@ -518,9 +625,23 @@ mod tests {
                         branch: None,
                     },
                 );
-                let listed: HashSet<_> = shell.sidebar_session_ids(cx).into_iter().collect();
-                assert_eq!(listed, HashSet::from([copy_x, in_y]));
-                assert!(!listed.contains(&main_x));
+                // Under All a focus hides nothing, whichever project is current, and
+                // switching project neither changes the list nor its scroll scope.
+                let all: HashSet<_> = shell.sidebar_session_ids(cx).into_iter().collect();
+                assert_eq!(all, HashSet::from([main_x, copy_x, in_y]));
+                let scope = shell.sidebar_scope();
+                shell.workspace.project = y.into();
+                let still: HashSet<_> = shell.sidebar_session_ids(cx).into_iter().collect();
+                assert_eq!(still, all);
+                assert_eq!(shell.sidebar_scope(), scope);
+                // Clicking a session of X outside the focus makes X current: it stays listed.
+                shell.workspace.project = x.into();
+                let after_click: HashSet<_> = shell.sidebar_session_ids(cx).into_iter().collect();
+                assert_eq!(after_click, all);
+                assert_eq!(shell.sidebar_scope(), scope);
+                // The focus narrows only its own project, and only under that project's filter.
+                shell.change_session_filter("project:/work/proj-x", cx);
+                assert_eq!(shell.sidebar_session_ids(cx), [copy_x]);
                 shell.change_session_filter("project:/work/proj-y", cx);
                 assert_eq!(shell.sidebar_session_ids(cx), [in_y]);
             })
@@ -611,16 +732,16 @@ mod tests {
                 shell.open(b, w, cx);
                 assert_eq!(shell.workspace.project, archived);
                 assert!(!shell.workspace.projects.contains(&archived));
-                assert_eq!(shell.workspace.archived_projects, [archived.clone()]);
+                assert_eq!(
+                    shell.workspace.archived_projects,
+                    std::slice::from_ref(&archived)
+                );
                 let state: Workspace =
                     serde_json::from_str(&shell.latest_state.lock().unwrap()).unwrap();
                 assert!(state.projects.contains(&loose));
-                assert_eq!(state.archived_projects, [archived.clone()]);
+                assert_eq!(state.archived_projects, std::slice::from_ref(&archived));
             })
             .unwrap();
-        for dir in [loose, archived] {
-            let _ = std::fs::remove_dir_all(dir);
-        }
     }
 
     #[gpui::test]

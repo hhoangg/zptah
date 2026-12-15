@@ -667,7 +667,8 @@ impl Workspace {
             dock.active = dock.active.min(dock.terminals.len() - 1);
             dock.size = dock.side.clamp(dock.size, (4000., 4000.));
         }
-        state.add_project(cwd);
+        // The launch folder is listed, but never taken back from the archive.
+        state.note_project(cwd);
         let open: HashSet<_> = state.open_sessions().into_iter().collect();
         let focus = std::mem::take(&mut state.project_focus);
         let owner = |id: i64| state.session_for_pane(id);
@@ -701,8 +702,24 @@ impl Workspace {
             self.projects.push(path.into());
         }
     }
+    /// Lists a project the app does not know yet, but never takes one out of the archive: only an
+    /// explicit add (`add_project`) does that. Creating a session or launching from an archived
+    /// folder must not silently bring the project back.
+    pub fn note_project(&mut self, path: &str) {
+        let key = monocode_core::files::path_key(path);
+        if self
+            .archived_projects
+            .iter()
+            .any(|p| monocode_core::files::path_key(p) == key)
+        {
+            return;
+        }
+        if !self.projects.iter().any(|p| p == path) {
+            self.projects.push(path.into());
+        }
+    }
     /// The projects that reorder alongside `path`: the whole saved list.
-    pub fn project_peers(&self, _path: &str) -> Vec<String> {
+    pub fn project_peers(&self) -> Vec<String> {
         self.projects.clone()
     }
     /// Moves a project to `to` in the saved order. Returns whether it moved.
@@ -720,7 +737,7 @@ impl Workspace {
     }
     /// Moves a project one place along the saved order. Returns whether it moved.
     pub fn step_project_order(&mut self, path: &str, step: isize) -> bool {
-        let peers = self.project_peers(path);
+        let peers = self.project_peers();
         let Some(ix) = peers.iter().position(|p| p == path) else {
             return false;
         };
@@ -735,7 +752,7 @@ impl Workspace {
     }
     /// Moves a project to either end of the list: `step < 0` for the start.
     pub fn move_project_to_end(&mut self, path: &str, step: isize) -> bool {
-        let peers = self.project_peers(path);
+        let peers = self.project_peers();
         let target = if step < 0 {
             peers.first()
         } else {
@@ -1371,7 +1388,7 @@ mod tests {
             projects: ["/a", "/b", "/c", "/d"].map(str::to_owned).to_vec(),
             ..Default::default()
         };
-        assert_eq!(state.project_peers("/c"), state.projects);
+        assert_eq!(state.project_peers(), state.projects);
         assert!(state.step_project_order("/c", -1));
         assert_eq!(state.projects, ["/a", "/c", "/b", "/d"]);
         assert!(!state.step_project_order("/a", -1), "/a leads the list");
@@ -1396,6 +1413,22 @@ mod tests {
         assert!(!saved.contains("classic_layout"));
         let state = super::Workspace::restore(Some(&saved), &[], "/work");
         assert!(state.new_layout_boxy);
+    }
+
+    #[test]
+    fn launching_from_an_archived_folder_or_noting_a_project_never_unarchives_it() {
+        let saved = r#"{"project":"/work/kept","archived_projects":["/work/launch"],"projects":["/work/kept"]}"#;
+        let mut state = super::Workspace::restore(Some(saved), &[], "/work/launch");
+        assert_eq!(state.archived_projects, ["/work/launch"]);
+        assert!(!state.projects.iter().any(|p| p == "/work/launch"));
+        state.note_project("/work/launch");
+        assert_eq!(state.archived_projects, ["/work/launch"]);
+        state.note_project("/work/new");
+        assert!(state.projects.iter().any(|p| p == "/work/new"));
+        // Only an explicit add brings an archived project back.
+        state.add_project("/work/launch");
+        assert!(state.archived_projects.is_empty());
+        assert!(state.projects.iter().any(|p| p == "/work/launch"));
     }
 
     #[test]

@@ -321,18 +321,9 @@ impl Shell {
         .detach();
     }
 
-    /// Closes the project's tabs and drops it from the rail. Its chats stay in
-    /// history, and opening the folder again (or a new chat there) restores it.
-    pub(super) fn archive_project(
-        &mut self,
-        path: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.leave_project(path, window, cx);
-        self.workspace.archived_projects.retain(|p| p != path);
-        self.workspace.archived_projects.insert(0, path.to_owned());
-        // Its chats leave every list, so a filter still pinned to it would show nothing.
+    /// A Project filter pinned to a project that is archived or removed would show nothing:
+    /// back to All.
+    fn release_project_filter(&mut self, path: &str) {
         if self
             .workspace
             .session_filters
@@ -344,6 +335,20 @@ impl Shell {
         {
             self.workspace.session_filters.project = None;
         }
+    }
+    /// Closes the project's tabs and drops it from the rail. Its chats stay in
+    /// history, and adding the folder again restores it (opening a chat of it, or starting a
+    /// new one there, does not).
+    pub(super) fn archive_project(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.leave_project(path, window, cx);
+        self.workspace.archived_projects.retain(|p| p != path);
+        self.workspace.archived_projects.insert(0, path.to_owned());
+        self.release_project_filter(path);
         self.persist(cx);
         self.sync_settings(cx);
         cx.notify();
@@ -388,6 +393,7 @@ impl Shell {
     fn delete_project(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         let sessions = self.project_sessions(path);
         self.leave_project(path, window, cx);
+        self.release_project_filter(path);
         self.workspace.archived_projects.retain(|p| p != path);
         self.workspace.project_appearance.remove(path);
         self.workspace.project_focus.remove(path);

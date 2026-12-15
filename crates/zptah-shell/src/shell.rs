@@ -869,6 +869,8 @@ pub(crate) struct Shell {
     focus: FocusHandle,
     sidebar_focus: FocusHandle,
     query: String,
+    /// The search field above the session list; typing sets `query`.
+    session_search: Entity<input::Input>,
     sidebar_hover: Option<&'static str>,
     tab_hover: Option<i64>,
     /// The pinned deck at the strip's left edge: how far it has fanned out,
@@ -1180,6 +1182,13 @@ impl Shell {
         let worktree_focus = workspace.worktree_focus.clone();
         let session_worktrees = sidebar_metadata.worktrees;
         let notification_state = notifications::State::new(&workspace, store.clone(), cx);
+        let session_search = cx.new(|cx| {
+            let mut field =
+                input::Input::field("Search sessions", "Search sessions...", content(0.35), cx);
+            field.set_font_size(12.);
+            field.set_line_height(20.);
+            field
+        });
         let mut this = Self {
             monos: None,
             workflows: None,
@@ -1351,6 +1360,7 @@ impl Shell {
             focus: cx.focus_handle(),
             sidebar_focus: cx.focus_handle(),
             query: String::new(),
+            session_search,
             sidebar_hover: None,
             tab_hover: None,
             pin_fan: Default::default(),
@@ -1475,6 +1485,19 @@ impl Shell {
                 cx,
             )
         });
+        this.observations.push(cx.subscribe(
+            &this.session_search.clone(),
+            |this, search, _: &input::Changed, cx| {
+                let query = search.read(cx).content.trim().to_lowercase();
+                if this.query != query {
+                    this.query = query;
+                    this.close_preview(cx);
+                    this.selected_sessions.clear();
+                    this.selection_anchor = None;
+                    this.notify_sidebar(cx);
+                }
+            },
+        ));
         this.observations.push(
             cx.subscribe(&monos, |this, _, _: &crate::monos::Changed, cx| {
                 this.sync_mono_search(cx);
@@ -1817,7 +1840,8 @@ impl Shell {
         self.persist(cx);
     }
     fn add(&mut self, summary: Session, cx: &mut Context<Self>) {
-        self.workspace.add_project(&summary.cwd);
+        // A new session in an archived project does not bring the project back.
+        self.workspace.note_project(&summary.cwd);
         self.add_loaded(summary, cx);
     }
     /// Loading history must not turn every session directory into a rail project.
@@ -5284,7 +5308,19 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let store = self.store.clone();
-        let cwd = self.workspace.project.clone();
+        // Under a Project filter the new chat goes to the filtered project, so it does not vanish
+        // from the list it was started in.
+        let cwd = self
+            .workspace
+            .session_filters
+            .project
+            .clone()
+            .filter(|project| {
+                !self.project_archived(project)
+                    && !monocode_core::files::is_unscoped_folder(project)
+                    && !monocode_core::files::folder_missing(project)
+            })
+            .unwrap_or_else(|| self.workspace.project.clone());
         // The folder as it is now: a delete may remove it before the row exists,
         // and the session must still end up in it.
         let folder = folder.and_then(|id| self.groups.folder(&id).cloned());
@@ -6352,7 +6388,7 @@ impl Shell {
                         .icon("settings")
                         .into(),
                 ];
-                let peers = self.workspace.project_peers(path);
+                let peers = self.workspace.project_peers();
                 if peers.len() > 1 {
                     let ix = peers.iter().position(|p| p == path).unwrap_or(0);
                     let (first, last) = (ix == 0, ix + 1 == peers.len());
@@ -7540,6 +7576,7 @@ impl Shell {
                                     )),
                                 ),
                         )
+                        .child(self.session_search_field(cx))
                         .child(self.virtual_sidebar(cx))
                         .children(live_agents)
                         .child(self.app_update_footer(cx))
