@@ -99,6 +99,7 @@ pub(super) const APP_METHODS: &[&str] = &[
     "mono.board",
     "mono.boardUpdate",
     "mono.actionLog",
+    "mono.runAction",
     "mono.emoji",
     "mono.saveFile",
     "mono.browserApprovals",

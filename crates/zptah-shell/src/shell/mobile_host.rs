@@ -1503,6 +1503,7 @@ impl Shell {
             "mono.file" | "mono.saveFile" => self.mobile_mono_file(request, cx),
             "mono.board" | "mono.boardUpdate" => self.mobile_mono_board(request, cx),
             "mono.actionLog" => self.mobile_mono_action_log(request, cx),
+            "mono.runAction" => self.mobile_mono_run_action(request, cx),
             "chief.profile" | "chief.proposals" | "chief.machines" => {
                 self.mobile_chief_read(request, cx)
             }
@@ -4284,6 +4285,21 @@ impl Shell {
         cx.spawn(async move |_, _| request.reply(work.await.map_err(Failure::from)))
             .detach();
     }
+    /// `mono.runAction`: runs one of a selected Mono's actions, as the user's message in its
+    /// chat. The policy already refused it to a read-only device.
+    fn mobile_mono_run_action(&mut self, request: Request, cx: &mut Context<Self>) {
+        let id = string(&request.params, "monoId").unwrap_or_default();
+        if !in_selection(&request.device.monos, &id) {
+            return request.reply(Err(not_selected()));
+        }
+        let Some(monos) = self.monos.clone() else {
+            return request.reply(Err("Mono is no longer available".into()));
+        };
+        let result = monos.update(cx, |monos, cx| {
+            monos.mobile_run_action(&id, &request.params, cx)
+        });
+        request.reply(result.map_err(Failure::from));
+    }
     fn mobile_mono_file(&mut self, request: Request, cx: &mut Context<Self>) {
         let id = string(&request.params, "monoId").unwrap_or_default();
         if !in_selection(&request.device.monos, &id) {
@@ -5670,6 +5686,7 @@ mod tests {
                     "mono.board",
                     "mono.boardUpdate",
                     "mono.actionLog",
+                    "mono.runAction",
                     "mono.update",
                     "mono.delete",
                     "mono.reset",

@@ -53,6 +53,7 @@ pub mod peer_overview;
 pub mod peer_primary;
 mod peer_queue;
 mod playbook_ui;
+mod quick_actions_ui;
 pub mod reset;
 pub mod scheduler;
 mod search;
@@ -383,6 +384,10 @@ pub struct Monos {
     /// The audit row of each running call that changes something, written when it finishes
     /// (`mono::action_log`).
     audit_drafts: HashMap<(i64, String), monocode_core::mono::action_log::Entry>,
+    quick_error: Option<String>,
+    /// Settings > Actions: the action being edited (`None`: a new one) and its category.
+    quick_editing: Option<String>,
+    quick_category: Option<String>,
     /// What the workflows.* actions and the workflow runner tell each other. The actions read
     /// `is_running` and call `request_check_now`, which rings the waker `start_workflow_checks`
     /// installed, so a `run`, `stop` or `resumeRun` request is acted on at once; the runner calls
@@ -911,6 +916,9 @@ impl Monos {
             app_results: HashMap::new(),
             app_pending: HashSet::new(),
             audit_drafts: HashMap::new(),
+            quick_editing: None,
+            quick_error: None,
+            quick_category: None,
             workflow_signals: signals.clone(),
             workflows: crate::workflows::WorkflowRunner::new(signals),
             workflows_entity: None,
@@ -1144,6 +1152,27 @@ impl Monos {
         attachments: Vec<String>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        self.send_as_user(id, text, attachments, cx).map(|_| ())
+    }
+    /// Queues `text` in Mono `id`'s chat as the user's message; the id of the message.
+    pub(crate) fn send_as_user(
+        &mut self,
+        id: &str,
+        text: String,
+        attachments: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        self.send_as_user_with(id, mono::new_id(), text, attachments, cx)
+    }
+    /// [`Self::send_as_user`] under a message id the caller chose.
+    pub(crate) fn send_as_user_with(
+        &mut self,
+        id: &str,
+        message_id: String,
+        text: String,
+        attachments: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
         if self.roster.get(id).is_none() {
             return Err("Mono is no longer available".into());
         }
@@ -1155,8 +1184,8 @@ impl Monos {
         }
         self.retry_held(id);
         self.ensure_chat(id, cx);
-        self.enqueue(id, text, attachments, false, cx);
-        Ok(())
+        self.enqueue_with(id, message_id, text, attachments, false, cx)
+            .ok_or_else(|| "Mono is no longer available".into())
     }
     /// Clears the error of the user's failed messages, which hold back every later one (see
     /// `next_message`), as Retry does. Failed reports do not hold anything back and keep theirs.
@@ -1880,6 +1909,18 @@ impl Monos {
                     (false, true) => mono::peers::Outcome::Stopped,
                     (false, false) => mono::peers::Outcome::Failed,
                 };
+                // A Mono action's turn ends with its message; one put back after a failure keeps
+                // its cap, under the id it is sent again with.
+                if let Some(mono) = self.roster.get_mut(id)
+                    && let Some(index) = mono.quick_turns.iter().position(|t| t.message == sent_id)
+                {
+                    let mut turn = mono.quick_turns.remove(index);
+                    if let Some(again) = &requeued {
+                        turn.message = again.clone();
+                        mono.quick_turns.push(turn);
+                    }
+                    self.save(cx);
+                }
                 self.peer_turn_finished(id, &sent_id, requeued.as_deref(), outcome, cx);
             }
             self.check_completions(cx);
@@ -1906,6 +1947,10 @@ impl Monos {
             self.route = None;
             self.details.update(cx, |details, cx| details.reset(cx));
             self.fields.retain(|k, _| k.starts_with("file:"));
+            // The Actions form and its error belong to the Mono they were opened for.
+            self.quick_editing = None;
+            self.quick_category = None;
+            self.quick_error = None;
             self.files = None;
             self.activity_turn = None;
             self.memory_adding = false;

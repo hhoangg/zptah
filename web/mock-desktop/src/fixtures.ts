@@ -1540,6 +1540,7 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
   "mono.actionLog": () => mockMonoActionLog(),
   "mono.board": () => mockMonoBoard(),
   "mono.boardUpdate": () => mockMonoBoard(),
+  "mono.runAction": () => ({ queued: true as const, messageId: "message-example-0001" }),
   "mono.create": () => ({ monoId: "mono-created" }),
   "mono.update": () => ({}),
   "mono.saveFile": () => ({ hash: "example-hash-0002" }),

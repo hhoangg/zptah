@@ -17,6 +17,7 @@ import { Icon } from "@/ui/Icon";
 import { Notice } from "@/ui/Notice";
 import { MonoDocumentRows } from "./MonoDocumentRows";
 import { MonoAvatar } from "./MonoAvatar";
+import { MonoQuickActions } from "./MonoQuickActions";
 import { BACK_LINK_CLASS, BackIcon, Group, MonoPage, RefreshButton } from "./MonoPage";
 import { useMonoProfile, type MonoProfile } from "./profile";
 import { ResetMonoDialog, useCanResetMono } from "./ResetMonoDialog";
@@ -66,6 +67,8 @@ export function MonoProfileScreen({ desktopId, monoId }: { desktopId: string; mo
           </Button>
         )}
       </section>
+
+      {profile ? <MonoQuickActions desktopId={desktopId} monoId={monoId} actions={profile.quickActions} /> : null}
 
       {profile ? (
         <Overview desktopId={desktopId} monoId={monoId} name={mono?.name ?? "Mono"} profile={profile} />

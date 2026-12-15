@@ -26,6 +26,8 @@ The Mono's level applies to every class without a level of its own. Task categor
 example "review fixes" = Act, "VPS upgrades" = Propose). The Mono names one in `intent.task` when an action is part of
 such work, and its level then applies too. A task category can only lower the level of a class, never raise it,
 because the model chooses which one to name.
+A Mono action with a task category caps its whole turn at that category's level, set by the app rather than the model
+(see [`mono-actions.md`](mono-actions.md)).
 
 The Browser class caps the browser trust level (`autonomy::browser_cap`): Observe makes the browser read only,
 Propose never runs on full auto (risky steps ask), Act keeps the browser's own level.

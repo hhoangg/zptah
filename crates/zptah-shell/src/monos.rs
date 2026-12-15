@@ -99,6 +99,8 @@ mod peer_tests;
 #[cfg(test)]
 mod playbook_tests;
 #[cfg(test)]
+mod quick_actions_tests;
+#[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]
 pub(crate) use floating::tests as floating_tests;

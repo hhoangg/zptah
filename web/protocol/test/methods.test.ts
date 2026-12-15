@@ -172,6 +172,7 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
       closed: 0,
     },
   },
+  "mono.runAction": { params: { monoId: "m1", actionId: "qa1" }, result: { queued: true, messageId: "msg1" } },
   "mono.create": { params: {}, result: { monoId: "m2" } },
   "mono.update": { params: { monoId: "m1", name: "Ada", color: "#aabbcc", subsessions: { harness: "claude", model: "claude:opus" } }, result: null },
   "mono.saveFile": { params: { monoId: "m1", file: "memory", text: "x", expectedHash: "abc" }, result: { hash: "def" } },
@@ -919,6 +920,28 @@ describe("mono playbook", () => {
   it("reports whether the nightly check is on, and ignores a malformed value", () => {
     expect(MonoProfileResultSchema.parse({ nightlyCheck: true }).nightlyCheck).toBe(true);
     expect(MonoProfileResultSchema.parse({ nightlyCheck: "yes" }).nightlyCheck).toBeUndefined();
+  });
+});
+
+describe("mono actions", () => {
+  it("runs one as control on the app transport, by its id", () => {
+    expect(METHODS["mono.runAction"].class).toBe("control");
+    expect(METHODS["mono.runAction"].transport).toBe("app");
+    const params = METHODS["mono.runAction"].params;
+    expect(params.safeParse({ monoId: "m1", actionId: "qa1" }).success).toBe(true);
+    expect(params.safeParse({ monoId: "m1" }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", actionId: "x".repeat(65) }).success).toBe(false);
+  });
+
+  it("lists the actions in the profile with their level, and ignores a malformed list", () => {
+    const profile = MonoProfileResultSchema.parse({
+      quickActions: [
+        { id: "qa1", name: "Review PRs", prompt: "Review", category: "Review fixes", level: "propose", levelLabel: "Propose", unavailable: null },
+        { id: "qa2", name: "Digest", prompt: "Summarize", category: null, level: null, levelLabel: null, unavailable: null },
+      ],
+    });
+    expect(profile.quickActions?.map((a) => a.level)).toEqual(["propose", null]);
+    expect(MonoProfileResultSchema.parse({ quickActions: "nope" }).quickActions).toBeUndefined();
   });
 });
 

@@ -287,6 +287,11 @@
       "transport": "app"
     },
     {
+      "name": "mono.runAction",
+      "class": "control",
+      "transport": "app"
+    },
+    {
       "name": "mono.saveFile",
       "class": "denied",
       "transport": "app"
