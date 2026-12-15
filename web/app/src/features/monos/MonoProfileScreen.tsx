@@ -100,7 +100,14 @@ export function MonoProfileScreen({ desktopId, monoId }: { desktopId: string; mo
             ))}
           </ul>
         ) : (
-          <p className="px-2 py-3 text-small text-muted-text">No projects. Without one it works from your home folder.</p>
+          <div className="flex flex-col items-start gap-2 px-2 py-3" data-testid="mono-no-project">
+            <p className="text-small text-muted-text">No projects. Without one it works from your home folder.</p>
+            {readOnly || !monoTools ? null : (
+              <Link to="/d/$desktopId/monos/$monoId/profile/edit" params={{ desktopId, monoId }} className="text-small font-medium text-[var(--accent-color)]">
+                Assign a project
+              </Link>
+            )}
+          </div>
         )}
       </Group>
 

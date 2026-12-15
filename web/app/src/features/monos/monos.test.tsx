@@ -615,3 +615,43 @@ describe("reactions store (F-71)", () => {
     });
   });
 });
+
+describe("A Mono needs a project (no project = invisible on the desktop)", () => {
+  const handlers = FIXTURE_HANDLERS as unknown as Record<string, (p: never, c: never) => unknown>;
+  let updates: Array<Record<string, unknown>>;
+  beforeEach(() => {
+    updates = [];
+    handlers["mono.update"] = ((p: Record<string, unknown>) => {
+      updates.push(p);
+      return {};
+    }) as never;
+  });
+
+  it("New Mono preselects a project, assigns it with the look, and stays off while none is ticked", async () => {
+    const user = userEvent.setup();
+    mount("/monos");
+    await user.click(await screen.findByRole("button", { name: "New Mono" }));
+    const dialog = await screen.findByTestId("create-mono");
+    await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "Scout");
+    const projects = within(within(dialog).getByTestId("create-mono-projects")).getAllByRole("checkbox");
+    await waitFor(() => expect(projects[0]).toBeChecked());
+    const create = within(dialog).getByRole("button", { name: "Create" });
+    expect(create).toBeEnabled();
+    await user.click(projects[0]!);
+    expect(create).toBeDisabled();
+    await user.click(projects[0]!);
+    await user.click(create);
+    await waitFor(() => expect(updates).toHaveLength(1));
+    expect(updates[0]).toMatchObject({ monoId: "mono-created", name: "Scout", addProject: expect.any(String) });
+  });
+
+  it("lists a Mono without a project with a No project mark", async () => {
+    const catalog = handlers["workspace.list"]!;
+    handlers["workspace.list"] = ((p: never, c: never) => {
+      const result = catalog(p, c) as { monos: Array<{ projectIds: string[] }> };
+      return { ...result, monos: result.monos.map((mono) => ({ ...mono, projectIds: [] })) };
+    }) as never;
+    mount("/monos");
+    expect((await screen.findAllByTestId("mono-row-no-project"))[0]).toHaveTextContent("No project");
+  });
+});

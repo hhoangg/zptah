@@ -293,6 +293,11 @@ impl Mono {
             .clone()
             .unwrap_or_else(|| project_appearance::mascot_emoji(&self.mascot).to_owned())
     }
+    /// Listed in a project's rail: it works on that project, or on none at all. A Mono without a project
+    /// (made from the web app before it had to pick one) would otherwise be listed under no project.
+    pub fn listed_under(&self, project: &str) -> bool {
+        self.projects.is_empty() || self.works_on(project)
+    }
     pub fn works_on(&self, project: &str) -> bool {
         self.projects
             .iter()
@@ -757,5 +762,15 @@ mod hidden_tests {
         // A roster saved before the field existed loads as visible.
         let old: Mono = serde_json::from_str(r#"{"id":"x"}"#).unwrap();
         assert!(!old.hidden);
+    }
+
+    #[test]
+    fn a_mono_without_a_project_is_listed_under_every_project() {
+        let mut mono = Mono::default();
+        assert!(mono.listed_under("/one/app"));
+        assert!(!mono.works_on("/one/app"));
+        mono.projects = vec!["/one/app".into()];
+        assert!(mono.listed_under("/one/app"));
+        assert!(!mono.listed_under("/two/app"));
     }
 }

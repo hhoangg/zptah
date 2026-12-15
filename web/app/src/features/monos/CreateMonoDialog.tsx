@@ -6,7 +6,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
-import { catalogKey, useLinkMutation } from "@/data";
+import { catalogKey, useCatalog, useLinkMutation } from "@/data";
 import { cn } from "@/lib/utils";
 import { useCapability } from "@/version";
 import { Button } from "@/ui/button";
@@ -38,10 +38,16 @@ function Form({ desktopId, onClose }: { desktopId: string; onClose: () => void }
   const [name, setName] = useState("");
   const [look, setLook] = useState(() => randomLook());
   const [error, setError] = useState<string | null>(null);
+  // A Mono without a project is invisible on the desktop's project sidebar and works from the home folder, so a project
+  // is required: the first one is preselected and Create stays off until at least one is ticked.
+  const projects = useCatalog().data?.projects;
+  const [picked, setPicked] = useState<readonly string[] | null>(null);
+  const chosen = picked ?? (projects?.[0] ? [projects[0].id] : []);
   // A create that went through but whose update did not: Create then retries only the update.
   const created = useRef<string | null>(null);
+  const [started, setStarted] = useState(false);
   const busy = create.isPending || update.isPending;
-  const ready = name.trim().length > 0 && !busy;
+  const ready = name.trim().length > 0 && chosen.length > 0 && !busy;
   const browserAvailable = useMonoBrowserAvailable();
   const browserSetup = useCapability("monoBrowserSetup");
   const offerBrowser = browserAvailable && browserSetup;
@@ -59,7 +65,10 @@ function Form({ desktopId, onClose }: { desktopId: string; onClose: () => void }
     try {
       const monoId = created.current ?? (await create.mutateAsync({})).monoId;
       created.current = monoId;
-      await update.mutateAsync({ monoId, name: name.trim(), mascot: look.mascot, color: look.color });
+      setStarted(true);
+      const [first, ...rest] = chosen;
+      await update.mutateAsync({ monoId, name: name.trim(), mascot: look.mascot, color: look.color, addProject: first });
+      for (const projectId of rest) await update.mutateAsync({ monoId, addProject: projectId });
       await queryClient.invalidateQueries({ queryKey: catalogKey(desktopId) });
       if (offerBrowser && useBrowser) {
         setBrowserFor(monoId);
@@ -128,6 +137,23 @@ function Form({ desktopId, onClose }: { desktopId: string; onClose: () => void }
           );
         })}
       </RadioGroup>
+      <fieldset className="flex flex-col gap-1" aria-label="Projects" data-testid="create-mono-projects">
+        <legend className="px-1 text-meta text-muted-text">Projects it works in</legend>
+        {projects && projects.length === 0 ? (
+          <p className="px-1 text-small text-muted-text">This device has no projects. Add a project on the desktop first.</p>
+        ) : (
+          (projects ?? []).map((project) => (
+            <Checkbox
+              key={project.id}
+              label={<span className="truncate text-row">{project.name}</span>}
+              checked={chosen.includes(project.id)}
+              disabled={busy || started}
+              className="rounded-row px-2 hover:bg-selection"
+              onChange={(event) => setPicked(event.target.checked ? [...chosen, project.id] : chosen.filter((id) => id !== project.id))}
+            />
+          ))
+        )}
+      </fieldset>
       {offerBrowser ? <Checkbox label="Use the browser" checked={useBrowser} disabled={busy} onChange={(event) => setUseBrowser(event.target.checked)} className="min-h-9" /> : null}
       {error ? <Notice variant="error">{error}</Notice> : null}
       <div className="flex flex-col-reverse gap-2 min-[40rem]:flex-row min-[40rem]:justify-end">

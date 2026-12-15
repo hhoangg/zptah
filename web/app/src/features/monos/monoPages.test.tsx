@@ -694,7 +694,7 @@ describe("create Mono (F-75)", () => {
     await user.click(create);
     await waitFor(() => expect(router.state.location.pathname).toBe(`/d/${DESKTOP_ID}/monos/mono-created`));
     expect(called("mono.create")).toHaveLength(1);
-    expect(called("mono.update")[0]?.params).toEqual({ monoId: "mono-created", name: "Scout", mascot: "ghost", color: "#39c363" });
+    expect(called("mono.update")[0]?.params).toEqual({ monoId: "mono-created", name: "Scout", mascot: "ghost", color: "#39c363", addProject: expect.any(String) });
   });
 
   it("is not offered to a read-only device", async () => {
