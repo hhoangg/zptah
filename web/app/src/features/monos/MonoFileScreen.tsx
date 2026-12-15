@@ -1,5 +1,5 @@
 // `/d/:desktopId/monos/:monoId/profile/file/:name`: one file of a Mono's profile.
-//  - F-79: `?mind=soul` or `?mind=memory` is the Mono's mind, shown as a read-only viewer (`mono.file`). Saving
+//  - F-79: `?mind=soul`, `?mind=memory` or `?mind=playbook` is the Mono's mind, shown as a read-only viewer (`mono.file`). Saving
 //    (`mono.saveFile`) is denied for web devices in v1 (security.md section 7): there is no Save button, no
 //    editor and the method is never called.
 //  - F-76: a name without `mind` is a document id (`mono.document`): Markdown through the safe renderer, or a visual
@@ -13,7 +13,7 @@ import { Notice } from "@/ui/Notice";
 import { BACK_LINK_CLASS, BackIcon, MonoPage } from "./MonoPage";
 import { readDocument, useMonoProfile } from "./profile";
 
-const MIND_FILES = { soul: "Soul", memory: "Memory" } as const;
+const MIND_FILES = { soul: "Soul", memory: "Memory", playbook: "Playbook" } as const;
 type MindFile = keyof typeof MIND_FILES;
 
 export function MonoFileScreen({ desktopId, monoId, name, mind }: { desktopId: string; monoId: string; name: string; mind?: MindFile | undefined }) {

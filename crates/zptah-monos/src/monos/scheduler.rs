@@ -1731,12 +1731,13 @@ impl Monos {
                             .as_ref()
                             .map(|b| b.environment(session))
                             .unwrap_or_default();
-                        if !triage {
-                            settings.access = AccessMode::FullAccess;
-                        }
+                        settings.access =
+                            mono::playbook::run_access(&run_id, triage, settings.access);
+                        settings.isolate_mcp = mono::playbook::run_isolates_mcp(&run_id);
                         settings.internal_message = true;
                         settings.mono = None;
                         settings.environment.clear();
+                        let mono = mono::playbook::run_mono(&run_id, mono);
                         let mono_id = mono.id.clone();
                         view.update(cx, |v, cx| {
                             v.install_transfer(settings, None, cx);

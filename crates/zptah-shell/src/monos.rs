@@ -81,6 +81,8 @@ mod mobile_browser_tests;
 #[cfg(test)]
 mod needs_input_tests;
 #[cfg(test)]
+mod nightly_run_tests;
+#[cfg(test)]
 mod peer_direct_tests;
 #[cfg(test)]
 mod peer_exec_tests;
@@ -94,6 +96,8 @@ mod peer_queue_tests;
 mod peer_start_tests;
 #[cfg(test)]
 mod peer_tests;
+#[cfg(test)]
+mod playbook_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]

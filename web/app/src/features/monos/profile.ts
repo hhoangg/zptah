@@ -41,6 +41,8 @@ export interface MonoProfile {
   upNext: { id: string; name: string; schedule: string; when: string; running: boolean }[];
   habits: MonoHabit[];
   documents: MonoDocumentRow[];
+  /** Whether the opt-in nightly check is on; null when the desktop does not say. */
+  nightlyCheck: boolean | null;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
@@ -100,6 +102,7 @@ export function readProfile(value: unknown): MonoProfile | null {
       summary: str(document.summary),
       updatedAt: num(document.updatedAt),
     })),
+    nightlyCheck: typeof value.nightlyCheck === "boolean" ? value.nightlyCheck : null,
   };
 }
 

@@ -461,7 +461,7 @@ export const WorkflowsRunsResultSchema = z.looseObject({
 
 // --- Mono ---
 
-const MonoFile = z.enum(["soul", "memory"]);
+const MonoFile = z.enum(["soul", "memory", "playbook"]);
 /** What a visual control sends: null (button), a boolean (toggle), text of at most 4096 bytes (input), an index (select, tabs) or a number (slider). */
 const VisualEventValue = z.union([z.null(), z.boolean(), z.string().max(4096), z.number()]);
 const MonoEmojiHash = z.string().regex(/^[0-9a-f]{64}$/);
@@ -562,6 +562,8 @@ export const MonoProfileResultSchema = z.looseObject({
   heartbeatIntervals: z.array(z.number().int().positive()).optional().catch(undefined),
   acceptPeerMessages: z.boolean().optional().catch(undefined),
   autonomy: MonoAutonomySchema.optional().catch(undefined),
+  // Whether the opt-in nightly check (a habit with id `nightly-check`) is on. Set on the desktop only.
+  nightlyCheck: z.boolean().optional().catch(undefined),
   browser: MonoBrowserStatusSchema.optional().catch(undefined),
 });
 export type MonoProfileResult = z.infer<typeof MonoProfileResultSchema>;

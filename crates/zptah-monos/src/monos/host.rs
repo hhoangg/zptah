@@ -546,6 +546,8 @@ impl Monos {
             call.action.as_str(),
             "today.list"
                 | "board.list"
+                | "playbook.read"
+                | "usage.recent"
                 | "recall.search"
                 | "today.sources"
                 | "today.statuses"
@@ -1100,8 +1102,18 @@ impl Monos {
     ) {
         use mono::action_log::{self, Approver, Entry};
         use mono::autonomy::{self, Caller, Decision};
+        // A nightly check reads and reports: its run is held at Observe whatever the Mono allows.
+        let nightly = self
+            .running
+            .get(&call.session)
+            .is_some_and(|run| run.habit == mono::playbook::NIGHTLY_ID);
+        let autonomy_now = if nightly {
+            mono::playbook::nightly_autonomy()
+        } else {
+            mono.autonomy.clone()
+        };
         let (held_by, level) =
-            autonomy::level_of(&call.action, &call.input, &mono.autonomy, &intent);
+            autonomy::level_of(&call.action, &call.input, &autonomy_now, &intent);
         let draft = |rule: Option<&str>| {
             Entry::new(
                 now_ms(),
@@ -1117,6 +1129,17 @@ impl Monos {
         };
         let key = (call.session, call.request_id.clone());
         let logged = action_log::logged(&call.action);
+        // The nightly check reads untrusted PR and session text, so it writes nothing at all, its
+        // own notes (soul, memory, board) included: it only reports. Checked before the Chief's
+        // `proposalId` path, so it cannot spend an approved proposal either.
+        if nightly && !matches!(autonomy::kind_of(&call.action), Some(autonomy::Kind::Read)) {
+            let reason = mono::playbook::NIGHTLY_REFUSED.to_owned();
+            if logged {
+                self.audit(draft(None).refused(now_ms(), &reason), cx);
+            }
+            self.finish_call(call, Err(reason), cx);
+            return;
+        }
         // An owner's command relayed by the Chief was approved on its own card; the app checks
         // the proposal before anything runs (`chief_check_bound`), so a made-up id gets nowhere.
         // That check binds the prompt (and refuses a hard-rule ask in the context around it);
@@ -1153,7 +1176,7 @@ impl Monos {
             Caller::Chat
         };
         let gate_input = self.gate_input(&call, cx);
-        match autonomy::decide(&call.action, &gate_input, &mono.autonomy, &intent, caller) {
+        match autonomy::decide(&call.action, &gate_input, &autonomy_now, &intent, caller) {
             Decision::Allow => {
                 if logged {
                     let mut entry = draft(None);
@@ -2106,19 +2129,45 @@ impl Monos {
                 }
             }
             "soul.read" | "soul.update" | "checkpoint.read" | "checkpoint.write"
-            | "memory.read" | "memory.search" | "memory.add" | "memory.replace"
-            | "memory.remove" | "memory.review" | "habits.list" | "habits.add"
-            | "habits.export" | "habits.import" | "habits.update" | "habits.run"
+            | "playbook.read" | "usage.recent" | "memory.read" | "memory.search" | "memory.add"
+            | "memory.replace" | "memory.remove" | "memory.review" | "habits.list"
+            | "habits.add" | "habits.export" | "habits.import" | "habits.update" | "habits.run"
             | "habits.remove" | "notes.list" | "notes.read" | "notes.write" | "worktrees.list"
             | "worktrees.create" => {
                 let caller = call.session;
                 let request = call.request_id.clone();
                 let projects = mono.projects.clone();
+                // The sessions `usage.recent` counts: the Mono's chat and the sessions it started.
+                let own_sessions: Vec<(i64, String, &'static str)> = mono
+                    .session_id
+                    .map(|id| (id, "Mono chat".to_owned(), "chat"))
+                    .into_iter()
+                    .chain(
+                        mono.launches
+                            .iter()
+                            .map(|l| (l.session_id, l.title.clone(), "started")),
+                    )
+                    .collect();
                 self.call_work(call,target.clone(),move|store|{
                     let value=match action.as_str(){
                         "soul.read"=>json!(files::read(&root,&target,None,"SOUL.md")?),
                         "soul.update"=>{let body=input.get("text").and_then(Value::as_str).filter(|t|t.len()<=128*1024).ok_or("Provide text")?;let expected=text(&input,"expectedHash",128)?;json!({"hash":files::save(&root,&target,None,"SOUL.md",body,Some(&expected))?})},
                         "checkpoint.read"=>json!(monocode_core::mono::checkpoint::read(&root,&target)?),
+                        "playbook.read"=>json!(files::read(&root,&target,None,files::PLAYBOOK_FILE)?),
+                        "usage.recent"=>{
+                            use monocode_core::mono::playbook::{usage_json, USAGE_MAX_HOURS};
+                            let hours = match input.get("hours") {
+                                None | Some(Value::Null) => 24,
+                                Some(v) => v.as_u64().filter(|h| (1..=USAGE_MAX_HOURS).contains(h)).ok_or("hours must be 1 to 168")?,
+                            };
+                            let since = now_ms().saturating_sub(hours * 3_600_000);
+                            let db = locked(&store)?;
+                            // A session that is gone or unreadable counts as nothing used.
+                            let rows: Vec<_> = own_sessions.iter().map(|(id, title, role)| {
+                                (*id, title.clone(), *role, db.session_tokens_since(*id, since).unwrap_or_default())
+                            }).collect();
+                            usage_json(hours, &rows)
+                        },
                         "checkpoint.write"=>{let body=input.get("text").and_then(Value::as_str).ok_or("Provide text")?;json!({"hash":monocode_core::mono::checkpoint::write(&root,&target,body)?})},
                         "memory.read"|"memory.search"|"memory.add"|"memory.replace"|"memory.remove"|"memory.review"=>memory::call(&root,&target,&action,&input)?,
                         "habits.list"=>json!(habits::load(&root,&target)?),

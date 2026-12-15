@@ -228,6 +228,8 @@ pub const ACTIONS: &[(&str, Kind)] = &[
     ("soul.read", Kind::Read),
     ("soul.update", Kind::Own),
     ("checkpoint.read", Kind::Read),
+    ("playbook.read", Kind::Read),
+    ("usage.recent", Kind::Read),
     ("checkpoint.write", Kind::Own),
     ("memory.read", Kind::Read),
     ("memory.search", Kind::Read),
