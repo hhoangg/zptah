@@ -55,11 +55,15 @@ rules are in the Mono's context.
 
 The hard rules hold only what goes through the app's actions. The Mono's own shell and file tools, and any command it runs from them, are outside the gate: there "never" depends on the provider's own permission mode, not on these rules.
 
-A session call that acts on a cloud instance (`sessions.start` with `target`, `sessions.archive` with `cloud`) runs at the lower of the Sessions and Cloud levels, and its card shows the goal and where it runs. A card raised by a hard rule starts with the words that matched (`asks: …`), so a merge step deep in a long workflow is visible.
+A session call that acts on a cloud instance (`sessions.start` with `target`, `sessions.archive` or `sessions.delete` with `cloud`) runs at the lower of the Sessions and Cloud levels, and its card shows the goal and where it runs. A card raised by a hard rule starts with the words that matched (`asks: …`), so a merge step deep in a long workflow is visible.
 
 An approval card for `sessions.answer` is bound to the request the owner saw: it shows that request's title and
 detail, and when the session asks something else by the time the card is approved, nothing is answered and the chat is
-told. A start that carries a `proposalId` runs exactly the approved prompt; a `goal` beside it is refused. A call the
+told. A `sessions.send` or `sessions.start` that carries a `proposalId` (an owner command relayed by the Chief) skips
+the levels, because the owner approved it on the Chief's card, so it may only run what that card showed: the prompt
+must contain the confirmed text unchanged, the context the Mono adds around it (at most 4000 bytes) is refused when it
+asks to merge or force-push, and a `goal`, `target`, `runtimeMode`, `account`, `harness` or `model` beside it is refused (a cloud
+start therefore always goes through the Cloud class as a normal call). A call the
 app would refuse anyway (for example `projects.add` with a path that cannot be added) is refused with its reason and
 never opens a card.
 

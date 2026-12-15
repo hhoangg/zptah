@@ -93,7 +93,7 @@ impl Monos {
                             .line_height(px(18.))
                             .text_color(content(0.55))
                             .child(format!(
-                                "The process {} owns, in your words: what it watches, the steps, what done means, where to look and when to ask you. It reads this in every turn and cannot change it; it proposes changes in the chat. Saved when you leave the editor.",
+                                "The process {} owns, in your words: what it watches, the steps, what done means, where to look and when to ask you. It reads this in every turn and has no app action that changes it; it proposes changes in the chat. Saved when you leave the editor.",
                                 mono.label()
                             )),
                     )
