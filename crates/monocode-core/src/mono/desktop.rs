@@ -234,8 +234,14 @@ fn css_color(raw: &str) -> Option<u32> {
     Some((byte(r) << 16) | (byte(g) << 8) | byte(b))
 }
 
-/// Reuse the provider-owned rollout directory prepared by the desktop app.
-/// Nothing is created or copied when the native UI opens a Mono.
+/// Reuse the private Codex home prepared by the desktop app, but only when it holds a
+/// Codex login. Nothing is created or copied when the native UI opens a Mono.
+///
+/// The folder alone proves nothing: the Monoptah import copies it, and Codex writes its logs
+/// and state database into whatever `CODEX_HOME` it runs with, so a folder without a login
+/// keeps itself alive. Pointing Codex at it sent every request with no bearer (a 401). Without
+/// a login here the Mono uses the account's own Codex home, like every other Codex chat, so
+/// the refresh token stays in one place and no two copies can invalidate each other.
 pub(crate) fn codex_home(root: &Path, account: &str) -> Result<Option<PathBuf>, String> {
     crate::accounts::validate_id(account)?;
     let home = root
@@ -243,7 +249,58 @@ pub(crate) fn codex_home(root: &Path, account: &str) -> Result<Option<PathBuf>, 
         .ok_or("Mono storage has no data directory")?
         .join("codex-monos")
         .join(account);
-    Ok(home.is_dir().then_some(home))
+    Ok(codex_has_login(&home).then_some(home))
+}
+
+/// A Mono's Codex chat with no private login runs on the account's own Codex home, like any
+/// other Codex chat. Fail with a clear message when that cannot sign in either, instead of
+/// letting Codex send requests with no bearer and report a bare 401.
+pub(crate) fn codex_login_check(
+    account: &crate::accounts::Profile,
+    environment: &std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    use crate::provider::Kind;
+    let named = account.directory(Kind::Codex)?.is_some();
+    let has = |key: &str| match environment.get(key) {
+        Some(value) => !value.is_empty(),
+        // `Profile::apply` removes the process's keys for a named account.
+        None => !named && std::env::var_os(key).is_some_and(|v| !v.is_empty()),
+    };
+    if ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"]
+        .into_iter()
+        .any(has)
+    {
+        return Ok(());
+    }
+    let home = match environment.get("CODEX_HOME") {
+        Some(home) if !home.is_empty() && !named => PathBuf::from(home),
+        _ => account.home(Kind::Codex)?,
+    };
+    if codex_has_login(&home) {
+        return Ok(());
+    }
+    Err(format!(
+        "Codex is not signed in for the account this Mono uses ({}). Sign in to Codex for that \
+         account (Settings > Accounts, or codex login), then send the message again.",
+        account.id
+    ))
+}
+
+/// Whether a Codex home can authenticate: an `auth.json` file (never opened here), or a
+/// `config.toml` that keeps the credentials outside the folder (the system keyring).
+pub(crate) fn codex_has_login(home: &Path) -> bool {
+    if home.join("auth.json").is_file() {
+        return true;
+    }
+    std::fs::read_to_string(home.join("config.toml")).is_ok_and(|config| {
+        config.lines().any(|line| {
+            let line = line.trim();
+            line.starts_with("cli_auth_credentials_store")
+                && !line.split_once('=').is_some_and(|(_, v)| {
+                    v.split('#').next().unwrap_or("").trim().trim_matches('"') == "file"
+                })
+        })
+    })
 }
 
 #[cfg(test)]
@@ -412,9 +469,54 @@ mod tests {
         assert!(codex_home(&root, "default").unwrap().is_none());
         let expected = temp.path().join("codex-monos/default");
         std::fs::create_dir_all(&expected).unwrap();
+        // Logs and a state database alone (what Codex leaves behind) are not a login.
+        std::fs::write(expected.join("log.txt"), "401 Unauthorized").unwrap();
+        assert!(codex_home(&root, "default").unwrap().is_none());
+        assert!(
+            !expected.join("auth.json").exists(),
+            "lookup creates nothing"
+        );
+        std::fs::write(expected.join("auth.json"), "{\"fake\":true}").unwrap();
         assert_eq!(codex_home(&root, "default").unwrap(), Some(expected));
         assert!(codex_home(&root, "another-account").unwrap().is_none());
         assert!(codex_home(&root, "../escape").is_err());
+    }
+
+    #[test]
+    fn mono_codex_without_any_login_fails_with_a_clear_message() {
+        use std::collections::HashMap;
+        let temp = tempfile::tempdir().unwrap();
+        let account = crate::accounts::Profile::new("work", temp.path());
+        let home = account
+            .directory(crate::provider::Kind::Codex)
+            .unwrap()
+            .unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let error = codex_login_check(&account, &HashMap::new()).unwrap_err();
+        assert!(
+            error.contains("not signed in") && error.contains("work"),
+            "{error}"
+        );
+        let key = HashMap::from([("OPENAI_API_KEY".to_string(), "fake".to_string())]);
+        assert!(codex_login_check(&account, &key).is_ok());
+        std::fs::write(home.join("auth.json"), "{\"fake\":true}").unwrap();
+        assert!(codex_login_check(&account, &HashMap::new()).is_ok());
+    }
+
+    #[test]
+    fn codex_login_is_an_auth_file_or_keyring_storage() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        assert!(!codex_has_login(home));
+        std::fs::create_dir(home.join("auth.json")).unwrap();
+        assert!(!codex_has_login(home), "a directory is not a login file");
+        let config = home.join("config.toml");
+        std::fs::write(&config, "cli_auth_credentials_store = \"file\"\n").unwrap();
+        assert!(!codex_has_login(home));
+        std::fs::write(&config, "cli_auth_credentials_store = \"keyring\"\n").unwrap();
+        assert!(codex_has_login(home));
+        std::fs::write(&config, "model = \"gpt-5\"\n").unwrap();
+        assert!(!codex_has_login(home));
     }
 
     #[test]

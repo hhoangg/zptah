@@ -1863,6 +1863,11 @@ fn run_operation(
                         .env("CODEX_HOME", &home)
                         .env("CODEX_SQLITE_HOME", &home)
                         .args(["-c", &format!("sqlite_home={sqlite_home}")]);
+                } else {
+                    crate::mono::codex_login_check(
+                        &request.settings.account,
+                        &request.settings.environment,
+                    )?;
                 }
             }
         }
