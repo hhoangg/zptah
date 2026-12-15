@@ -998,7 +998,16 @@ impl Monos {
             self.app_caller(call).map(Some)
         }
     }
-    pub fn app_call(&mut self, call: Call, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn app_call(&mut self, mut call: Call, _window: &mut Window, cx: &mut Context<Self>) {
+        // What the Mono says about the call (why, based on what, its task category) is the
+        // app's, never the action's: it is taken out before anything reads the input.
+        let intent = match mono::autonomy::take_intent(&mut call.input) {
+            Ok(intent) => intent,
+            Err(error) => {
+                let _ = call.reply.send(Err(error));
+                return;
+            }
+        };
         if let Err(error) = self.caller_of(&call) {
             let _ = call.reply.send(Err(error));
             return;
@@ -1051,7 +1060,7 @@ impl Monos {
                 };
                 match stored {
                     Ok(None) => match mono {
-                        Some(mono) => this.app_call_ready(call, mono, window, cx),
+                        Some(mono) => this.app_call_gated(call, mono, intent, window, cx),
                         None => this.chief_call(call, window, cx),
                     },
                     Ok(Some((hash, result))) => {
@@ -1074,6 +1083,234 @@ impl Monos {
             });
         })
         .detach();
+    }
+    /// The autonomy gate (`mono::autonomy`): every app call of a Mono passes here once, after
+    /// its receipt was looked up and before anything runs. Observe refuses a change, Propose and
+    /// the hard rules turn it into an approval card, Act runs it.
+    fn app_call_gated(
+        &mut self,
+        call: Call,
+        mono: Mono,
+        intent: mono::autonomy::Intent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use mono::autonomy::{self, Caller, Decision};
+        // An owner's command relayed by the Chief was approved on its own card; the app checks
+        // the proposal before anything runs (`chief_check_bound`), so a made-up id gets nowhere.
+        // That check binds the prompt (and refuses a hard-rule ask in the context around it);
+        // any setting the card did not show is refused here.
+        if matches!(call.action.as_str(), "sessions.send" | "sessions.start")
+            && call.input.get("proposalId").is_some()
+        {
+            if let Some(reason) = autonomy::bound_call_refusal(&call.input) {
+                self.finish_call(call, Err(reason), cx);
+                return;
+            }
+            self.app_call_ready(call, mono, window, cx);
+            return;
+        }
+        // A call the app would refuse anyway is refused with its own reason, and never asks.
+        if let Some(reason) = self.refused_before_asking(&call, cx) {
+            self.finish_call(call, Err(reason), cx);
+            return;
+        }
+        let caller = if self.running.contains_key(&call.session) {
+            Caller::Unattended
+        } else {
+            Caller::Chat
+        };
+        let gate_input = self.gate_input(&call, cx);
+        match autonomy::decide(&call.action, &gate_input, &mono.autonomy, &intent, caller) {
+            Decision::Allow => self.app_call_ready(call, mono, window, cx),
+            Decision::Refuse(reason) => self.finish_call(call, Err(reason), cx),
+            Decision::Ask(ask) => self.autonomy_ask(call, mono, ask, intent, gate_input, cx),
+        }
+    }
+    /// What the gate checks the hard rules against: the call's input and, for `sessions.answer`,
+    /// the request it answers (`pendingRequest`), so approving a session's "gh pr merge" prompt
+    /// or answering its "Merge the PR?" question asks the owner like merging does.
+    fn gate_input(&self, call: &Call, cx: &App) -> Value {
+        use mono::needs_input::Pending;
+        let mut input = call.input.clone();
+        if call.action != "sessions.answer" {
+            return input;
+        }
+        let Some(pending) = id(&call.input, "sessionId")
+            .ok()
+            .and_then(|session| self.owner.mono_session_entity(session, cx))
+            .and_then(|view| view.read(cx).mono_pending_input(cx))
+        else {
+            // Nothing waits now: a card for it is bound to "no request", so it can never answer
+            // a request that arrives later.
+            input["pendingRequestId"] = Value::String(String::new());
+            return input;
+        };
+        input["pendingRequestId"] = Value::String(pending.fingerprint());
+        let text = match pending {
+            // Only an approval needs checking; a denial changes nothing.
+            Pending::Approval(a) if call.input["approve"] == true => {
+                format!("{}\n{}", a.title, a.detail)
+            }
+            Pending::Approval(_) => return input,
+            Pending::Question(_) if call.input["skip"] == true => return input,
+            Pending::Question(q) => std::iter::once(q.title)
+                .chain(q.items.into_iter().map(|item| item.prompt))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        };
+        input["pendingRequest"] = Value::String(text);
+        input
+    }
+    /// The refusals of `app_call_ready` that do not depend on when the call runs (the Chief's
+    /// chat, a session the Mono may not manage): checked before a card opens, and again when the
+    /// approved call runs.
+    fn refused_before_asking(&self, call: &Call, cx: &App) -> Option<String> {
+        if call.action == "projects.add" {
+            // The folder checks the app runs anyway: a path that cannot be added never asks.
+            let raw = call.input["path"].as_str().unwrap_or_default();
+            let home = monocode_core::project_add::home_dir();
+            return monocode_core::project_add::resolve(raw, home.as_deref()).err();
+        }
+        if !call.action.starts_with("sessions.") {
+            return None;
+        }
+        let target = id(&call.input, "sessionId").ok()?;
+        if self.is_chief_session(target) {
+            return Some(super::chief::CHIEF_CHAT_REFUSED.into());
+        }
+        let manages = call.action == "sessions.delete"
+            || (call.action == "sessions.archive"
+                && matches!(call.input["cloud"].as_str(), Some("stop" | "delete")));
+        (manages && self.unmanaged_session(target, call.session, cx))
+            .then(|| "Only other regular project sessions can be managed here".into())
+    }
+    /// Opens the approval card of a call that asks and answers the call at once: nothing runs
+    /// until the owner approves. The card waits on its own thread (the queue blocks); its answer
+    /// runs exactly this call or tells the chat it was not approved.
+    fn autonomy_ask(
+        &mut self,
+        call: Call,
+        mono: Mono,
+        ask: mono::autonomy::Ask,
+        intent: mono::autonomy::Intent,
+        shown: Value,
+        cx: &mut Context<Self>,
+    ) {
+        use mono::autonomy;
+        use mono::browser::trust::approval::{self, Outcome, UserAnswer};
+        let queue = approval::queue_for(&mono.id);
+        let open = queue
+            .pending()
+            .iter()
+            .filter(|c| c.session_id == autonomy::CARD_SESSION)
+            .count();
+        if open >= autonomy::MAX_OPEN_CARDS {
+            self.finish_call(call, Err(autonomy::TOO_MANY_CARDS.into()), cx);
+            return;
+        }
+        if !queue.has_listener() {
+            let reason = "Autonomy: this needs the owner's approval, but no approval card can be shown right now. Nothing was done; ask the owner in your reply.";
+            self.finish_call(call, Err(reason.into()), cx);
+            return;
+        }
+        let request =
+            autonomy::card_request(&mono.id, &mono.label(), &call.action, &shown, &ask, &intent);
+        let card = approval::new_card_id();
+        let (done, answered) = async_channel::bounded(1);
+        {
+            let card = card.clone();
+            std::thread::spawn(move || {
+                let (_, outcome) = queue.ask_as(
+                    card,
+                    request,
+                    autonomy::CARD_TIMEOUT,
+                    std::time::Duration::from_secs(5),
+                    || {},
+                );
+                let _ = done.send_blocking(outcome);
+            });
+        }
+        // A `sessions.answer` card is for the request the owner was shown, not for whatever the
+        // session asks by the time they approve (`answer_input` refuses when it changed).
+        let mut bound = call.input.clone();
+        if call.action == "sessions.answer" {
+            bound["boundRequest"] = shown["pendingRequestId"].clone();
+        }
+        let pending = (mono.id.clone(), call.session, call.action.clone(), bound);
+        self.finish_call(call, Ok(autonomy::waiting_reply(&card, &ask)), cx);
+        cx.spawn(async move |this, cx| {
+            let outcome = answered.recv().await.unwrap_or(Outcome::Withdrawn);
+            let approved = matches!(
+                outcome,
+                Outcome::Answered(UserAnswer::AllowOnce | UserAnswer::AllowConversation)
+            );
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.autonomy_answered(pending, &card, approved, window, cx)
+            });
+        })
+        .detach();
+    }
+    /// A card was answered (or timed out): an approved call runs now, as the Mono, past the gate;
+    /// either way its chat is told.
+    fn autonomy_answered(
+        &mut self,
+        (mono_id, session, action, input): (String, i64, String, Value),
+        card: &str,
+        approved: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use mono::autonomy::answered_post;
+        if !approved {
+            self.autonomy_post(&mono_id, answered_post(&action, false, None), cx);
+            return;
+        }
+        let (reply, result) = std::sync::mpsc::channel();
+        let call = Call {
+            session,
+            request_id: format!("approved:{card}"),
+            action: action.clone(),
+            input,
+            reply,
+        };
+        // The Mono, its chat or its run may be gone since the card opened.
+        let mono = match self.caller_of(&call) {
+            Ok(Some(mono)) if mono.id == mono_id => mono,
+            _ => {
+                let error = Err("The Mono can no longer run it (its chat or run ended)".to_owned());
+                self.autonomy_post(&mono_id, answered_post(&action, true, Some(&error)), cx);
+                return;
+            }
+        };
+        self.app_call_ready(call, mono, window, cx);
+        let (done, finished) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let outcome = result
+                .recv()
+                .unwrap_or_else(|_| Err("The app closed before it finished".into()));
+            let _ = done.send_blocking(outcome);
+        });
+        cx.spawn(async move |this, cx| {
+            let result = finished
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("The app closed before it finished".into()));
+            let _ = this.update(cx, |this, cx| {
+                this.autonomy_post(&mono_id, answered_post(&action, true, Some(&result)), cx)
+            });
+        })
+        .detach();
+    }
+    /// Puts what became of a card in the Mono's chat, like a run's report.
+    fn autonomy_post(&mut self, mono_id: &str, text: String, cx: &mut Context<Self>) {
+        let Some(mono) = self.roster.get_mut(mono_id) else {
+            return;
+        };
+        mono.pending_reports.push(text);
+        self.ensure_chat(mono_id, cx);
+        self.save(cx);
+        self.dispatch(mono_id, cx);
     }
     fn app_call_ready(
         &mut self,
@@ -1168,6 +1405,11 @@ impl Monos {
         if action == "sessions.start"
             && let Some(proposal) = input.get("proposalId").and_then(Value::as_str)
         {
+            // The owner approved the prompt: text added beside it was never shown to them.
+            if input.get("goal").is_some_and(|g| !g.is_null() && g != "") {
+                self.finish_call(call, Err(autonomy_goal_refused()), cx);
+                return;
+            }
             let prompt = text(&input, "prompt", 65536).unwrap_or_default();
             let draft = flag(&input, "draft", false);
             if let Err(reason) =
@@ -2644,4 +2886,9 @@ pub(super) fn launch_project(store: &Database, id: i64, cwd: &str) -> String {
         .and_then(|store| store.remote_session(id).ok().flatten())
         .and_then(|remote| remote.project.local_project)
         .unwrap_or_else(|| cwd.to_owned())
+}
+
+/// Why a start that carries a `proposalId` may not also carry a `goal`.
+fn autonomy_goal_refused() -> String {
+    "A start with a proposalId runs exactly the prompt the owner approved: put the goal in that prompt instead".into()
 }

@@ -60,7 +60,8 @@ fn run(
     input: Value,
     cx: &mut TestAppContext,
 ) -> Result<Value, String> {
-    call(s, request, action, input, cx).try_recv().unwrap()
+    // A deletion asks the owner (the hard rule on deletion), who approves it.
+    super::tests::call_approved(s, request, action, input, cx)
 }
 /// Shows a stored session in the shell, as the sidebar does for a cloud session.
 fn show(s: &Setup, summary: monocode_core::store::Session, cx: &mut TestAppContext) -> i64 {
@@ -1642,7 +1643,7 @@ fn a_mono_session_delete_with_cloud_stop_also_stops_the_instance(cx: &mut TestAp
             .unwrap()
             .update(cx, |owner, _| owner.mono_set_cloud(cloud))
     });
-    let reply = call(
+    let result = run(
         &s,
         "d1",
         "sessions.delete",
@@ -1650,7 +1651,6 @@ fn a_mono_session_delete_with_cloud_stop_also_stops_the_instance(cx: &mut TestAp
         cx,
     );
     cx.run_until_parked();
-    let result = reply.try_recv().unwrap();
     assert!(result.is_ok(), "{result:?}");
     let calls = gh.calls.lock().unwrap();
     assert!(
@@ -1666,9 +1666,9 @@ fn a_mono_session_delete_with_cloud_stop_also_stops_the_instance(cx: &mut TestAp
 fn a_mono_session_delete_without_cloud_leaves_the_instance_alone(cx: &mut TestAppContext) {
     let (s, gh, _host, _guard) = cloud_setup(cx, "Available");
     let id = cloud_session(&s, cx);
-    let reply = call(&s, "d2", "sessions.delete", json!({"sessionId":id}), cx);
+    let result = run(&s, "d2", "sessions.delete", json!({"sessionId":id}), cx);
     cx.run_until_parked();
-    assert!(reply.try_recv().unwrap().is_ok());
+    assert!(result.is_ok(), "{result:?}");
     let calls = gh.calls.lock().unwrap();
     assert!(
         !calls

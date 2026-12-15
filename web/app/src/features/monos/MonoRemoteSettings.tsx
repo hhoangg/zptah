@@ -3,7 +3,7 @@
 // level and its origin rules are changed on the computer and never over this link (H-03, G4). A desktop that does not
 // send these fields (an older one) shows none of the groups.
 import { useState } from "react";
-import { MONO_HEARTBEAT_MINUTES, type MonoBrowserStatus } from "@monoptah/protocol";
+import { MONO_AUTONOMY_LEVELS, MONO_HEARTBEAT_MINUTES, type MonoAutonomy, type MonoAutonomyLevel, type MonoBrowserStatus } from "@monoptah/protocol";
 import { useLinkQuery } from "@/data";
 import { cn } from "@/lib/utils";
 import { Notice } from "@/ui/Notice";
@@ -18,10 +18,17 @@ export const heartbeatLabel = (minutes: number) => (minutes === 0 ? "Off" : minu
 
 const isMinutes = (value: number): value is Minutes => (MONO_HEARTBEAT_MINUTES as readonly number[]).includes(value);
 
+/** A change of a Mono's autonomy a device may send: it may only lower it (the desktop refuses a raise). */
+export interface AutonomyChange {
+  level?: MonoAutonomyLevel;
+  classes?: Record<string, MonoAutonomyLevel | null>;
+  tasks?: { name: string; level: MonoAutonomyLevel }[];
+}
+
 /** `save` is the editor's `mono.update`: it runs `onFail` when the desktop refuses, so the control can go back. */
 export interface RemoteSettingsProps {
   monoId: string;
-  save: (change: { heartbeatMinutes?: Minutes; acceptPeerMessages?: boolean }, hooks: { onFail: () => void }) => void;
+  save: (change: { heartbeatMinutes?: Minutes; acceptPeerMessages?: boolean; autonomy?: AutonomyChange }, hooks: { onFail: () => void }) => void;
 }
 
 export function MonoRemoteSettings({ monoId, save }: RemoteSettingsProps) {
@@ -32,6 +39,7 @@ export function MonoRemoteSettings({ monoId, save }: RemoteSettingsProps) {
     <>
       {typeof data.heartbeatMinutes === "number" ? <HeartbeatGroup minutes={data.heartbeatMinutes} offered={data.heartbeatIntervals} save={save} /> : null}
       {typeof data.acceptPeerMessages === "boolean" ? <PeerMessagesGroup accepts={data.acceptPeerMessages} save={save} /> : null}
+      {data.autonomy ? <AutonomyGroup autonomy={data.autonomy} save={save} /> : null}
     </>
   );
 }
@@ -97,6 +105,89 @@ function PeerMessagesGroup({ accepts, save }: { accepts: boolean; save: RemoteSe
         </div>
       </Group>
       <p className="-mt-2 px-1 text-meta text-muted-text">Other Monos can hand it a task with monos.send. It works on them only in its own projects, ranks them below your instructions, and they show in its chat.</p>
+    </>
+  );
+}
+
+const rank = (level: MonoAutonomyLevel) => MONO_AUTONOMY_LEVELS.indexOf(level);
+
+/**
+ * The Mono's autonomy (see `mono::autonomy` on the desktop). Every level at or below the current one can be picked:
+ * a device may only lower autonomy, so a higher level is shown but disabled and raised on the computer. The hard rules
+ * are listed as text; nothing relaxes them.
+ */
+export function AutonomyGroup({ autonomy, save }: { autonomy: MonoAutonomy; save: RemoteSettingsProps["save"] }) {
+  // The row being saved; the desktop's answer arrives as a new profile, which frees it.
+  const [saving, setSaving] = useState<{ key: string; from: MonoAutonomy } | null>(null);
+  const pending = saving && saving.from === autonomy ? saving.key : null;
+  const labels = Object.fromEntries(autonomy.levels.map((level) => [level.id, level.label])) as Record<MonoAutonomyLevel, string>;
+  const send = (key: string, change: AutonomyChange) => {
+    setSaving({ key, from: autonomy });
+    save({ autonomy: change }, { onFail: () => setSaving(null) });
+  };
+  const choices = (key: string, label: string, current: MonoAutonomyLevel, pick: (level: MonoAutonomyLevel) => void) => (
+    <RadioGroup aria-label={label} className="flex flex-wrap gap-2 p-1.5">
+      {MONO_AUTONOMY_LEVELS.map((level, index) => {
+        const selected = level === current;
+        const higher = rank(level) > rank(current);
+        return (
+          <button
+            key={level}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            aria-label={`${label}: ${labels[level] ?? level}${higher ? " (raise it on the computer)" : ""}`}
+            disabled={higher || pending === key}
+            tabIndex={radioTabIndex(selected, index, true)}
+            onClick={() => {
+              if (!selected && !higher) pick(level);
+            }}
+            className={cn(
+              "min-h-11 min-w-16 rounded-pill border border-stroke px-3 text-row hover:bg-selection disabled:opacity-40 pointer-fine:min-h-9",
+              selected && "border-[var(--accent-color)] bg-selection font-medium",
+            )}
+          >
+            {labels[level] ?? level}
+          </button>
+        );
+      })}
+    </RadioGroup>
+  );
+  return (
+    <>
+      <Group title="Autonomy">
+        <div data-testid="mono-autonomy" className="flex flex-col gap-1 py-1">
+          <div className="px-2 pt-1 text-row">Level</div>
+          {choices("level", "Level", autonomy.level, (level) => send("level", { level }))}
+          {autonomy.classes.map((entry) => (
+            <div key={entry.id} className="border-t border-stroke pt-1">
+              <div className="px-2 pt-1 text-row">{entry.label}</div>
+              <div className="px-2 text-meta text-muted-text">{entry.hint}</div>
+              {choices(`class:${entry.id}`, entry.label, entry.level, (level) => send(`class:${entry.id}`, { classes: { [entry.id]: level } }))}
+            </div>
+          ))}
+          {autonomy.tasks.map((task) => (
+            <div key={task.name} className="border-t border-stroke pt-1">
+              <div className="px-2 pt-1 text-row">Task: {task.name}</div>
+              {choices(`task:${task.name}`, `Task ${task.name}`, task.level, (level) =>
+                send(`task:${task.name}`, { tasks: autonomy.tasks.map((t) => (t.name === task.name ? { name: t.name, level } : { name: t.name, level: t.level })) }),
+              )}
+            </div>
+          ))}
+        </div>
+      </Group>
+      <p className="-mt-2 px-1 text-meta text-muted-text">Observe reads and reports only. Propose asks you on a card before it changes anything. Act does it and reports. You can lower autonomy here; raise it on the computer.</p>
+      <Group title="Hard rules">
+        <ul data-testid="mono-hard-rules" className="flex flex-col gap-1 px-2 py-2">
+          {autonomy.hardRules.map((rule) => (
+            <li key={rule.id} className="text-row">
+              {rule.title}
+              <div className="text-meta text-muted-text">{rule.enforced}</div>
+            </li>
+          ))}
+        </ul>
+      </Group>
+      <p className="-mt-2 px-1 text-meta text-muted-text">Always on, at every level. No setting relaxes them. The app asks first when it can see the action, but it catches explicit asks only, so a request spread over several steps can get past it: this is not a guarantee.</p>
     </>
   );
 }

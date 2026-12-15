@@ -365,9 +365,21 @@ impl ApprovalQueue {
         request: Request,
         timeout: Duration,
         tick_every: Duration,
+        tick: impl FnMut(),
+    ) -> (String, Outcome) {
+        self.ask_as(new_card_id(), request, timeout, tick_every, tick)
+    }
+
+    /// [`Self::ask`] with a card id the caller made with [`new_card_id`], so it can name the
+    /// card before the answer comes (an app action's card is answered long after its call).
+    pub fn ask_as(
+        &self,
+        id: String,
+        request: Request,
+        timeout: Duration,
+        tick_every: Duration,
         mut tick: impl FnMut(),
     ) -> (String, Outcome) {
-        let id = format!("{:032x}", rand::random::<u128>());
         if !self.can_answer(request.session_id) || !self.has_listener() {
             return (id, Outcome::Withdrawn);
         }
@@ -415,6 +427,11 @@ impl ApprovalQueue {
         }
         (id, outcome)
     }
+}
+
+/// A new card id: unguessable.
+pub fn new_card_id() -> String {
+    format!("{:032x}", rand::random::<u128>())
 }
 
 fn registry() -> &'static Mutex<HashMap<String, Arc<ApprovalQueue>>> {

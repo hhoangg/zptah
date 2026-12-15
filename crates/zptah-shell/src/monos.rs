@@ -43,6 +43,8 @@ use std::{
 use workflows_ui::{Scope, WfRoute};
 pub(crate) use zptah_monos::monos::*;
 #[cfg(test)]
+mod autonomy_tests;
+#[cfg(test)]
 mod browser_approval_tests;
 #[cfg(test)]
 mod browser_tests;
