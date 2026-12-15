@@ -37,10 +37,15 @@ impl Shell {
             .monos
             .as_ref()
             .and_then(|monos| monos.read(cx).ask_mono_default());
+        // macOS logs frame stalls through `native_log`, not `app_log`, which is not built there.
+        #[cfg(target_os = "macos")]
+        let logs = String::new();
+        #[cfg(not(target_os = "macos"))]
+        let logs = crate::app_log::recent(LOG_BYTES);
         self.bug_report = Some(BugReportDialog {
             input,
             include_logs: true,
-            logs: crate::app_log::recent(LOG_BYTES),
+            logs,
             mono,
             _events: events,
         });
