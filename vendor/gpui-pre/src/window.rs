@@ -7156,6 +7156,14 @@ impl Window {
         self.a11y.is_active()
     }
 
+    // Local patch (zptah): lets a test arm the accessibility debug assertions.
+    /// Marks accessibility as active for this window, as if assistive technology had connected,
+    /// so a test draws with the accessibility tree built and its debug assertions armed.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn activate_a11y_for_test(&mut self) {
+        self.a11y.activate_for_test();
+    }
+
     /// Debug representation of the last frame's accessibility information.
     pub fn debug_a11y_tree_json(&self) -> Option<String> {
         self.a11y.debug_tree_json()

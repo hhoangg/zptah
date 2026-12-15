@@ -369,9 +369,17 @@ impl Render for ThreadPage {
         if self.refocus
             && let Some(composer) = &composer
         {
-            let input = composer.read(cx).conversation().read(cx).input.clone();
-            window.focus(&input.focus_handle(cx), cx);
+            let focus = composer
+                .read(cx)
+                .conversation()
+                .read(cx)
+                .input
+                .focus_handle(cx);
             self.refocus = false;
+            // Focus moves once the frame is drawn. Moving it here, while the frame is being
+            // built, lets a node that was already drawn this frame and the new composer both
+            // claim the accessibility focus (a debug panic: one focused node per frame).
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
         }
         let composer = composer.map(|c| c.into_any_element());
         let replies = match row.reply_count {

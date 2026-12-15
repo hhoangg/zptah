@@ -122,7 +122,10 @@ impl Render for Overview {
         } else if let Some((mono, route)) = state {
             let changed = self.stack.sync(&mono.id, route, now, cx.reduce_motion());
             if changed && self.focus.contains_focused(window, cx) {
-                window.focus(&self.focus, cx);
+                // After the frame: focus must not move while the frame is being built (the
+                // accessibility tree takes one focused node per frame).
+                let focus = self.focus.clone();
+                window.defer(cx, move |window, cx| window.focus(&focus, cx));
             }
             let frame = self.stack.frame(now);
             if frame.animating {

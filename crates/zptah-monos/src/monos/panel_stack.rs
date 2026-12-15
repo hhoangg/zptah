@@ -139,6 +139,11 @@ impl PanelStack {
                     });
                 page.leaving = false;
                 page.motion.retarget(Pose::SHOWN, now);
+                // The thread page is one view whose composer holds the window's focus: a
+                // thread page that is still sliding out must not be drawn beside the next one.
+                if matches!(route, Route::Thread(_)) {
+                    previous.retain(|p| !matches!(p.route, Route::Thread(_)));
+                }
                 self.layers.push(page);
             }
             for mut page in previous {
@@ -268,6 +273,29 @@ mod tests {
         assert_eq!(frame.pages.len(), 1);
         assert_eq!(frame.pages[0].route, Route::Thread("b".into()));
         assert_eq!(frame.pages[0].pose, Pose::SHOWN);
+        assert!(frame.pages[0].interactive);
+    }
+
+    #[test]
+    fn a_thread_page_sliding_out_is_dropped_when_another_thread_opens() {
+        let mut stack = PanelStack::default();
+        let start = Instant::now();
+        stack.sync("mono", Some(Route::Thread("a".into())), start, false);
+        // a has settled, then starts to slide out.
+        stack.frame(start);
+        let now = start + std::time::Duration::from_secs(1);
+        stack.frame(now);
+        stack.sync("mono", None, now, false);
+        assert_eq!(stack.frame(now).pages.len(), 1, "a is sliding out");
+        stack.sync("mono", Some(Route::Thread("b".into())), now, false);
+        let frame = stack.frame(now);
+        let threads = frame
+            .pages
+            .iter()
+            .filter(|p| matches!(p.route, Route::Thread(_)))
+            .count();
+        assert_eq!(threads, 1, "one thread page is drawn at a time");
+        assert_eq!(frame.pages[0].route, Route::Thread("b".into()));
         assert!(frame.pages[0].interactive);
     }
 

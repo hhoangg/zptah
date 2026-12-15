@@ -107,6 +107,8 @@ mod thread_choice_tests;
 #[cfg(test)]
 mod thread_fix_tests;
 #[cfg(test)]
+mod thread_focus_tests;
+#[cfg(test)]
 mod thread_review_tests;
 #[cfg(test)]
 mod thread_tests;
