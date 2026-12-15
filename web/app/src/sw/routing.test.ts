@@ -2,13 +2,38 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { generateURLVariations } from "workbox-precaching/utils/generateURLVariations.js";
-import { NAVIGATION_DENYLIST, NAVIGATION_FALLBACK, RUNTIME_CACHE_ROUTES, isNeverCached, isShellNavigation } from "./routing";
+import { NAVIGATION_DENYLIST, NAVIGATION_FALLBACK, RUNTIME_CACHE_ROUTES, isNeverCached, isShellNavigation, precacheShellUnderFallback, precacheableResponse } from "./routing";
 
 const swSource = readFileSync(path.resolve(import.meta.dirname, "../sw.ts"), "utf8");
 
 describe("service worker routing config", () => {
-  it("falls back to the cached shell", () => {
-    expect(NAVIGATION_FALLBACK).toBe("/index.html");
+  it("falls back to the shell cached under /app, a URL the asset server answers without a redirect", () => {
+    // `/index.html` is redirected to `/`, which is the landing page without a session cookie: a worker installed on a
+    // signed-out visit to /login cached the landing page as the shell and served it for /login on every reload.
+    expect(NAVIGATION_FALLBACK).toBe("/app");
+    expect(isShellNavigation(NAVIGATION_FALLBACK)).toBe(true);
+  });
+
+  it("precaches the built index.html under the fallback URL and keeps its revision", () => {
+    const out = precacheShellUnderFallback([
+      { url: "index.html", revision: "r1" },
+      { url: "assets/app.js", revision: null },
+    ]);
+    expect(out).toEqual([
+      { url: "app", revision: "r1" },
+      { url: "assets/app.js", revision: null },
+    ]);
+    expect(new URL(out[0]!.url, "https://zptah.app/sw.js").pathname).toBe(NAVIGATION_FALLBACK);
+    expect(() => precacheShellUnderFallback([{ url: "assets/app.js" }])).toThrow(/index\.html/);
+  });
+
+  it("refuses to precache a redirected or failed response", () => {
+    const ok = new Response("<html>", { status: 200 });
+    expect(precacheableResponse(ok)).toBe(ok);
+    const redirected = new Response("<html>landing", { status: 200 });
+    Object.defineProperty(redirected, "redirected", { value: true });
+    expect(precacheableResponse(redirected)).toBeNull();
+    expect(precacheableResponse(new Response("", { status: 404 }))).toBeNull();
   });
 
   it.each(["/api/me", "/api/desktops/abc", "/relay/room", "/relay/", "/", "/home", "/home/", "/landing", "/landing/", "/landing/landing.css", "/?utm_source=hn", "/home?ref=x", "/home/?ref=x", "/landing?x=1", "/privacy", "/privacy/", "/privacy?x=1"])("denies the shell for %s", (target) => {

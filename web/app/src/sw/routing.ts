@@ -2,8 +2,32 @@
 // predicates, no service worker globals, so a unit test can read it and check-dist can compare it with
 // the built sw.js. sw.ts is the only consumer that wires it into Workbox.
 
-/** The shell document every navigation falls back to when offline. */
-export const NAVIGATION_FALLBACK = "/index.html";
+/**
+ * The URL the shell document is precached under, and that every navigation falls back to. Not `/index.html`: the
+ * asset server answers `/index.html` with a 307 to `/` (Cloudflare `html_handling: auto-trailing-slash`), and `/` is
+ * the landing page for a request without a session cookie. A worker installed on a signed-out visit to /login then
+ * cached the landing page as the shell and served it for /login and every app route until a hard reload. `/app` is an
+ * SPA route the asset server answers with index.html directly (`not_found_handling: single-page-application`).
+ */
+export const NAVIGATION_FALLBACK = "/app";
+
+/** The build's precache entry for the shell document (relative to the worker, as vite-plugin-pwa writes it). */
+const SHELL_BUILD_ENTRY = "index.html";
+
+/** Precache the built index.html under NAVIGATION_FALLBACK instead of its file name (vite.config.ts manifestTransforms). */
+export function precacheShellUnderFallback<T extends { url: string }>(entries: T[]): T[] {
+  if (!entries.some((entry) => entry.url === SHELL_BUILD_ENTRY)) throw new Error(`precache manifest has no ${SHELL_BUILD_ENTRY}`);
+  return entries.map((entry) => (entry.url === SHELL_BUILD_ENTRY ? { ...entry, url: NAVIGATION_FALLBACK.slice(1) } : entry));
+}
+
+/**
+ * Workbox `cacheWillUpdate` for the precache: keep only a direct 200. A redirected answer is a different document than
+ * the one the manifest names (the landing page, a login page of a proxy), and caching it would serve that document for
+ * every navigation. Refusing it fails the install, so the worker that is already running keeps serving.
+ */
+export function precacheableResponse(response: Response): Response | null {
+  return response.ok && !response.redirected && response.type !== "opaqueredirect" ? response : null;
+}
 
 /**
  * Navigations that must reach the network and never get the shell: the API and the relay (a response of either is
