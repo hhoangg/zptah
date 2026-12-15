@@ -611,6 +611,56 @@ fn a_session_call_on_a_cloud_instance_is_held_by_the_cloud_class_too() {
 }
 
 #[test]
+fn a_cloud_delete_of_a_session_is_held_by_the_cloud_class() {
+    let mut autonomy = Autonomy::default();
+    autonomy.classes.insert(Class::Sessions, Level::Act);
+    autonomy.classes.insert(Class::Cloud, Level::Observe);
+    let none = Intent::default();
+    for cloud in ["stop", "delete"] {
+        let input = json!({"sessionId": 4, "cloud": cloud});
+        assert_eq!(
+            level_of("sessions.delete", &input, &autonomy, &none),
+            (Some(Class::Cloud), Level::Observe),
+            "{cloud}"
+        );
+        assert!(matches!(
+            decide("sessions.delete", &input, &autonomy, &none, Caller::Chat),
+            Decision::Refuse(_)
+        ));
+    }
+    // A local delete stays with Sessions (and still asks for the deletion rule).
+    let local = json!({"sessionId": 4});
+    assert_eq!(
+        level_of("sessions.delete", &local, &autonomy, &none).0,
+        Some(Class::Sessions)
+    );
+}
+
+#[test]
+fn a_bound_call_may_not_set_what_the_owner_did_not_approve() {
+    // The approved prompt alone passes.
+    assert_eq!(
+        bound_call_refusal(&json!({"proposalId": "p_1", "sessionId": 3, "prompt": "Fix it"})),
+        None
+    );
+    assert_eq!(
+        bound_call_refusal(&json!({"proposalId": "p_1", "project": "/p", "prompt": "x", "target": null, "model": ""})),
+        None
+    );
+    // A cloud target is refused whatever the Cloud level, so Observe can never be passed.
+    let cloud = json!({"proposalId": "p_1", "project": "/p", "prompt": "x", "target": {"kind": "sandbox", "instance": "new"}});
+    assert!(bound_call_refusal(&cloud).unwrap().contains("`target`"));
+    for field in ["runtimeMode", "account", "harness", "model"] {
+        let mut input = json!({"proposalId": "p_1", "sessionId": 3, "prompt": "x"});
+        input[field] = json!("other");
+        assert!(
+            bound_call_refusal(&input).unwrap().contains(field),
+            "{field}"
+        );
+    }
+}
+
+#[test]
 fn the_card_shows_the_goal_the_cloud_target_and_what_a_hard_rule_matched() {
     let start = json!({"project": "/p", "prompt": "Fix CI", "goal": "the PR is merged", "target": {"kind": "codespace"}});
     let shown = details("sessions.start", &start).unwrap();
