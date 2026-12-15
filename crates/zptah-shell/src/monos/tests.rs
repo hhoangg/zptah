@@ -1704,6 +1704,52 @@ fn compact_now_in_a_mono_chat_asks_for_a_checkpoint_first(cx: &mut TestAppContex
     assert_eq!(chat_phase, Some("Saving checkpoint…"));
 }
 #[gpui::test]
+fn a_mono_turn_over_the_compact_threshold_saves_its_checkpoint_and_compacts_once(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    let chat = visual.update(|_, cx| s.manager.read(cx).chat().unwrap());
+    chat.update(visual, |view, _| {
+        view.summary.provider = "claude".into();
+        view.summary.provider_id = Some("claude-mono-session".into());
+    });
+    let checkpoint_requests = |visual: &mut gpui::VisualTestContext| {
+        visual.update(|_, cx| {
+            s.manager
+                .read(cx)
+                .roster
+                .get(&s.id)
+                .unwrap()
+                .outbox
+                .iter()
+                .filter(|message| message.text.starts_with("[Checkpoint]"))
+                .count()
+        })
+    };
+    // The turn ends past the threshold: the app goes through the manager, which asks for the
+    // checkpoint first, instead of compacting the chat itself.
+    chat.update(visual, |view, cx| {
+        view.finish_turn_with_context_for_test("Ready", false, 523_000, 1_000_000, cx)
+    });
+    let (phase, busy) =
+        visual.update(|_, cx| (s.manager.read(cx).compact_phase(&s.id), chat.read(cx).busy));
+    assert_eq!(phase, Some("checkpoint"));
+    assert!(!busy, "no compaction before the checkpoint");
+    assert_eq!(checkpoint_requests(visual), 1);
+    // The checkpoint turn itself ends past the threshold: the run in progress is left alone, so
+    // there is no second compaction and no second request.
+    chat.update(visual, |view, cx| {
+        view.finish_turn_with_context_for_test("Ready", false, 530_000, 1_000_000, cx)
+    });
+    let (phase, busy) =
+        visual.update(|_, cx| (s.manager.read(cx).compact_phase(&s.id), chat.read(cx).busy));
+    assert_eq!(phase, Some("checkpoint"));
+    assert!(!busy, "the backstop does not compact during Compact now");
+    assert_eq!(checkpoint_requests(visual), 1);
+}
+#[gpui::test]
 fn a_failed_checkpoint_turn_does_not_make_compact_now_wait_and_the_app_writes_its_own(
     cx: &mut TestAppContext,
 ) {
