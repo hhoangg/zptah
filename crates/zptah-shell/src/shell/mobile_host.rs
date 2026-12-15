@@ -873,6 +873,10 @@ impl Shell {
                         // list shows it. Cloud and remote sessions have their own filing above.
                         None if !for_chief
                             && !summary.cwd.is_empty()
+                            && summary.cwd != "~"
+                            && monocode_core::project_add::home_dir().is_none_or(|home| {
+                                monocode_core::files::path_key(&home.to_string_lossy()) != key
+                            })
                             && !summary
                                 .cwd
                                 .starts_with(monocode_core::remote::REMOTE_PATH_PREFIX)
@@ -2841,7 +2845,7 @@ impl Shell {
         // Folders are global. A device with a project selection may change an existing folder
         // (rename, delete, move a session into it) only when the folder holds at least one
         // session this device may see. It may still create folders and move its own sessions.
-        if let Some(selected) = &device.projects {
+        if device.projects.is_some() || device.monos.is_some() {
             let target = match &op {
                 folders::Op::Rename { folder, .. } | folders::Op::Delete { folder } => {
                     Some(folder.as_str())
@@ -2849,7 +2853,7 @@ impl Shell {
                 folders::Op::Move { folder, .. } => folder.as_deref(),
                 folders::Op::Create { .. } => None,
             };
-            if let Some(folder) = target.and_then(|id| self.groups.folder(id)) {
+            if let Some(id) = target {
                 // A device with a Mono selection never counts a Mono's session as visible
                 // (the catalog hides the sessions of Monos it did not select).
                 let sees = |id: &i64| {
@@ -2859,13 +2863,18 @@ impl Shell {
                                 .monos
                                 .as_ref()
                                 .is_some_and(|m| m.read(cx).owned_by_a_mono(*id)))
-                        && self
-                            .mobile_session_project(*id, cx)
-                            .is_some_and(|project| selected.contains(&project))
+                        && device.projects.as_ref().is_none_or(|selected| {
+                            self.mobile_session_project(*id, cx)
+                                .is_some_and(|project| selected.contains(&project))
+                        })
                 };
-                if !folder.session_ids.iter().any(sees) {
-                    // The code the web expects; the same answer for any folder the device
-                    // may not see, so it learns nothing about the folder.
+                // The code the web expects; the same answer for a folder the device may not see
+                // and for an id that does not exist, so it learns nothing about either.
+                if !self
+                    .groups
+                    .folder(id)
+                    .is_some_and(|folder| folder.session_ids.iter().any(sees))
+                {
                     return Err(policy::Code::NotSelected.failure());
                 }
             }
@@ -5225,6 +5234,22 @@ mod tests {
                 );
                 assert_eq!(shell.groups.folder("f2").unwrap().name, "New folder");
                 assert_eq!(shell.groups.folder("f2").unwrap().session_ids, [b]);
+                // An id that does not exist gets the same answer, so a device cannot tell a
+                // folder it may not see from one that is not there; this holds for a device
+                // narrowed by Monos alone as well.
+                let mono_only = web(None, Some(vec!["m1".into()]));
+                for device in [&restricted, &mono_only] {
+                    assert_eq!(
+                        run(
+                            shell,
+                            device,
+                            "folder.delete",
+                            json!({"folderId": "nope"}),
+                            cx
+                        ),
+                        not_found
+                    );
+                }
                 // A folder holding one of its own sessions still works.
                 let own = shell.groups.folder_of(a).unwrap().id.clone();
                 assert!(

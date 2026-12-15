@@ -4784,6 +4784,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_web_only_loose_session_reaches_unrestricted_web_devices_and_nobody_else() {
+        let (host, _events, phone) = paired();
+        host.set_flags_for_test(true, true);
+        let mut control = web_row("wc", "web-control");
+        control.permission = Permission::Control;
+        host.add_device_for_test(control);
+        let mut narrowed = web_row("wn", "web-narrowed");
+        narrowed.permission = Permission::Control;
+        narrowed.projects = Some(vec!["a".into()]);
+        host.add_device_for_test(narrowed);
+        // "loose" is a folder the app has not registered: not in `projects`, marked web only.
+        host.publish(json!({
+            "projects": [{"id":"a"}],
+            "monos": [],
+            "sessions": [
+                {"id":"loose","projectId":"loose-p","title":"t","webOnly":true},
+                {"id":"a0","projectId":"a","title":"t"}
+            ],
+        }))
+        .unwrap();
+        let call = |method: &str| json!({"version":VERSION,"id":"x","method":method,"params":{}});
+        for method in ["workspace.list", "sessions.list"] {
+            let phone_reply = host.handle(&phone, call(method)).await.unwrap();
+            assert!(!phone_reply.to_string().contains("loose"), "{method} phone");
+            let narrowed_reply = host.handle_web("web-narrowed", call(method)).await.unwrap();
+            assert!(
+                !narrowed_reply.to_string().contains("loose"),
+                "{method} narrowed"
+            );
+            let web_reply = host.handle_web("web-control", call(method)).await.unwrap();
+            assert!(web_reply.to_string().contains("loose"), "{method} web");
+            assert!(
+                !web_reply.to_string().contains("webOnly"),
+                "{method} marker"
+            );
+        }
+        std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
     async fn sessions_list_without_a_project_counts_only_the_monos_a_device_selected() {
         let (host, _events, _phone) = paired();
         host.set_flags_for_test(true, true);

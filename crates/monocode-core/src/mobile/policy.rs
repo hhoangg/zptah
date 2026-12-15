@@ -1311,6 +1311,10 @@ fn capabilities_with(flags: &PolicyFlags, approvals_gate: bool) -> Vec<String> {
     list.push("workflows".to_owned());
     // `host.health` (a read): CPU, memory and the heavy processes, for the status chip of the footer.
     list.push("hostHealth".to_owned());
+    // `sessions.list` without a `projectId` lists every project the device may see, and `folder.*`
+    // methods take no project: the web shows its All list and global folders on these.
+    list.push("allSessions".to_owned());
+    list.push("globalFolders".to_owned());
     list
 }
 
@@ -1329,6 +1333,18 @@ mod tests {
         }
         let flags = PolicyFlags::default();
         assert!(capabilities_with(&flags, false).contains(&"workflows".to_owned()));
+    }
+
+    #[test]
+    fn the_catalog_advertises_all_sessions_and_global_folders() {
+        let list = capabilities_with(&PolicyFlags::default(), false);
+        for name in ["allSessions", "globalFolders"] {
+            assert!(list.contains(&name.to_owned()), "{name}");
+            assert!(
+                super::super::web_link::frame::KNOWN_CAPABILITIES.contains(&name),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -2265,7 +2281,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
         assert_eq!(
@@ -2280,7 +2298,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
         // The gate alone does not list approvals: the desktop toggle is needed too.
@@ -2293,7 +2313,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
         let toggle = PolicyFlags {
@@ -2309,7 +2331,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
         assert_eq!(
@@ -2322,7 +2346,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
         assert_eq!(
@@ -2338,7 +2364,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
     }
@@ -2363,7 +2391,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
         assert_eq!(
@@ -2376,7 +2406,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
         assert_eq!(
@@ -2391,7 +2423,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
         assert_eq!(
@@ -2403,7 +2437,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
     }
@@ -2486,7 +2522,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
         assert_eq!(
@@ -2499,7 +2537,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
     }
