@@ -2355,9 +2355,19 @@ fn configure_cli(
                         .env("CODEX_SQLITE_HOME", &home)
                         .args(["-c", &format!("sqlite_home={sqlite_home}")]);
                 } else {
+                    // What Codex will see: `Profile::apply` already set or removed these.
+                    let has_api_key = ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"]
+                        .iter()
+                        .any(
+                            |key| match command.get_envs().find(|(name, _)| name == key) {
+                                Some((_, value)) => value.is_some_and(|v| !v.is_empty()),
+                                None => std::env::var_os(key).is_some_and(|v| !v.is_empty()),
+                            },
+                        );
                     crate::mono::codex_login_check(
-                        &request.settings.account,
-                        &request.settings.environment,
+                        &codex_home_of(command),
+                        has_api_key,
+                        &request.settings.account.id,
                     )?;
                 }
             }
@@ -2843,6 +2853,8 @@ mod tests {
             "[mcp_servers.deploy]\ncommand = \"deploy-mcp\"\n",
         )
         .unwrap();
+        // A fake login: a Mono's Codex launch refuses a home that cannot sign in.
+        std::fs::write(home.path().join("auth.json"), "{\"fake\":true}").unwrap();
         let app = format!("mcp_servers.{}.command=", crate::mono::bridge::MCP_SERVER);
         for isolate in [true, false] {
             let request = isolated_request(Kind::Codex, project.path(), isolate);

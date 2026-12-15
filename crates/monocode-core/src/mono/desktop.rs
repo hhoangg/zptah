@@ -253,52 +253,45 @@ pub(crate) fn codex_home(root: &Path, account: &str) -> Result<Option<PathBuf>, 
 }
 
 /// A Mono's Codex chat with no private login runs on the account's own Codex home, like any
-/// other Codex chat. Fail with a clear message when that cannot sign in either, instead of
-/// letting Codex send requests with no bearer and report a bare 401.
+/// other Codex chat. Fail with a clear message when that home cannot sign in and no API key is
+/// set, instead of letting Codex send requests with no bearer and report a bare 401.
 pub(crate) fn codex_login_check(
-    account: &crate::accounts::Profile,
-    environment: &std::collections::HashMap<String, String>,
+    home: &Path,
+    has_api_key: bool,
+    account: &str,
 ) -> Result<(), String> {
-    use crate::provider::Kind;
-    let named = account.directory(Kind::Codex)?.is_some();
-    let has = |key: &str| match environment.get(key) {
-        Some(value) => !value.is_empty(),
-        // `Profile::apply` removes the process's keys for a named account.
-        None => !named && std::env::var_os(key).is_some_and(|v| !v.is_empty()),
-    };
-    if ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"]
-        .into_iter()
-        .any(has)
-    {
-        return Ok(());
-    }
-    let home = match environment.get("CODEX_HOME") {
-        Some(home) if !home.is_empty() && !named => PathBuf::from(home),
-        _ => account.home(Kind::Codex)?,
-    };
-    if codex_has_login(&home) {
+    if has_api_key || codex_has_login(home) {
         return Ok(());
     }
     Err(format!(
-        "Codex is not signed in for the account this Mono uses ({}). Sign in to Codex for that \
-         account (Settings > Accounts, or codex login), then send the message again.",
-        account.id
+        "Codex is not signed in for the account this Mono uses ({account}). Sign in to Codex for \
+         that account (Settings > Accounts, or codex login), then send the message again."
     ))
 }
 
 /// Whether a Codex home can authenticate: an `auth.json` file (never opened here), or a
-/// `config.toml` that keeps the credentials outside the folder (the system keyring).
+/// `config.toml` that keeps the credentials outside the folder (the system keyring) or names its
+/// own model provider (which brings its own key).
 pub(crate) fn codex_has_login(home: &Path) -> bool {
     if home.join("auth.json").is_file() {
         return true;
     }
     std::fs::read_to_string(home.join("config.toml")).is_ok_and(|config| {
         config.lines().any(|line| {
-            let line = line.trim();
-            line.starts_with("cli_auth_credentials_store")
-                && !line.split_once('=').is_some_and(|(_, v)| {
-                    v.split('#').next().unwrap_or("").trim().trim_matches('"') == "file"
-                })
+            let Some((key, value)) = line.split_once('=') else {
+                return false;
+            };
+            let value = value
+                .split('#')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches('"');
+            match key.trim() {
+                "cli_auth_credentials_store" => value != "file",
+                "model_provider" => !value.is_empty(),
+                _ => false,
+            }
         })
     })
 }
@@ -484,23 +477,16 @@ mod tests {
 
     #[test]
     fn mono_codex_without_any_login_fails_with_a_clear_message() {
-        use std::collections::HashMap;
         let temp = tempfile::tempdir().unwrap();
-        let account = crate::accounts::Profile::new("work", temp.path());
-        let home = account
-            .directory(crate::provider::Kind::Codex)
-            .unwrap()
-            .unwrap();
-        std::fs::create_dir_all(&home).unwrap();
-        let error = codex_login_check(&account, &HashMap::new()).unwrap_err();
+        let home = temp.path();
+        let error = codex_login_check(home, false, "work").unwrap_err();
         assert!(
             error.contains("not signed in") && error.contains("work"),
             "{error}"
         );
-        let key = HashMap::from([("OPENAI_API_KEY".to_string(), "fake".to_string())]);
-        assert!(codex_login_check(&account, &key).is_ok());
+        assert!(codex_login_check(home, true, "work").is_ok());
         std::fs::write(home.join("auth.json"), "{\"fake\":true}").unwrap();
-        assert!(codex_login_check(&account, &HashMap::new()).is_ok());
+        assert!(codex_login_check(home, false, "work").is_ok());
     }
 
     #[test]
@@ -517,6 +503,8 @@ mod tests {
         assert!(codex_has_login(home));
         std::fs::write(&config, "model = \"gpt-5\"\n").unwrap();
         assert!(!codex_has_login(home));
+        std::fs::write(&config, "model_provider = \"azure\"\n").unwrap();
+        assert!(codex_has_login(home));
     }
 
     #[test]
