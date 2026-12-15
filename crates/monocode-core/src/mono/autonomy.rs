@@ -433,8 +433,12 @@ pub fn rule_in_text(text: &str) -> Option<&'static HardRule> {
 }
 
 /// The words around the first affirmative ask in `text` to break a hard rule, so a card can show
-/// what triggered it even when the rest of the text is clipped.
+/// what triggered it even when the rest of the text is clipped. Secrets are masked in the whole
+/// text before the clause is cut, so a token straddling the edge of the window cannot show its
+/// unmasked tail (a cut token no longer matches the patterns that need its full length).
 pub fn rule_clause(text: &str) -> Option<String> {
+    let masked = super::memory::redact_output(text);
+    let text = masked.as_str();
     for pattern in [merge_pattern(), force_push_pattern()] {
         if let Some(m) = pattern.find_iter(text).find(|m| !negated(text, m.start())) {
             let start = text[..m.start()]
