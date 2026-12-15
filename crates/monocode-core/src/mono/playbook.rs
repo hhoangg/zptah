@@ -18,8 +18,6 @@ use std::path::Path;
 
 /// The most of the playbook the context carries; the rest is read with `playbook.read`.
 pub const CONTEXT_MAX_BYTES: usize = 12_000;
-/// The longest playbook the app saves.
-pub const MAX_BYTES: usize = 64 * 1024;
 
 /// The `<playbook>` block of the Mono's context, or nothing without a playbook.
 pub fn section(text: &str) -> String {
