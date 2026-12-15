@@ -291,3 +291,20 @@ fn rereading_the_newest_page_keeps_the_older_pages_already_shown() {
     assert_eq!(seqs(&merge_newest(old, same)), [8, 7, 6, 5, 4, 3, 2, 1]);
     assert!(merge_newest(vec![row(1)], Vec::new()).is_empty());
 }
+
+#[test]
+fn a_session_call_held_by_cloud_is_logged_under_cloud() {
+    let mut levels = autonomy::Autonomy::default();
+    levels.classes.insert(autonomy::Class::Sessions, Level::Act);
+    levels
+        .classes
+        .insert(autonomy::Class::Cloud, Level::Propose);
+    let input =
+        json!({"project": "/p", "prompt": "x", "target": {"kind": "sandbox", "instance": "new"}});
+    let (class, level) = autonomy::level_of("sessions.start", &input, &levels, &intent());
+    assert_eq!(level, Level::Propose);
+    let entry =
+        Entry::new(5, "m1", 3, "sessions.start", &input, level, &intent(), None).held_by(class);
+    assert_eq!(entry.class, autonomy::Class::Cloud.id());
+    assert_eq!(entry.level, Level::Propose);
+}
