@@ -4,6 +4,7 @@
 import { useState, type FormEvent } from "react";
 import { FOLDER_NAME_MAX, type FolderCard, type SessionCard } from "@monoptah/protocol";
 import { useCatalog, useLinkMutation } from "@/data";
+import { useCapability } from "@/version";
 import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/ConfirmDialog";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/ui/dialog";
@@ -32,8 +33,9 @@ export function AddToFolderDialog({ desktopId, session, open, onOpenChange }: Se
 
 function AddToFolderForm({ desktopId, session, onOpenChange }: Omit<SessionDialogProps, "open">) {
   const catalog = useCatalog();
+  const globalFolders = useCapability("globalFolders");
   const folders = scopeFolders(catalog.data?.folders, session.projectId);
-  const scope = folderProjectParam(catalog.data?.folders, session.projectId);
+  const scope = folderProjectParam(globalFolders, session.projectId);
   const current = folderOf(folders, session.id);
   const [name, setName] = useState("");
   const move = useLinkMutation("folder.move");

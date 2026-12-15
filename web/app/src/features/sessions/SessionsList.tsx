@@ -14,10 +14,10 @@ import { useSessionPages, visibleSessions } from "./useSessionPages";
 import { useWindowedList } from "./useWindowedList";
 
 /** The sessions of `projectId` (every project when null) for a search, scoped to a worktree; the filter is applied by the list. */
-export function useProjectSessions(projectId: string | null, query: string, worktree: Worktree | null) {
+export function useProjectSessions(projectId: string | null, query: string, worktree: Worktree | null, enabled = true) {
   const needle = query.trim();
   const catalog = useCatalog();
-  const pages = useSessionPages(projectId, needle);
+  const pages = useSessionPages(projectId, needle, enabled);
   const recent = (catalog.data?.sessions ?? []).filter((session) => projectId === null || session.projectId === projectId);
   const sessions = visibleSessions(pages.paged, recent, needle).filter((session) => inWorktree(session, worktree));
   const folders = scopeFolders(catalog.data?.folders, projectId);

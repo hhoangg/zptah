@@ -24,7 +24,7 @@ import { clearSlots, registerSlot } from "@/ui/slots";
 import { DesktopSwitcher } from "@/features/desktops/DesktopSwitcher";
 import { AppShell } from "./AppShell";
 import { AppearanceSection } from "@/features/settings/AppearanceSection";
-import { LEGACY_LAYOUT_MODE_KEY, PANEL_WIDTH_KEY, SIDEBAR_COLLAPSED_KEY, SIDEBAR_WIDTH_KEY, dockedPanelMax, reloadLayoutPrefs, useLayoutPrefs } from "./layoutPrefs";
+import { LEGACY_LAYOUT_MODE_KEY, LEGACY_SESSION_LIST_WIDTH_KEY, PANEL_WIDTH_KEY, SIDEBAR_COLLAPSED_KEY, SIDEBAR_WIDTH_KEY, dockedPanelMax, reloadLayoutPrefs, useLayoutPrefs } from "./layoutPrefs";
 import { closeCommandPalette, isCommandPaletteOpen, openCommandPalette } from "./palette";
 import { clearPanels, closePanel, openPanel, registerPanel, usePanels } from "./panels";
 import { clearCreateMonoRequest } from "@/features/monos/createRequest";
@@ -340,6 +340,12 @@ describe("one layout: the focused layout at every width", () => {
       expect(useLayoutPrefs.getState().sidebarWidth).toBe(340);
       expect("layoutMode" in useLayoutPrefs.getState()).toBe(false);
     }
+  });
+
+  it("removes the retired session-list width key on load", () => {
+    localStorage.setItem(LEGACY_SESSION_LIST_WIDTH_KEY, "420");
+    reloadLayoutPrefs();
+    expect(localStorage.getItem(LEGACY_SESSION_LIST_WIDTH_KEY)).toBeNull();
   });
 
   it("the Appearance card has the colour scheme and no layout picker, at any width", () => {

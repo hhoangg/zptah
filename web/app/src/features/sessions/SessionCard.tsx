@@ -12,6 +12,7 @@ import { useRef, useState } from "react";
 import type { SessionCard as SessionCardData } from "@monoptah/protocol";
 import { useCloseSessionTab } from "@/features/layout/tabs/useCloseSessionTab";
 import { useCatalog, useLinkMutation } from "@/data";
+import { useCapability } from "@/version";
 import { useLinkState } from "@/link";
 import { LONG_PRESS_SURFACE, useLongPress } from "@/lib/useLongPress";
 import { cn } from "@/lib/utils";
@@ -203,14 +204,17 @@ function SwipeButton({ label, icon, className, ...props }: { label: string; icon
 function useSessionRowActions(session: SessionCardData, readOnly: boolean) {
   const capabilities = useLinkState((state) => state.capabilities);
   const context = { target: session.target ?? null, desktopCapabilities: capabilities };
+  // A session of a folder the app has not registered as a project has no project page: no Files, Changes or Git for it.
+  const projects = useCatalog().data?.projects;
+  const inProject = !projects || projects.some((project) => project.id === session.projectId);
   const [confirming, setConfirming] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const [filing, setFiling] = useState(false);
   return {
-    canFiles: sessionCan("files", context),
-    canChanges: sessionCan("changes", context),
-    canGit: sessionCan("git", context),
+    canFiles: inProject && sessionCan("files", context),
+    canChanges: inProject && sessionCan("changes", context),
+    canGit: inProject && sessionCan("git", context),
     // A read-only device does not see the actions that change the session (F-25).
     canArchive: !readOnly,
     canDelete: sessionCan("delete", context) && !readOnly,
@@ -243,7 +247,7 @@ function SessionCardMenu({ desktopId, session, actions, touch, open, onOpenChang
   // Kept here, not in the menu items, which unmount when the menu closes.
   const unfile = useLinkMutation("folder.move");
   const refresh = useRefreshSessions(desktopId);
-  const catalogFolders = useCatalog().data?.folders;
+  const globalFolders = useCapability("globalFolders");
   const params = { desktopId, projectId: session.projectId };
 
   return (
@@ -312,7 +316,7 @@ function SessionCardMenu({ desktopId, session, actions, touch, open, onOpenChang
               <FolderMenuItems
                 session={session}
                 onAdd={() => setFiling(true)}
-                onRemove={() => unfile.mutate({ ...folderProjectParam(catalogFolders, session.projectId), conversationId: session.id, folderId: null }, { onSuccess: refresh })}
+                onRemove={() => unfile.mutate({ ...folderProjectParam(globalFolders, session.projectId), conversationId: session.id, folderId: null }, { onSuccess: refresh })}
               />
               <DropdownMenuItem onSelect={() => setArchiving(true)}>
                 <Icon name="archive" size={18} />

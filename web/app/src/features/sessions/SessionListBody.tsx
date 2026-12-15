@@ -3,6 +3,7 @@
 // Project section (All by default); with one it is that project's page (`ProjectScreen`) and the project is fixed.
 import { useState, type ReactNode } from "react";
 import { useCatalog } from "@/data";
+import { useCapability } from "@/version";
 import { Input } from "@/ui/input";
 import { NowWorking } from "./NowWorking";
 import { useSessionActivity } from "./activityStore";
@@ -18,12 +19,19 @@ export function SessionListBody({ desktopId, projectId, tools = null }: { deskto
   const readOnly = useReadOnly();
   const catalog = useCatalog();
   // The Project filter of the list of every project. It is not kept: a list always opens on All.
-  const [chosen, setChosen] = useState<string | null>(null);
-  const scope = projectId ?? chosen;
+  const [picked, setChosen] = useState<string | null>(null);
+  // A desktop without `allSessions` cannot list every project: its list is always one project's (the first until one is
+  // chosen) and All is not offered. A choice that is no longer a project of this device (archived, deselected) is dropped.
+  const allSessions = useCapability("allSessions");
+  const projects = catalog.data?.projects;
+  const chosen = picked !== null && projects?.some((project) => project.id === picked) ? picked : null;
+  const scope = projectId ?? chosen ?? (allSessions ? null : (projects?.[0]?.id ?? null));
+  // Without All and without any project there is nothing to ask for.
+  const ready = projectId !== undefined || allSessions || scope !== null;
   const [text, setText] = useState("");
   const query = useDebouncedValue(text, SEARCH_DEBOUNCE_MS);
   const [filter, updateFilter] = useSessionFilter();
-  const sessions = useProjectSessions(scope, query, null);
+  const sessions = useProjectSessions(scope, query, null, ready);
   const activity = useSessionActivity(scope);
   const hasPill = activity.working.length + activity.finished.length > 0;
 
@@ -34,7 +42,8 @@ export function SessionListBody({ desktopId, projectId, tools = null }: { deskto
         <Input type="search" aria-label="Search sessions" placeholder="Search sessions" autoComplete="off" value={text} onChange={(event) => setText(event.target.value)} />
         <SessionFilterMenu value={filter} onChange={updateFilter} harnesses={harnessesInSessions(sessions.sessions)}
           projects={projectId === undefined ? catalog.data?.projects : undefined}
-          project={chosen}
+          project={projectId === undefined ? scope : null}
+          allowAll={allSessions}
           onProject={setChosen}
         />
       </div>

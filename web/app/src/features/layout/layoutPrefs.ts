@@ -10,6 +10,8 @@ export const SIDEBAR_WIDTH_KEY = "monoptah.layout.sidebarWidth";
 export const PANEL_WIDTH_KEY = "monoptah.layout.panelWidth";
 /** The retired Classic or Focused choice: every browser now gets the focused layout, so the key is removed on load. */
 export const LEGACY_LAYOUT_MODE_KEY = "monoptah.layout.mode";
+/** The retired width of the session-list column: nothing reads it any more, so the key is removed on load. */
+export const LEGACY_SESSION_LIST_WIDTH_KEY = "monoptah.layout.sessionListWidth";
 
 export const SIDEBAR_WIDTH = { min: 320, max: 360, default: 320 } as const;
 export const PANEL_WIDTH = { min: 380, max: 480, default: 420 } as const;
@@ -81,6 +83,7 @@ function remove(key: string): void {
 function load(): Pick<LayoutPrefsState, "sidebarCollapsed" | "sidebarWidth" | "panelWidth"> {
   // The layout mode is retired: whatever a browser stored, it gets the one layout, and the key goes.
   remove(LEGACY_LAYOUT_MODE_KEY);
+  remove(LEGACY_SESSION_LIST_WIDTH_KEY);
   return {
     sidebarCollapsed: read(SIDEBAR_COLLAPSED_KEY) === "1",
     sidebarWidth: readWidth(SIDEBAR_WIDTH_KEY, SIDEBAR_WIDTH),

@@ -17,10 +17,12 @@ export interface SessionFilterMenuProps {
   /** The chosen project's id; null is All. */
   project?: string | null;
   onProject?: (projectId: string | null) => void;
+  /** Whether "All projects" is offered (a desktop without `allSessions` lists one project at a time). Default true. */
+  allowAll?: boolean;
 }
 
-export function SessionFilterMenu({ value, onChange, harnesses, projects, project = null, onProject }: SessionFilterMenuProps) {
-  const on = isFilterOn(value) || project !== null;
+export function SessionFilterMenu({ value, onChange, harnesses, projects, project = null, onProject, allowAll = true }: SessionFilterMenuProps) {
+  const on = isFilterOn(value) || (allowAll && project !== null);
   // A hidden agent stays listed even when none of the loaded rows is its, so it can be shown again.
   const agents = harnesses.length > 0 || value.hiddenHarnesses.length > 0 ? [...new Set([...harnesses, ...value.hiddenHarnesses])] : [];
   const toggle = (harness: Harness) =>
@@ -43,11 +45,13 @@ export function SessionFilterMenu({ value, onChange, harnesses, projects, projec
         {projects && onProject ? (
           <>
             <DropdownMenuLabel>Project</DropdownMenuLabel>
-            <DropdownMenuItem role="menuitemradio" aria-checked={project === null} onSelect={() => onProject(null)}>
-              <Icon name="folder" size={18} />
-              <span className="flex-1">All projects</span>
-              {project === null ? <Icon name="check" size={16} /> : null}
-            </DropdownMenuItem>
+            {allowAll ? (
+              <DropdownMenuItem role="menuitemradio" aria-checked={project === null} onSelect={() => onProject(null)}>
+                <Icon name="folder" size={18} />
+                <span className="flex-1">All projects</span>
+                {project === null ? <Icon name="check" size={16} /> : null}
+              </DropdownMenuItem>
+            ) : null}
             {projects.map((candidate) => (
               <DropdownMenuItem key={candidate.id} role="menuitemradio" aria-checked={project === candidate.id} onSelect={() => onProject(candidate.id)}>
                 <Icon name="folder" size={18} />

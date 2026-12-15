@@ -51,11 +51,9 @@ describe("folder grouping", () => {
     expect(scopeFolders(undefined, "p")).toEqual([]);
   });
 
-  it("sends the project to a folder method only for an older desktop, or when no folder tells which it is", () => {
-    expect(folderProjectParam([folder("f1", ["a"])], "p")).toEqual({});
-    expect(folderProjectParam([folder("f1", ["a"], { projectId: "p" })], "p")).toEqual({ projectId: "p" });
-    expect(folderProjectParam([], "p")).toEqual({ projectId: "p" });
-    expect(folderProjectParam(undefined, "p")).toEqual({ projectId: "p" });
+  it("sends the project to a folder method only to a desktop without global folders", () => {
+    expect(folderProjectParam(true, "p")).toEqual({});
+    expect(folderProjectParam(false, "p")).toEqual({ projectId: "p" });
   });
 
   it("matches a query on title, model and branch like sessions.list", () => {

@@ -38,6 +38,10 @@ export const KNOWN_CAPABILITIES = [
   "deviceApproval",
   /** A Control web device may set a Mono's own chat to Full access: warning confirmed and a passkey ticket each time. */
   "monoFullAccess",
+  /** `sessions.list` without a `projectId` lists every project the device may see (the web's All list). */
+  "allSessions",
+  /** Session folders are global: `folder.*` methods take no `projectId` and a folder may hold sessions of any project. */
+  "globalFolders",
 ] as const;
 export type KnownCapability = (typeof KNOWN_CAPABILITIES)[number];
 

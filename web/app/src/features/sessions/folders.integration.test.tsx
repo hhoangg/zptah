@@ -25,6 +25,7 @@ import { clearShortcuts } from "@/features/layout/shortcuts";
 import { clearHooks } from "@/ui/hooks";
 import { clearSlots, registerSlot } from "@/ui/slots";
 import { resetSessionActivity } from "./activityStore";
+import { KNOWN_CAPABILITIES } from "@monoptah/protocol";
 import { DESKTOP_ID, connectMockDesktop, seedWorkspace, type MockLink, type MockLinkOptions } from "./dev/mockLink";
 import { FOLDER_COLLAPSE_KEY, resetFolderCollapse } from "./folders";
 
@@ -236,8 +237,10 @@ describe("folder edits are offered only where the desktop can do them", () => {
     // An older desktop's catalog has no `folders`: drop them from every catalog answer.
     const connection = getLinkConnection(DESKTOP_ID);
     const original = connection.request.bind(connection) as unknown as (method: string, params: unknown, ...rest: unknown[]) => Promise<Record<string, unknown>>;
+    let pages = 0;
     connection.request = (async (method: string, params: unknown, ...rest: unknown[]) => {
       const result = await original(method, params, ...rest);
+      if (method === "sessions.list") pages += 1;
       if (method !== "workspace.list") return result;
       const { folders: _folders, ...older } = result;
       return older;
@@ -250,6 +253,8 @@ describe("folder edits are offered only where the desktop can do them", () => {
         <RouterProvider router={router} />
       </QueryClientProvider>,
     );
+    // The first page replaces the catalog's recent rows: open the menu on a row that stays.
+    await waitFor(() => expect(pages).toBeGreaterThan(0));
     const card = (await screen.findAllByTestId("session-card"))[0]!;
     await user.click(within(card).getByRole("button", { name: /Actions for/ }));
     const menu = await screen.findByRole("menu");
@@ -285,9 +290,9 @@ describe("folder edits are offered only where the desktop can do them", () => {
     await waitFor(() => expect(JSON.parse(localStorage.getItem(key) ?? "{}")).toEqual({}));
   });
 
-  it("sends the project to an older desktop, whose folders still carry one, and lists only that project's folders for a session", async () => {
+  it("sends the project to an older desktop (no globalFolders), whose folders still carry one, and lists only that project's folders for a session", async () => {
     const user = userEvent.setup();
-    mount(390);
+    mount(390, { capabilities: KNOWN_CAPABILITIES.filter((name) => name !== "terminal" && name !== "fileTransfer" && name !== "globalFolders") });
     await folderSection();
     const connection = getLinkConnection(DESKTOP_ID);
     const original = connection.request.bind(connection) as unknown as (method: string, params: unknown, ...rest: unknown[]) => Promise<Record<string, unknown>>;

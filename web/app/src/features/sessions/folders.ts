@@ -18,13 +18,11 @@ export function scopeFolders(folders: readonly FolderCard[] | undefined, project
 }
 
 /**
- * The `projectId` a folder method takes: only an older desktop (whose folders carry one) needs it, a current desktop's
- * folders are global and it is left out. With no folder to tell by (none exist yet) the project is sent, because an
- * older desktop refuses a folder method without it and a current one ignores it.
+ * The `projectId` a folder method takes. A desktop with the `globalFolders` capability has folders of no project and
+ * takes none; an older one refuses a folder method without it, so it gets the session's project.
  */
-export function folderProjectParam(folders: readonly FolderCard[] | undefined, projectId: string): { projectId?: string } {
-  if (!folders || folders.length === 0 || folders.some((folder) => folder.projectId)) return { projectId };
-  return {};
+export function folderProjectParam(globalFolders: boolean, projectId: string): { projectId?: string } {
+  return globalFolders ? {} : { projectId };
 }
 
 /** The ids of every session some folder holds. */

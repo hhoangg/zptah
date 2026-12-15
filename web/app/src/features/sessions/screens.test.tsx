@@ -5,7 +5,8 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { FIXTURE_HANDLERS } from "@monoptah/mock-desktop";
-import { registerPersistAdapter, MemoryPersistAdapter, type PersistAdapter } from "@/data";
+import { KNOWN_CAPABILITIES } from "@monoptah/protocol";
+import { catalogKey, registerPersistAdapter, MemoryPersistAdapter, type PersistAdapter } from "@/data";
 import { getLinkConnection, resetLinkConnections } from "@/link";
 import { clearLinkStores } from "@/link/store.ts";
 import { createQueryClient } from "@/lib/queryClient";
@@ -655,6 +656,43 @@ describe("session list of every project: the Project filter (default All)", () =
     await user.click(within(all).getByRole("menuitemradio", { name: "Gamma Service" }));
     await waitFor(() => expect(screen.queryByTestId("session-card")).toBeNull());
     expect(within(await openFilter(user)).queryAllByRole("menuitemcheckbox")).toHaveLength(0);
+  });
+
+  it("a desktop without allSessions lists one project at a time: the first project, no All, and never a projectless request", async () => {
+    const user = userEvent.setup();
+    mount("", { capabilities: KNOWN_CAPABILITIES.filter((name) => name !== "allSessions" && name !== "fileTransfer" && name !== "terminal") });
+    const calls = spyList();
+    await within(await screen.findByRole("region", { name: "Sessions" })).findAllByTestId("session-card");
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) expect(call).toMatchObject({ projectId: "proj-alpha" });
+    const menu = await openFilter(user);
+    expect(within(menu).queryByRole("menuitemradio", { name: "All projects" })).toBeNull();
+    expect(within(menu).getByRole("menuitemradio", { name: "Example Alpha" })).toHaveAttribute("aria-checked", "true");
+    await user.click(within(menu).getByRole("menuitemradio", { name: "Example Beta" }));
+    await waitFor(() => expect(calls.at(-1)).toMatchObject({ projectId: "proj-beta" }));
+    for (const call of calls) expect(call.projectId).toBeTruthy();
+  });
+
+  it("drops a chosen project that is no longer one of the device's projects and falls back to All", async () => {
+    const user = userEvent.setup();
+    const { queryClient } = mount("");
+    const calls = spyList();
+    await within(await screen.findByRole("region", { name: "Sessions" })).findAllByTestId("session-card");
+    await user.click(within(await openFilter(user)).getByRole("menuitemradio", { name: "Example Beta" }));
+    await waitFor(() => expect(calls.at(-1)).toMatchObject({ projectId: "proj-beta" }));
+    // The desktop stops sharing Example Beta: later catalogs no longer list it.
+    const connection = getLinkConnection(DESKTOP_ID);
+    const original = connection.request.bind(connection) as unknown as (method: string, ...rest: unknown[]) => Promise<Record<string, unknown>>;
+    connection.request = (async (method: string, ...rest: unknown[]) => {
+      const result = await original(method, ...rest);
+      if (method !== "workspace.list") return result;
+      return { ...result, projects: (result.projects as { id: string }[]).filter((project) => project.id !== "proj-beta") };
+    }) as unknown as typeof connection.request;
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: catalogKey(DESKTOP_ID) });
+    });
+    await waitFor(() => expect("projectId" in (calls.at(-1) as object)).toBe(false));
+    expect(within(await openFilter(user)).getByRole("menuitemradio", { name: "All projects" })).toHaveAttribute("aria-checked", "true");
   });
 
   it("the project list of a project's own page has no Project section: the project is fixed there", async () => {
