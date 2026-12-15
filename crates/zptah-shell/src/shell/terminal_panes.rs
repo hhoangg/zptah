@@ -225,6 +225,9 @@ impl Shell {
     /// no session to borrow a scope from, it opens in the dock instead.
     pub(super) fn new_title_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cwd = self.terminal_cwd(cx);
+        if self.refuse_unscoped_terminal(&cwd, cx) {
+            return;
+        }
         self.new_title_terminal_at(cwd, window, cx);
     }
 
@@ -269,6 +272,9 @@ impl Shell {
             return;
         };
         let cwd = self.terminal_cwd(cx);
+        if self.refuse_unscoped_terminal(&cwd, cx) {
+            return;
+        }
         let terminal = self.spawn_terminal(cwd.clone(), cx);
         let pane = self.workspace.next_pane_id();
         self.workspace

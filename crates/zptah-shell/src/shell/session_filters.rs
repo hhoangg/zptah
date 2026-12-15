@@ -23,6 +23,27 @@ impl Shell {
                     .into(),
             );
         }
+        let projects = self.filter_projects(cx);
+        if !projects.is_empty() {
+            items.push(MenuItem::Header("Project".into()));
+            items.push(
+                MenuAction::new("project:", "All")
+                    .checked(filters.project.is_none())
+                    .keep_open()
+                    .into(),
+            );
+            for path in projects {
+                items.push(
+                    MenuAction::new(format!("project:{path}"), self.project_label(&path))
+                        .checked(filters.project.as_deref().is_some_and(|p| {
+                            monocode_core::files::path_key(p)
+                                == monocode_core::files::path_key(&path)
+                        }))
+                        .keep_open()
+                        .into(),
+                );
+            }
+        }
         items.push(MenuItem::Header("Time".into()));
         for (time, id, label) in TimeFilter::OPTIONS {
             items.push(
@@ -35,12 +56,10 @@ impl Shell {
         let providers: Vec<_> = Kind::ALL
             .into_iter()
             .filter(|kind| {
+                // The providers of the sessions the Project filter lets through.
                 self.order.iter().any(|id| {
-                    let session = self.session_metadata(*id, cx);
-                    self.project_of(*id, &session.summary.cwd) == self.workspace.project
-                        && session.summary.has_messages
-                        && session.summary.provider == kind.id()
-                        && self.in_sidebar_worktree_scope(*id, cx)
+                    self.session_metadata(*id, cx).summary.provider == kind.id()
+                        && self.sidebar_listable(*id, cx)
                 })
             })
             .collect();
@@ -63,6 +82,44 @@ impl Shell {
         items
     }
 
+    /// The projects the Project filter offers: the app's projects that are not archived, then
+    /// the ones only a Mono or a listable session points at. A project picked earlier stays
+    /// offered, so it can be switched off.
+    fn filter_projects(&self, cx: &App) -> Vec<String> {
+        use monocode_core::files::path_key;
+        let mut seen = HashSet::new();
+        let mut list = Vec::new();
+        let mut offer = |path: &str, list: &mut Vec<String>| {
+            if !path.is_empty() && path != "~" && seen.insert(path_key(path)) {
+                list.push(path.to_owned());
+            }
+        };
+        for path in &self.workspace.projects {
+            if !self.project_archived(path) {
+                offer(path, &mut list);
+            }
+        }
+        let mono_projects = self
+            .monos
+            .as_ref()
+            .map(|m| m.read(cx).project_paths())
+            .unwrap_or_default();
+        let session_projects = self.order.iter().filter_map(|id| {
+            let session = self.session_metadata(*id, cx);
+            (self.sidebar_class_listable(*id, cx) && !self.sidebar_hidden_sessions.contains(id))
+                .then(|| self.project_of(*id, &session.summary.cwd).to_owned())
+        });
+        for path in mono_projects.into_iter().chain(session_projects) {
+            if !self.project_archived(&path) {
+                offer(&path, &mut list);
+            }
+        }
+        if let Some(path) = &self.workspace.session_filters.project {
+            offer(path, &mut list);
+        }
+        list
+    }
+
     pub(super) fn change_session_filter(&mut self, action: &str, cx: &mut Context<Self>) {
         let filters = &mut self.workspace.session_filters;
         match action {
@@ -77,7 +134,9 @@ impl Shell {
                 self.workspace.preferences.show_archived = false;
             }
             _ => {
-                if let Some(provider) = action.strip_prefix("provider:") {
+                if let Some(project) = action.strip_prefix("project:") {
+                    filters.project = (!project.is_empty()).then(|| project.to_owned());
+                } else if let Some(provider) = action.strip_prefix("provider:") {
                     filters.toggle_provider(provider);
                 } else if let Some(time) = action.strip_prefix("time:").and_then(|id| {
                     TimeFilter::OPTIONS
@@ -145,7 +204,7 @@ mod tests {
                 shell.selected_sessions.insert(b);
                 shell.open_menu(
                     MenuTarget::SessionFilter,
-                    Anchor::Point(gpui::point(px(220.), px(180.))),
+                    Anchor::Point(gpui::point(px(220.), px(40.))),
                     w,
                     cx,
                 );
@@ -168,11 +227,11 @@ mod tests {
                 assert!(state.session_filters.status.working);
             })
             .unwrap();
-        let row = visual.debug_bounds("menu-action-clear").unwrap();
-        visual.simulate_click(row.center(), Default::default());
-        visual.run_until_parked();
+        // With the Project section the menu outgrows its popover and scrolls, so "Clear
+        // filters" sits below the fold: run its action directly.
         window
             .update(visual, |shell, _, cx| {
+                shell.change_session_filter("clear", cx);
                 assert_eq!(shell.sidebar_session_ids(cx).len(), 2);
                 shell.sessions[&a].update(cx, |s, _| s.busy = false);
                 shell.unseen_finished.insert(a);
@@ -187,6 +246,357 @@ mod tests {
                 assert_eq!(shell.sidebar_session_ids(cx), [a]);
                 shell.sessions[&a].update(cx, |s, _| s.summary.updated_at = 1);
                 assert!(shell.sidebar_session_ids(cx).is_empty());
+            })
+            .unwrap();
+    }
+
+    /// A chat with a message in `cwd`, listed through `order` the way the sidebar reads it.
+    fn seed(shell: &mut Shell, cwd: &str, provider: &str, cx: &mut Context<Shell>) -> i64 {
+        let mut summary = locked(&shell.store).unwrap().create(provider, cwd).unwrap();
+        summary.has_messages = true;
+        summary.updated_at = monocode_core::time::now_ms();
+        let id = summary.id;
+        shell.add_loaded(summary, cx);
+        id
+    }
+
+    /// A fresh project folder on disk, so it counts as a real folder.
+    fn folder(name: &str) -> String {
+        let dir = std::env::temp_dir().join(format!(
+            "zptah-project-filter-{name}-{}",
+            monocode_core::mono::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.to_string_lossy().into_owned()
+    }
+
+    /// The fixture's two chats move out of the way so a test owns the list.
+    fn clear(shell: &mut Shell) {
+        shell.order.clear();
+    }
+
+    #[gpui::test]
+    fn the_project_filter_defaults_to_all_and_narrows_to_one_project(cx: &mut TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                clear(shell);
+                let (x, y) = ("/work/proj-x", "/work/proj-y");
+                shell.workspace.add_project(x);
+                shell.workspace.add_project(y);
+                shell.workspace.project = x.into();
+                let in_x = seed(shell, x, "codex", cx);
+                let in_y = seed(shell, y, "claude", cx);
+                assert_eq!(shell.workspace.session_filters.project, None);
+                let all: HashSet<_> = shell.sidebar_session_ids(cx).into_iter().collect();
+                assert_eq!(all, HashSet::from([in_x, in_y]), "All lists every project");
+                shell.change_session_filter("project:/work/proj-y", cx);
+                assert_eq!(shell.sidebar_session_ids(cx), [in_y]);
+                // Switching the current project does not change what the filter lists.
+                shell.workspace.project = x.into();
+                assert_eq!(shell.sidebar_session_ids(cx), [in_y]);
+                assert!(
+                    shell
+                        .workspace
+                        .session_filters
+                        .active(shell.workspace.preferences.show_archived)
+                );
+                shell.change_session_filter("project:", cx);
+                assert_eq!(shell.workspace.session_filters.project, None);
+                assert_eq!(shell.sidebar_session_ids(cx).len(), 2);
+                shell.change_session_filter("project:/work/proj-x", cx);
+                shell.change_session_filter("clear", cx);
+                assert_eq!(shell.workspace.session_filters.project, None);
+                assert_eq!(shell.sidebar_session_ids(cx).len(), 2);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_project_section_lists_unarchived_projects_and_those_only_sessions_know(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, _, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                clear(shell);
+                shell.workspace.projects = vec!["/work/kept".into(), "/work/old".into()];
+                shell.workspace.archived_projects = vec!["/work/old".into()];
+                seed(shell, "/work/loose", "codex", cx);
+                seed(shell, "/work/old", "codex", cx);
+                let offered = shell.filter_projects(cx);
+                assert_eq!(offered, ["/work/kept", "/work/loose"]);
+                let labels: Vec<String> = shell
+                    .filter_menu_items(cx)
+                    .into_iter()
+                    .filter_map(|item| match item {
+                        MenuItem::Action(a) => Some(a.id.to_string()),
+                        _ => None,
+                    })
+                    .filter(|id| id.starts_with("project:"))
+                    .collect();
+                assert_eq!(
+                    labels,
+                    ["project:", "project:/work/kept", "project:/work/loose"]
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_provider_list_follows_the_project_filter(cx: &mut TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                clear(shell);
+                shell.workspace.add_project("/work/proj-x");
+                shell.workspace.add_project("/work/proj-y");
+                shell.workspace.project = "/work/proj-x".into();
+                seed(shell, "/work/proj-x", "codex", cx);
+                seed(shell, "/work/proj-y", "claude", cx);
+                let providers = |shell: &Shell, cx: &App| -> Vec<String> {
+                    shell
+                        .filter_menu_items(cx)
+                        .into_iter()
+                        .filter_map(|item| match item {
+                            MenuItem::Action(a) => Some(a.id.to_string()),
+                            _ => None,
+                        })
+                        .filter(|id| id.starts_with("provider:"))
+                        .collect()
+                };
+                assert_eq!(providers(shell, cx), ["provider:claude", "provider:codex"]);
+                shell.change_session_filter("project:/work/proj-y", cx);
+                assert_eq!(providers(shell, cx), ["provider:claude"]);
+                shell.change_session_filter("project:/work/proj-x", cx);
+                assert_eq!(providers(shell, cx), ["provider:codex"]);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn an_archived_projects_sessions_are_hidden_from_all_and_from_its_filter(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, _, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                clear(shell);
+                shell.workspace.projects = vec!["/work/kept".into()];
+                shell.workspace.archived_projects = vec!["/work/old".into()];
+                shell.workspace.project = "/work/kept".into();
+                let kept = seed(shell, "/work/kept", "codex", cx);
+                seed(shell, "/work/old", "codex", cx);
+                assert_eq!(shell.sidebar_session_ids(cx), [kept]);
+                shell.workspace.session_filters.project = Some("/work/old".into());
+                assert!(shell.sidebar_session_ids(cx).is_empty());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn archiving_the_filtered_project_returns_the_filter_to_all(cx: &mut TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.workspace.add_project("/work/proj-x");
+                shell.workspace.add_project("/work/proj-y");
+                shell.workspace.session_filters.project = Some("/work/proj-y".into());
+                shell.archive_project("/work/proj-y", w, cx);
+                assert_eq!(shell.workspace.session_filters.project, None);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn worktree_focus_narrows_only_its_own_project(cx: &mut TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                clear(shell);
+                let (x, y) = ("/work/proj-x", "/work/proj-y");
+                shell.workspace.add_project(x);
+                shell.workspace.add_project(y);
+                shell.workspace.project = x.into();
+                let main_x = seed(shell, x, "codex", cx);
+                let copy_x = seed(shell, x, "codex", cx);
+                let in_y = seed(shell, y, "claude", cx);
+                shell
+                    .session_worktrees
+                    .insert(copy_x, Some("/work/proj-x-copy".into()));
+                shell.worktree_focus.insert(
+                    x.into(),
+                    crate::worktree_switcher::WorktreeFocus {
+                        path: "/work/proj-x-copy".into(),
+                        branch: None,
+                    },
+                );
+                let listed: HashSet<_> = shell.sidebar_session_ids(cx).into_iter().collect();
+                assert_eq!(listed, HashSet::from([copy_x, in_y]));
+                assert!(!listed.contains(&main_x));
+                shell.change_session_filter("project:/work/proj-y", cx);
+                assert_eq!(shell.sidebar_session_ids(cx), [in_y]);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn sessions_never_listed_stay_out_of_all_and_out_of_a_project_filter(cx: &mut TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                clear(shell);
+                shell.workspace.add_project("/work/proj-x");
+                shell.workspace.project = "/work/proj-x".into();
+                let shown = seed(shell, "/work/proj-x", "codex", cx);
+                let empty = seed(shell, "/work/proj-x", "codex", cx);
+                shell.sessions[&empty].update(cx, |s, _| s.summary.has_messages = false);
+                let sidebar_hidden = seed(shell, "/work/proj-x", "codex", cx);
+                shell.sidebar_hidden_sessions.insert(sidebar_hidden);
+                let step = seed(shell, "/work/proj-x", "codex", cx);
+                shell.workflow_step_started(
+                    step,
+                    "step",
+                    monocode_core::store::WorkflowStepMark {
+                        workflow_id: "w".into(),
+                        run_id: "r".into(),
+                        node_id: "n".into(),
+                    },
+                    cx,
+                );
+                let worker = seed(shell, "/work/proj-x", "codex", cx);
+                shell.orchestration_summaries.insert(
+                    shown,
+                    monocode_core::orchestration::Summary {
+                        live: false,
+                        tasks: vec![monocode_core::orchestration::SummaryTask {
+                            session: Some(worker),
+                            title: "Write the tests".into(),
+                            provider: "codex".into(),
+                            model: None,
+                            status: "completed".into(),
+                        }],
+                    },
+                );
+                let chief = seed(shell, "/work/proj-x", "codex", cx);
+                let habit = seed(shell, "/work/proj-x", "codex", cx);
+                let monos = shell.monos.clone().unwrap();
+                monos.update(cx, |monos, _| {
+                    monos.roster.hidden_sessions.push(chief);
+                    monos.roster.hidden_sessions.push(habit);
+                });
+                assert_eq!(shell.sidebar_session_ids(cx), [shown]);
+                shell.change_session_filter("project:/work/proj-x", cx);
+                assert_eq!(shell.sidebar_session_ids(cx), [shown]);
+                // The Project section never offers a project only hidden chats live in.
+                shell.workspace.session_filters.project = None;
+                shell.workspace.projects.clear();
+                shell.sessions[&shown].update(cx, |s, _| s.summary.has_messages = false);
+                assert!(shell.filter_projects(cx).is_empty());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn opening_a_session_of_an_unlisted_project_adds_it_but_never_unarchives(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, _, _) = super::super::tests::window(cx);
+        let (loose, archived) = (folder("loose"), folder("archived"));
+        let b = window
+            .update(cx, |shell, w, cx| {
+                clear(shell);
+                let a = seed(shell, &loose, "codex", cx);
+                let b = seed(shell, &archived, "codex", cx);
+                shell.workspace.archived_projects = vec![archived.clone()];
+                assert!(!shell.workspace.projects.contains(&loose));
+                // Listed under All before it is a project of the app.
+                let listed = shell.sidebar_session_ids(cx);
+                assert!(listed.contains(&a) && !listed.contains(&b));
+                shell.open(a, w, cx);
+                b
+            })
+            .unwrap();
+        window
+            .update(cx, |shell, w, cx| {
+                assert_eq!(shell.workspace.project, loose);
+                assert!(shell.workspace.projects.contains(&loose));
+                shell.open(b, w, cx);
+                assert_eq!(shell.workspace.project, archived);
+                assert!(!shell.workspace.projects.contains(&archived));
+                assert_eq!(shell.workspace.archived_projects, [archived.clone()]);
+                let state: Workspace =
+                    serde_json::from_str(&shell.latest_state.lock().unwrap()).unwrap();
+                assert!(state.projects.contains(&loose));
+                assert_eq!(state.archived_projects, [archived.clone()]);
+            })
+            .unwrap();
+        for dir in [loose, archived] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[gpui::test]
+    fn opening_a_session_of_a_missing_folder_adds_no_project(cx: &mut TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                clear(shell);
+                let gone = seed(shell, "/work/never-created-folder", "codex", cx);
+                shell.open(gone, w, cx);
+                assert!(
+                    !shell
+                        .workspace
+                        .projects
+                        .iter()
+                        .any(|p| p == "/work/never-created-folder")
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn terminals_and_actions_refuse_a_project_without_a_folder(cx: &mut TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.workspace.project = "~".into();
+                shell.workspace.active = None;
+                let docks = shell.terminals.values().map(Vec::len).sum::<usize>();
+                shell.workspace.actions.insert(
+                    "~".into(),
+                    vec![crate::workspace::ProjectAction {
+                        id: "a".into(),
+                        name: "Deploy".into(),
+                        command: "echo hi".into(),
+                        icon: "play".into(),
+                    }],
+                );
+                shell.run_action("a", w, cx);
+                assert!(shell.error.is_some(), "the refusal is shown");
+                assert_eq!(shell.terminals.values().map(Vec::len).sum::<usize>(), docks);
+                assert!(!shell.workspace.docks.contains_key("~"));
+                shell.error = None;
+                shell.new_terminal(w, cx);
+                assert!(shell.error.is_some());
+                assert!(!shell.workspace.docks.contains_key("~"));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn changing_the_current_project_under_all_keeps_the_list_scope(cx: &mut TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, _, _| {
+                let before = shell.sidebar_scope();
+                shell.workspace.project = "/work/somewhere-else".into();
+                assert_eq!(shell.sidebar_scope(), before);
+                shell.workspace.session_filters.project = Some("/work/a".into());
+                let filtered = shell.sidebar_scope();
+                assert_ne!(filtered, before);
+                shell.workspace.project = "/work/a".into();
+                assert_eq!(shell.sidebar_scope(), filtered);
             })
             .unwrap();
     }

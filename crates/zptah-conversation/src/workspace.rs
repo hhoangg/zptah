@@ -524,8 +524,13 @@ impl Workspace {
         if let Some(saved) = saved.and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()) {
             // The Classic layout is gone; whatever was saved, the app opens on
             // Focus. `classic_layout` is not a field anymore, so it is read here.
-            if saved.get("new_layout_boxy").is_none() {
-                state.new_layout_boxy = saved["classic_layout"].as_bool().unwrap_or(false);
+            // Classic users always saw the boxy frame, so a stored Classic keeps it whatever
+            // `new_layout_boxy` says. A saved `false` is still honored when Classic was off.
+            let classic = saved["classic_layout"].as_bool();
+            if classic == Some(true) {
+                state.new_layout_boxy = true;
+            } else if saved.get("new_layout_boxy").is_none() {
+                state.new_layout_boxy = classic.unwrap_or(false);
             }
             // Keep the native empty-session choice when upgrading from the
             // old games toggle. An explicitly saved new choice always wins.
@@ -686,7 +691,8 @@ impl Workspace {
                 .project_focus
                 .insert(project.clone(), state.active.unwrap());
         }
-        state.add_project(&state.project.clone());
+        // The current project is not added here: opening a session adds a project the app does
+        // not list, on purpose, and restoring must not undo an archive.
         state
     }
     pub fn add_project(&mut self, path: &str) {
@@ -1393,9 +1399,21 @@ mod tests {
     }
 
     #[test]
+    fn restoring_neither_adds_the_current_project_nor_unarchives_it() {
+        let saved = r#"{"project":"/work/old","archived_projects":["/work/old"],"projects":["/work/kept"]}"#;
+        let state = super::Workspace::restore(Some(saved), &[], "/work/launch");
+        assert_eq!(state.project, "/work/old");
+        assert_eq!(state.archived_projects, ["/work/old"]);
+        assert!(!state.projects.iter().any(|p| p == "/work/old"));
+        // The folder the app was launched in is still opened as a project.
+        assert!(state.projects.iter().any(|p| p == "/work/launch"));
+    }
+
+    #[test]
     fn a_stored_classic_preference_loads_as_focus() {
-        // Current-era Classic: both keys are stored, and the boxy choice wins.
-        for (boxy, expected) in [(false, false), (true, true)] {
+        // Classic always showed the boxy frame, so a stored Classic maps to boxy whatever
+        // `new_layout_boxy` was saved as.
+        for (boxy, expected) in [(false, true), (true, true)] {
             let saved = format!(r#"{{"classic_layout":true,"new_layout_boxy":{boxy}}}"#);
             let state = super::Workspace::restore(Some(&saved), &[], "/work");
             assert_eq!(state.new_layout_boxy, expected);
@@ -1405,6 +1423,12 @@ mod tests {
         }
         let state = super::Workspace::restore(Some(r#"{"classic_layout":false}"#), &[], "/work");
         assert!(!state.new_layout_boxy);
+        let state = super::Workspace::restore(
+            Some(r#"{"classic_layout":false,"new_layout_boxy":true}"#),
+            &[],
+            "/work",
+        );
+        assert!(state.new_layout_boxy);
     }
 
     use super::*;

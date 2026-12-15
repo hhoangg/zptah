@@ -298,7 +298,7 @@ impl ProjectGit {
         &self.project
     }
     pub fn available(&self) -> bool {
-        !self.project.is_empty() && self.project != "~"
+        !monocode_core::files::is_unscoped_folder(&self.project)
     }
     /// The panels show a cloud workspace the app is not connected to. Nothing is read from it
     /// and nothing may wake it; what is shown is the last snapshot, read-only.

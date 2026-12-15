@@ -190,7 +190,7 @@ impl ProjectSearch {
         self.error = None;
         self.truncated = false;
         let options = self.options(cx);
-        if options.query.is_empty() || self.cwd.is_empty() || self.cwd == "~" {
+        if options.query.is_empty() || monocode_core::files::is_unscoped_folder(&self.cwd) {
             self.groups.clear();
             self.count = 0;
             self.scroll.set_offset(point(px(0.), px(0.)));
@@ -324,7 +324,7 @@ impl ProjectSearch {
 
 impl Render for ProjectSearch {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.cwd.is_empty() || self.cwd == "~" {
+        if monocode_core::files::is_unscoped_folder(&self.cwd) {
             return div()
                 .px_3()
                 .py_2()

@@ -516,7 +516,7 @@ impl Explorer {
         true
     }
     fn available(&self) -> bool {
-        !self.cwd.is_empty() && self.cwd != "~"
+        !monocode_core::files::is_unscoped_folder(&self.cwd)
     }
     /// Remembers the tree of the root being left: a cloud root in the shared LRU (listings,
     /// open folders, selection), a local one in `saved`. A cloud root's listings leave `dirs`

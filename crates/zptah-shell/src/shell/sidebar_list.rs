@@ -261,11 +261,20 @@ impl Shell {
         self.sidebar_list.clear_bounds();
     }
 
-    fn sidebar_scope(&self) -> String {
+    /// What decides which sessions the list holds and where it starts. Under All the current
+    /// project is no part of it, so switching project keeps the scroll position; only a
+    /// worktree focus on the current project narrows the list, so only that is included.
+    pub(super) fn sidebar_scope(&self) -> String {
+        let focus = self
+            .workspace
+            .session_filters
+            .project_matches(&self.workspace.project)
+            .then(|| self.worktree_focus.get(&self.workspace.project))
+            .flatten()
+            .map_or("", |focus| focus.path.as_str());
         format!(
-            "{}\0{}\0{}\0{:?}\0{}\0{}",
-            self.workspace.project,
-            self.working_copy(),
+            "{}\0{}\0{:?}\0{}\0{}",
+            focus,
             self.query,
             self.workspace.session_filters,
             self.workspace.preferences.show_archived,

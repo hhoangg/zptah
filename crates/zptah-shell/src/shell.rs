@@ -1791,6 +1791,30 @@ impl Shell {
         }
         self.trim_session_histories(&shown, cx);
     }
+    /// Opening a session of a project the app does not list, one that only a Mono (or history)
+    /// points at, adds the project to the app, on purpose: projects belong to the app and Monos
+    /// only refer to them. A project the user archived stays archived (opening a chat of it is
+    /// not asking for it back), and so does a missing folder or the home folder, which are not
+    /// projects to work in.
+    fn register_opened_project(&mut self, cx: &mut Context<Self>) {
+        let project = self.workspace.project.clone();
+        let key = monocode_core::files::path_key(&project);
+        if monocode_core::files::is_unscoped_folder(&project)
+            || monocode_core::files::folder_missing(&project)
+            || self.project_archived(&project)
+            || self
+                .workspace
+                .projects
+                .iter()
+                .any(|p| monocode_core::files::path_key(p) == key)
+        {
+            return;
+        }
+        self.workspace.add_project(&project);
+        self.invalidate_chrome(cx);
+        self.sync_settings(cx);
+        self.persist(cx);
+    }
     fn add(&mut self, summary: Session, cx: &mut Context<Self>) {
         self.workspace.add_project(&summary.cwd);
         self.add_loaded(summary, cx);
@@ -3661,8 +3685,24 @@ impl Shell {
             })
             .unwrap_or_else(|| self.working_copy().to_owned())
     }
+    /// Terminals and Project Actions never start in the home folder or in no folder at all: a
+    /// session of a project that is gone, or one rooted at `~`, would otherwise get a shell
+    /// (and a saved command) there. Sets the error the user sees and returns whether to stop.
+    pub(super) fn refuse_unscoped_terminal(&mut self, cwd: &str, cx: &mut Context<Self>) -> bool {
+        if !monocode_core::files::is_unscoped_folder(cwd) {
+            return false;
+        }
+        self.error = Some(
+            "Open a project folder first: terminals and actions do not start in the home folder."
+                .into(),
+        );
+        cx.notify();
+        true
+    }
+    /// A project terminal starts exactly in `cwd` or not at all: a folder that is gone is a
+    /// start error shown in the terminal, never a shell in the home folder.
     fn spawn_terminal(&mut self, cwd: String, cx: &mut Context<Self>) -> Entity<Terminal> {
-        let terminal = cx.new(|cx| Terminal::new(cwd, cx));
+        let terminal = cx.new(|cx| Terminal::new_strict(cwd, cx));
         self.observations
             .push(cx.subscribe(&terminal, |_, _, _: &TerminalEvent, cx| cx.notify()));
         terminal
@@ -3739,6 +3779,9 @@ impl Shell {
             return;
         }
         let cwd = self.terminal_cwd(cx);
+        if self.refuse_unscoped_terminal(&cwd, cx) {
+            return;
+        }
         self.new_terminal_at(cwd, window, cx);
     }
     /// Terminal: New in Home: the same as `new_terminal`, rooted at the user's
@@ -4145,8 +4188,9 @@ impl Shell {
         self.navigation_revision += 1;
         self.history.record(id);
         self.workspace.open(id);
-        if let Some(view) = self.sessions.get(&id) {
+        if let Some(view) = self.sessions.get(&id).cloned() {
             self.workspace.project = self.project_of(id, &view.read(cx).summary.cwd).to_owned();
+            self.register_opened_project(cx);
             self.workspace
                 .project_focus
                 .insert(self.workspace.project.clone(), id);
@@ -4946,6 +4990,7 @@ impl Shell {
         self.history.record(id);
         self.workspace.open(id);
         self.workspace.project = self.project_of(id, &cwd).to_owned();
+        self.register_opened_project(cx);
         self.workspace
             .project_focus
             .insert(self.workspace.project.clone(), id);
@@ -7172,7 +7217,39 @@ impl Shell {
             .into_any()
     }
 
-    /// The project's sessions as the sidebar lists them, top to bottom.
+    /// Whether a session belongs to a class the sidebar never lists, whatever the filters say:
+    /// Mono and Chief sessions, a Mono's hidden launches, orchestration workers, workflow steps
+    /// and chats with no message yet.
+    pub(super) fn sidebar_class_listable(&self, id: i64, cx: &App) -> bool {
+        !self
+            .monos
+            .as_ref()
+            .is_some_and(|m| m.read(cx).hidden_session(id))
+            && self.session_metadata(id, cx).summary.has_messages
+            && !self.orchestration_worker(id)
+            && !self.is_workflow_step(id)
+    }
+    /// Whether the app has archived `project`: its sessions stay in history but are not listed.
+    pub(super) fn project_archived(&self, project: &str) -> bool {
+        let key = monocode_core::files::path_key(project);
+        self.workspace
+            .archived_projects
+            .iter()
+            .any(|p| monocode_core::files::path_key(p) == key)
+    }
+    /// Whether the sidebar may list the session before the status, time and provider filters:
+    /// a listable class, in a project that is not archived and that the Project filter allows
+    /// (All allows every project), inside the worktree focus of the current project.
+    pub(super) fn sidebar_listable(&self, id: i64, cx: &App) -> bool {
+        let session = self.session_metadata(id, cx);
+        let project = self.project_of(id, &session.summary.cwd);
+        self.sidebar_class_listable(id, cx)
+            && self.workspace.session_filters.project_matches(project)
+            && !self.project_archived(project)
+            && self.in_sidebar_worktree_scope(id, cx)
+    }
+    /// The sessions as the sidebar lists them, top to bottom: every project's under All, one
+    /// project's under a Project filter.
     fn sidebar_session_ids(&self, cx: &App) -> Vec<i64> {
         let start = self
             .workspace
@@ -7181,18 +7258,7 @@ impl Shell {
             .start(monocode_core::time::now_ms());
         // No selected worktree means the whole project, as in the desktop
         // sidebar. Tab restoration still uses the stricter execution scope.
-        let listable = |id: i64| {
-            let s = self.session_metadata(id, cx);
-            !self
-                .monos
-                .as_ref()
-                .is_some_and(|m| m.read(cx).hidden_session(id))
-                && self.project_of(id, &s.summary.cwd) == self.workspace.project
-                && s.summary.has_messages
-                && !self.orchestration_worker(id)
-                && !self.is_workflow_step(id)
-                && self.in_sidebar_worktree_scope(id, cx)
-        };
+        let listable = |id: i64| self.sidebar_listable(id, cx);
         let shown: HashSet<_> = self
             .order
             .iter()

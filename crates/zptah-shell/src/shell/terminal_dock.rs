@@ -234,6 +234,10 @@ impl Shell {
         } else {
             self.terminal_cwd(cx)
         };
+        // Runs from render: no shell for a project without a folder, and no error either.
+        if cloud_id.is_none() && monocode_core::files::is_unscoped_folder(&cwd) {
+            return;
+        }
         let dock = self.workspace.docks.entry(project.clone()).or_default();
         dock.add(cwd.clone());
         // The dock stays shut until the terminal moves back out of the panel.

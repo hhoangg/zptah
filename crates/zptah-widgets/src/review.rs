@@ -1938,7 +1938,7 @@ impl Render for ReviewPane {
                     | ReviewTab::Commit { cwd, .. }
                     | ReviewTab::Session { cwd, .. } => cwd,
                 };
-                if cwd.is_empty() || cwd == "~" {
+                if monocode_core::files::is_unscoped_folder(cwd) {
                     centered()
                         .text_size(px(13.))
                         .text_color(content(0.45))

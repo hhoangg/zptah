@@ -65,7 +65,7 @@ impl SessionReview {
         (self.session, &self.cwd)
     }
     fn valid(&self) -> bool {
-        !self.cwd.is_empty() && self.cwd != "~"
+        !monocode_core::files::is_unscoped_folder(&self.cwd)
     }
     /// The checkout the session works in; a worktree replaces the project.
     pub fn set_cwd(&mut self, cwd: String, cx: &mut Context<Self>) {

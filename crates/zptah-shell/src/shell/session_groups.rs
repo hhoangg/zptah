@@ -337,9 +337,18 @@ impl Shell {
         }
         self.notify_sidebar(cx);
     }
+    /// The project whose folders the list shows and edits: the one picked in the Project
+    /// filter, else (under All) the current project.
+    fn groups_project(&self) -> String {
+        self.workspace
+            .session_filters
+            .project
+            .clone()
+            .unwrap_or_else(|| self.workspace.project.clone())
+    }
     pub(super) fn project_groups(&self) -> Groups {
         self.groups
-            .get(&self.workspace.project)
+            .get(&self.groups_project())
             .cloned()
             .unwrap_or_default()
     }
@@ -348,7 +357,7 @@ impl Shell {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Groups),
     ) {
-        let project = self.workspace.project.clone();
+        let project = self.groups_project();
         let groups = self.groups.entry(project.clone()).or_default();
         change(groups);
         let groups = groups.clone();
@@ -939,7 +948,7 @@ impl Shell {
                     due_at,
                     fired_at: None,
                 }));
-                let project = self.workspace.project.clone();
+                let project = self.groups_project();
                 if let Some(groups) = self.groups.get_mut(&project) {
                     groups.reminders_collapsed = false;
                 }

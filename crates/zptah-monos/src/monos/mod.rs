@@ -985,6 +985,18 @@ impl Monos {
             mono::chief::Owners::None
         )
     }
+    /// Every project path any Mono works on, each once, in first-seen order. Some may not be
+    /// registered in the app.
+    pub fn project_paths(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        self.roster
+            .monos
+            .iter()
+            .flat_map(|m| m.projects.iter())
+            .filter(|p| seen.insert(monocode_core::files::path_key(p)))
+            .cloned()
+            .collect()
+    }
     pub fn hidden_session(&self, id: i64) -> bool {
         self.is_mono_session(id)
             || self.roster.monos.iter().any(|m| {

@@ -332,6 +332,18 @@ impl Shell {
         self.leave_project(path, window, cx);
         self.workspace.archived_projects.retain(|p| p != path);
         self.workspace.archived_projects.insert(0, path.to_owned());
+        // Its chats leave every list, so a filter still pinned to it would show nothing.
+        if self
+            .workspace
+            .session_filters
+            .project
+            .as_deref()
+            .is_some_and(|p| {
+                monocode_core::files::path_key(p) == monocode_core::files::path_key(path)
+            })
+        {
+            self.workspace.session_filters.project = None;
+        }
         self.persist(cx);
         self.sync_settings(cx);
         cx.notify();

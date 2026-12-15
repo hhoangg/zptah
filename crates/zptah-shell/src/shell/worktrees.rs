@@ -155,7 +155,14 @@ impl Shell {
             );
         path_key(scope) == path_key(self.working_copy())
     }
+    /// The focused worktree narrows only the sessions of the focused (current) project; a
+    /// session of any other project is never hidden by it.
     pub(super) fn in_sidebar_worktree_scope(&self, id: i64, cx: &App) -> bool {
+        let session = self.session_metadata(id, cx);
+        if path_key(self.project_of(id, &session.summary.cwd)) != path_key(&self.workspace.project)
+        {
+            return true;
+        }
         self.worktree_focus
             .get(&self.workspace.project)
             .is_none_or(|focus| {

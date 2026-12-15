@@ -43,6 +43,10 @@ impl Shell {
         let Some(action) = self.project_actions().iter().find(|a| a.id == id).cloned() else {
             return;
         };
+        let cwd = self.terminal_cwd(cx);
+        if self.refuse_unscoped_terminal(&cwd, cx) {
+            return;
+        }
         self.workspace
             .last_actions
             .insert(project.clone(), action.id.clone());
@@ -73,7 +77,6 @@ impl Shell {
                 terminal
             }
             None => {
-                let cwd = self.terminal_cwd(cx);
                 let dock = self.workspace.docks.entry(project.clone()).or_default();
                 dock.size = dock.side.clamp(dock.size, viewport);
                 dock.add(cwd.clone());
