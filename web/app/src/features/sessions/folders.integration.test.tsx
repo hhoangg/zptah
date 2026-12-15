@@ -255,6 +255,11 @@ describe("folder edits are offered only where the desktop can do them", () => {
     );
     // The first page replaces the catalog's recent rows: open the menu on a row that stays.
     await waitFor(() => expect(pages).toBeGreaterThan(0));
+    // The page is applied (the query is idle and holds data), so the rendered rows are the page's.
+    await waitFor(() => {
+      expect(queryClient.isFetching({ queryKey: ["link", DESKTOP_ID, "sessions.list"] })).toBe(0);
+      expect(queryClient.getQueriesData({ queryKey: ["link", DESKTOP_ID, "sessions.list"] }).some(([, data]) => data !== undefined)).toBe(true);
+    });
     const card = (await screen.findAllByTestId("session-card"))[0]!;
     await user.click(within(card).getByRole("button", { name: /Actions for/ }));
     const menu = await screen.findByRole("menu");
