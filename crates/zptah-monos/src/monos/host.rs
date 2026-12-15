@@ -1120,7 +1120,8 @@ impl Monos {
         } else {
             mono.autonomy.clone()
         };
-        let (_, level) = autonomy::level_of(&call.action, &call.input, &autonomy_now, &intent);
+        let (held_by, level) =
+            autonomy::level_of(&call.action, &call.input, &autonomy_now, &intent);
         let draft = |rule: Option<&str>| {
             Entry::new(
                 now_ms(),
@@ -1132,6 +1133,7 @@ impl Monos {
                 &intent,
                 rule,
             )
+            .held_by(held_by)
         };
         let key = (call.session, call.request_id.clone());
         let logged = action_log::logged(&call.action);

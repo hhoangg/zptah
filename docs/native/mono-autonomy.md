@@ -104,9 +104,11 @@ Every app action of a Mono that changes something writes rows to the Mono's acti
   it ends, so nothing waits in memory for an answer.
 - Never changed, only expired: a trigger aborts every UPDATE, so a row is never rewritten. Rows are kept 180 days and
   at most 5000 per Mono (older ones are deleted as the Mono writes), and a deleted Mono's rows go with it. Terminal
-  input is stored only as its length. "Show older" pages back past the first 200 rows. A row is written off the UI thread and never blocks or fails the action; a read-only store drops it.
-- No secrets: every text is masked with the terminal-output redaction (vendor tokens, private keys, `password=...`)
-  and clipped before it is written.
+  input is stored only as its length. "Show older" pages back past the first 200 rows. A row is written off the UI
+  thread and never blocks or fails the action; a read-only store drops it.
+- Secrets masked by pattern: every text is masked with the terminal-output redaction and clipped before it is
+  written. It catches known shapes (vendor tokens, private keys, `password=...`), not an arbitrary password,
+  which is why terminal input is kept only as its length.
 - Desktop: the Mono's Settings > Action log page, filtered by class and outcome, newest first, with "Show older".
 - PWA: the Mono's profile > Action log (`mono.actionLog`, a read for any device whose selection holds the Mono),
   filtered by class and outcome.

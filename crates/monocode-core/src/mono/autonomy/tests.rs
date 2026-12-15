@@ -630,3 +630,15 @@ fn the_card_shows_the_goal_the_cloud_target_and_what_a_hard_rule_matched() {
     assert!(shown.contains("merge the pull request"), "{shown}");
     assert!(hard_rule("workflows.add", &workflow).is_some());
 }
+
+#[test]
+fn rule_clause_masks_a_secret_straddling_the_window_edge() {
+    // Obviously fake: the tail after the 60-char window edge is what used to leak.
+    let tail = "FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE";
+    let token = format!("{}{}{}", concat!("sk_", "test_"), "FAKE".repeat(10), tail);
+    let text = format!("use {token} then please merge the pull request now");
+    let clause = rule_clause(&text).expect("an affirmative merge ask");
+    assert!(clause.contains("merge"), "{clause}");
+    assert!(!clause.contains("FAKE"), "secret tail leaked: {clause}");
+    assert!(clause.contains("«redacted"), "{clause}");
+}
