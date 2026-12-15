@@ -2056,7 +2056,7 @@ impl Monos {
             .roster
             .monos
             .iter()
-            .filter(|m| !m.hidden && project.as_ref().is_none_or(|p| m.works_on(p)))
+            .filter(|m| !m.hidden && project.as_ref().is_none_or(|p| m.listed_under(p)))
             .cloned()
             .collect();
         self.rail_ids = roster.iter().map(|m| m.id.clone()).collect();
@@ -2351,7 +2351,7 @@ impl Monos {
             .roster
             .monos
             .iter()
-            .filter(|m| m.hidden && project.is_none_or(|p| m.works_on(p)))
+            .filter(|m| m.hidden && project.is_none_or(|p| m.listed_under(p)))
             .cloned()
             .collect();
         if compact || hidden.is_empty() {

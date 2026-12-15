@@ -1941,6 +1941,60 @@ mod tests {
     use super::*;
     use gpui::{EntityInputHandler, TestAppContext, VisualTestContext, WindowHandle, size};
 
+    /// A Mono with no project is listed in every project's Monos rail (and the hidden group), so a
+    /// Mono made without one can still be found and given a project; the others stay per project.
+    #[gpui::test]
+    fn a_mono_without_a_project_is_listed_in_every_projects_rail(cx: &mut TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.mono_manager().update(cx, |monos, cx| {
+                    monos.prefs.monos = true;
+                    let none = monos.roster.create(vec![]).id.clone();
+                    let here = monos
+                        .roster
+                        .create(vec!["/work/monocode".into()])
+                        .id
+                        .clone();
+                    let there = monos
+                        .roster
+                        .create(vec!["/work/another-project".into()])
+                        .id
+                        .clone();
+                    let _ = monos.rail(Some("/work/monocode".into()), cx);
+                    assert!(monos.rail_ids.contains(&none));
+                    assert!(monos.rail_ids.contains(&here));
+                    assert!(!monos.rail_ids.contains(&there));
+                    let _ = monos.rail(Some("/work/another-project".into()), cx);
+                    assert!(monos.rail_ids.contains(&none));
+                    assert!(monos.rail_ids.contains(&there));
+                    assert!(!monos.rail_ids.contains(&here));
+                });
+            })
+            .unwrap();
+    }
+
+    /// A web retry after a partial save resends `addPath`; the project must not be added twice.
+    #[gpui::test]
+    fn a_repeated_add_path_does_not_duplicate_a_monos_project(cx: &mut TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.mono_manager().update(cx, |monos, cx| {
+                    let id = monos.roster.create(vec![]).id.clone();
+                    for _ in 0..2 {
+                        let params = serde_json::json!({"addPath": "/work/monocode"});
+                        monos.mobile_update(&id, &params, cx).unwrap();
+                    }
+                    assert_eq!(
+                        monos.roster.get(&id).unwrap().projects,
+                        vec!["/work/monocode".to_owned()]
+                    );
+                });
+            })
+            .unwrap();
+    }
+
     #[gpui::test]
     fn original_layout_keeps_project_icons_when_sessions_are_hidden(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
