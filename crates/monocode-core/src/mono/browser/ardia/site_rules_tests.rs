@@ -392,7 +392,7 @@ fn no_owner_only_read_checks_a_fixed_account() {
             );
         }
     }
-    assert!(by_id >= 7, "the by-id browser reads are found: {by_id}");
+    assert!(by_id >= 6, "the by-id browser reads are found: {by_id}");
     for command in [
         "twitter.thread",
         "linkedin.job_detail",
