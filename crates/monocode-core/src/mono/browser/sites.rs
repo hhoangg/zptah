@@ -938,7 +938,43 @@ impl Registry {
                 }
             }
         }
+        registry.refuse_session_reads_that_ship_on();
         registry
+    }
+
+    /// A browser-only read opens its page in the user's own Ardia tab, with their cookies, whatever
+    /// it declares. On a site where a login read also lives (youtube.com, medium.com, ...) the user
+    /// is likely signed in, so such a read must ship off like the login ones: an adapter that
+    /// declares `login = "none"`, uses the browser channel only and ships on, on an origin that a
+    /// login read also uses, is refused.
+    fn refuse_session_reads_that_ship_on(&mut self) {
+        let login_origins: BTreeSet<String> = self
+            .adapters
+            .values()
+            .filter(|a| a.login != Login::None)
+            .flat_map(|a| a.origins.iter().cloned())
+            .collect();
+        let risky: Vec<String> = self
+            .adapters
+            .values()
+            .filter(|a| {
+                a.login == Login::None
+                    && a.channels == [ChannelKind::Browser]
+                    && a.default_on
+                    && a.origins.iter().any(|o| login_origins.contains(o))
+            })
+            .map(|a| a.command.clone())
+            .collect();
+        for command in risky {
+            self.adapters.remove(&command);
+            self.refused.push(Refused {
+                file: format!("{}.toml", command.replacen('.', "/", 1)),
+                command: Some(command),
+                reason: "a browser-only read on a site with login reads ships off \
+                         (`default_enabled = false`): it runs in the user's signed-in tab"
+                    .into(),
+            });
+        }
     }
 
     pub fn get(&self, command: &str) -> Option<&Adapter> {

@@ -1,0 +1,29 @@
+[
+  {
+    "name": "Ada Lovelace",
+    "handle": "@ada",
+    "posted": "3h",
+    "text": "Shipping a tiny Rust parser today.",
+    "replies": 4,
+    "reposts": 10,
+    "likes": 55,
+    "views": 1200
+  },
+  {
+    "name": "Bob Example",
+    "handle": "@bobex",
+    "posted": "Mar 4",
+    "text": "Reading notes on incremental compilation.",
+    "reposts": 2,
+    "likes": 19,
+    "views": 3400
+  },
+  {
+    "name": "Cy Sample",
+    "handle": "@cysample",
+    "posted": "5h",
+    "text": "Demo day is on Friday.",
+    "replies": 1,
+    "likes": 7
+  }
+]

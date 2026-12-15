@@ -1,0 +1,38 @@
+schema = 1
+command = "linkedin.people_search"
+version = "1.0.0"
+summary = "LinkedIn people search results: name, connection degree, headline and location. Needs the user to be signed in to LinkedIn."
+origins = ["www.linkedin.com"]
+login = "required"
+default_enabled = false
+channel = ["browser"]
+required = ["name", "headline"]
+
+[limit]
+default = 10
+max = 50
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,150}'
+description = "Name, role or skills to look for"
+
+[browser]
+open = "https://www.linkedin.com/search/results/people/?keywords={query}"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- link "(?P<name>[^"\n]+)" \[ref=e\d+\]\n[ \t]*- StaticText "[•·] ?(?P<degree>1st|2nd|3rd\+?)"\n[ \t]*- StaticText "(?P<headline>[^"\n]+)"\n[ \t]*- StaticText "(?P<location>[^"\n]+)"'
+
+[fields]
+name = "string"
+degree = "string"
+headline = "text"
+location = "string"
+
+[detect]
+login_required = { text = ["Join LinkedIn", "Sign in to view"] }
+waf = { text = ["quick security check", "Security Verification", "unusual activity from your"] }
+
+[check]
+args = { query = "rust engineer" }
+min_count = 3
+required = ["name", "headline"]

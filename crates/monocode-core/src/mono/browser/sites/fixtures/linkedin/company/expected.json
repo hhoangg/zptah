@@ -1,0 +1,9 @@
+[
+  {
+    "name": "Acme Corp",
+    "followers": 12345,
+    "industry": "Software Development",
+    "size": "201-500 employees",
+    "headquarters": "Berlin, Berlin"
+  }
+]

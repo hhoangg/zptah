@@ -1,0 +1,7 @@
+- main
+  - heading "NASA" [level=2]
+  - StaticText "@nasa"
+  - StaticText "Explore the universe and discover our home planet."
+  - StaticText "Joined December 2007"
+  - link "187 Following" [ref=e30]
+  - link "80.1M Followers" [ref=e31]

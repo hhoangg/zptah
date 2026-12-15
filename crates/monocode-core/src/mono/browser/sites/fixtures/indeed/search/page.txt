@@ -1,0 +1,19 @@
+- main
+  - list
+    - listitem
+      - heading "Rust Developer" [level=2]
+        - link "Rust Developer" [ref=e30]
+      - StaticText "Demo Systems Inc."
+      - StaticText "Remote"
+      - StaticText "$120,000 - $150,000 a year"
+    - listitem
+      - heading "Backend Engineer" [level=2]
+        - link "Backend Engineer" [ref=e40]
+      - StaticText "Sample Labs"
+      - StaticText "Austin, TX"
+    - listitem
+      - heading "Platform Engineer" [level=2]
+        - link "Platform Engineer" [ref=e50]
+      - StaticText "Placeholder Corp"
+      - StaticText "Hybrid remote in Denver, CO"
+      - StaticText "$110,000 a year"

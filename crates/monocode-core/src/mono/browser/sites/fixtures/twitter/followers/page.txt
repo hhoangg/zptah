@@ -1,0 +1,12 @@
+- main
+  - heading "Followers" [level=2]
+  - link "Ada Lovelace" [ref=e30]
+  - link "@ada" [ref=e31]
+  - button "Following" [ref=e32]
+  - StaticText "Writing parsers and notes."
+  - link "Bob Example" [ref=e40]
+  - link "@bobex" [ref=e41]
+  - button "Follow" [ref=e42]
+  - link "Cy Sample" [ref=e50]
+  - link "@cysample" [ref=e51]
+  - StaticText "Demo account."

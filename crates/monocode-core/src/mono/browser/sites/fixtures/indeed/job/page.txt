@@ -1,0 +1,8 @@
+- main
+  - heading "Rust Developer - job post" [level=1]
+  - link "Demo Systems Inc." [ref=e20]
+  - StaticText "Remote"
+  - StaticText "$120,000 - $150,000 a year"
+  - StaticText "Full-time"
+  - heading "Job description" [level=2]
+  - StaticText "Demo Systems builds small developer tools. You will design and ship Rust services used by thousands of engineers."
