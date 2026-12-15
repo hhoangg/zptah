@@ -1925,8 +1925,8 @@ impl Conversation {
                             cx.emit(SessionChanged);
                         }
                         this.pump_follow_ups(cx);
-                        if finished && !stopping {
-                            this.auto_compact_if_over(cx);
+                        if finished {
+                            this.after_turn_finished(stopping, cx);
                         }
                         cx.notify();
                     })

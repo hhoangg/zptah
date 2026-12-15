@@ -2435,20 +2435,24 @@ fn run_operation(
     result
 }
 
-/// The variable that turns Claude Code's auto-compact off whatever its window says.
-const DISABLE_AUTO_COMPACT_ENV: &str = "DISABLE_AUTO_COMPACT";
+/// The variables that turn Claude Code's auto-compact off whatever its window says
+/// (`DISABLE_COMPACT` also turns off `/compact`, which the app's own backstop runs).
+const DISABLE_COMPACT_ENVS: [&str; 2] = ["DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"];
 
 /// A Claude launch that carries the app's compact window must be able to compact at it. A
-/// `DISABLE_AUTO_COMPACT` inherited from the login shell would silently switch auto-compact off,
-/// so the conversation grows past the threshold the meter shows; only the session's own
-/// environment may still set it.
+/// `DISABLE_AUTO_COMPACT` or `DISABLE_COMPACT` inherited from the login shell would silently
+/// switch compaction off, so the conversation grows past the threshold the meter shows; only the
+/// session's own environment may still set them.
 fn keep_claude_auto_compact_on(command: &mut Command, request: &Request) {
     let environment = &request.settings.environment;
-    if request.kind == Kind::Claude
-        && environment.contains_key(crate::context::COMPACT_WINDOW_ENV)
-        && !environment.contains_key(DISABLE_AUTO_COMPACT_ENV)
+    if request.kind != Kind::Claude || !environment.contains_key(crate::context::COMPACT_WINDOW_ENV)
     {
-        command.env_remove(DISABLE_AUTO_COMPACT_ENV);
+        return;
+    }
+    for name in DISABLE_COMPACT_ENVS {
+        if !environment.contains_key(name) {
+            command.env_remove(name);
+        }
     }
 }
 
@@ -2832,18 +2836,25 @@ mod tests {
                 .extend(own.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
             let mut command = Command::new("claude");
             keep_claude_auto_compact_on(&mut command, &request);
-            command
+            let mut names: Vec<String> = command
                 .get_envs()
-                .any(|(k, v)| k == DISABLE_AUTO_COMPACT_ENV && v.is_none())
+                .filter(|(_, v)| v.is_none())
+                .map(|(k, _)| k.to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
         };
         let window = (crate::context::COMPACT_WINDOW_ENV, "400000");
-        assert!(removed(Kind::Claude, &[window]));
-        assert!(!removed(Kind::Claude, &[]));
-        assert!(!removed(
-            Kind::Claude,
-            &[window, (DISABLE_AUTO_COMPACT_ENV, "1")]
-        ));
-        assert!(!removed(Kind::Codex, &[window]));
+        assert_eq!(
+            removed(Kind::Claude, &[window]),
+            ["DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"]
+        );
+        assert!(removed(Kind::Claude, &[]).is_empty());
+        assert_eq!(
+            removed(Kind::Claude, &[window, ("DISABLE_AUTO_COMPACT", "1")]),
+            ["DISABLE_COMPACT"]
+        );
+        assert!(removed(Kind::Codex, &[window]).is_empty());
     }
     #[test]
     fn context_reports_use_the_latest_request_and_include_cached_tokens() {
