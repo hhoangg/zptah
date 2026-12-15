@@ -361,12 +361,14 @@ fn private_lists_need_only_one_item_to_pass_their_check() {
     let mut found = 0;
     for adapter in reg.all() {
         let command = adapter.command.as_str();
-        let private = rules::read_warning(command)
-            .is_some_and(|w| w.starts_with("Private:"));
+        let private = rules::read_warning(command).is_some_and(|w| w.starts_with("Private:"));
         if private {
             found += 1;
             if let Some(check) = adapter.check.as_ref() {
-                assert_eq!(check.min_count, 1, "{command}: a personal list may be short");
+                assert_eq!(
+                    check.min_count, 1,
+                    "{command}: a personal list may be short"
+                );
             }
         }
     }
