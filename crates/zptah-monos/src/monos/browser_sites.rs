@@ -561,6 +561,9 @@ impl Monos {
                 let mut label = match (option.name.as_str(), option.max) {
                     ("limit", Some(max)) => format!("Items per read (1 to {max})"),
                     ("lang", _) => "Subtitle language".to_owned(),
+                    ("account", _) => {
+                        "Google account number (0 is the first signed-in one)".to_owned()
+                    }
                     (other, _) => format!("Default for `{other}`"),
                 };
                 let differs = exceptions
@@ -726,6 +729,13 @@ impl Monos {
                     "Differs from the global setting ({})",
                     if global_on { "on" } else { "off" }
                 ),
+                0.9,
+            ));
+        }
+        if let Some(warning) = rules::read_warning(&command) {
+            details = details.child(note(
+                SharedString::from(format!("{prefix}-warning-{command}")),
+                warning,
                 0.9,
             ));
         }

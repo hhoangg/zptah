@@ -1,0 +1,8 @@
+- main
+  - heading "Rust developer for a CLI tool" [level=1]
+  - StaticText "Posted 2 hours ago"
+  - StaticText "Hourly: $40.00 - $70.00"
+  - heading "Summary" [level=2]
+  - paragraph
+    - StaticText "We need an experienced Rust developer to build a small command line tool that reads CSV files and writes reports."
+  - link "Apply now" [ref=e44]

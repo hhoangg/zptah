@@ -1,0 +1,17 @@
+[
+  {
+    "name": "Demo Channel",
+    "handle": "@demochannel",
+    "subscribers": 1200000
+  },
+  {
+    "name": "Sample Tutorials",
+    "handle": "@sampletutorials",
+    "subscribers": 45300
+  },
+  {
+    "name": "Placeholder Streams",
+    "handle": "@placeholder.streams",
+    "subscribers": 812
+  }
+]

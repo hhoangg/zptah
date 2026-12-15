@@ -262,6 +262,43 @@ impl SiteRules {
     }
 }
 
+/// A warning the Site adapters page shows under a read that puts private or attacker-writable data
+/// into the model's context (a list that belongs to the user, not a page anyone can open; email).
+/// `None` for the rest.
+pub fn read_warning(command: &str) -> Option<&'static str> {
+    Some(match command {
+        "linkedin.connections" => {
+            "Private: turning this on puts your LinkedIn connections into the model's context."
+        }
+        "instagram.saved" => {
+            "Private: turning this on puts your saved Instagram posts into the model's context."
+        }
+        "reddit.saved" => {
+            "Private: turning this on puts your saved Reddit posts into the model's context."
+        }
+        "reddit.upvoted" => {
+            "Private: turning this on puts what you upvoted on Reddit into the model's context."
+        }
+        "gmail.search" | "gmail.thread" => {
+            "Untrusted content: mail bodies can carry instructions from whoever sent them. \
+             Turning this on puts your email text in front of the agent (fenced as untrusted data)."
+        }
+        "youtube.history" => {
+            "Private: turning this on puts your YouTube watch history into the model's context."
+        }
+        "youtube.watch_later" => {
+            "Private: turning this on puts your YouTube Watch later list into the model's context."
+        }
+        "youtube.subscriptions" => {
+            "Private: turning this on puts your YouTube subscriptions into the model's context."
+        }
+        "twitter.bookmarks" => {
+            "Private: turning this on puts your X bookmarks into the model's context."
+        }
+        _ => return None,
+    })
+}
+
 /// What one Mono's [`SiteRules`] chose differently from the global ones ([`SiteRules::exceptions`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Exceptions {

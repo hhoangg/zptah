@@ -1,0 +1,10 @@
+- navigation
+  - link "Compose" [ref=e2]
+  - link "Inbox 12 unread" [ref=e3]
+  - link "Starred" [ref=e4]
+  - link "Sent" [ref=e5]
+  - link "Drafts 2" [ref=e6]
+  - link "Spam 7" [ref=e7]
+  - link "Project notes" [ref=e8]
+- main
+  - heading "Primary" [level=2]

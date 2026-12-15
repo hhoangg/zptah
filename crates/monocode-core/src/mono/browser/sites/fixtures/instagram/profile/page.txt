@@ -1,0 +1,7 @@
+- main
+  - heading "ada" [level=2]
+  - button "Follow" [ref=e20]
+  - StaticText "42 posts"
+  - link "5,678 followers" [ref=e21]
+  - link "89 following" [ref=e22]
+  - StaticText "Ada Lovelace"

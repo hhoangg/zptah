@@ -1,0 +1,12 @@
+- main
+  - heading "Weekly report" [level=2]
+  - heading "Ada Byron" [level=3]
+  - button "to me" [ref=e20]
+  - StaticText "Dec 9, 2026, 9:41 AM"
+  - StaticText "Hi team, the numbers for the week are in and they look good overall."
+  - heading "Grace Hopper" [level=3]
+  - StaticText "Dec 9, 2026, 10:02 AM"
+  - StaticText "Thanks Ada. I will review the draft this afternoon and reply."
+  - heading "Ada Byron" [level=3]
+  - StaticText "Dec 9, 2026, 10:15 AM"
+  - StaticText "Great, no rush. Let me know if the charts are unclear to you."
