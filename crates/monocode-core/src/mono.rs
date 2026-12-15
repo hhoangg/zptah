@@ -29,7 +29,7 @@ pub mod playbook;
 pub mod provider_files;
 pub mod work;
 pub mod workflows;
-pub(crate) use desktop::codex_home;
+pub(crate) use desktop::{codex_home, codex_login_check};
 #[cfg(test)]
 mod tests;
 
