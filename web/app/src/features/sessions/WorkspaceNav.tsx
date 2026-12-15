@@ -113,9 +113,9 @@ function useActivePlace(desktopId: string): { projectId?: string; monoId?: strin
   return {};
 }
 
-/** The Monos that work on `projectId` (a Mono names its projects); every Mono when the project is null (All). */
+/** The Monos that work on `projectId` (a Mono names its projects); every Mono when the project is null (All). A Mono with no project works anywhere, so it stays under every project filter. */
 export function monosOfProject(monos: readonly CatalogMono[], projectId: string | null): CatalogMono[] {
-  return projectId === null ? [...monos] : monos.filter((mono) => mono.projectIds?.includes(projectId));
+  return projectId === null ? [...monos] : monos.filter((mono) => !mono.projectIds?.length || mono.projectIds.includes(projectId));
 }
 
 /** The filter icon beside New Mono: show the Monos of one project, or All (the default). Lit while a project is chosen. */
