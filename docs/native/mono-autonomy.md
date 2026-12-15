@@ -90,3 +90,29 @@ before the action reads its input; it is used for the card and the audit trail.
   by the app (`Autonomy::only_lowers`). Raising is done on the computer.
 - The Mono's context carries an `<autonomy>` block with its levels, task categories and the hard rules. It changes
   only when the settings do, so the prompt cache is kept.
+
+## Audit trail
+
+Every app action of a Mono that changes something writes rows to the Mono's action log
+(`crates/monocode-core/src/mono/action_log.rs`, table `mono_actions_log`). Reads are not logged; the Mono's own state
+(memory, board, checkpoint) is, under "Its own notes".
+
+- A row says what was done (the action in words and its target), why and based on what (the call's `intent`), the
+  task category, the autonomy level it ran at, the hard rule that made it ask, the approval card, a short result, and
+  who let it run and when: no approval needed (its level allowed it), the owner on the computer, the owner on a paired
+  device, or the owner on a Chief card.
+- Outcomes: done, failed, refused (Observe, or no card could be shown), waiting for you (a card opened), declined,
+  no answer (the card timed out or was withdrawn). A card writes its waiting row when it opens and a second row when
+  it ends, so nothing waits in memory for an answer.
+- Never changed, only expired: a trigger aborts every UPDATE, so a row is never rewritten. Rows are kept 180 days and
+  at most 5000 per Mono (older ones are deleted as the Mono writes), and a deleted Mono's rows go with it. Terminal
+  input is stored only as its length. "Show older" pages back past the first 200 rows. A row is written off the UI
+  thread and never blocks or fails the action; a read-only store drops it.
+- Secrets masked by pattern: every text is masked with the terminal-output redaction and clipped before it is
+  written. It catches known shapes (vendor tokens, private keys, `password=...`), not an arbitrary password,
+  which is why terminal input is kept only as its length.
+- Desktop: the Mono's Settings > Action log page, filtered by class and outcome, newest first, with "Show older".
+- PWA: the Mono's profile > Action log (`mono.actionLog`, a read for any device whose selection holds the Mono),
+  filtered by class and outcome.
+
+Browser actions keep their own trail (Settings > Browser), which this log does not repeat.

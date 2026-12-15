@@ -58,6 +58,7 @@ import { Route as DDesktopIdPProjectIdNewRouteImport } from './routes/d/$desktop
 import { Route as DDesktopIdMonosMonoIdProfileIndexRouteImport } from './routes/d/$desktopId/monos/$monoId/profile/index'
 import { Route as DDesktopIdMonosMonoIdProfileDocumentsRouteImport } from './routes/d/$desktopId/monos/$monoId/profile/documents'
 import { Route as DDesktopIdMonosMonoIdProfileEditRouteImport } from './routes/d/$desktopId/monos/$monoId/profile/edit'
+import { Route as DDesktopIdMonosMonoIdProfileLogRouteImport } from './routes/d/$desktopId/monos/$monoId/profile/log'
 import { Route as DDesktopIdMonosMonoIdProfileTasksRouteImport } from './routes/d/$desktopId/monos/$monoId/profile/tasks'
 import { Route as DDesktopIdPProjectIdChangesSplatRouteImport } from './routes/d/$desktopId/p/$projectId/changes/$'
 import { Route as DDesktopIdPProjectIdFilesSplatRouteImport } from './routes/d/$desktopId/p/$projectId/files/$'
@@ -319,6 +320,12 @@ const DDesktopIdMonosMonoIdProfileEditRoute =
     path: '/monos/$monoId/profile/edit',
     getParentRoute: () => DDesktopIdRouteRoute,
   } as any)
+const DDesktopIdMonosMonoIdProfileLogRoute =
+  DDesktopIdMonosMonoIdProfileLogRouteImport.update({
+    id: '/monos/$monoId/profile/log',
+    path: '/monos/$monoId/profile/log',
+    getParentRoute: () => DDesktopIdRouteRoute,
+  } as any)
 const DDesktopIdMonosMonoIdProfileTasksRoute =
   DDesktopIdMonosMonoIdProfileTasksRouteImport.update({
     id: '/monos/$monoId/profile/tasks',
@@ -399,6 +406,7 @@ export interface FileRoutesByFullPath {
   '/d/$desktopId/p/$projectId/': typeof DDesktopIdPProjectIdIndexRoute
   '/d/$desktopId/monos/$monoId/profile/documents': typeof DDesktopIdMonosMonoIdProfileDocumentsRoute
   '/d/$desktopId/monos/$monoId/profile/edit': typeof DDesktopIdMonosMonoIdProfileEditRoute
+  '/d/$desktopId/monos/$monoId/profile/log': typeof DDesktopIdMonosMonoIdProfileLogRoute
   '/d/$desktopId/monos/$monoId/profile/tasks': typeof DDesktopIdMonosMonoIdProfileTasksRoute
   '/d/$desktopId/p/$projectId/changes/$': typeof DDesktopIdPProjectIdChangesSplatRoute
   '/d/$desktopId/p/$projectId/files/$': typeof DDesktopIdPProjectIdFilesSplatRoute
@@ -453,6 +461,7 @@ export interface FileRoutesByTo {
   '/d/$desktopId/p/$projectId': typeof DDesktopIdPProjectIdIndexRoute
   '/d/$desktopId/monos/$monoId/profile/documents': typeof DDesktopIdMonosMonoIdProfileDocumentsRoute
   '/d/$desktopId/monos/$monoId/profile/edit': typeof DDesktopIdMonosMonoIdProfileEditRoute
+  '/d/$desktopId/monos/$monoId/profile/log': typeof DDesktopIdMonosMonoIdProfileLogRoute
   '/d/$desktopId/monos/$monoId/profile/tasks': typeof DDesktopIdMonosMonoIdProfileTasksRoute
   '/d/$desktopId/p/$projectId/changes/$': typeof DDesktopIdPProjectIdChangesSplatRoute
   '/d/$desktopId/p/$projectId/files/$': typeof DDesktopIdPProjectIdFilesSplatRoute
@@ -510,6 +519,7 @@ export interface FileRoutesById {
   '/d/$desktopId/p/$projectId/': typeof DDesktopIdPProjectIdIndexRoute
   '/d/$desktopId/monos/$monoId/profile/documents': typeof DDesktopIdMonosMonoIdProfileDocumentsRoute
   '/d/$desktopId/monos/$monoId/profile/edit': typeof DDesktopIdMonosMonoIdProfileEditRoute
+  '/d/$desktopId/monos/$monoId/profile/log': typeof DDesktopIdMonosMonoIdProfileLogRoute
   '/d/$desktopId/monos/$monoId/profile/tasks': typeof DDesktopIdMonosMonoIdProfileTasksRoute
   '/d/$desktopId/p/$projectId/changes/$': typeof DDesktopIdPProjectIdChangesSplatRoute
   '/d/$desktopId/p/$projectId/files/$': typeof DDesktopIdPProjectIdFilesSplatRoute
@@ -568,6 +578,7 @@ export interface FileRouteTypes {
     | '/d/$desktopId/p/$projectId/'
     | '/d/$desktopId/monos/$monoId/profile/documents'
     | '/d/$desktopId/monos/$monoId/profile/edit'
+    | '/d/$desktopId/monos/$monoId/profile/log'
     | '/d/$desktopId/monos/$monoId/profile/tasks'
     | '/d/$desktopId/p/$projectId/changes/$'
     | '/d/$desktopId/p/$projectId/files/$'
@@ -622,6 +633,7 @@ export interface FileRouteTypes {
     | '/d/$desktopId/p/$projectId'
     | '/d/$desktopId/monos/$monoId/profile/documents'
     | '/d/$desktopId/monos/$monoId/profile/edit'
+    | '/d/$desktopId/monos/$monoId/profile/log'
     | '/d/$desktopId/monos/$monoId/profile/tasks'
     | '/d/$desktopId/p/$projectId/changes/$'
     | '/d/$desktopId/p/$projectId/files/$'
@@ -678,6 +690,7 @@ export interface FileRouteTypes {
     | '/d/$desktopId/p/$projectId/'
     | '/d/$desktopId/monos/$monoId/profile/documents'
     | '/d/$desktopId/monos/$monoId/profile/edit'
+    | '/d/$desktopId/monos/$monoId/profile/log'
     | '/d/$desktopId/monos/$monoId/profile/tasks'
     | '/d/$desktopId/p/$projectId/changes/$'
     | '/d/$desktopId/p/$projectId/files/$'
@@ -1051,6 +1064,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DDesktopIdMonosMonoIdProfileEditRouteImport
       parentRoute: typeof DDesktopIdRouteRoute
     }
+    '/d/$desktopId/monos/$monoId/profile/log': {
+      id: '/d/$desktopId/monos/$monoId/profile/log'
+      path: '/monos/$monoId/profile/log'
+      fullPath: '/d/$desktopId/monos/$monoId/profile/log'
+      preLoaderRoute: typeof DDesktopIdMonosMonoIdProfileLogRouteImport
+      parentRoute: typeof DDesktopIdRouteRoute
+    }
     '/d/$desktopId/monos/$monoId/profile/tasks': {
       id: '/d/$desktopId/monos/$monoId/profile/tasks'
       path: '/monos/$monoId/profile/tasks'
@@ -1143,6 +1163,7 @@ interface DDesktopIdRouteRouteChildren {
   DDesktopIdPProjectIdIndexRoute: typeof DDesktopIdPProjectIdIndexRoute
   DDesktopIdMonosMonoIdProfileDocumentsRoute: typeof DDesktopIdMonosMonoIdProfileDocumentsRoute
   DDesktopIdMonosMonoIdProfileEditRoute: typeof DDesktopIdMonosMonoIdProfileEditRoute
+  DDesktopIdMonosMonoIdProfileLogRoute: typeof DDesktopIdMonosMonoIdProfileLogRoute
   DDesktopIdMonosMonoIdProfileTasksRoute: typeof DDesktopIdMonosMonoIdProfileTasksRoute
   DDesktopIdPProjectIdChangesSplatRoute: typeof DDesktopIdPProjectIdChangesSplatRoute
   DDesktopIdPProjectIdFilesSplatRoute: typeof DDesktopIdPProjectIdFilesSplatRoute
@@ -1172,6 +1193,7 @@ const DDesktopIdRouteRouteChildren: DDesktopIdRouteRouteChildren = {
   DDesktopIdMonosMonoIdProfileDocumentsRoute:
     DDesktopIdMonosMonoIdProfileDocumentsRoute,
   DDesktopIdMonosMonoIdProfileEditRoute: DDesktopIdMonosMonoIdProfileEditRoute,
+  DDesktopIdMonosMonoIdProfileLogRoute: DDesktopIdMonosMonoIdProfileLogRoute,
   DDesktopIdMonosMonoIdProfileTasksRoute:
     DDesktopIdMonosMonoIdProfileTasksRoute,
   DDesktopIdPProjectIdChangesSplatRoute: DDesktopIdPProjectIdChangesSplatRoute,

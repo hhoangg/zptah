@@ -217,6 +217,11 @@
       "transport": "app"
     },
     {
+      "name": "mono.actionLog",
+      "class": "read",
+      "transport": "app"
+    },
+    {
       "name": "mono.answerBrowserApproval",
       "class": "control",
       "transport": "app"

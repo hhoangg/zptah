@@ -538,6 +538,9 @@ impl Monos {
         }
         let key = (call.session, call.request_id.clone());
         self.app_pending.remove(&key);
+        if let Some(draft) = self.audit_drafts.remove(&key) {
+            self.audit(draft.finished(now_ms(), &result), cx);
+        }
         // A read has nothing to replay, and a day's list is large to keep as a receipt.
         if matches!(
             call.action.as_str(),
@@ -1095,7 +1098,25 @@ impl Monos {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        use mono::action_log::{self, Approver, Entry};
         use mono::autonomy::{self, Caller, Decision};
+        let (held_by, level) =
+            autonomy::level_of(&call.action, &call.input, &mono.autonomy, &intent);
+        let draft = |rule: Option<&str>| {
+            Entry::new(
+                now_ms(),
+                &mono.id,
+                call.session,
+                &call.action,
+                &call.input,
+                level,
+                &intent,
+                rule,
+            )
+            .held_by(held_by)
+        };
+        let key = (call.session, call.request_id.clone());
+        let logged = action_log::logged(&call.action);
         // An owner's command relayed by the Chief was approved on its own card; the app checks
         // the proposal before anything runs (`chief_check_bound`), so a made-up id gets nowhere.
         // That check binds the prompt (and refuses a hard-rule ask in the context around it);
@@ -1104,14 +1125,25 @@ impl Monos {
             && call.input.get("proposalId").is_some()
         {
             if let Some(reason) = autonomy::bound_call_refusal(&call.input) {
+                if logged {
+                    let mut entry = draft(None);
+                    entry.approver = Some(Approver::Chief);
+                    self.audit(entry.refused(now_ms(), &reason), cx);
+                }
                 self.finish_call(call, Err(reason), cx);
                 return;
             }
+            let mut entry = draft(None);
+            entry.approver = Some(Approver::Chief);
+            self.audit_drafts.insert(key, entry);
             self.app_call_ready(call, mono, window, cx);
             return;
         }
         // A call the app would refuse anyway is refused with its own reason, and never asks.
         if let Some(reason) = self.refused_before_asking(&call, cx) {
+            if logged {
+                self.audit(draft(None).refused(now_ms(), &reason), cx);
+            }
             self.finish_call(call, Err(reason), cx);
             return;
         }
@@ -1122,9 +1154,24 @@ impl Monos {
         };
         let gate_input = self.gate_input(&call, cx);
         match autonomy::decide(&call.action, &gate_input, &mono.autonomy, &intent, caller) {
-            Decision::Allow => self.app_call_ready(call, mono, window, cx),
-            Decision::Refuse(reason) => self.finish_call(call, Err(reason), cx),
-            Decision::Ask(ask) => self.autonomy_ask(call, mono, ask, intent, gate_input, cx),
+            Decision::Allow => {
+                if logged {
+                    let mut entry = draft(None);
+                    entry.approver = Some(Approver::Autonomy);
+                    self.audit_drafts.insert(key, entry);
+                }
+                self.app_call_ready(call, mono, window, cx)
+            }
+            Decision::Refuse(reason) => {
+                if logged {
+                    self.audit(draft(None).refused(now_ms(), &reason), cx);
+                }
+                self.finish_call(call, Err(reason), cx)
+            }
+            Decision::Ask(ask) => {
+                let entry = draft(ask.rule.map(|rule| rule.id));
+                self.autonomy_ask(call, mono, ask, intent, gate_input, entry, cx)
+            }
         }
     }
     /// What the gate checks the hard rules against: the call's input and, for `sessions.answer`,
@@ -1185,9 +1232,25 @@ impl Monos {
         (manages && self.unmanaged_session(target, call.session, cx))
             .then(|| "Only other regular project sessions can be managed here".into())
     }
+    /// Appends one row to the Mono's audit trail, off the UI thread. A row that cannot be written
+    /// (a read-only store) is dropped: the trail never blocks or fails an action.
+    pub(super) fn audit(&mut self, entry: mono::action_log::Entry, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let mono = entry.mono_id.clone();
+        let write = cx
+            .background_executor()
+            .spawn(async move { locked(&store)?.mono_action_append(&entry) });
+        cx.spawn(async move |this, cx| {
+            if write.await.is_ok() {
+                let _ = this.update(cx, |this, cx| this.action_log_changed(&mono, cx));
+            }
+        })
+        .detach();
+    }
     /// Opens the approval card of a call that asks and answers the call at once: nothing runs
     /// until the owner approves. The card waits on its own thread (the queue blocks); its answer
     /// runs exactly this call or tells the chat it was not approved.
+    #[allow(clippy::too_many_arguments)]
     fn autonomy_ask(
         &mut self,
         call: Call,
@@ -1195,8 +1258,10 @@ impl Monos {
         ask: mono::autonomy::Ask,
         intent: mono::autonomy::Intent,
         shown: Value,
+        mut entry: mono::action_log::Entry,
         cx: &mut Context<Self>,
     ) {
+        use mono::action_log::Outcome as Logged;
         use mono::autonomy;
         use mono::browser::trust::approval::{self, Outcome, UserAnswer};
         let queue = approval::queue_for(&mono.id);
@@ -1206,20 +1271,25 @@ impl Monos {
             .filter(|c| c.session_id == autonomy::CARD_SESSION)
             .count();
         if open >= autonomy::MAX_OPEN_CARDS {
+            self.audit(entry.refused(now_ms(), autonomy::TOO_MANY_CARDS), cx);
             self.finish_call(call, Err(autonomy::TOO_MANY_CARDS.into()), cx);
             return;
         }
         if !queue.has_listener() {
             let reason = "Autonomy: this needs the owner's approval, but no approval card can be shown right now. Nothing was done; ask the owner in your reply.";
+            self.audit(entry.refused(now_ms(), reason), cx);
             self.finish_call(call, Err(reason.into()), cx);
             return;
         }
         let request =
             autonomy::card_request(&mono.id, &mono.label(), &call.action, &shown, &ask, &intent);
         let card = approval::new_card_id();
+        entry.card = Some(card.clone());
+        self.audit(entry.clone(), cx);
         let (done, answered) = async_channel::bounded(1);
         {
             let card = card.clone();
+            let queue = queue.clone();
             std::thread::spawn(move || {
                 let (_, outcome) = queue.ask_as(
                     card,
@@ -1245,8 +1315,23 @@ impl Monos {
                 outcome,
                 Outcome::Answered(UserAnswer::AllowOnce | UserAnswer::AllowConversation)
             );
+            let by = queue.take_answerer(&card);
+            let now = now_ms();
+            let entry = match outcome {
+                _ if approved => {
+                    let mut entry = entry;
+                    entry.approver = Some(match by {
+                        Some(approval::Answerer::Device) => mono::action_log::Approver::Device,
+                        _ => mono::action_log::Approver::Computer,
+                    });
+                    entry.approved_at = Some(now);
+                    entry
+                }
+                Outcome::Answered(_) => entry.with(now, Logged::Declined),
+                Outcome::TimedOut | Outcome::Withdrawn => entry.with(now, Logged::Expired),
+            };
             let _ = this.update_in(cx, |this, window, cx| {
-                this.autonomy_answered(pending, &card, approved, window, cx)
+                this.autonomy_answered(pending, &card, entry, approved, window, cx)
             });
         })
         .detach();
@@ -1257,12 +1342,14 @@ impl Monos {
         &mut self,
         (mono_id, session, action, input): (String, i64, String, Value),
         card: &str,
+        entry: mono::action_log::Entry,
         approved: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         use mono::autonomy::answered_post;
         if !approved {
+            self.audit(entry, cx);
             self.autonomy_post(&mono_id, answered_post(&action, false, None), cx);
             return;
         }
@@ -1279,10 +1366,13 @@ impl Monos {
             Ok(Some(mono)) if mono.id == mono_id => mono,
             _ => {
                 let error = Err("The Mono can no longer run it (its chat or run ended)".to_owned());
+                self.audit(entry.finished(now_ms(), &error), cx);
                 self.autonomy_post(&mono_id, answered_post(&action, true, Some(&error)), cx);
                 return;
             }
         };
+        self.audit_drafts
+            .insert((call.session, call.request_id.clone()), entry);
         self.app_call_ready(call, mono, window, cx);
         let (done, finished) = async_channel::bounded(1);
         std::thread::spawn(move || {

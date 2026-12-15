@@ -36,6 +36,7 @@ pub mod host;
 pub mod hotkeys;
 #[allow(unused_imports)]
 pub(crate) use zptah_widgets::{color_picker, html};
+mod action_log_ui;
 mod board_ui;
 mod memory_ui;
 mod mobile;
@@ -252,6 +253,7 @@ pub struct Monos {
     /// How often each fact of the open Mono's memory was recalled (`memory::facts`).
     pub memory_uses: mono::memory::facts::Uses,
     board: board_ui::BoardUi,
+    action_log: action_log_ui::ActionLogUi,
     field_blurs: HashSet<gpui::EntityId>,
     file_versions: HashMap<String, (String, String)>,
     saving_files: HashSet<String>,
@@ -377,6 +379,9 @@ pub struct Monos {
     session_filter_anchor: AnchorSlot,
     pub app_results: HashMap<(i64, String), (String, Result<serde_json::Value, String>)>,
     app_pending: HashSet<(i64, String)>,
+    /// The audit row of each running call that changes something, written when it finishes
+    /// (`mono::action_log`).
+    audit_drafts: HashMap<(i64, String), monocode_core::mono::action_log::Entry>,
     /// What the workflows.* actions and the workflow runner tell each other. The actions read
     /// `is_running` and call `request_check_now`, which rings the waker `start_workflow_checks`
     /// installed, so a `run`, `stop` or `resumeRun` request is acted on at once; the runner calls
@@ -825,6 +830,7 @@ impl Monos {
             memory_pending: HashSet::new(),
             memory_uses: Default::default(),
             board: board_ui::BoardUi::default(),
+            action_log: action_log_ui::ActionLogUi::default(),
             field_blurs: HashSet::new(),
             file_versions: HashMap::new(),
             saving_files: HashSet::new(),
@@ -903,6 +909,7 @@ impl Monos {
             session_filter_anchor: AnchorSlot::default(),
             app_results: HashMap::new(),
             app_pending: HashSet::new(),
+            audit_drafts: HashMap::new(),
             workflow_signals: signals.clone(),
             workflows: crate::workflows::WorkflowRunner::new(signals),
             workflows_entity: None,

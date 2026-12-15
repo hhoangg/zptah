@@ -55,7 +55,9 @@ Some of these ideas (event-sourced entries, confidence marks, recall output desi
 
 ## P2: autonomy, playbooks, actions, audit
 
-Autonomy levels are implemented; see [`docs/native/mono-autonomy.md`](../native/mono-autonomy.md).
+Autonomy levels and the audit trail are implemented; see [`docs/native/mono-autonomy.md`](../native/mono-autonomy.md).
+The trail is its own table (`mono_actions_log`): a row is never updated, rows older than 180 days or beyond the newest 5000 per Mono are deleted as the Mono writes, and a deleted Mono's rows go with it. Text is masked by pattern only, so what is typed into a terminal is never copied (only its length). Approvals reuse the browser approval queue rather than a
+separate `approvals` table.
 
 - **Autonomy levels.** Observe (read and report only), Propose (prepare the change and ask; act on approval, using the existing propose card that the model cannot confirm itself), Act (do it and report). Set per Mono and per task category (for example review fixes = Act, VPS upgrade = Propose); existing `BrowserLevel` maps into the browser category. Enforcement sits at the single `app_call` choke point, with each action declaring a category (an undeclared action fails CI and defaults to Propose).
 - **Hard rules always on at every level.** Never merge, payments always ask, never type passwords or OTP, no force-push, no data deletion, no widening access. This turns rules that live as prose in the soul into visible settings.
