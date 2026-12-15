@@ -38,6 +38,24 @@ impl Conversation {
         settings.environment.extend(self.app_environment.clone());
         settings.apply_compact_window(kind, Self::app_compact_window(cx));
     }
+    /// The app's own backstop for Claude's auto-compact. Claude Code compacts on its own near the
+    /// chosen window, but only while its auto-compact is on: `autoCompactEnabled: false` (its
+    /// `/config` toggle) or `DISABLE_AUTO_COMPACT` turns it off whatever the window says, and the
+    /// conversation then grows past the threshold the meter shows. So when a turn ends at or above
+    /// that threshold with nothing queued, this runs the same path as Compact now.
+    pub(super) fn auto_compact_if_over(&mut self, cx: &mut Context<Self>) {
+        let kind = Kind::from_id(&self.summary.provider);
+        if self.status != "Ready" || self.compact_unavailable().is_some() {
+            return;
+        }
+        let Some(used) =
+            auto_compact_due(kind, self.context_meter_state(cx), self.auto_compact_tried)
+        else {
+            return;
+        };
+        self.auto_compact_tried = Some(used);
+        self.compact_context(cx);
+    }
     /// Why Compact now cannot run right now, in a short sentence.
     pub(super) fn compact_unavailable(&self) -> Option<&'static str> {
         let kind = Kind::from_id(&self.summary.provider);
@@ -403,5 +421,63 @@ impl Conversation {
                     }),
             )
             .into_any_element()
+    }
+}
+
+/// The context size to compact at when a finished Claude turn sits at or above its compact
+/// threshold, unless the app already tried at that very size (a failed compaction or one that
+/// left the conversation as large must not repeat after every turn).
+fn auto_compact_due(kind: Kind, meter: Option<Meter>, tried: Option<u64>) -> Option<u64> {
+    let meter = meter?;
+    (kind == Kind::Claude && meter.threshold > 0 && meter.used >= meter.threshold)
+        .then_some(meter.used)
+        .filter(|used| tried != Some(*used))
+}
+
+#[cfg(test)]
+mod auto_compact_tests {
+    use super::*;
+
+    fn meter(used: u64) -> Option<Meter> {
+        Some(Meter {
+            used,
+            threshold: 400_000,
+            max: 1_000_000,
+        })
+    }
+
+    #[test]
+    fn a_claude_turn_ending_past_the_threshold_compacts() {
+        assert_eq!(
+            auto_compact_due(Kind::Claude, meter(523_000), None),
+            Some(523_000)
+        );
+        assert_eq!(
+            auto_compact_due(Kind::Claude, meter(400_000), None),
+            Some(400_000)
+        );
+    }
+
+    #[test]
+    fn below_the_threshold_or_unknown_window_does_nothing() {
+        assert_eq!(auto_compact_due(Kind::Claude, meter(367_000), None), None);
+        assert_eq!(auto_compact_due(Kind::Claude, None, None), None);
+    }
+
+    #[test]
+    fn other_harnesses_are_left_to_themselves() {
+        assert_eq!(auto_compact_due(Kind::Codex, meter(523_000), None), None);
+    }
+
+    #[test]
+    fn the_same_size_is_not_retried_but_a_larger_one_is() {
+        assert_eq!(
+            auto_compact_due(Kind::Claude, meter(523_000), Some(523_000)),
+            None
+        );
+        assert_eq!(
+            auto_compact_due(Kind::Claude, meter(530_000), Some(523_000)),
+            Some(530_000)
+        );
     }
 }

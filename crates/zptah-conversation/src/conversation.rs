@@ -364,6 +364,9 @@ pub struct Conversation {
     context_hovered: bool,
     /// The context meter's popover (compact window, Compact now, New session with summary) is open.
     context_open: bool,
+    /// The context size at which the app last compacted on its own (see `auto_compact_if_over`),
+    /// so a compaction that failed or did not shrink the conversation is not retried in a loop.
+    auto_compact_tried: Option<u64>,
     /// The submit button's morph between square and labelled pill.
     send_morph: std::cell::RefCell<crate::send_morph::Morph>,
     /// ⌘ (Ctrl elsewhere) as last seen, which flips Queue and Steer.
@@ -886,6 +889,7 @@ impl Conversation {
             context: None,
             context_hovered: false,
             context_open: false,
+            auto_compact_tried: None,
             send_morph: Default::default(),
             send_alternate: false,
             menu: None,
@@ -1921,6 +1925,9 @@ impl Conversation {
                             cx.emit(SessionChanged);
                         }
                         this.pump_follow_ups(cx);
+                        if finished && !stopping {
+                            this.auto_compact_if_over(cx);
+                        }
                         cx.notify();
                     })
                     .is_err()
