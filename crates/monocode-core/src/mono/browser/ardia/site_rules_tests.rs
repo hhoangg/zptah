@@ -353,6 +353,26 @@ fn a_mono_can_set_the_adapters_own_default_over_a_different_global_one() {
     assert!(mono.set_option_over(&global, &list, "limit", "9").is_err());
 }
 
+/// A personal list (one `read_warning` marks "Private:") can hold fewer than three items for a
+/// new account, and `site_check` stores a miss in the shared Health, so its `[check]` needs one.
+#[test]
+fn private_lists_need_only_one_item_to_pass_their_check() {
+    let reg = Registry::bundled();
+    let mut found = 0;
+    for adapter in reg.all() {
+        let command = adapter.command.as_str();
+        let private = rules::read_warning(command)
+            .is_some_and(|w| w.starts_with("Private:"));
+        if private {
+            found += 1;
+            if let Some(check) = adapter.check.as_ref() {
+                assert_eq!(check.min_count, 1, "{command}: a personal list may be short");
+            }
+        }
+    }
+    assert!(found >= 8, "the private lists are found: {found}");
+}
+
 /// `site_check` runs `[check]` on a live page and stores a failure in the shared Health. A list
 /// only its owner can open (saved, upvoted, bookmarks, connections) fails for every other
 /// account, so a `[check]` that names a fixed account would show a sound adapter as broken: such

@@ -27,5 +27,5 @@ login_required = { text = ["Join LinkedIn", "Sign in to view"] }
 waf = { text = ["quick security check", "Security Verification", "unusual activity from your"] }
 
 [check]
-min_count = 3
+min_count = 1
 required = ["name", "occupation"]

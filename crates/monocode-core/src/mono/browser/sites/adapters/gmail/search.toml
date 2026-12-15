@@ -39,5 +39,5 @@ waf = { text = ["This browser or app may not be secure", "Our systems have detec
 
 [check]
 args = { query = "in:inbox" }
-min_count = 3
+min_count = 1
 required = ["summary"]

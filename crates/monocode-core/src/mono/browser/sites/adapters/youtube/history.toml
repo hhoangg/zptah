@@ -28,5 +28,5 @@ login_required = { text = ["to continue to YouTube", "Forgot email?", "Watch his
 waf = { text = ["Before you continue to YouTube", "Our systems have detected unusual traffic"] }
 
 [check]
-min_count = 3
+min_count = 1
 required = ["title", "channel"]
