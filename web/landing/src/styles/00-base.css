@@ -25,7 +25,6 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 /* hero */
 .hero{padding:56px 0 40px;background:radial-gradient(900px 380px at 50% -80px,rgba(77,163,245,.14),transparent 70%)}
 .hero .wrap:first-child{text-align:center}
-.tag{display:inline-block;font-size:12.5px;color:rgba(235,235,235,.7);padding:5px 13px;border:1px solid rgba(235,235,235,.12);border-radius:999px;margin-bottom:20px}
 h1{font-size:clamp(38px,6vw,68px);line-height:1.04;letter-spacing:-.03em;font-weight:650}
 .sub{max-width:620px;margin:20px auto 0;font-size:18px;line-height:1.55;color:rgba(235,235,235,.68)}
 .cta{display:flex;gap:12px;justify-content:center;margin:28px 0 16px;flex-wrap:wrap}
@@ -38,10 +37,26 @@ h1{font-size:clamp(38px,6vw,68px);line-height:1.04;letter-spacing:-.03em;font-we
 .copy:hover{background:rgba(235,235,235,.15)}.copy .ic{width:14px;height:14px}
 .brew.big{margin:0 auto;display:flex;max-width:520px}
 /* stage */
-.stage{position:relative;margin-top:44px;display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:24px;align-items:center}
+.stage{position:relative;margin:44px auto 0;max-width:1100px}
 .dwrap{position:relative;width:100%;height:calc(800px*var(--k));border-radius:calc(14px*var(--k));overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.6),0 0 0 1px rgba(235,235,235,.1)}
 #dw{width:1280px;height:800px;transform:scale(var(--k));transform-origin:0 0;position:relative}
 .pcol{display:flex;justify-content:center}
+/* From 700px the phone is an overlay on the lower right of the desktop window: absolutely positioned (the stage never changes height),
+   above the window and its light rim (z-index 20) and below .curlayer (z-index 30). Only transform and opacity animate. */
+@media(min-width:700px){
+ .pcol{position:absolute;right:4%;bottom:4%;z-index:25;opacity:0;visibility:hidden;transform:translateY(40px);pointer-events:none;
+  transition:transform .4s cubic-bezier(.22,1,.36,1),opacity .4s ease,visibility 0s .4s}
+ .stage[data-phone=on] .pcol{opacity:1;visibility:visible;transform:none;transition:transform .4s cubic-bezier(.22,1,.36,1),opacity .4s ease,visibility 0s}
+ /* a restart (nomo) hides the phone at once, so the pristine content swapped in by resetAll is never seen */
+ .stage.nomo .pcol,.stage.nomo[data-phone=on] .pcol{transition:none!important}
+ /* while the phone overlays the window the chat column keeps to the left of it, so the approval card stays visible */
+ .stage[data-phone=on] .col,.stage[data-phone=on] .shelf,.stage[data-phone=on] .cwrap{margin:0 auto 0 0;max-width:min(832px,calc(100% - 71px - (390px*var(--pk) + 18px)/var(--k)))}
+}
+@media(min-width:700px) and (prefers-reduced-motion:reduce){
+ .pcol,.stage.nomo .pcol{transform:none;transition:opacity .15s ease,visibility 0s .15s!important}
+ .stage.nomo .pcol,.stage.nomo[data-phone=on] .pcol{transition:none!important}
+ .stage[data-phone=on] .pcol{transition:opacity .15s ease,visibility 0s!important}
+}
 .pwrap{display:flex;flex-direction:column;align-items:center;gap:12px}
 .phone{padding:9px;border-radius:calc(50px*var(--pk) + 9px);background:#050505;box-shadow:0 0 0 1.5px #343434,0 30px 70px rgba(0,0,0,.6)}
 .bezel{width:calc(390px*var(--pk));height:calc(844px*var(--pk));border-radius:calc(46px*var(--pk));overflow:hidden;position:relative;background:#131313}
@@ -65,7 +80,7 @@ h1{font-size:clamp(38px,6vw,68px);line-height:1.04;letter-spacing:-.03em;font-we
 .chip2:hover{color:#fff;background:rgba(235,235,235,.06)}
 .chip2.on{color:#0d0d0d;background:#ebebeb;border-color:#ebebeb}.chip2.on .n{background:rgba(0,0,0,.12)}
 .chip2 .pg{position:absolute;left:0;bottom:0;height:2px;width:calc(var(--p,0)*100%);background:var(--acc)}
-.capr{display:flex;align-items:center;gap:14px;max-width:760px;width:100%;justify-content:center}
-.cap{font-size:15px;color:rgba(235,235,235,.65);text-align:center;min-height:46px}.cap b{color:#fff}
+.capr{display:flex;align-items:center;gap:14px;max-width:760px;width:100%;justify-content:center;min-height:46px}
+.cap{font-size:15px;color:rgba(235,235,235,.65);text-align:center}.cap b{color:#fff}
 .pp{display:flex;align-items:center;gap:6px;font-size:12.5px;padding:7px 12px;border-radius:999px;border:1px solid rgba(235,235,235,.16);flex:none}
 .pp .ic{width:14px;height:14px}.pp .pplay{display:none}.pp.paused .pa{display:none}.pp.paused .pplay{display:inline}

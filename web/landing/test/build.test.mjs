@@ -7,6 +7,9 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from '../build.mjs';
+import { PROV } from '../src/data.mjs';
+import { detectOs } from '../src/js/extras.js';
+import { fetchStars, formatStars } from '../src/stars.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const src = path.join(here, '..', 'src');
@@ -17,9 +20,14 @@ before(async () => {
   for (const target of ['prod', 'beta']) {
     const dir = mkdtempSync(path.join(tmpdir(), `landing-${target}-`));
     dirs.push(dir);
-    await build({ target, out: dir });
+    await build({ target, out: dir, stars: 1234 });
     out[target] = dir;
   }
+  // The same page without a star count (GitHub unreachable at build time).
+  const dir = mkdtempSync(path.join(tmpdir(), 'landing-nostars-'));
+  dirs.push(dir);
+  await build({ target: 'prod', out: dir, stars: null });
+  out.nostars = dir;
 });
 after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
 
@@ -108,7 +116,7 @@ describe('targets', () => {
 
 describe('remote control, reveal and hero layout', () => {
   const css = () => readFileSync(path.join(out.prod, 'landing', 'landing.css'), 'utf8');
-  it('has the remote-anywhere feature row and the hero line', () => {
+  it('has the remote-anywhere feature row', () => {
     const html = page('prod');
     assert.match(html, /<article class="frow2[^"]*" id="remote">/);
     assert.match(html, /same LAN or Wi-Fi/);
@@ -116,8 +124,8 @@ describe('remote control, reveal and hero layout', () => {
     assert.match(html, /passkey/);
     assert.match(html, /end-to-end encrypted/);
     assert.match(html, /class="mock any"/);
-    assert.match(html, /class="sub remote-line">[^<]*over the internet/);
-    assert.ok(html.indexOf('remote-line') < html.indexOf('class="cta"'));
+    assert.match(html, /Control your desktop agents from your phone or any browser over the internet/);
+    assert.doesNotMatch(html, /remote-line/, 'the hero no longer carries the remote line');
   });
   it('marks reveal targets and ships the reveal script', () => {
     const html = page('prod');
@@ -136,11 +144,13 @@ describe('remote control, reveal and hero layout', () => {
     assert.doesNotMatch(c.replace(/\.reveal-on[^{]*\{[^}]*\}/g, ''), /\.reveal[^{]*\{[^}]*opacity:0/);
     assert.match(c, /@media\(prefers-reduced-motion:reduce\)\{\s*\.reveal-on \.reveal[^}]*opacity:1!important[^}]*transition:none!important/);
   });
-  it('puts the brew box after the buttons in the hero', () => {
+  it('puts the slim brew command after the buttons in the hero, still copyable', () => {
     const html = page('prod');
     const cta = html.slice(html.indexOf('<div class="cta">'), html.indexOf('<div class="wrap wide">'));
     assert.ok(cta.indexOf('class="cta-btns"') < cta.indexOf('class="brew'));
     assert.ok(cta.indexOf('Open web app') < cta.indexOf('class="brew'));
+    assert.match(cta, /class="brew slim"><code>\$ brew install --cask hhoangg\/zptah\/zptah<\/code><button class="copy" data-copy="brew install --cask hhoangg\/zptah\/zptah"/);
+    assert.match(cta, /Open source &middot; MIT &middot; does not sell tokens/);
     assert.match(css(), /\.cta\{display:flex;flex-direction:column;align-items:center/);
   });
 });
@@ -201,6 +211,147 @@ describe('privacy page (Ardia design, section 11)', () => {
     assert.match(privacy('beta'), /<meta name="robots" content="noindex, nofollow">/);
     assert.equal(readFileSync(path.join(out.beta, 'privacy', 'index.html'), 'utf8'), privacy('beta'));
     assert.ok(!existsSync(path.join(out.prod, 'privacy')), 'prod keeps everything under landing/');
+  });
+});
+
+describe('landing refresh', () => {
+  const css = () => readFileSync(path.join(out.prod, 'landing', 'landing.css'), 'utf8');
+  const index = (html, needle) => {
+    const i = html.indexOf(needle);
+    assert.ok(i >= 0, `missing ${needle}`);
+    return i;
+  };
+
+  it('formats star counts like 1.2k', () => {
+    assert.equal(formatStars(0), '0');
+    assert.equal(formatStars(999), '999');
+    assert.equal(formatStars(1000), '1k');
+    assert.equal(formatStars(1234), '1.2k');
+    assert.equal(formatStars(15990), '15.9k');
+    assert.equal(formatStars(null), '');
+    assert.equal(formatStars(undefined), '');
+  });
+
+  it('fetchStars never throws and returns null on any failure', async () => {
+    assert.equal(await fetchStars({ fetchImpl: async () => { throw new Error('offline'); } }), null);
+    assert.equal(await fetchStars({ fetchImpl: async () => ({ ok: false }) }), null);
+    assert.equal(await fetchStars({ fetchImpl: async () => ({ ok: true, json: async () => ({}) }) }), null);
+    assert.equal(await fetchStars({ fetchImpl: async () => ({ ok: true, json: async () => ({ stargazers_count: 42 }) }) }), 42);
+  });
+
+  it('draws the GitHub button with the star count, or without a number', () => {
+    assert.match(page('prod'), /<a class="gh" href="https:\/\/github\.com\/hhoangg\/zptah" aria-label="GitHub, 1\.2k stars">[\s\S]*?<span class="gh-n">1\.2k<\/span><\/a>/);
+    const none = readFileSync(path.join(out.nostars, 'landing', 'index.html'), 'utf8');
+    assert.match(none, /<a class="gh" href="https:\/\/github\.com\/hhoangg\/zptah">[\s\S]*?GitHub<\/a>/);
+    assert.doesNotMatch(none, /gh-n|stars"/);
+  });
+
+  it('puts Monos in the hero and as the first feature section', () => {
+    const html = page('prod');
+    assert.match(html, /<p class="sub">[\s\S]*?Monos remember, keep habits, start sessions and run workflows for you\.<\/p>/);
+    assert.match(html, /<h1>Every coding agent\. One window\.<span class="h1b"> Monos to run them\.<\/span><\/h1>/);
+    const first = html.match(/<article class="frow2[^"]*"[^>]*>[\s\S]*?<\/article>/)[0];
+    assert.match(first, /id="monos"/);
+    assert.match(first, /<span class="kick">Monos<\/span>/);
+    assert.match(first, /Chief/);
+    assert.ok(index(html, 'id="monos"') < index(html, 'id="remote"'));
+  });
+
+  it('names and marks the providers inline in the hero subheadline, with the count from PROV', () => {
+    const html = page('prod');
+    const sub = html.match(/<p class="sub">([\s\S]*?)<\/p>/)[1];
+    for (const [id, name] of [['claude', 'Claude Code'], ['codex', 'Codex'], ['cursor', 'Cursor'], ['grok', 'Grok Build']]) {
+      assert.ok(sub.includes(`<span class="hp"><svg class="pm`) && sub.includes(`href="#i-${id}"/></svg><b>${name}</b></span>`), name);
+    }
+    assert.match(sub, new RegExp(`and ${PROV.length - 4} more as tabs and splits`));
+    assert.doesNotMatch(html, /hprov/);
+  });
+
+  it('has the platforms pill with real builds only', () => {
+    const html = page('prod');
+    assert.match(html, /<p class="plat">Available on <b>macOS<\/b> &middot; <b>Windows<\/b> &middot; <b>Linux<\/b> &middot; <b>Web\/PWA<\/b><\/p>/);
+    assert.ok(html.indexOf('class="plat"') < html.indexOf('<h1>'), 'the pill sits above the h1');
+  });
+
+  it('renders a download button that works without scripts and a hidden menu of builds', () => {
+    const html = page('prod');
+    assert.match(html, /<a class="btn pri dl-main" id="dl-main" href="#install">[\s\S]*?<span id="dl-label">Download for macOS<\/span><\/a>/);
+    assert.match(html, /<button class="btn pri dl-tg" id="dl-tg" type="button" aria-expanded="false" aria-controls="dl-menu" aria-label="Other downloads">/);
+    const menu = html.match(/<div class="dl-menu" id="dl-menu" hidden>([\s\S]*?)<\/div><\/div>/)[1];
+    for (const os of ['mac', 'win', 'linux']) assert.ok(menu.includes(`data-os="${os}"`), os);
+    for (const file of ['zptah.zip', 'zptah-setup.exe', 'zptah.AppImage', 'zptah.deb', 'zptah.rpm']) assert.ok(menu.includes(`<b>${file}</b>`), file);
+    assert.match(menu, /href="https:\/\/github\.com\/hhoangg\/zptah\/releases"/);
+    assert.match(menu, /brew install --cask hhoangg\/zptah\/zptah/);
+    assert.match(css(), /\.dl-tg\{display:none/, 'the toggle is hidden without scripts');
+    assert.match(css(), /\.js \.dl-tg\{display:inline-flex\}/);
+  });
+
+  it('wires the download menu without HTML sinks (Escape, outside click, aria-expanded)', () => {
+    const js = readFileSync(path.join(out.prod, 'landing', 'js', 'extras.js'), 'utf8');
+    assert.match(js, /aria-expanded/);
+    assert.match(js, /e\.key !== 'Escape'/);
+    assert.match(js, /root\.contains\(e\.target\)/);
+    assert.match(readFileSync(path.join(out.prod, 'landing', 'js', 'main.js'), 'utf8'), /initDownload\(\)/);
+  });
+
+  it('detects the OS of the visitor', () => {
+    assert.equal(detectOs('macOS'), 'mac');
+    assert.equal(detectOs('MacIntel Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)'), 'mac');
+    assert.equal(detectOs('Windows'), 'win');
+    assert.equal(detectOs('Win32 Mozilla/5.0 (Windows NT 10.0; Win64; x64)'), 'win');
+    assert.equal(detectOs('Linux x86_64 Mozilla/5.0 (X11; Linux x86_64)'), 'linux');
+    assert.equal(detectOs('Linux armv8l Mozilla/5.0 (Linux; Android 14)'), null);
+    assert.equal(detectOs('iPhone Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)'), null);
+    assert.equal(detectOs(''), null);
+    assert.equal(detectOs(undefined), null);
+  });
+
+  it('has the FAQ with details/summary, a nav link and no JS needed', () => {
+    const html = page('prod');
+    assert.match(html, /<a href="#faq">FAQ<\/a>/);
+    const faq = html.match(/<section class="sec alt" id="faq">([\s\S]*?)<\/section>/)[1];
+    assert.equal((faq.match(/<details class="qa">/g) ?? []).length, 5);
+    for (const q of ['Is zptah free?', 'Where does my data live?', 'Which agents does it support?', 'Is it safe to let agents work on my machine?', 'Which operating systems does it run on?']) {
+      assert.ok(faq.includes(`<summary>${q}`), q);
+    }
+    assert.match(faq, /MIT/);
+    assert.match(faq, /end-to-end encrypted/);
+    assert.match(faq, /passkey/);
+    assert.match(faq, /Read-only, Supervised \(the default\), Auto-accept edits, Auto or Full access/);
+    assert.match(faq, /cannot switch a coding session to Full access/);
+    assert.ok(index(html, 'id="install"') < index(html, 'id="faq"'));
+    assert.ok(index(html, 'id="faq"') < index(html, '<footer'));
+  });
+
+  it('has no hero light effect (removed by the owner): no beam pseudo-elements and no light keyframes', () => {
+    const c = css();
+    assert.doesNotMatch(c, /Hero light|@keyframes lite-/);
+    assert.doesNotMatch(c, /\.stage::(?:before|after)|\.dcol::(?:before|after)|\.dwrap::after|\.phone::(?:before|after)/);
+  });
+
+  it('shows the desktop alone and overlays the phone on step 5 (no layout shift, below the cursor layer)', () => {
+    const html = page('prod');
+    assert.match(html, /<div class="stage" id="stage" data-focus="desktop">/);
+    assert.doesNotMatch(html, /id="stage"[^>]*data-phone/, 'the phone is hidden until the demo reaches step 5');
+    const c = css();
+    assert.match(c, /\.stage\{position:relative;margin:44px auto 0;max-width:1100px\}/, 'one centered column, no grid');
+    assert.doesNotMatch(c, /\.stage\{[^}]*grid-template-columns:minmax\(0,1fr\) 300px/);
+    const ov = c.slice(c.indexOf('@media(min-width:700px){'));
+    assert.match(ov, /\.pcol\{position:absolute;[^}]*z-index:25;[^}]*opacity:0;visibility:hidden;transform:translateY\(40px\)/);
+    assert.match(ov, /\.stage\[data-phone=on\] \.pcol\{opacity:1;visibility:visible;transform:none/);
+    assert.match(ov, /prefers-reduced-motion:reduce\)\{\s*\.pcol,\.stage\.nomo \.pcol\{transform:none/, 'reduced motion: fade only');
+    assert.match(ov, /\.stage\.nomo \.pcol,\.stage\.nomo\[data-phone=on\] \.pcol\{transition:none!important\}/, 'a restart hides the phone at once');
+    assert.match(ov, /\.stage\[data-phone=on\] \.col,[^{]*\.cwrap\{margin:0 auto 0 0;max-width:min\(832px,calc\(100% - 71px/, 'the chat column keeps left of the phone so the approval card stays visible');
+    assert.match(c, /\.curlayer\{[^}]*z-index:30/);
+    const demo = readFileSync(path.join(here, '..', 'src', 'js', 'demo.js'), 'utf8');
+    assert.match(demo, /stage\.dataset\.phone = 'on'/);
+    assert.match(demo, /stage\.removeAttribute\('data-phone'\)/);
+  });
+
+  it('centers the caption and the Pause button on one line', () => {
+    const c = css();
+    assert.match(c, /\.capr\{display:flex;align-items:center;[^}]*min-height:46px\}/);
+    assert.doesNotMatch(c, /\.cap\{[^}]*min-height/, 'the caption has no min-height that pushes its text above the button');
   });
 });
 

@@ -13,12 +13,12 @@ test.describe("landing page routing", () => {
     });
     page.on("pageerror", (error) => problems.push(error.message));
     await page.goto("/");
-    await expect(page.getByRole("heading", { level: 1, name: "Every coding agent. One window." })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Every coding agent. One window. Monos to run them." })).toBeVisible();
     await expect(page.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login");
     await expect(page.getByRole("link", { name: "Get started" })).toHaveAttribute("href", "/register");
     await expect(page.getByRole("link", { name: "Open web app" })).toHaveAttribute("href", "/login");
     await page.goto("/home");
-    await expect(page.getByRole("heading", { level: 1, name: "Every coding agent. One window." })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Every coding agent. One window. Monos to run them." })).toBeVisible();
     expect(problems).toEqual([]);
     await context.close();
   });
@@ -44,7 +44,7 @@ test.describe("landing page routing", () => {
     await page.goto("/");
     // The app's own auth guard rejects the made-up session and sends it to /login; the landing page would stay on `/`.
     await expect(page).toHaveURL(/\/login/);
-    await expect(page.getByRole("heading", { level: 1, name: "Every coding agent. One window." })).toHaveCount(0);
+    await expect(page.getByRole("heading", { level: 1, name: "Every coding agent. One window. Monos to run them." })).toHaveCount(0);
     await context.close();
   });
 
@@ -60,7 +60,7 @@ test.describe("landing page routing", () => {
     test.skip(!ready, "the app did not register a service worker in this harness");
     for (const target of ["/", "/?utm=x", "/home?ref=y"]) {
       await page.goto(target);
-      await expect(page.getByRole("heading", { level: 1, name: "Every coding agent. One window." }), target).toBeVisible();
+      await expect(page.getByRole("heading", { level: 1, name: "Every coding agent. One window. Monos to run them." }), target).toBeVisible();
     }
     await context.close();
   });

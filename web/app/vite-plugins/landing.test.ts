@@ -2,7 +2,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { stripJsonc } from "./headers.ts";
 import { landingPlugin } from "./landing.ts";
 
@@ -22,7 +22,12 @@ describe("wrangler.jsonc routing of the landing page", () => {
 
 describe("landingPlugin", () => {
   const tempDirs: string[] = [];
+  // The build asks GitHub for the star count unless told not to; a test never touches the network.
+  beforeAll(() => {
+    process.env.LANDING_SKIP_STARS = "1";
+  });
   afterAll(() => {
+    delete process.env.LANDING_SKIP_STARS;
     for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
   });
 

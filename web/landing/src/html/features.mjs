@@ -35,11 +35,21 @@ V.anywhere = `<div class="mock any"><div class="mh"><b>Remote control</b><span c
 <div class="any-flow"><div class="any-n"><span class="any-ic">${hic('phone')}</span><b>Your phone</b><em>Mobile data</em></div><div class="any-l"><i></i></div><div class="any-n any-r"><span class="any-ic">${ic('cloud')}</span><b>zptah.app</b><em>Relay</em></div><div class="any-l any-l2"><i></i></div><div class="any-n"><span class="any-ic">${ic('monitor')}</span><b>Your desktop</b><em>Home or office</em></div></div>
 <div class="any-pts"><div>${ic('check')}Desktop connects out, no open ports</div><div>${ic('check')}Session traffic is end-to-end encrypted</div><div>${ic('check')}Sign in with a passkey</div></div>
 <div class="mf">Pair once, revoke any device anytime</div></div>`;
+/** Bullets under the Monos text: each line is backed by the Mono docs (see the PR notes). */
+const monoPoints = `<ul class="fpts">${[
+  'A memory and a soul (its personality) that you can read',
+  'Habits that run on a schedule',
+  'Starts coding sessions and runs workflows for you',
+  'Observe, Propose or Act: you pick how far it goes, and a Propose action waits for your approval',
+  'The Chief sits on top and relays your commands as cards you approve',
+]
+  .map((t) => `<li>${ic('check')}<span>${t}</span></li>`)
+  .join('')}</ul>`;
 export const feats = [
+  ['Monos', 'Agents that remember and act', 'A Mono is an agent with its own memory, a personality and habits. It starts coding sessions on the agents you already use, drives workflows drawn as live run graphs, and stays inside the limits you set.', V.monos, 'monos', monoPoints],
   ['Remote control', 'Reach your desktop from anywhere', 'Control your desktop agents from your phone or any browser over the internet. You do not need to be on the same LAN or Wi-Fi, and there is no VPN or port forwarding to set up: the desktop connects out to the zptah.app relay. Pair once, sign in with a passkey, and revoke devices anytime. Session traffic between your browser and your desktop is end-to-end encrypted, so the relay cannot read it.', V.anywhere, 'remote'],
   ['Worktrees', 'A worktree for every task', 'Give each session its own checkout and branch. Switch from the worktree picker, and agents stop stepping on each other.', V.worktrees],
   ['Inbox', 'Tickets become sessions', 'GitHub, GitLab, Linear, Jira, ClickUp and Azure DevOps in one list. Open any item in a new session, or ask an agent about it first.', V.inbox],
-  ['Monos', 'Agents that remember', 'A Mono keeps a memory and a personality, runs habits on a schedule and drives workflows drawn as live run graphs.', V.monos],
   ['Remote machines', 'Run it on another box', 'zptah-host runs sessions on another Windows, Linux or macOS machine over SSH, paired from Settings. Close the laptop and they keep going.', V.remote],
   ['Cloud sessions', 'Start local, finish in the cloud', 'Run in a GitHub Codespace or a Docker Sandbox, and move the session between your computer and the cloud.', V.cloud],
   ['Review', 'Read the diff, then keep it', 'A real diff view with per-turn changes. Undo or keep each turn, then commit from the Changes panel.', V.review],

@@ -23,9 +23,16 @@ export function initDemo(data, RM) {
     const dwrap = $('#dwrap');
     const dw = $('#dw');
     html.style.setProperty('--k', (dwrap.clientWidth / dw.offsetWidth).toFixed(4));
-    const pw = $('.pcol').clientWidth - 22;
-    const cap = innerWidth >= 1100 ? 1 : innerWidth >= 700 ? 0.85 : 0.9;
-    html.style.setProperty('--pk', Math.min(pw / 390, cap).toFixed(4));
+    let pk;
+    if (NARROW.matches) pk = Math.min(($('.pcol').clientWidth - 22) / 390, 0.9);
+    else {
+      // The phone is an overlay on the lower right of the window: sized from the window (height and width), room kept
+      // for the caption under it.
+      const byH = (dwrap.clientHeight * 0.88 - 58) / 844;
+      const byW = (dwrap.clientWidth * 0.27 - 18) / 390;
+      pk = Math.max(Math.min(byH, byW, 1), 0.3);
+    }
+    html.style.setProperty('--pk', pk.toFixed(4));
   }
   new ResizeObserver(fit).observe(stage);
   addEventListener('resize', fit);
@@ -599,6 +606,8 @@ export function initDemo(data, RM) {
   };
   // 5. Approve from the phone: the agent asks, the push arrives, Allow once, the desktop carries on.
   S[4] = async (c) => {
+    // From 700px the phone slides in over the desktop window for this step only (CSS keys on data-phone; resetAll removes it).
+    stage.dataset.phone = 'on';
     await c.focus('desktop');
     await c.sleep(400);
     await tool(c, 's3', 'edit', 'Edit', 'src/queue/retry.ts', 1200);
@@ -678,6 +687,7 @@ export function initDemo(data, RM) {
       actors[k].el.classList.remove('dn');
     });
     stage.dataset.focus = 'desktop';
+    stage.removeAttribute('data-phone');
   }
   const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
   async function playFrom(i) {

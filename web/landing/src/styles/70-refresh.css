@@ -1,0 +1,57 @@
+/* ================= landing refresh: hero logos, platforms, download menu, GitHub stars, FAQ, Monos list, hero light ================= */
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+/* provider logos inline in the subheadline: fixed 1em marks, so nothing shifts when they paint */
+.hp{white-space:nowrap}
+.hp .pm{width:1em;height:1em;vertical-align:-.14em;margin-right:.32em}
+.hp b{font-weight:600;color:rgba(235,235,235,.95)}
+.h1b{display:block;margin-top:.12em;font-size:.62em;font-weight:600;letter-spacing:-.025em;color:rgba(190,220,255,.62)}
+.fine{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:6px 14px;font-size:12.5px;color:rgba(235,235,235,.5)}
+.brew.slim{background:none;border:0;border-radius:0;padding:0;gap:4px}
+.brew.slim code{font-size:12px;color:rgba(235,235,235,.6)}
+.brew.slim .copy{padding:3px 8px;font-size:12px;background:transparent;border:1px solid rgba(235,235,235,.14)}
+
+/* platforms pill */
+.plat{margin:0 0 18px;display:inline-block;font-size:12.5px;color:rgba(235,235,235,.6);padding:5px 13px;border:1px solid rgba(235,235,235,.12);border-radius:999px}
+.plat b{font-weight:550;color:rgba(235,235,235,.88)}
+
+/* Download button with the other builds menu (the toggle exists only with scripts) */
+.dlb{position:relative;display:inline-flex}
+.dl-main{border-radius:999px}
+.dl-tg{display:none;padding:0;width:42px;justify-content:center;border-radius:0 999px 999px 0;border-left-color:rgba(13,13,13,.28)}
+.dl-tg .ic{width:16px;height:16px;transition:transform .2s}
+.dl-tg[aria-expanded=true] .ic{transform:rotate(180deg)}
+.js .dl-tg{display:inline-flex}
+.js .dl-main{border-radius:999px 0 0 999px}
+.dl-menu{position:absolute;z-index:60;top:calc(100% + 8px);left:50%;transform:translateX(-50%);width:min(340px,calc(100vw - 32px));padding:10px;text-align:left;background:#141414;border:1px solid rgba(235,235,235,.14);border-radius:14px}
+.dl-menu[hidden]{display:none}
+.dl-h{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:rgba(235,235,235,.5);margin:2px 4px 8px}
+.dl-menu .dl-row{margin-bottom:6px;padding:10px 12px}.dl-menu .dl-row:hover,.dl-menu .dl-row:focus-visible{background:#1b1b1b;border-color:rgba(235,235,235,.22)}
+.dl-menu .dl-row[hidden]{display:none}
+.dl-all{display:block;padding:6px 4px;font-size:13px;color:var(--acc)}.dl-all:hover{text-decoration:underline}
+.dl-brew{margin:2px 4px 2px;font-size:12px;color:rgba(235,235,235,.5)}.dl-brew code{font-family:var(--mono);font-size:11.5px;color:rgba(235,235,235,.75);overflow-wrap:anywhere}
+.dl-tg:focus-visible,.dl-main:focus-visible,.dl-row:focus-visible,.qa summary:focus-visible,.gh:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+
+/* GitHub star count */
+.gh-n{padding-left:6px;margin-left:2px;border-left:1px solid rgba(235,235,235,.18);color:rgba(235,235,235,.75);font-variant-numeric:tabular-nums}
+
+/* Monos feature bullets */
+.fpts{list-style:none;display:grid;gap:9px;margin-top:18px;max-width:460px}
+.fpts li{display:flex;gap:10px;align-items:flex-start;font-size:15px;line-height:1.45;color:rgba(235,235,235,.75)}
+.fpts .ic{color:#34d399;margin-top:3px}
+
+/* FAQ */
+.faq-wrap{max-width:780px}
+.faq{display:grid;gap:10px;margin-top:34px}
+.qa{border:1px solid rgba(235,235,235,.1);border-radius:14px;background:#121212}
+.qa[open]{border-color:rgba(235,235,235,.2)}
+.qa summary{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 18px;cursor:pointer;list-style:none;font-weight:550;font-size:16px;border-radius:14px}
+.qa summary::-webkit-details-marker{display:none}
+.qa summary:hover{background:rgba(235,235,235,.04)}
+.qchev{width:18px;height:18px;color:rgba(235,235,235,.55);transition:transform .2s}
+.qa[open] .qchev{transform:rotate(180deg)}
+.qa p{padding:0 18px 18px;font-size:15px;line-height:1.6;color:rgba(235,235,235,.65)}
+
+
+@media(max-width:699px){.cta .brew.slim{width:auto;justify-content:center}.brew.slim code{white-space:normal;text-align:center}}
+@media(prefers-reduced-motion:reduce){.dl-tg .ic,.qchev{transition:none}}

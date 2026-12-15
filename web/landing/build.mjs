@@ -1,6 +1,6 @@
 // Builds the landing page into static files. No dependencies: plain Node.
 //
-//   node landing/build.mjs [--target prod|beta] [--out DIR]
+//   node landing/build.mjs [--target prod|beta] [--out DIR] [--no-stars]
 //
 // Output under DIR (default landing/dist):
 //   landing/index.html        the page (served at /landing/ and, by the Worker, at / and /home; web/worker/src/landing.ts)
@@ -18,6 +18,7 @@ import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSy
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { fetchStars } from './src/stars.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const src = path.join(here, 'src');
@@ -45,7 +46,12 @@ function pathToFileUrl(p) {
 
 export const BETA_ROBOTS = 'User-agent: *\nDisallow: /\n';
 
-export async function build({ target = 'prod', out, site = 'https://zptah.app' }) {
+/**
+ * `stars` is the GitHub star count for the header button: a number, `null` for "unknown, draw no number", or `undefined`
+ * to ask GitHub (3 s timeout, any failure gives `null`). `LANDING_SKIP_STARS=1` or `--no-stars` skips the request, so
+ * tests and offline builds never touch the network and the build never waits on it.
+ */
+export async function build({ target = 'prod', out, site = 'https://zptah.app', stars }) {
   if (target !== 'prod' && target !== 'beta') throw new Error(`unknown target ${target}`);
   const { renderPage } = await import('./src/html/page.mjs');
   const { renderPrivacy } = await import('./src/html/privacy.mjs');
@@ -53,7 +59,8 @@ export async function build({ target = 'prod', out, site = 'https://zptah.app' }
   rmSync(landing, { recursive: true, force: true });
   mkdirSync(path.join(landing, 'js'), { recursive: true });
 
-  const page = renderPage(target, site);
+  if (stars === undefined) stars = process.env.LANDING_SKIP_STARS === '1' ? null : await fetchStars();
+  const page = renderPage(target, site, { stars });
   writeFileSync(path.join(landing, 'index.html'), page);
   const privacy = renderPrivacy(target, site);
   mkdirSync(path.join(landing, 'privacy'), { recursive: true });
@@ -90,7 +97,7 @@ export async function build({ target = 'prod', out, site = 'https://zptah.app' }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { values } = parseArgs({ options: { target: { type: 'string', default: 'prod' }, out: { type: 'string', default: path.join(here, 'dist') } } });
-  const res = await build({ target: values.target, out: path.resolve(values.out) });
+  const { values } = parseArgs({ options: { target: { type: 'string', default: 'prod' }, out: { type: 'string', default: path.join(here, 'dist') }, 'no-stars': { type: 'boolean', default: false } } });
+  const res = await build({ target: values.target, out: path.resolve(values.out), stars: values['no-stars'] ? null : undefined });
   console.log(`landing (${values.target}): wrote ${res.landing} (index.html ${res.bytes} bytes)`);
 }
