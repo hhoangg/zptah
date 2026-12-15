@@ -1930,9 +1930,8 @@ impl Monos {
             }
             "folders.list" => Ok(json!(
                 self.owner
-                    .mono_groups(&project, cx)
+                    .mono_project_folders(&project, cx)
                     .unwrap_or_default()
-                    .folders
             )),
             "folders.move" => {
                 let session = match id(&input, "sessionId") {
@@ -1958,7 +1957,18 @@ impl Monos {
                         groups.rename_folder(&folder, name);
                     }
                 } else if let Some(folder) = input.get("folderId").and_then(Value::as_str) {
-                    if groups.folder(folder).is_none() {
+                    // A folder that holds sessions is a folder of this project only when one of
+                    // them is this project's.
+                    let hidden = groups
+                        .folder(folder)
+                        .is_some_and(|f| !f.session_ids.is_empty())
+                        && !self
+                            .owner
+                            .mono_project_folders(&project, cx)
+                            .unwrap_or_default()
+                            .iter()
+                            .any(|f| f.id == folder);
+                    if groups.folder(folder).is_none() || hidden {
                         self.finish_call(call, Err("Folder not found".into()), cx);
                         return;
                     }

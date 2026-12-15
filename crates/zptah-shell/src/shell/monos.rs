@@ -185,6 +185,13 @@ impl Shell {
     pub(crate) fn mono_groups(&self, _project: &str) -> monocode_core::session_groups::Groups {
         self.groups.clone()
     }
+    /// The folders one project's sessions fill, for a Mono's `folders.list`.
+    pub(crate) fn mono_project_folders(
+        &self,
+        project: &str,
+    ) -> Vec<monocode_core::session_groups::Folder> {
+        self.project_folders(project)
+    }
     /// Shows the groups now and saves them through the same queue as deletes,
     /// so an older snapshot can never land after a newer one. The receiver says
     /// how the save went; a failure also shows in the error line.

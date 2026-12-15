@@ -16,7 +16,7 @@ use monocode_core::{
     mono::{cloud_api::CloudTarget, move_api::MoveToCloud},
     project_appearance::ProjectAppearance,
     provider::Kind,
-    session_groups::Groups,
+    session_groups::{Folder, Groups},
     store::{Session, WorkflowStepMark},
 };
 use serde_json::Value;
@@ -74,6 +74,11 @@ impl ShellAccess for ShellLink {
         self.0
             .upgrade()
             .map(|shell| shell.read(cx).mono_groups(project))
+    }
+    fn mono_project_folders(&self, project: &str, cx: &App) -> Option<Vec<Folder>> {
+        self.0
+            .upgrade()
+            .map(|shell| shell.read(cx).mono_project_folders(project))
     }
     fn cloud_archive_in_progress(&self, id: i64, cx: &App) -> Option<bool> {
         self.0

@@ -384,6 +384,7 @@ impl Store {
             conn,
             path: path.into(),
             cleanup_notes: Default::default(),
+            folders_unread: Default::default(),
             shared: Some(Shared {
                 columns,
                 ids: RefCell::new(HashMap::new()),

@@ -2480,3 +2480,92 @@ fn parsing_each_block_of_a_split_history_equals_parsing_the_whole_array() {
     assert_eq!(HistoryRevision::of(&whole), HistoryRevision::of(&each));
     assert_eq!(whole[0]["e"].to_string(), each[0]["e"].to_string());
 }
+
+#[test]
+fn shared_folders_migrate_from_native_rows_and_desktop_preferences_without_losing_any() {
+    use crate::session_groups::{Folder, Groups};
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("monocode.db");
+    let (a, b, c) = {
+        let store = Store::open_monocode(&path).unwrap();
+        (
+            store.create("codex", "/work/a").unwrap(),
+            store.create("codex", "/work/b").unwrap(),
+            store.create("codex", "/work/c").unwrap(),
+        )
+    };
+    let store = Store::open_monocode(&path).unwrap();
+    let wires: Vec<String> = [a.id, b.id, c.id]
+        .iter()
+        .map(|id| store.persisted_session_id(*id).unwrap())
+        .collect();
+    // Project a has a native shared row; the desktop also has folders for it (the native row wins).
+    let native = Groups {
+        folders: vec![Folder {
+            id: "na".into(),
+            name: "Docs".into(),
+            session_ids: vec![a.id],
+            collapsed: true,
+            color_index: Some(2),
+            custom_color: None,
+        }],
+        ..Default::default()
+    };
+    store
+        .shared_save_setting("groups:/work/a", &encode(&native).unwrap())
+        .unwrap();
+    drop(store);
+    let preferences = std::sync::Arc::new(
+        crate::desktop_preferences::DesktopPreferences::from_values(&[(
+            "monocode.sessionFolders",
+            json!({
+                "/work/a": [{"id": "da", "name": "Desktop A", "sessionIds": [wires[0]]}],
+                "/work/b": [{"id": "db", "name": "docs", "sessionIds": [wires[1]]}],
+                "/work/c": [
+                    {"id": "dc", "name": "Gone", "sessionIds": ["not-a-session"]},
+                    {"id": "dd", "name": "Kept", "sessionIds": [wires[2], "not-a-session"]}
+                ],
+            }),
+        )]),
+    );
+    let store = Store::open_monocode_with_preferences_for_test(&path, preferences.clone()).unwrap();
+    let projects = vec!["/work/a".to_string(), "/work/b".to_string()];
+    let groups = store.groups(&projects).unwrap();
+    let mut members: Vec<i64> = groups
+        .folders
+        .iter()
+        .flat_map(|f| f.session_ids.clone())
+        .collect();
+    members.sort();
+    let mut expected = [a.id, b.id, c.id];
+    expected.sort();
+    assert_eq!(members, expected, "every resolvable assignment is kept");
+    let names: Vec<_> = groups.folders.iter().map(|f| f.name.as_str()).collect();
+    assert!(
+        names.contains(&"Docs (a)") && names.contains(&"docs (b)"),
+        "{names:?}"
+    );
+    assert!(names.contains(&"Kept"));
+    assert!(
+        !names.contains(&"Desktop A"),
+        "a project with a native row ignores its desktop folders"
+    );
+    assert!(
+        groups.folder("na").unwrap().collapsed,
+        "native state is kept"
+    );
+    // Saved once: the global key now wins and a second run (any project order) changes nothing.
+    assert!(store.shared_setting("folders:global").unwrap().is_some());
+    assert_eq!(store.groups(&[]).unwrap(), groups);
+    drop(store);
+    let store = Store::open_monocode_with_preferences_for_test(&path, preferences).unwrap();
+    assert_eq!(store.groups(&projects).unwrap(), groups);
+    assert!(
+        store
+            .shared_settings_with_key_prefix("groups:")
+            .unwrap()
+            .iter()
+            .any(|(p, _)| p == "/work/a"),
+        "the old shared rows stay"
+    );
+}

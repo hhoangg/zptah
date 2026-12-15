@@ -86,11 +86,12 @@ fn upsert_rows(
     Ok(())
 }
 
+/// Where the global session folders live. Distinct from the old per-project `groups:<path>` keys.
+const GLOBAL_GROUPS_KEY: &str = "folders:global";
+
 /// Upsert of a session's agent settings JSON. `Settings` does not carry the
 /// `surface` key that the removed terminal mode stored, and a saved `tui` there is
 /// what keeps an old terminal session listed, so a stored one is kept.
-/// Where the global session folders live. Distinct from the old per-project `groups:<path>` keys.
-const GLOBAL_GROUPS_KEY: &str = "folders:global";
 const SAVE_AGENT_SETTINGS: &str = "INSERT INTO native_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=CASE WHEN json_valid(native_settings.value) AND json_type(native_settings.value,'$.surface')='text' THEN json_set(excluded.value,'$.surface',json_extract(native_settings.value,'$.surface')) ELSE excluded.value END";
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -142,6 +143,10 @@ pub struct Store {
     path: std::path::PathBuf,
     shared: Option<shared::Shared>,
     cleanup_notes: std::cell::RefCell<Vec<String>>,
+    /// Set while the last read of the global session folders failed, so a later folder save
+    /// cannot write a set built from nothing over the real one (the old rows then never get
+    /// migrated). Cleared by the next successful read, so a restart retries.
+    folders_unread: std::cell::Cell<bool>,
 }
 impl Store {
     pub fn reset_provider_id_if(&self, id: i64, expected: Option<&str>) -> Result<(), String> {
@@ -286,6 +291,7 @@ impl Store {
             path: path.into(),
             shared: None,
             cleanup_notes: Default::default(),
+            folders_unread: Default::default(),
         };
         store.drop_automation_data(false);
         Ok(store)
@@ -787,6 +793,7 @@ impl Store {
             path: self.path.clone(),
             shared: None,
             cleanup_notes: Default::default(),
+            folders_unread: Default::default(),
         }))
     }
     /// Stream saved message bodies without loading conversations into the UI.
@@ -1144,6 +1151,11 @@ impl Store {
     /// order) and saves it; later reads never look at the old rows again. The old
     /// `groups:<project>` rows are never deleted or changed, so a downgrade still finds them.
     pub fn groups(&self, projects: &[String]) -> Result<crate::session_groups::Groups, String> {
+        let result = self.read_groups(projects);
+        self.folders_unread.set(result.is_err());
+        result
+    }
+    fn read_groups(&self, projects: &[String]) -> Result<crate::session_groups::Groups, String> {
         let saved = if self.shared.is_some() {
             self.shared_setting(GLOBAL_GROUPS_KEY)?
         } else {
@@ -1158,7 +1170,10 @@ impl Store {
                 .map_err(|e| e.to_string())?
         };
         if let Some(text) = saved {
-            return Ok(serde_json::from_str(&text).unwrap_or_default());
+            // An unreadable value is an error, not an empty set: the next save must not replace
+            // it, and the old per-project rows stay for the next start to try again.
+            return serde_json::from_str(&text)
+                .map_err(|e| format!("The saved session folders could not be read: {e}"));
         }
         let migrated = crate::session_groups::merge_project_groups(&self.legacy_groups(projects));
         // A read-only store (or a failed write) just migrates again next time: same result.
@@ -1168,6 +1183,9 @@ impl Store {
         Ok(migrated)
     }
     pub fn save_groups(&self, groups: &crate::session_groups::Groups) -> Result<(), String> {
+        if self.folders_unread.get() {
+            return Err("The session folders could not be read at start, so this change was not saved over them. Restart to retry.".into());
+        }
         if self.shared.is_some() {
             return self.shared_save_setting(GLOBAL_GROUPS_KEY, &shared::encode(groups)?);
         }
@@ -2037,6 +2055,55 @@ mod tests {
         assert_eq!(store.groups(&projects).unwrap(), groups);
         assert_eq!(store.groups(&[]).unwrap(), groups);
         assert_eq!(legacy_rows(&store), before);
+    }
+    #[test]
+    fn an_unreadable_global_folder_value_is_never_saved_over_and_the_next_start_retries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("native.db");
+        let store = Store::open(&path).unwrap();
+        save_legacy(
+            &store,
+            "/work/alpha",
+            vec![legacy_folder("a", "Docs", &[1], 1)],
+        );
+        store
+            .conn
+            .execute(
+                "INSERT INTO native_settings(key,value) VALUES(?1,'not json')",
+                [GLOBAL_GROUPS_KEY],
+            )
+            .unwrap();
+        assert!(
+            store.groups(&[]).is_err(),
+            "an unreadable value is an error, not an empty set"
+        );
+        let mut edited = crate::session_groups::Groups::default();
+        edited.create_folder(&[9], "new".into());
+        assert!(
+            store.save_groups(&edited).is_err(),
+            "no save over what could not be read"
+        );
+        let raw: String = store
+            .conn
+            .query_row(
+                "SELECT value FROM native_settings WHERE key=?1",
+                [GLOBAL_GROUPS_KEY],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw, "not json");
+        assert_eq!(legacy_rows(&store).len(), 1, "the old rows are untouched");
+        // Once the value is gone, the next start migrates the old rows and saving works again.
+        store
+            .conn
+            .execute(
+                "DELETE FROM native_settings WHERE key=?1",
+                [GLOBAL_GROUPS_KEY],
+            )
+            .unwrap();
+        let groups = store.groups(&[]).unwrap();
+        assert_eq!(groups.folders[0].session_ids, [1]);
+        store.save_groups(&edited).unwrap();
     }
     #[test]
     fn folders_without_a_name_clash_keep_their_names_and_unlisted_projects_follow() {

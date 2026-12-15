@@ -1075,11 +1075,6 @@ fn narrow_catalog(device: &DeviceContext, reply: &mut Value) {
             list.retain(|p| selected(&device.projects, p["id"].as_str()));
         }
     }
-    if device.projects.is_some() {
-        if let Some(list) = reply.get_mut("folders").and_then(Value::as_array_mut) {
-            list.retain(|f| selected(&device.projects, f["projectId"].as_str()));
-        }
-    }
     // Mono sessions that belong to an unselected Mono.
     let mut hidden_sessions: Vec<String> = Vec::new();
     if let Some(list) = reply.get_mut("monos").and_then(Value::as_array_mut) {
@@ -1111,6 +1106,17 @@ fn narrow_catalog(device: &DeviceContext, reply: &mut Value) {
                 .is_some_and(|id| hidden_sessions.iter().any(|v| v == id));
             selected(&device.projects, s["projectId"].as_str()) && mono_ok && !hidden
         });
+    }
+    // Folders are global. A device with a project selection gets only the folders that hold at
+    // least one session it may see, with their sessions cut to those. An unrestricted device
+    // keeps every folder (a folder that names a project it did not select is dropped).
+    if device.projects.is_some() {
+        if let Some(list) = reply.get_mut("folders").and_then(Value::as_array_mut) {
+            list.retain(|f| {
+                f["projectId"].is_null() || selected(&device.projects, f["projectId"].as_str())
+            });
+        }
+        super::folders::scope(reply);
     }
 }
 
@@ -2089,6 +2095,55 @@ mod tests {
             ],
             "push": true
         })
+    }
+
+    #[test]
+    fn restricted_devices_get_only_global_folders_with_a_session_they_may_see() {
+        let with_folders = || {
+            let mut reply = catalog();
+            reply["folders"] = json!([
+                {"id": "mixed", "name": "Mixed", "sessionIds": ["a", "b"]},
+                {"id": "other", "name": "Other", "sessionIds": ["b"]},
+                {"id": "mine", "name": "Mine", "sessionIds": ["a"]},
+            ]);
+            reply
+        };
+        let ids = |reply: &Value| -> Vec<(String, Value)> {
+            reply["folders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| {
+                    (
+                        f["id"].as_str().unwrap().to_owned(),
+                        f["sessionIds"].clone(),
+                    )
+                })
+                .collect()
+        };
+        let mut device = ctx(DeviceKind::Web, Permission::Read);
+        device.projects = Some(vec!["p1".into()]);
+        let mut reply = with_folders();
+        filter_reply(&device, "workspace.list", &mut reply);
+        assert_eq!(
+            ids(&reply),
+            [
+                ("mixed".to_owned(), json!(["a"])),
+                ("mine".to_owned(), json!(["a"]))
+            ]
+        );
+        // An unrestricted device gets every folder with its sessions.
+        let all = ctx(DeviceKind::Web, Permission::Read);
+        let mut reply = with_folders();
+        filter_reply(&all, "workspace.list", &mut reply);
+        assert_eq!(
+            ids(&reply),
+            [
+                ("mixed".to_owned(), json!(["a", "b"])),
+                ("other".to_owned(), json!(["b"])),
+                ("mine".to_owned(), json!(["a"]))
+            ]
+        );
     }
 
     #[test]

@@ -2745,9 +2745,9 @@ impl Shell {
     }
 
     /// `folder.create`, `folder.rename`, `folder.move` and `folder.delete`: the
-    /// sidebar's own folder edits (`Groups`), applied to the project the device
-    /// names. The project and every session must be in the device's selection
-    /// and the sessions must belong to that project. The change is applied and
+    /// sidebar's own folder edits (`Groups`), applied to the one global folder set. The
+    /// request's project and every session must be in the device's selection and the sessions
+    /// must belong to that project. The change is applied and
     /// saved through the queue the sidebar uses, so the desktop list refreshes
     /// and a later desktop save cannot overwrite it.
     fn mobile_folder_command(
@@ -2758,7 +2758,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Result<Value, Failure> {
         let request = folders::parse(method, params)?;
-        let path = self.mobile_project_path(&request.project_id, device, cx)?;
+        self.mobile_project_path(&request.project_id, device, cx)?;
         // Only sessions the catalog lists are the device's to file: not archived or hidden ones.
         let listed: HashSet<i64> = self
             .mobile_catalog_sessions(&self.mobile_projects(cx), cx)
@@ -2807,7 +2807,29 @@ impl Shell {
                 folder: folder_id.clone(),
             },
         };
-        let _ = path;
+        // Folders are global. A device with a project selection may change an existing folder
+        // (rename, delete, move a session into it) only when the folder holds at least one
+        // session this device may see. It may still create folders and move its own sessions.
+        if let Some(selected) = &device.projects {
+            let target = match &op {
+                folders::Op::Rename { folder, .. } | folders::Op::Delete { folder } => {
+                    Some(folder.as_str())
+                }
+                folders::Op::Move { folder, .. } => folder.as_deref(),
+                folders::Op::Create { .. } => None,
+            };
+            if let Some(folder) = target.and_then(|id| self.groups.folder(id)) {
+                let sees = |id: &i64| {
+                    listed.contains(id)
+                        && self
+                            .mobile_session_project(*id, cx)
+                            .is_some_and(|project| selected.contains(&project))
+                };
+                if !folder.session_ids.iter().any(sees) {
+                    return Err("Folder not found".into());
+                }
+            }
+        }
         let mut groups = self.groups.clone();
         let reply = folders::apply(&mut groups, op)?;
         self.groups = groups.clone();
@@ -5119,6 +5141,56 @@ mod tests {
                 // Folders are global: a folder holding another project's session is found and
                 // edited through any project the device may use.
                 shell.groups.create_folder(&[b], "f2".into());
+                // A device with a project selection may not touch a folder that holds none of
+                // the sessions it may see (here: only another project's session).
+                let restricted = web(Some(vec![project.clone()]), None);
+                let not_found = Err(Failure::from("Folder not found"));
+                assert_eq!(
+                    run(
+                        shell,
+                        &restricted,
+                        "folder.rename",
+                        json!({"projectId": project, "folderId": "f2", "name": "Mine"}),
+                        cx
+                    ),
+                    not_found
+                );
+                assert_eq!(
+                    run(
+                        shell,
+                        &restricted,
+                        "folder.delete",
+                        json!({"projectId": project, "folderId": "f2"}),
+                        cx
+                    ),
+                    not_found
+                );
+                assert_eq!(
+                    run(
+                        shell,
+                        &restricted,
+                        "folder.move",
+                        json!({"projectId": project, "conversationId": wire_a, "folderId": "f2"}),
+                        cx
+                    ),
+                    not_found
+                );
+                assert_eq!(shell.groups.folder("f2").unwrap().name, "New folder");
+                assert_eq!(shell.groups.folder("f2").unwrap().session_ids, [b]);
+                // A folder holding one of its own sessions still works.
+                let own = shell.groups.folder_of(a).unwrap().id.clone();
+                assert!(
+                    run(
+                        shell,
+                        &restricted,
+                        "folder.rename",
+                        json!({"projectId": project, "folderId": own, "name": "Own"}),
+                        cx
+                    )
+                    .is_ok()
+                );
+                shell.groups.rename_folder(&own, "Keep");
+                // Unrestricted devices still reach every folder.
                 let renamed = run(
                     shell,
                     &device,

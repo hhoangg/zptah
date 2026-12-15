@@ -361,6 +361,33 @@ impl Shell {
         });
         Ok(family)
     }
+    /// The global folders as one project sees them: only folders that hold at least one of the
+    /// project's sessions, each cut to those sessions. Another project's folders and sessions
+    /// are never listed to an agent of this project.
+    pub(crate) fn project_folders(
+        &self,
+        project: &str,
+    ) -> Vec<monocode_core::session_groups::Folder> {
+        let key = monocode_core::files::path_key(project);
+        let mine = |id: &i64| {
+            self.session_summaries.get(id).is_some_and(|summary| {
+                monocode_core::files::path_key(&summary.cwd) == key
+                    || (summary.cwd.starts_with("remote://")
+                        && locked(&self.store).is_ok_and(|store| {
+                            cloud_api::is_cloud_session_of(&store, *id, project)
+                        }))
+            })
+        };
+        self.groups
+            .folders
+            .iter()
+            .filter_map(|folder| {
+                let mut folder = folder.clone();
+                folder.session_ids.retain(|id| mine(id));
+                (!folder.session_ids.is_empty()).then_some(folder)
+            })
+            .collect()
+    }
     fn app_target(
         &self,
         input: &Value,
@@ -958,7 +985,7 @@ impl Shell {
                 return;
             }
             "folders.list" => Ok(
-                json!({"cwd":project,"folders":self.groups.folders.iter().map(|f|json!({"id":f.id,"name":f.name,"sessionIds":f.session_ids})).collect::<Vec<_>>()}),
+                json!({"cwd":project,"folders":self.project_folders(&project).iter().map(|f|json!({"id":f.id,"name":f.name,"sessionIds":f.session_ids})).collect::<Vec<_>>()}),
             ),
             "folders.move" => match self.app_target(&input, call.session, &project, false, cx) {
                 Err(e) => Err(e),
@@ -972,6 +999,7 @@ impl Shell {
                             if folder.is_some() == name.is_some() {
                                 Err("Supply exactly one of folderId or newFolderName".into())
                             } else {
+                                let created = name.is_some();
                                 let folder = if let Some(name) = name {
                                     let folder = groups
                                         .create_folder(&[id], monocode_core::mono::new_id())
@@ -981,7 +1009,17 @@ impl Shell {
                                 } else {
                                     folder.unwrap()
                                 };
-                                if groups.folder(&folder).is_none() {
+                                // A folder that holds sessions is a folder of this project only
+                                // when one of them is this project's.
+                                let hidden = !created
+                                    && groups
+                                        .folder(&folder)
+                                        .is_some_and(|f| !f.session_ids.is_empty())
+                                    && !self
+                                        .project_folders(&project)
+                                        .iter()
+                                        .any(|f| f.id == folder);
+                                if groups.folder(&folder).is_none() || hidden {
                                     Err("Folder not found".into())
                                 } else {
                                     groups.add_to_folder(&folder, id);
