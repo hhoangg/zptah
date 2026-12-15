@@ -5,7 +5,7 @@
 
 export interface RootNavigationDeps {
   fetch: (request: Request) => Promise<Response>;
-  /** The precached shell document (`/index.html`), or undefined when it is not cached. */
+  /** The precached shell document (NAVIGATION_FALLBACK, `/app`), or undefined when it is not cached. */
   matchShell: () => Promise<Response | undefined>;
 }
 
