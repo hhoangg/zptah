@@ -9,6 +9,8 @@
 use super::*;
 use monocode_core::bug_report::{BugReport, PUBLIC_WARNING, ReportInput};
 
+// The app log is only kept off macOS (macOS uses `native_log`), so only those builds read it.
+#[cfg(not(target_os = "macos"))]
 const LOG_BYTES: usize = 24 * 1024;
 
 pub(super) struct BugReportDialog {
@@ -221,7 +223,9 @@ impl Shell {
                                         .child("Report a bug"),
                                 )
                                 .child(field)
-                                .child(
+                                // macOS keeps no app log to attach, so it offers no toggle.
+                                .when(!cfg!(target_os = "macos"), |d| {
+                                d.child(
                                     crate::modal::check_row(
                                         "bug-report-logs",
                                         dialog.include_logs,
@@ -239,6 +243,7 @@ impl Shell {
                                         }
                                     })),
                                 )
+                                })
                                 .when(!monos.is_empty(), |d| {
                                     d.child(
                                         div()
