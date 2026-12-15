@@ -140,6 +140,8 @@ test.describe("the / menu of a session composer", () => {
     await field().click();
     await page.keyboard.type("/");
     await expect(menu()).toBeVisible();
+    // The menu opens at once, with a loading state, before commands.list answers; ArrowDown on no rows moves nothing.
+    await expect.poll(ids).toContain("orchestrator");
     await page.keyboard.press("ArrowDown");
     await expect(menu().locator('[aria-selected="true"]')).toHaveAttribute("data-command", "orchestrator");
     await page.keyboard.press("Escape");

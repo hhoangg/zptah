@@ -4,7 +4,7 @@
 // vaul drawer on the mobile layout and of the persistent sidebar from 640 px up (design-system 11). The desktop nav entries
 // (`desktop-nav-items` slot, Settings, Desktops) sit at the foot, except beside the activity rail, which carries them.
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useCatalog } from "@/data";
 import { requestCreateMono } from "@/features/monos/createRequest";
 import { ChiefNavRow } from "@/features/chief/ChiefRow";
@@ -13,6 +13,7 @@ import { MonoAvatar } from "@/features/monos/MonoAvatar";
 import { useLinkState } from "@/link";
 import { safeHexColor } from "@/lib/color";
 import { cn } from "@/lib/utils";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 import { Icon } from "@/ui/Icon";
 import { Slot } from "@/ui/slots";
 import { stripEmoTokens } from "@/features/monos/emoji";
@@ -112,6 +113,42 @@ function useActivePlace(desktopId: string): { projectId?: string; monoId?: strin
   return {};
 }
 
+/** The Monos that work on `projectId` (a Mono names its projects); every Mono when the project is null (All). A Mono with no project works anywhere, so it stays under every project filter. */
+export function monosOfProject(monos: readonly CatalogMono[], projectId: string | null): CatalogMono[] {
+  return projectId === null ? [...monos] : monos.filter((mono) => !mono.projectIds?.length || mono.projectIds.includes(projectId));
+}
+
+/** The filter icon beside New Mono: show the Monos of one project, or All (the default). Lit while a project is chosen. */
+function MonoProjectFilter({ projects, value, onChange }: { projects: readonly CatalogProject[]; value: string | null; onChange: (projectId: string | null) => void }) {
+  const on = value !== null;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label={on ? "Filter Monos, on" : "Filter Monos"}
+          data-on={on}
+          className="inline-flex size-11 items-center justify-center rounded-pill hover:bg-selection data-[on=true]:text-brand pointer-fine:size-9"
+        >
+          <Icon name="filter" size={20} />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="max-h-[min(28rem,70dvh)] overflow-y-auto">
+        <DropdownMenuItem role="menuitemradio" aria-checked={value === null} onSelect={() => onChange(null)}>
+          <span className="flex-1">All projects</span>
+          {value === null ? <Icon name="check" size={16} /> : null}
+        </DropdownMenuItem>
+        {projects.map((project) => (
+          <DropdownMenuItem key={project.id} role="menuitemradio" aria-checked={value === project.id} onSelect={() => onChange(project.id)}>
+            <span className="min-w-0 flex-1 truncate">{project.name}</span>
+            {value === project.id ? <Icon name="check" size={16} /> : null}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 export interface WorkspaceNavProps {
   desktopId: string;
   /** Called when a link is followed, so the drawer can close. */
@@ -140,7 +177,10 @@ export function WorkspaceNav({ desktopId, onNavigate, onNewMono, railed = false 
   const active = useActivePlace(desktopId);
   const data = catalog.data;
   const unreadIds = useCatalogUnreadMonos(desktopId);
-  const monos = data ? sortMonos(data.monos) : [];
+  // The Mono list is global (every Mono of the desktop); the filter narrows it to one project's Monos. Not kept: it opens on All.
+  const [monoProject, setMonoProject] = useState<string | null>(null);
+  const allMonos = data ? sortMonos(data.monos) : [];
+  const monos = monosOfProject(allMonos, monoProject);
   // The Chief is pinned above the Monos, only when the desktop says it is on.
   const chief = useChiefCatalog();
   const projects = data?.projects ?? [];
@@ -155,31 +195,35 @@ export function WorkspaceNav({ desktopId, onNavigate, onNewMono, railed = false 
   return (
     <nav aria-label="Workspace" data-testid="workspace-nav" className="flex h-full min-h-0 flex-col bg-drawer">
       <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pt-3 pb-3">
-        {monos.length > 0 || canNewMono || chief ? (
+        {allMonos.length > 0 || canNewMono || chief ? (
           <section aria-label="Monos" className="flex flex-col gap-0.5">
             <div className="flex items-center justify-between gap-2 pb-1">
               <h2 className="px-2.5 text-meta font-medium text-muted-text">Monos</h2>
-              {canNewMono ? (
-                <button type="button" aria-label="New Mono" onClick={newMono} className="inline-flex size-11 items-center justify-center rounded-pill hover:bg-selection pointer-fine:size-9">
-                  <Icon name="add" size={20} />
-                </button>
-              ) : null}
+              <div className="flex items-center">
+                {projects.length > 0 && allMonos.length > 0 ? <MonoProjectFilter projects={projects} value={monoProject} onChange={setMonoProject} /> : null}
+                {canNewMono ? (
+                  <button type="button" aria-label="New Mono" onClick={newMono} className="inline-flex size-11 items-center justify-center rounded-pill hover:bg-selection pointer-fine:size-9">
+                    <Icon name="add" size={20} />
+                  </button>
+                ) : null}
+              </div>
             </div>
             {chief ? <ChiefNavRow desktopId={desktopId} chief={chief} active={active.monoId === CHIEF_ID} onNavigate={onNavigate} /> : null}
             {monos.map((mono) => (
               <MonoRow key={mono.id} desktopId={desktopId} mono={mono} active={mono.id === active.monoId} unread={unreadIds.has(mono.id)} onNavigate={onNavigate} />
             ))}
+            {monoProject !== null && monos.length === 0 ? <p className="px-2.5 pt-1 text-label text-muted-text">No Monos in this project.</p> : null}
           </section>
         ) : null}
         {projects.length > 0 ? (
-          <section aria-label="Projects" className={cn("flex flex-col gap-0.5", monos.length > 0 && "mt-4")}>
+          <section aria-label="Projects" className={cn("flex flex-col gap-0.5", allMonos.length > 0 && "mt-4")}>
             <h2 className="px-2.5 pb-1 text-meta font-medium text-muted-text">Projects</h2>
             {projects.map((project) => (
               <ProjectRow key={project.id} desktopId={desktopId} project={project} active={project.id === active.projectId} onNavigate={onNavigate} />
             ))}
           </section>
         ) : null}
-        {data && monos.length === 0 && projects.length === 0 && !chief ? (
+        {data && allMonos.length === 0 && projects.length === 0 && !chief ? (
           <p className="px-4 pt-3 text-label text-muted-text">No Monos or projects on this desktop yet.</p>
         ) : null}
         {!data && catalog.isPending ? <p className="px-4 pt-3 text-label text-muted-text">Loading…</p> : null}

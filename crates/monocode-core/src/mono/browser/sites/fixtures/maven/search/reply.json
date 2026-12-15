@@ -1,0 +1,42 @@
+{
+  "responseHeader": { "status": 0, "QTime": 1, "params": { "q": "tinyparse", "rows": "10", "wt": "json" } },
+  "response": {
+    "numFound": 3,
+    "start": 0,
+    "docs": [
+      {
+        "id": "org.demo:tinyparse",
+        "g": "org.demo",
+        "a": "tinyparse",
+        "latestVersion": "2.3.1",
+        "repositoryId": "central",
+        "p": "jar",
+        "timestamp": 1765000000000,
+        "versionCount": 24,
+        "text": ["org.demo", "tinyparse", ".pom", ".jar"],
+        "ec": [".pom", ".jar"]
+      },
+      {
+        "id": "org.demo.extras:tinyparse-kotlin",
+        "g": "org.demo.extras",
+        "a": "tinyparse-kotlin",
+        "latestVersion": "1.0.0-beta1",
+        "repositoryId": "central",
+        "p": "bundle",
+        "timestamp": 1760000000000,
+        "versionCount": 3
+      },
+      {
+        "id": "com.acme:tinyparse-core",
+        "g": "com.acme",
+        "a": "tinyparse-core",
+        "latestVersion": "0.5",
+        "repositoryId": "central",
+        "p": "pom",
+        "timestamp": 1700000000000,
+        "versionCount": 1
+      }
+    ]
+  },
+  "spellcheck": { "suggestions": [] }
+}

@@ -5,6 +5,7 @@ pub(super) mod blocks;
 mod cloud_rows;
 mod edit;
 mod index_search;
+mod recall;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -386,6 +387,7 @@ impl Store {
             conn,
             path: path.into(),
             cleanup_notes: Default::default(),
+            folders_unread: Default::default(),
             shared: Some(Shared {
                 columns,
                 ids: RefCell::new(HashMap::new()),
@@ -1646,17 +1648,6 @@ impl Store {
             out.insert(self.shared_register(&sql(id)?)?);
         }
         Ok(out)
-    }
-    pub(super) fn shared_groups(&self, cwd: &str) -> Result<crate::session_groups::Groups, String> {
-        if let Some(raw) = self.shared_setting(&format!("groups:{cwd}"))? {
-            return parse(&raw);
-        }
-        Ok(self
-            .desktop_preferences()
-            .and_then(|preferences| {
-                preferences.groups(cwd, |id| self.resolve_existing_session_id(id))
-            })
-            .unwrap_or_default())
     }
     pub(super) fn shared_ui_state(&self) -> Result<Option<String>, String> {
         let saved = self.shared_setting("workspace")?;

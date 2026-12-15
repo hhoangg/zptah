@@ -60,18 +60,6 @@ impl TitleTab {
     }
 }
 
-/// A named section of projects in the original project navigation.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct ProjectRailGroup {
-    pub id: String,
-    pub name: String,
-    pub collapsed: bool,
-    pub color_index: Option<usize>,
-    pub custom_color: Option<String>,
-    pub mascot: Option<String>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Workspace {
@@ -151,19 +139,11 @@ pub struct Workspace {
     pub actions: HashMap<String, Vec<ProjectAction>>,
     /// The id of the action each project last ran; the footer shows it.
     pub last_actions: HashMap<String, String>,
-    /// Original layout: separate project and session sidebars.
-    pub classic_layout: bool,
-    /// The new single-sidebar layout can keep its full-height, square frame.
+    /// The single-sidebar layout can keep its full-height, square frame.
+    /// Old saved states also carried `classic_layout`, the removed project-rail
+    /// layout. It is ignored on load (serde drops unknown fields) and only read
+    /// by `restore` to migrate the boxy frame.
     pub new_layout_boxy: bool,
-    pub project_rail_open: bool,
-    pub project_rail_monos_pinned: bool,
-    pub project_rail_width: f32,
-    pub project_rail_pinned: HashSet<String>,
-    pub project_rail_groups: Vec<ProjectRailGroup>,
-    pub project_rail_assignments: HashMap<String, String>,
-    pub classic_sidebar_tabs: HashMap<String, String>,
-    pub classic_sidebar_tab_order: Vec<String>,
-    pub new_layout_prompt_dismissed: bool,
     /// The rail stops asking for a GitHub star once dismissed.
     pub github_star_prompt_dismissed: bool,
     pub preferences: crate::prefs::Preferences,
@@ -496,18 +476,8 @@ impl Default for Workspace {
             docks: Default::default(),
             actions: HashMap::new(),
             last_actions: HashMap::new(),
-            classic_layout: false,
             // Fresh installs start on the boxy frame; saved choices are kept.
             new_layout_boxy: true,
-            project_rail_open: true,
-            project_rail_monos_pinned: false,
-            project_rail_width: 220.,
-            project_rail_pinned: HashSet::new(),
-            project_rail_groups: Vec::new(),
-            project_rail_assignments: HashMap::new(),
-            classic_sidebar_tabs: HashMap::new(),
-            classic_sidebar_tab_order: Vec::new(),
-            new_layout_prompt_dismissed: false,
             github_star_prompt_dismissed: false,
             preferences: crate::prefs::Preferences::default(),
             session_filters: Default::default(),
@@ -519,68 +489,11 @@ impl Default for Workspace {
     }
 }
 impl Workspace {
-    /// Seed original-rail concepts from the exact desktop preference strings.
-    /// Native edits then live in their own persisted fields.
-    pub(crate) fn restore_project_rail_metadata(&mut self) {
-        let Some(metadata) = self.desktop_preferences_metadata.as_ref() else {
-            return;
-        };
-        let read = |key: &str| -> Option<serde_json::Value> {
-            metadata
-                .get(key)?
-                .as_str()
-                .and_then(|s| serde_json::from_str(s).ok())
-        };
-        if let Some(value) = read("monocode.railMonosPinned") {
-            self.project_rail_monos_pinned = value.as_bool().unwrap_or(false);
-        }
-        if self.classic_sidebar_tab_order.is_empty()
-            && let Some(value) = read("monocode.sidebarTabOrder")
-        {
-            self.classic_sidebar_tab_order = serde_json::from_value::<Vec<String>>(value)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|tab| ["sessions", "files", "changes"].contains(&tab.as_str()))
-                .collect();
-        }
-        if self.classic_sidebar_tabs.is_empty()
-            && let Some(value) = read("monocode.projectSidebarTabs.v1")
-        {
-            self.classic_sidebar_tabs = serde_json::from_value::<HashMap<String, String>>(value)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|(_, tab)| ["sessions", "files", "changes"].contains(&tab.as_str()))
-                .collect();
-        }
-        if let Some(value) = read("monocode.projectRailPinned") {
-            self.project_rail_pinned = serde_json::from_value(value).unwrap_or_default();
-        }
-        if let Some(value) = read("monocode.projectGroups") {
-            self.project_rail_groups = serde_json::from_value(value).unwrap_or_default();
-        }
-        if let Some(value) = read("monocode.projectGroupAssignments") {
-            self.project_rail_assignments = serde_json::from_value(value).unwrap_or_default();
-        }
-        if let Some(value) = read("monocode.projectRailOrder")
-            && let Ok(order) = serde_json::from_value::<Vec<String>>(value)
-        {
-            let mut projects: Vec<_> = order
-                .into_iter()
-                .filter(|p| self.projects.contains(p))
-                .collect();
-            projects.extend(
-                self.projects
-                    .iter()
-                    .filter(|p| !projects.contains(p))
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            );
-            self.projects = projects;
-        }
-    }
-
+    /// Whether the full-height, square (boxy) frame is on. Many call sites call the
+    /// boxy frame "classic" (`set_classic`, `modal_surface(classic)`): that is this frame,
+    /// not the removed Classic navigation layout.
     pub fn boxy_layout(&self) -> bool {
-        self.classic_layout || self.new_layout_boxy
+        self.new_layout_boxy
     }
 
     /// The one-time step that made Workflows opt-in. Workflows used to be shown by default, so a
@@ -609,9 +522,15 @@ impl Workspace {
         // Before the project rail returned, "classic" meant the boxy version
         // of the single-sidebar layout. Keep that appearance for existing users.
         if let Some(saved) = saved.and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()) {
-            if saved.get("new_layout_boxy").is_none() {
-                state.new_layout_boxy = state.classic_layout;
-                state.classic_layout = false;
+            // The Classic layout is gone; whatever was saved, the app opens on
+            // Focus. `classic_layout` is not a field anymore, so it is read here.
+            // Classic users always saw the boxy frame, so a stored Classic keeps it whatever
+            // `new_layout_boxy` says. A saved `false` is still honored when Classic was off.
+            let classic = saved["classic_layout"].as_bool();
+            if classic == Some(true) {
+                state.new_layout_boxy = true;
+            } else if saved.get("new_layout_boxy").is_none() {
+                state.new_layout_boxy = classic.unwrap_or(false);
             }
             // Keep the native empty-session choice when upgrading from the
             // old games toggle. An explicitly saved new choice always wins.
@@ -622,19 +541,8 @@ impl Workspace {
                 state.preferences.empty_session = if games { "games" } else { "none" }.into();
             }
         }
-        let has_rail_state = saved
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-            .is_some_and(|value| value.get("project_rail_pinned").is_some());
-        if !has_rail_state {
-            state.restore_project_rail_metadata();
-        }
         // Hidden project navigation is retired; collapsed always means icons.
         state.preferences.collapsed_project_rail = "compact".into();
-        state.project_rail_width = if state.project_rail_width.is_finite() {
-            state.project_rail_width.clamp(176., 360.)
-        } else {
-            220.
-        };
         if state.project.is_empty() {
             state.project = cwd.into();
         }
@@ -759,7 +667,8 @@ impl Workspace {
             dock.active = dock.active.min(dock.terminals.len() - 1);
             dock.size = dock.side.clamp(dock.size, (4000., 4000.));
         }
-        state.add_project(cwd);
+        // The launch folder is listed, but never taken back from the archive.
+        state.note_project(cwd);
         let open: HashSet<_> = state.open_sessions().into_iter().collect();
         let focus = std::mem::take(&mut state.project_focus);
         let owner = |id: i64| state.session_for_pane(id);
@@ -783,7 +692,8 @@ impl Workspace {
                 .project_focus
                 .insert(project.clone(), state.active.unwrap());
         }
-        state.add_project(&state.project.clone());
+        // The current project is not added here: opening a session adds a project the app does
+        // not list, on purpose, and restoring must not undo an archive.
         state
     }
     pub fn add_project(&mut self, path: &str) {
@@ -792,59 +702,25 @@ impl Workspace {
             self.projects.push(path.into());
         }
     }
-    /// The rail group a project is listed under. Assignments to deleted
-    /// groups leave the project in the ungrouped list.
-    pub fn project_rail_group(&self, path: &str) -> Option<&str> {
-        let id = self.project_rail_assignments.get(path)?;
-        self.project_rail_groups
+    /// Lists a project the app does not know yet, but never takes one out of the archive: only an
+    /// explicit add (`add_project`) does that. Creating a session or launching from an archived
+    /// folder must not silently bring the project back.
+    pub fn note_project(&mut self, path: &str) {
+        let key = monocode_core::files::path_key(path);
+        if self
+            .archived_projects
             .iter()
-            .any(|group| &group.id == id)
-            .then_some(id.as_str())
-    }
-    /// Whether two projects sit in the same rail section and reorder together.
-    pub fn project_rail_peers(&self, a: &str, b: &str) -> bool {
-        let pinned = self.project_rail_pinned.contains(a);
-        pinned == self.project_rail_pinned.contains(b)
-            && (pinned || self.project_rail_group(a) == self.project_rail_group(b))
-    }
-    /// Projects in the order the current layout shows them. The rail lists
-    /// pinned projects, then each group's members, then the rest.
-    pub fn visible_project_order(&self) -> Vec<String> {
-        if !self.classic_layout {
-            return self.projects.clone();
+            .any(|p| monocode_core::files::path_key(p) == key)
+        {
+            return;
         }
-        let unpinned = |p: &&String| !self.project_rail_pinned.contains(*p);
-        let mut order: Vec<String> = self
-            .projects
-            .iter()
-            .filter(|p| self.project_rail_pinned.contains(*p))
-            .cloned()
-            .collect();
-        for group in &self.project_rail_groups {
-            order.extend(
-                self.projects
-                    .iter()
-                    .filter(unpinned)
-                    .filter(|p| self.project_rail_group(p) == Some(group.id.as_str()))
-                    .cloned(),
-            );
+        if !self.projects.iter().any(|p| p == path) {
+            self.projects.push(path.into());
         }
-        order.extend(
-            self.projects
-                .iter()
-                .filter(unpinned)
-                .filter(|p| self.project_rail_group(p).is_none())
-                .cloned(),
-        );
-        order
     }
-    /// The projects that reorder alongside `path`, in the order shown: the
-    /// whole list, or just its rail section.
-    pub fn project_peers(&self, path: &str) -> Vec<String> {
-        self.visible_project_order()
-            .into_iter()
-            .filter(|p| !self.classic_layout || self.project_rail_peers(p, path))
-            .collect()
+    /// The projects that reorder alongside `path`: the whole saved list.
+    pub fn project_peers(&self) -> Vec<String> {
+        self.projects.clone()
     }
     /// Moves a project to `to` in the saved order. Returns whether it moved.
     pub fn move_project(&mut self, path: &str, to: usize) -> bool {
@@ -859,10 +735,9 @@ impl Workspace {
         self.projects.insert(to, project);
         true
     }
-    /// Moves a project one place along what the layout shows, staying inside
-    /// its rail section. Returns whether it moved.
+    /// Moves a project one place along the saved order. Returns whether it moved.
     pub fn step_project_order(&mut self, path: &str, step: isize) -> bool {
-        let peers = self.project_peers(path);
+        let peers = self.project_peers();
         let Some(ix) = peers.iter().position(|p| p == path) else {
             return false;
         };
@@ -875,9 +750,9 @@ impl Workspace {
         let to = self.projects.iter().position(|p| p == neighbour).unwrap();
         self.move_project(path, to)
     }
-    /// Moves a project to either end of its section: `step < 0` for the start.
+    /// Moves a project to either end of the list: `step < 0` for the start.
     pub fn move_project_to_end(&mut self, path: &str, step: isize) -> bool {
-        let peers = self.project_peers(path);
+        let peers = self.project_peers();
         let target = if step < 0 {
             peers.first()
         } else {
@@ -1508,64 +1383,85 @@ mod tests {
     }
 
     #[test]
-    fn rail_moves_stay_inside_their_section_and_follow_the_drawn_order() {
+    fn project_moves_follow_the_saved_order() {
         let mut state = super::Workspace {
-            classic_layout: true,
-            projects: ["/a", "/b", "/c", "/d", "/e", "/f"]
-                .map(str::to_owned)
-                .to_vec(),
-            project_rail_pinned: ["/e".to_owned()].into(),
-            project_rail_groups: vec![super::ProjectRailGroup {
-                id: "g".into(),
-                name: "Group".into(),
-                ..Default::default()
-            }],
-            project_rail_assignments: [("/b", "g"), ("/d", "g"), ("/f", "deleted")]
-                .map(|(p, g)| (p.to_owned(), g.to_owned()))
-                .into(),
+            projects: ["/a", "/b", "/c", "/d"].map(str::to_owned).to_vec(),
             ..Default::default()
         };
-        // Pinned, then the group, then the rest. A deleted group's member
-        // falls back to the ungrouped list.
-        assert_eq!(
-            state.visible_project_order(),
-            ["/e", "/b", "/d", "/a", "/c", "/f"]
-        );
-        assert_eq!(state.project_peers("/f"), ["/a", "/c", "/f"]);
-        assert!(state.step_project_order("/f", -1));
-        assert_eq!(state.project_peers("/a"), ["/a", "/f", "/c"]);
-        assert!(!state.step_project_order("/b", -1), "/b leads its group");
-        assert!(state.move_project_to_end("/b", 1));
-        assert_eq!(state.project_peers("/d"), ["/d", "/b"]);
-        assert!(!state.step_project_order("/e", 1), "/e is the only pin");
-        // The projects row shows the saved order as it is.
-        state.classic_layout = false;
-        assert_eq!(state.visible_project_order(), state.projects);
-        assert!(state.move_project_to_end("/e", -1));
-        assert_eq!(state.projects[0], "/e");
+        assert_eq!(state.project_peers(), state.projects);
+        assert!(state.step_project_order("/c", -1));
+        assert_eq!(state.projects, ["/a", "/c", "/b", "/d"]);
+        assert!(!state.step_project_order("/a", -1), "/a leads the list");
+        assert!(state.move_project_to_end("/a", 1));
+        assert_eq!(state.projects[3], "/a");
+        assert!(state.move_project_to_end("/d", -1));
+        assert_eq!(state.projects[0], "/d");
     }
 
     #[test]
-    fn legacy_boxy_layout_and_hidden_rail_migrate_without_changing_appearance() {
+    fn legacy_classic_layout_migrates_to_the_boxy_frame_and_never_stays_classic() {
+        // Before `new_layout_boxy` existed, `classic_layout` meant the boxy frame.
         let state = super::Workspace::restore(
             Some(r#"{"classic_layout":true,"preferences":{"collapsed_project_rail":"hidden"}}"#),
             &[],
             "/work",
         );
-        assert!(!state.classic_layout);
         assert!(state.new_layout_boxy);
         assert!(state.boxy_layout());
         assert_eq!(state.preferences.collapsed_project_rail, "compact");
         let saved = serde_json::to_string(&state).unwrap();
-        let mut state = super::Workspace::restore(Some(&saved), &[], "/work");
-        state.classic_layout = true;
-        state.project_rail_open = false;
-        state.project_rail_width = 248.;
-        let saved = serde_json::to_string(&state).unwrap();
+        assert!(!saved.contains("classic_layout"));
         let state = super::Workspace::restore(Some(&saved), &[], "/work");
-        assert!(state.classic_layout && state.new_layout_boxy);
-        assert!(!state.project_rail_open);
-        assert_eq!(state.project_rail_width, 248.);
+        assert!(state.new_layout_boxy);
+    }
+
+    #[test]
+    fn launching_from_an_archived_folder_or_noting_a_project_never_unarchives_it() {
+        let saved = r#"{"project":"/work/kept","archived_projects":["/work/launch"],"projects":["/work/kept"]}"#;
+        let mut state = super::Workspace::restore(Some(saved), &[], "/work/launch");
+        assert_eq!(state.archived_projects, ["/work/launch"]);
+        assert!(!state.projects.iter().any(|p| p == "/work/launch"));
+        state.note_project("/work/launch");
+        assert_eq!(state.archived_projects, ["/work/launch"]);
+        state.note_project("/work/new");
+        assert!(state.projects.iter().any(|p| p == "/work/new"));
+        // Only an explicit add brings an archived project back.
+        state.add_project("/work/launch");
+        assert!(state.archived_projects.is_empty());
+        assert!(state.projects.iter().any(|p| p == "/work/launch"));
+    }
+
+    #[test]
+    fn restoring_neither_adds_the_current_project_nor_unarchives_it() {
+        let saved = r#"{"project":"/work/old","archived_projects":["/work/old"],"projects":["/work/kept"]}"#;
+        let state = super::Workspace::restore(Some(saved), &[], "/work/launch");
+        assert_eq!(state.project, "/work/old");
+        assert_eq!(state.archived_projects, ["/work/old"]);
+        assert!(!state.projects.iter().any(|p| p == "/work/old"));
+        // The folder the app was launched in is still opened as a project.
+        assert!(state.projects.iter().any(|p| p == "/work/launch"));
+    }
+
+    #[test]
+    fn a_stored_classic_preference_loads_as_focus() {
+        // Classic always showed the boxy frame, so a stored Classic maps to boxy whatever
+        // `new_layout_boxy` was saved as.
+        for (boxy, expected) in [(false, true), (true, true)] {
+            let saved = format!(r#"{{"classic_layout":true,"new_layout_boxy":{boxy}}}"#);
+            let state = super::Workspace::restore(Some(&saved), &[], "/work");
+            assert_eq!(state.new_layout_boxy, expected);
+            assert_eq!(state.boxy_layout(), expected);
+            let resaved = serde_json::to_string(&state).unwrap();
+            assert!(!resaved.contains("classic_layout"));
+        }
+        let state = super::Workspace::restore(Some(r#"{"classic_layout":false}"#), &[], "/work");
+        assert!(!state.new_layout_boxy);
+        let state = super::Workspace::restore(
+            Some(r#"{"classic_layout":false,"new_layout_boxy":true}"#),
+            &[],
+            "/work",
+        );
+        assert!(state.new_layout_boxy);
     }
 
     use super::*;

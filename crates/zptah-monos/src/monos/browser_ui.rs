@@ -381,6 +381,7 @@ impl Monos {
         let Some(mono) = self.roster.get_mut(&id) else {
             return;
         };
+        let autonomy = mono.autonomy.clone();
         let setting = mono.browser.get_or_insert_with(MonoBrowser::default);
         let before = setting.clone();
         change(setting);
@@ -390,7 +391,7 @@ impl Monos {
         if before.server_key() != setting.server_key() {
             stop_server(&id, before.ends_sessions_when(setting));
         }
-        browser::server::servers().update_policy(&id, setting.policy());
+        browser::server::servers().update_policy(&id, setting.policy_for(&autonomy));
         self.save(cx);
         self.configure_chat_with(&id, false, cx);
         self.browser_ui.error = None;

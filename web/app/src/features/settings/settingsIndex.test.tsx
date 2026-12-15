@@ -1,4 +1,4 @@
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setApiTransport } from "@/features/accounts/api";
@@ -7,7 +7,7 @@ import { createMockServer } from "@/features/accounts/mock/transport";
 import { mountApp } from "@/features/desktops/testMount";
 import { WsPSettingsSections } from "@/features/themes/SettingsSections";
 import { clearSlots, registerSlot } from "@/ui/slots";
-import { BROWSER_ONLY_LABEL, SETTINGS_GROUP_LABELS, SETTINGS_INDEX, anchorsOf, searchSettings, type SettingsRoute } from "./settingsIndex";
+import { BROWSER_ONLY_LABEL, SETTINGS_GROUP_LABELS, SETTINGS_INDEX, anchorsOf, entryFitsViewport, searchSettings, type SettingsRoute } from "./settingsIndex";
 
 vi.mock("@/features/accounts/webauthn", () => ({ createPasskey: vi.fn(), getPasskey: vi.fn(), passkeysSupported: vi.fn(() => true) }));
 
@@ -87,15 +87,14 @@ describe("searchSettings", () => {
   });
 
   it("lists an entry with a minWidth only when the viewport is at least that wide, and when matchMedia is missing", () => {
-    const layout = () => searchSettings("layout").some((hit) => hit.entry.id === "appearance.layout");
-    expect(SETTINGS_INDEX.find((entry) => entry.id === "appearance.layout")?.minWidth).toBe(640);
+    const wide640 = { id: "x", label: "X", keywords: [], group: "browser", page: "Appearance", route: "/settings/appearance", minWidth: 640 } as const;
     // jsdom has no matchMedia: every entry counts as present.
-    expect(layout()).toBe(true);
+    expect(entryFitsViewport(wide640)).toBe(true);
     stubNarrow();
-    expect(layout()).toBe(false);
+    expect(entryFitsViewport(wide640)).toBe(false);
     vi.unstubAllGlobals();
     stubWide();
-    expect(layout()).toBe(true);
+    expect(entryFitsViewport(wide640)).toBe(true);
   });
 
   it("has unique ids", () => {
@@ -244,23 +243,6 @@ describe("quick-find", () => {
     expect(within(nav).queryByRole("list", { name: new RegExp(`^${SETTINGS_GROUP_LABELS.account}`) })).toBeNull();
     expect(within(nav).queryByRole("heading")).toBeNull();
     expect(within(nav).queryByRole("link", { name: "Profile" })).toBeNull();
-  });
-
-  it("offers the Layout setting only from 640px, where its picker exists", async () => {
-    install();
-    const user = userEvent.setup();
-    stubNarrow();
-    mountApp("/settings/profile");
-    const { nav, input } = await box();
-    await user.type(input, "layout");
-    expect(within(nav).queryByRole("link", { name: /^Layout/ })).toBeNull();
-    cleanup();
-    vi.unstubAllGlobals();
-    stubWide();
-    mountApp("/settings/profile");
-    const wide = await box();
-    await user.type(wide.input, "layout");
-    expect(await within(wide.nav).findByRole("link", { name: /^Layout/ })).toHaveAttribute("href", "/settings/appearance#layout");
   });
 
   it("scrolls again when a result is picked whose anchor is already in the URL", async () => {

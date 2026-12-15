@@ -817,7 +817,10 @@
       "visualControls",
       "workflows",
       "hostHealth",
-      "monoFullAccess"
+      "deviceApproval",
+      "monoFullAccess",
+      "allSessions",
+      "globalFolders"
     ],
     "messages": [
       {
@@ -849,7 +852,10 @@
           "visualControls",
           "workflows",
           "hostHealth",
-          "monoFullAccess"
+          "deviceApproval",
+          "monoFullAccess",
+          "allSessions",
+          "globalFolders"
         ],
         "desktop": {
           "name": "Example Desktop",

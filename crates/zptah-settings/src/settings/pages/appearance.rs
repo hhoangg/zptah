@@ -43,7 +43,6 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let p = self.prefs.clone();
-        let inset = !self.ctx.classic;
         let light = p.theme == "light"
             || (p.theme == "system"
                 && matches!(
@@ -213,17 +212,25 @@ impl SettingsView {
             .collect();
         let mut layout = vec![
             self.row(
-                Some("inset-layout"),
+                Some("new-layout-style"),
                 true,
-                "Layout",
-                Some("Classic keeps everything in one sidebar. Focused adds a project switcher, workspace tabs and a right panel.".into()),
+                "Workspace style",
+                Some(if cfg!(target_os = "macos") {
+                    "Choose a rounded card or a full-height boxy workspace. ⌘⌥L switches between them.".into()
+                } else {
+                    "Choose a rounded card or a full-height boxy workspace. Ctrl+Alt+L switches between them.".into()
+                }),
                 vec![self.segmented(
-                    "inset-layout",
-                    "Layout",
-                    if inset { "focused" } else { "classic" },
-                    &[("classic", "Classic"), ("focused", "Focused")],
+                    "new-layout-style",
+                    "Workspace style",
+                    if self.ctx.new_layout_boxy {
+                        "boxy"
+                    } else {
+                        "rounded"
+                    },
+                    &[("rounded", "Rounded"), ("boxy", "Boxy")],
                     cx,
-                    |_, value, cx| cx.emit(SettingsEvent::NewLayout(value == "focused")),
+                    |_, value, cx| cx.emit(SettingsEvent::NewLayoutBoxy(value == "boxy")),
                 )],
             ),
             self.row(
@@ -246,33 +253,6 @@ impl SettingsView {
                 )],
             ),
         ];
-        if inset {
-            layout.insert(
-                1,
-                self.row(
-                    Some("new-layout-style"),
-                    false,
-                    "Workspace style",
-                    Some(if cfg!(target_os = "macos") {
-                        "Choose a rounded card or a full-height boxy workspace. ⌘⌥L switches between them.".into()
-                    } else {
-                        "Choose a rounded card or a full-height boxy workspace. Ctrl+Alt+L switches between them.".into()
-                    }),
-                    vec![self.segmented(
-                        "new-layout-style",
-                        "Workspace style",
-                        if self.ctx.new_layout_boxy {
-                            "boxy"
-                        } else {
-                            "rounded"
-                        },
-                        &[("rounded", "Rounded"), ("boxy", "Boxy")],
-                        cx,
-                        |_, value, cx| cx.emit(SettingsEvent::NewLayoutBoxy(value == "boxy")),
-                    )],
-                ),
-            );
-        }
         layout.push(self.row(
             Some("tab-animations"),
             false,

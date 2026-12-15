@@ -959,6 +959,21 @@ impl Drop for ResetGlobal {
     }
 }
 
+/// Adapter health is recorded process-wide too: a test that asserts on it starts with none
+/// recorded, whatever ran before it in this process, and leaves none behind.
+struct FreshHealth;
+impl FreshHealth {
+    fn new() -> Self {
+        rules::clear_health();
+        Self
+    }
+}
+impl Drop for FreshHealth {
+    fn drop(&mut self) {
+        rules::clear_health();
+    }
+}
+
 #[gpui::test]
 fn the_site_adapters_page_lists_the_switch_the_channels_and_the_bundled_adapters(
     cx: &mut TestAppContext,
@@ -1203,8 +1218,28 @@ fn a_global_default_change_refreshes_the_option_field_of_a_mono_that_follows_it(
 }
 
 #[gpui::test]
+fn a_private_list_read_shows_a_warning_on_the_mono_page(cx: &mut TestAppContext) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    for command in [
+        "linkedin.connections",
+        "reddit.upvoted",
+        "twitter.bookmarks",
+    ] {
+        let id = leak(format!("mono-sites-warning-{command}"));
+        assert!(page.on(id), "{id}");
+    }
+    for command in ["linkedin.profile", "hn.top"] {
+        let id = leak(format!("mono-sites-warning-{command}"));
+        assert!(!page.on(id), "{id}");
+    }
+}
+
+#[gpui::test]
 fn check_runs_site_check_and_the_health_shows_ok_changed_or_not_checked(cx: &mut TestAppContext) {
     let _reset = ResetGlobal::new();
+    let _health = FreshHealth::new();
     let mut page = open(cx);
     page.open_sites();
     assert!(rules::health_of("hn.top").is_none());
@@ -1286,8 +1321,11 @@ fn the_page_says_when_the_browser_is_off_and_a_remote_change_keeps_the_site_choi
 
 // ---- Settings > Browser > Site adapters (all Monos) ----
 
-/// The app's Settings window on a window tall enough to show the whole page without scrolling,
-/// with the Site adapters page drawing through the test's Monos manager.
+/// The height of the Settings window of these tests, in pixels (an ordinary window:
+/// [`Global::tap`] scrolls the target row into view, so the list can grow with every adapter).
+const GLOBAL_HEIGHT: f32 = 1000.;
+
+/// The app's Settings window with the Site adapters page drawing through the test's Monos manager.
 struct Global {
     s: Setup,
     visual: VisualTestContext,
@@ -1312,7 +1350,7 @@ fn open_global(cx: &mut TestAppContext, start: Section) -> Global {
             gpui::WindowOptions {
                 window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
                     gpui::point(gpui::px(0.), gpui::px(0.)),
-                    gpui::size(gpui::px(1200.), gpui::px(7000.)),
+                    gpui::size(gpui::px(1200.), gpui::px(GLOBAL_HEIGHT)),
                 ))),
                 ..Default::default()
             },
@@ -1348,7 +1386,30 @@ impl Global {
     fn on(&mut self, selector: &'static str) -> bool {
         self.visual.debug_bounds(selector).is_some()
     }
+    /// Scrolls the page with the mouse wheel until `selector` is well inside the window.
+    fn scroll_to(&mut self, selector: &'static str) {
+        use gpui::{ScrollDelta, ScrollWheelEvent, point, px};
+        let height = px(GLOBAL_HEIGHT);
+        for _ in 0..400 {
+            self.visual.refresh().unwrap();
+            let Some(target) = self.visual.debug_bounds(selector) else {
+                break;
+            };
+            let y = target.center().y;
+            if y > px(120.) && y < height - px(60.) {
+                break;
+            }
+            let dy = if y > height / 2. { -300. } else { 300. };
+            self.visual.simulate_event(ScrollWheelEvent {
+                position: point(px(700.), height / 2.),
+                delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                ..Default::default()
+            });
+            self.visual.run_until_parked();
+        }
+    }
     fn tap(&mut self, selector: &'static str) {
+        self.scroll_to(selector);
         click(&mut self.visual, selector);
         self.visual.run_until_parked();
         self.visual.refresh().unwrap();
@@ -1452,6 +1513,7 @@ fn the_global_switches_are_saved_for_this_computer_and_live_for_every_mono(
 #[gpui::test]
 fn the_global_page_checks_adapters_shows_health_and_saves_defaults(cx: &mut TestAppContext) {
     let _reset = ResetGlobal::new();
+    let _health = FreshHealth::new();
     let mut page = open_global(cx, Section::SiteAdapters);
     assert!(rules::health_of("hn.top").is_none());
     page.tap("global-sites-check-hn.top");

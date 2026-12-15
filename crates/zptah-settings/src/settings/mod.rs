@@ -59,7 +59,6 @@ pub struct SettingsContext {
     /// The app data folder, `None` for an in-memory store.
     pub data_dir: Option<std::path::PathBuf>,
     pub monos: Vec<MonoSetting>,
-    pub classic: bool,
     pub new_layout_boxy: bool,
     /// The selected project, or empty outside one.
     pub cwd: String,
@@ -105,7 +104,6 @@ impl PartialEq for SettingsContext {
         }
         self.data_dir == other.data_dir
             && self.monos == other.monos
-            && self.classic == other.classic
             && self.new_layout_boxy == other.new_layout_boxy
             && self.cwd == other.cwd
             && self.project_label == other.project_label
@@ -143,8 +141,6 @@ pub enum SettingsEvent {
     /// General's Work day starts at, in minutes after midnight.
     TodayRollover(u32),
     Changed(Box<Preferences>),
-    /// The Appearance page's Layout picker: true for Focused, false for Classic.
-    NewLayout(bool),
     NewLayoutBoxy(bool),
     Section(Section),
     OpenSession(i64),
@@ -822,8 +818,6 @@ impl SettingsView {
     fn restore_defaults(&mut self, cx: &mut Context<Self>) {
         self.accent_custom_open = false;
         self.update(cx, |p| p.restore_appearance());
-        // onInsetLayout(INSET_LAYOUT_DEFAULT): React's default is the classic layout.
-        cx.emit(SettingsEvent::NewLayout(false));
     }
     /// Jump to a search result, on this page or another.
     fn go(&mut self, result: model::SearchResult, cx: &mut Context<Self>) {
@@ -910,7 +904,7 @@ impl SettingsView {
     }
 
     /// The breadcrumb and Restore defaults: in the inset title bar, or the
-    /// page's own 40px header row in the classic layout. Search joins them
+    /// page's own 40px header row. Search joins them
     /// only while the settings nav, its usual home, is collapsed.
     pub fn header(
         &mut self,

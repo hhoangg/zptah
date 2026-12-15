@@ -1,0 +1,4 @@
+- main
+  - heading "Whoa there, pardner!" [level=1]
+  - StaticText "Your request has been blocked by network security."
+  - button "Prove your humanity" [ref=e5]

@@ -225,6 +225,9 @@ impl Shell {
     /// no session to borrow a scope from, it opens in the dock instead.
     pub(super) fn new_title_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cwd = self.terminal_cwd(cx);
+        if self.refuse_unscoped_terminal(&cwd, cx) {
+            return;
+        }
         self.new_title_terminal_at(cwd, window, cx);
     }
 
@@ -269,6 +272,9 @@ impl Shell {
             return;
         };
         let cwd = self.terminal_cwd(cx);
+        if self.refuse_unscoped_terminal(&cwd, cx) {
+            return;
+        }
         let terminal = self.spawn_terminal(cwd.clone(), cx);
         let pane = self.workspace.next_pane_id();
         self.workspace
@@ -673,7 +679,6 @@ mod tests {
             window
                 .update(cx, |shell, w, cx| {
                     cx.set_reduce_motion(true);
-                    shell.workspace.classic_layout = false;
                     shell.workspace.new_layout_boxy = true;
                     shell.layout_changed(cx);
                     shell.workspace.preferences.set_terminal_placement("panel");
@@ -784,7 +789,7 @@ mod tests {
             .update(&mut visual, |shell, window, cx| {
                 assert!(shell.menu_open(&MenuTarget::NewTab));
                 shell.close_menu(cx);
-                shell.run_menu(MenuTarget::NewTab, "terminal", None, window, cx);
+                shell.run_menu(MenuTarget::NewTab, "terminal", window, cx);
                 assert_eq!(shell.workspace.terminal_panes.len(), 3);
                 assert!(
                     first

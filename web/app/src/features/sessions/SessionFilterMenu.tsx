@@ -1,6 +1,6 @@
-// F-23: the round filter button beside the project's search (ported from
-// mobile/src/features/sessions/SessionFilterMenu.tsx): show every session or only those working now, and
-// which agents to show. Lit while a filter is on.
+// F-23: the round filter button beside the search (ported from
+// mobile/src/features/sessions/SessionFilterMenu.tsx): the project (All by default, on the list of every project), show
+// every session or only those working now, and which agents to show. Lit while a filter is on.
 import type { Harness } from "@monoptah/protocol";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 import { HarnessIcon } from "@/ui/HarnessIcon";
@@ -10,12 +10,19 @@ import { HARNESS_NAMES, isFilterOn, type SessionListFilter } from "./sessionList
 export interface SessionFilterMenuProps {
   value: SessionListFilter;
   onChange: (patch: Partial<SessionListFilter>) => void;
-  /** The agents the list has sessions from, in the canonical order. */
+  /** The agents the list has sessions from (of the chosen project), in the canonical order. */
   harnesses: Harness[];
+  /** The projects to choose from; without them (a list of one project) the menu has no Project section. */
+  projects?: ReadonlyArray<{ id: string; name: string }>;
+  /** The chosen project's id; null is All. */
+  project?: string | null;
+  onProject?: (projectId: string | null) => void;
+  /** Whether "All projects" is offered (a desktop without `allSessions` lists one project at a time). Default true. */
+  allowAll?: boolean;
 }
 
-export function SessionFilterMenu({ value, onChange, harnesses }: SessionFilterMenuProps) {
-  const on = isFilterOn(value);
+export function SessionFilterMenu({ value, onChange, harnesses, projects, project = null, onProject, allowAll = true }: SessionFilterMenuProps) {
+  const on = isFilterOn(value) || (allowAll && project !== null);
   // A hidden agent stays listed even when none of the loaded rows is its, so it can be shown again.
   const agents = harnesses.length > 0 || value.hiddenHarnesses.length > 0 ? [...new Set([...harnesses, ...value.hiddenHarnesses])] : [];
   const toggle = (harness: Harness) =>
@@ -34,7 +41,27 @@ export function SessionFilterMenu({ value, onChange, harnesses }: SessionFilterM
           <Icon name="filter" size={20} />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
+      <DropdownMenuContent align="end" className="max-h-[min(28rem,70dvh)] overflow-y-auto">
+        {projects && onProject ? (
+          <>
+            <DropdownMenuLabel>Project</DropdownMenuLabel>
+            {allowAll ? (
+              <DropdownMenuItem role="menuitemradio" aria-checked={project === null} onSelect={() => onProject(null)}>
+                <Icon name="folder" size={18} />
+                <span className="flex-1">All projects</span>
+                {project === null ? <Icon name="check" size={16} /> : null}
+              </DropdownMenuItem>
+            ) : null}
+            {projects.map((candidate) => (
+              <DropdownMenuItem key={candidate.id} role="menuitemradio" aria-checked={project === candidate.id} onSelect={() => onProject(candidate.id)}>
+                <Icon name="folder" size={18} />
+                <span className="min-w-0 flex-1 truncate">{candidate.name}</span>
+                {project === candidate.id ? <Icon name="check" size={16} /> : null}
+              </DropdownMenuItem>
+            ))}
+            <DropdownMenuSeparator />
+          </>
+        ) : null}
         <DropdownMenuItem role="menuitemradio" aria-checked={!value.working} onSelect={() => onChange({ working: false })}>
           <Icon name="inbox" size={18} />
           <span className="flex-1">All sessions</span>

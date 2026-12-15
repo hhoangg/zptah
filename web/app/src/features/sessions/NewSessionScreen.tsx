@@ -43,11 +43,7 @@ function targetKind(target: unknown): { kind: string } | null {
   return null;
 }
 
-/**
- * `embedded` is the wide layout of F-18: from 1024 px the page is the chat pane, beside the session-list sidebar, so it
- * has no header (the sidebar owns the only h1 and the way back) and fills the pane edge to edge, with no card.
- */
-export function NewSessionScreen({ desktopId, projectId, embedded = false }: { desktopId: string; projectId: string; embedded?: boolean }) {
+export function NewSessionScreen({ desktopId, projectId }: { desktopId: string; projectId: string }) {
   const requestControl = useRequestControl(desktopId);
   useRememberPlace();
   const navigate = useNavigate();
@@ -156,13 +152,8 @@ export function NewSessionScreen({ desktopId, projectId, embedded = false }: { d
   );
 
   return (
-    <div
-      data-testid="new-session-screen"
-      data-embedded={embedded ? "true" : undefined}
-      className={`${BACKGROUND_CONTAINER_CLASS} flex h-full min-h-0 flex-1 flex-col ${embedded ? "overflow-hidden" : ""}`}
-    >
+    <div data-testid="new-session-screen" className={`${BACKGROUND_CONTAINER_CLASS} flex h-full min-h-0 flex-1 flex-col`}>
       <ChatBackground projectId={projectId} />
-      {embedded ? null : (
       <header className="mx-auto flex w-full max-w-[768px] shrink-0 items-center gap-2 px-2 py-2 min-[24rem]:px-5">
         <Link
           to="/d/$desktopId/p/$projectId"
@@ -174,7 +165,6 @@ export function NewSessionScreen({ desktopId, projectId, embedded = false }: { d
         </Link>
         <h1 className="min-w-0 flex-1 truncate text-h font-semibold">New session</h1>
       </header>
-      )}
 
       <div className="mx-auto flex min-h-0 w-full max-w-[768px] flex-1 flex-col items-center justify-center gap-3 px-5 text-center">
         {project ? <ProjectMascot project={project.path} name={project.mascot} color={accentFor(project.name, project.color)} size={64} className="opacity-40" /> : null}
@@ -190,7 +180,7 @@ export function NewSessionScreen({ desktopId, projectId, embedded = false }: { d
 
       <div className="mx-auto w-full max-w-[768px] shrink-0 px-2 min-[24rem]:px-5">
         <Composer
-          autoFocus={!embedded}
+          autoFocus
           initialText={initialDraft.text}
           onTextChange={rememberText}
           onSubmit={submit}

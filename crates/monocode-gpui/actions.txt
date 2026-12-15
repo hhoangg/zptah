@@ -155,6 +155,7 @@ workspace::PreviousSession
 workspace::PreviousSessionInTab
 workspace::PreviousTab
 workspace::Reload
+workspace::ReportBug
 workspace::ResetZoom
 workspace::SearchFiles
 workspace::SidebarAppearance
@@ -162,7 +163,6 @@ workspace::SplitDown
 workspace::SplitRight
 workspace::SplitTerminal
 workspace::SwitchModel
-workspace::ToggleLayout
 workspace::ToggleRightPanel
 workspace::ToggleSidebar
 workspace::ToggleTerminal

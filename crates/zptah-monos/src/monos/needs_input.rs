@@ -133,6 +133,12 @@ impl Monos {
             .read(cx)
             .mono_pending_input(cx)
             .ok_or(needs_input::NOTHING_PENDING)?;
+        // An approved card names the request the owner was shown.
+        if let Some(bound) = input.get("boundRequest").and_then(Value::as_str)
+            && bound != pending.fingerprint()
+        {
+            return Err(needs_input::REQUEST_CHANGED.into());
+        }
         let resolved = needs_input::resolve(&pending, input)?;
         let request = pending.id().to_owned();
         view.update(cx, |view, cx| {

@@ -22,16 +22,13 @@ fn event(root: &str, percent: u8) -> SyncEvent {
     }
 }
 
-/// `classic` + `rail`: full rail, compact rail; `!classic`: the new layout.
-fn setup(cx: &mut TestAppContext, classic: bool, rail: bool) -> (WindowHandle<Shell>, i64) {
+fn setup(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let (window, _, session) = super::tests::window(cx);
     cx.simulate_window_resize(window.into(), gpui::size(px(1500.), px(900.)));
     window
         .update(cx, |shell, window, cx| {
-            shell.workspace.classic_layout = classic;
             shell.workspace.sidebar_visible = true;
-            shell.workspace.project_rail_open = rail;
             shell.workspace.right_panel_open = false;
             shell.open(session, window, cx);
             shell.layout_changed(cx);
@@ -41,11 +38,7 @@ fn setup(cx: &mut TestAppContext, classic: bool, rail: bool) -> (WindowHandle<Sh
     (window, session)
 }
 
-const LAYOUTS: [(&str, bool, bool, &str); 3] = [
-    ("new layout", false, true, "sidebar-navigation-Contributors"),
-    ("full rail", true, true, "sidebar-navigation-Contributors"),
-    ("compact rail", true, false, "rail-contributors"),
-];
+const CONTRIBUTORS_ROW: &str = "sidebar-navigation-Contributors";
 
 fn feed(window: WindowHandle<Shell>, visual: &mut VisualTestContext, event: SyncEvent) {
     window
@@ -97,9 +90,10 @@ fn open(window: WindowHandle<Shell>, visual: &mut VisualTestContext) -> bool {
 
 // SidebarContributors.test.ts: the entry is labelled Contributors and opens the page.
 #[gpui::test]
-fn the_sidebar_entry_is_labelled_contributors_in_every_layout(cx: &mut TestAppContext) {
-    for (name, classic, rail, selector) in LAYOUTS {
-        let (window, _) = setup(cx, classic, rail);
+fn the_sidebar_entry_is_labelled_contributors(cx: &mut TestAppContext) {
+    {
+        let (name, selector) = ("focus", CONTRIBUTORS_ROW);
+        let (window, _) = setup(cx);
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         assert!(visual.debug_bounds(selector).is_some(), "{name}");
         assert!(
@@ -115,8 +109,9 @@ fn the_sidebar_entry_is_labelled_contributors_in_every_layout(cx: &mut TestAppCo
 
 #[gpui::test]
 fn the_sidebar_entry_opens_the_page_on_the_default_project(cx: &mut TestAppContext) {
-    for (name, classic, rail, selector) in LAYOUTS {
-        let (window, _) = setup(cx, classic, rail);
+    {
+        let (name, selector) = ("focus", CONTRIBUTORS_ROW);
+        let (window, _) = setup(cx);
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         let entry = visual.debug_bounds(selector).unwrap();
         visual.simulate_click(entry.center(), Default::default());
@@ -134,8 +129,9 @@ fn the_sidebar_entry_opens_the_page_on_the_default_project(cx: &mut TestAppConte
 
 #[gpui::test]
 fn the_visibility_toggle_hides_the_entry_and_is_saved(cx: &mut TestAppContext) {
-    for (name, classic, rail, selector) in LAYOUTS {
-        let (window, _) = setup(cx, classic, rail);
+    {
+        let (name, selector) = ("focus", CONTRIBUTORS_ROW);
+        let (window, _) = setup(cx);
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         let items = window
             .read_with(visual, |shell, _| shell.sidebar_options_menu_items())
@@ -178,18 +174,11 @@ fn the_entry_is_shown_by_default(cx: &mut TestAppContext) {
 // ProjectContributorsMenu.test.ts: the page opens from its own entry, never from the project menu.
 #[gpui::test]
 fn the_project_menu_has_no_contributors_item(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, true, true);
+    let (window, _) = setup(cx);
     window
         .update(cx, |shell, w, cx| {
-            for (path, rail) in [
-                ("/work/monocode", true),
-                ("/work/monocode", false),
-                ("remote://box/work/monocode", true),
-            ] {
-                let target = MenuTarget::Project {
-                    path: path.into(),
-                    rail,
-                };
+            for path in ["/work/monocode", "remote://box/work/monocode"] {
+                let target = MenuTarget::Project { path: path.into() };
                 let (_, items, _, _) = shell.menu_items(&target, &mut Vec::new(), w, cx);
                 let labels: Vec<_> = items
                     .into_iter()
@@ -214,7 +203,7 @@ fn the_project_menu_has_no_contributors_item(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn open_contributors_with_a_project_shows_that_project(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, false, true);
+    let (window, _) = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     window
         .update(visual, |shell, w, cx| {
@@ -234,7 +223,7 @@ fn open_contributors_with_a_project_shows_that_project(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn reopening_after_leaving_always_starts_with_no_project(cx: &mut TestAppContext) {
-    let (window, session) = setup(cx, false, true);
+    let (window, session) = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     window
         .update(visual, |shell, w, cx| {
@@ -274,7 +263,7 @@ fn reopening_after_leaving_always_starts_with_no_project(cx: &mut TestAppContext
 #[gpui::test]
 fn escape_closes_the_page(cx: &mut TestAppContext) {
     cx.update(super::bind_keys);
-    let (window, _) = setup(cx, false, true);
+    let (window, _) = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     open_page(window, visual);
     assert!(open(window, visual));
@@ -285,7 +274,7 @@ fn escape_closes_the_page(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn it_is_a_title_tab_that_closes_like_the_other_app_views(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, false, true);
+    let (window, _) = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     open_page(window, visual);
     assert!(visual.debug_bounds("app-title-tab-Contributors").is_some());
@@ -305,7 +294,7 @@ fn it_is_a_title_tab_that_closes_like_the_other_app_views(cx: &mut TestAppContex
 // Tauri 78697559, 3a766f37, 928aa891: leaving through any of these closes the page.
 #[gpui::test]
 fn opening_a_session_closes_the_page(cx: &mut TestAppContext) {
-    let (window, session) = setup(cx, false, true);
+    let (window, session) = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     open_page(window, visual);
     window
@@ -317,7 +306,7 @@ fn opening_a_session_closes_the_page(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn switching_project_closes_the_page(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, false, true);
+    let (window, _) = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     open_page(window, visual);
     window
@@ -330,22 +319,8 @@ fn switching_project_closes_the_page(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn picking_a_sidebar_tool_tab_closes_the_page(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, true, true);
-    let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    open_page(window, visual);
-    window
-        .update(visual, |shell, w, cx| {
-            shell.select_classic_sidebar_tab(classic_sidebar::ClassicSidebarTab::Files, w, cx)
-        })
-        .unwrap();
-    visual.run_until_parked();
-    assert!(!open(window, visual));
-}
-
-#[gpui::test]
 fn opening_a_pane_file_closes_the_page(cx: &mut TestAppContext) {
-    let (window, session) = setup(cx, false, true);
+    let (window, session) = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     open_page(window, visual);
     window
@@ -357,7 +332,7 @@ fn opening_a_pane_file_closes_the_page(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_terminal_cannot_open_underneath_the_page(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, false, true);
+    let (window, _) = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     open_page(window, visual);
     window
@@ -381,7 +356,7 @@ fn a_terminal_cannot_open_underneath_the_page(cx: &mut TestAppContext) {
 // UsageFooterSync.test.ts
 #[gpui::test]
 fn the_chip_renders_nothing_while_no_sync_runs(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, false, true);
+    let (window, _) = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     assert!(visual.debug_bounds("contributors-sync").is_none());
     assert!(visual.debug_bounds("footer-terminal").is_some());
@@ -389,7 +364,7 @@ fn the_chip_renders_nothing_while_no_sync_runs(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_chip_shows_the_percent_and_the_tooltip_of_a_running_job(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, false, true);
+    let (window, _) = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     feed(window, visual, event("/work/alpha", 42));
     assert!(visual.debug_bounds("contributors-sync").is_some());
@@ -408,7 +383,7 @@ fn the_chip_shows_the_percent_and_the_tooltip_of_a_running_job(cx: &mut TestAppC
 
 #[gpui::test]
 fn the_chip_sits_left_of_the_terminal_button(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, false, true);
+    let (window, _) = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     feed(window, visual, event("/work/alpha", 42));
     let chip = visual.debug_bounds("contributors-sync").unwrap();
@@ -418,7 +393,7 @@ fn the_chip_sits_left_of_the_terminal_button(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_chip_shows_while_an_app_view_is_open(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, false, true);
+    let (window, _) = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     window
         .update(visual, |shell, w, cx| shell.open_notes(w, cx))
@@ -429,25 +404,9 @@ fn the_chip_shows_while_an_app_view_is_open(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("contributors-sync").is_some());
 }
 
-// The original layout hides the whole footer while an application view is
-// open, as the Tauri app does, so there is no chip to show there.
-#[gpui::test]
-fn the_original_layout_has_no_footer_while_an_app_view_is_open(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, true, true);
-    let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    feed(window, visual, event("/work/alpha", 42));
-    assert!(visual.debug_bounds("contributors-sync").is_some());
-    window
-        .update(visual, |shell, w, cx| shell.open_notes(w, cx))
-        .unwrap();
-    visual.run_until_parked();
-    visual.refresh().unwrap();
-    assert!(visual.debug_bounds("contributors-sync").is_none());
-}
-
 #[gpui::test]
 fn two_jobs_combine_in_the_chip(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, false, true);
+    let (window, _) = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     feed(window, visual, event("/work/alpha", 20));
     let mut beta = event("/work/beta", 60);
@@ -471,7 +430,7 @@ fn two_jobs_combine_in_the_chip(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_chip_goes_away_when_the_job_is_done(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, false, true);
+    let (window, _) = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     feed(window, visual, event("/work/alpha", 42));
     let mut done = event("/work/alpha", 100);
@@ -482,7 +441,7 @@ fn the_chip_goes_away_when_the_job_is_done(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn clicking_the_chip_opens_the_first_jobs_project_on_the_github_tab(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, false, true);
+    let (window, _) = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     ready(window, visual);
     feed(window, visual, event("/work/alpha", 42));
@@ -503,7 +462,7 @@ fn clicking_the_chip_opens_the_first_jobs_project_on_the_github_tab(cx: &mut Tes
 fn a_failure_turns_the_chip_red_and_a_click_opens_the_page_and_dismisses_it(
     cx: &mut TestAppContext,
 ) {
-    let (window, _) = setup(cx, false, true);
+    let (window, _) = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     feed(window, visual, event("/work/alpha", 42));
     let mut failed = event("/work/alpha", 42);
@@ -536,7 +495,7 @@ fn a_failure_turns_the_chip_red_and_a_click_opens_the_page_and_dismisses_it(
 
 #[gpui::test]
 fn a_listed_job_shows_and_an_unlisted_one_does_not(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, false, true);
+    let (window, _) = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     window
         .update(visual, |shell, _, cx| {
@@ -568,7 +527,7 @@ fn a_listed_job_shows_and_an_unlisted_one_does_not(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn events_from_the_core_sinks_reach_the_chip_and_the_core_opens_in_memory(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, false, true);
+    let (window, _) = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     open_page(window, visual);
     window
@@ -589,7 +548,7 @@ fn events_from_the_core_sinks_reach_the_chip_and_the_core_opens_in_memory(cx: &m
 
 #[gpui::test]
 fn a_job_the_open_core_does_not_run_is_dropped_by_the_reconcile(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, false, true);
+    let (window, _) = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     ready(window, visual);
     feed(window, visual, event("/work/alpha", 42));
@@ -605,7 +564,7 @@ fn a_job_the_open_core_does_not_run_is_dropped_by_the_reconcile(cx: &mut TestApp
 
 #[gpui::test]
 fn opening_the_page_again_reuses_the_core(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, false, true);
+    let (window, _) = setup(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     ready(window, visual);
     let first = window
@@ -877,7 +836,7 @@ mod ask {
     #[gpui::test]
     fn the_page_asking_to_start_reaches_the_shell(cx: &mut TestAppContext) {
         let _clis = NoClis::new();
-        let (window, _) = setup(cx, false, true);
+        let (window, _) = setup(cx);
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         open_page(window, visual);
         let project = project();

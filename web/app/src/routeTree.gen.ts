@@ -32,6 +32,7 @@ import { Route as SettingsNotificationsRouteImport } from './routes/settings/not
 import { Route as SettingsProfileRouteImport } from './routes/settings/profile'
 import { Route as SettingsSecurityRouteImport } from './routes/settings/security'
 import { Route as DDesktopIdIndexRouteImport } from './routes/d/$desktopId/index'
+import { Route as DDesktopIdReportBugRouteImport } from './routes/d/$desktopId/report-bug'
 import { Route as DesktopsIdIndexRouteImport } from './routes/desktops/$id/index'
 import { Route as DesktopsIdVerifyRouteImport } from './routes/desktops/$id/verify'
 import { Route as SettingsAdminIndexRouteImport } from './routes/settings/admin/index'
@@ -57,6 +58,8 @@ import { Route as DDesktopIdPProjectIdNewRouteImport } from './routes/d/$desktop
 import { Route as DDesktopIdMonosMonoIdProfileIndexRouteImport } from './routes/d/$desktopId/monos/$monoId/profile/index'
 import { Route as DDesktopIdMonosMonoIdProfileDocumentsRouteImport } from './routes/d/$desktopId/monos/$monoId/profile/documents'
 import { Route as DDesktopIdMonosMonoIdProfileEditRouteImport } from './routes/d/$desktopId/monos/$monoId/profile/edit'
+import { Route as DDesktopIdMonosMonoIdProfileLogRouteImport } from './routes/d/$desktopId/monos/$monoId/profile/log'
+import { Route as DDesktopIdMonosMonoIdProfileTasksRouteImport } from './routes/d/$desktopId/monos/$monoId/profile/tasks'
 import { Route as DDesktopIdPProjectIdChangesSplatRouteImport } from './routes/d/$desktopId/p/$projectId/changes/$'
 import { Route as DDesktopIdPProjectIdFilesSplatRouteImport } from './routes/d/$desktopId/p/$projectId/files/$'
 import { Route as DDesktopIdMonosMonoIdProfileFileNameRouteImport } from './routes/d/$desktopId/monos/$monoId/profile/file/$name'
@@ -175,6 +178,11 @@ const SettingsSecurityRoute = SettingsSecurityRouteImport.update({
 const DDesktopIdIndexRoute = DDesktopIdIndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => DDesktopIdRouteRoute,
+} as any)
+const DDesktopIdReportBugRoute = DDesktopIdReportBugRouteImport.update({
+  id: '/report-bug',
+  path: '/report-bug',
   getParentRoute: () => DDesktopIdRouteRoute,
 } as any)
 const DesktopsIdIndexRoute = DesktopsIdIndexRouteImport.update({
@@ -312,6 +320,18 @@ const DDesktopIdMonosMonoIdProfileEditRoute =
     path: '/monos/$monoId/profile/edit',
     getParentRoute: () => DDesktopIdRouteRoute,
   } as any)
+const DDesktopIdMonosMonoIdProfileLogRoute =
+  DDesktopIdMonosMonoIdProfileLogRouteImport.update({
+    id: '/monos/$monoId/profile/log',
+    path: '/monos/$monoId/profile/log',
+    getParentRoute: () => DDesktopIdRouteRoute,
+  } as any)
+const DDesktopIdMonosMonoIdProfileTasksRoute =
+  DDesktopIdMonosMonoIdProfileTasksRouteImport.update({
+    id: '/monos/$monoId/profile/tasks',
+    path: '/monos/$monoId/profile/tasks',
+    getParentRoute: () => DDesktopIdRouteRoute,
+  } as any)
 const DDesktopIdPProjectIdChangesSplatRoute =
   DDesktopIdPProjectIdChangesSplatRouteImport.update({
     id: '/p/$projectId/changes/$',
@@ -360,6 +380,7 @@ export interface FileRoutesByFullPath {
   '/desktops/': typeof DesktopsIndexRoute
   '/pair/': typeof PairIndexRoute
   '/settings/': typeof SettingsIndexRoute
+  '/d/$desktopId/report-bug': typeof DDesktopIdReportBugRoute
   '/desktops/$id/verify': typeof DesktopsIdVerifyRoute
   '/settings/admin/invites': typeof SettingsAdminInvitesRoute
   '/settings/admin/users': typeof SettingsAdminUsersRoute
@@ -385,6 +406,8 @@ export interface FileRoutesByFullPath {
   '/d/$desktopId/p/$projectId/': typeof DDesktopIdPProjectIdIndexRoute
   '/d/$desktopId/monos/$monoId/profile/documents': typeof DDesktopIdMonosMonoIdProfileDocumentsRoute
   '/d/$desktopId/monos/$monoId/profile/edit': typeof DDesktopIdMonosMonoIdProfileEditRoute
+  '/d/$desktopId/monos/$monoId/profile/log': typeof DDesktopIdMonosMonoIdProfileLogRoute
+  '/d/$desktopId/monos/$monoId/profile/tasks': typeof DDesktopIdMonosMonoIdProfileTasksRoute
   '/d/$desktopId/p/$projectId/changes/$': typeof DDesktopIdPProjectIdChangesSplatRoute
   '/d/$desktopId/p/$projectId/files/$': typeof DDesktopIdPProjectIdFilesSplatRoute
   '/d/$desktopId/monos/$monoId/profile/': typeof DDesktopIdMonosMonoIdProfileIndexRoute
@@ -412,6 +435,7 @@ export interface FileRoutesByTo {
   '/desktops': typeof DesktopsIndexRoute
   '/pair': typeof PairIndexRoute
   '/settings': typeof SettingsIndexRoute
+  '/d/$desktopId/report-bug': typeof DDesktopIdReportBugRoute
   '/desktops/$id/verify': typeof DesktopsIdVerifyRoute
   '/settings/admin/invites': typeof SettingsAdminInvitesRoute
   '/settings/admin/users': typeof SettingsAdminUsersRoute
@@ -437,6 +461,8 @@ export interface FileRoutesByTo {
   '/d/$desktopId/p/$projectId': typeof DDesktopIdPProjectIdIndexRoute
   '/d/$desktopId/monos/$monoId/profile/documents': typeof DDesktopIdMonosMonoIdProfileDocumentsRoute
   '/d/$desktopId/monos/$monoId/profile/edit': typeof DDesktopIdMonosMonoIdProfileEditRoute
+  '/d/$desktopId/monos/$monoId/profile/log': typeof DDesktopIdMonosMonoIdProfileLogRoute
+  '/d/$desktopId/monos/$monoId/profile/tasks': typeof DDesktopIdMonosMonoIdProfileTasksRoute
   '/d/$desktopId/p/$projectId/changes/$': typeof DDesktopIdPProjectIdChangesSplatRoute
   '/d/$desktopId/p/$projectId/files/$': typeof DDesktopIdPProjectIdFilesSplatRoute
   '/d/$desktopId/monos/$monoId/profile': typeof DDesktopIdMonosMonoIdProfileIndexRoute
@@ -467,6 +493,7 @@ export interface FileRoutesById {
   '/desktops/': typeof DesktopsIndexRoute
   '/pair/': typeof PairIndexRoute
   '/settings/': typeof SettingsIndexRoute
+  '/d/$desktopId/report-bug': typeof DDesktopIdReportBugRoute
   '/desktops/$id/verify': typeof DesktopsIdVerifyRoute
   '/settings/admin/invites': typeof SettingsAdminInvitesRoute
   '/settings/admin/users': typeof SettingsAdminUsersRoute
@@ -492,6 +519,8 @@ export interface FileRoutesById {
   '/d/$desktopId/p/$projectId/': typeof DDesktopIdPProjectIdIndexRoute
   '/d/$desktopId/monos/$monoId/profile/documents': typeof DDesktopIdMonosMonoIdProfileDocumentsRoute
   '/d/$desktopId/monos/$monoId/profile/edit': typeof DDesktopIdMonosMonoIdProfileEditRoute
+  '/d/$desktopId/monos/$monoId/profile/log': typeof DDesktopIdMonosMonoIdProfileLogRoute
+  '/d/$desktopId/monos/$monoId/profile/tasks': typeof DDesktopIdMonosMonoIdProfileTasksRoute
   '/d/$desktopId/p/$projectId/changes/$': typeof DDesktopIdPProjectIdChangesSplatRoute
   '/d/$desktopId/p/$projectId/files/$': typeof DDesktopIdPProjectIdFilesSplatRoute
   '/d/$desktopId/monos/$monoId/profile/': typeof DDesktopIdMonosMonoIdProfileIndexRoute
@@ -523,6 +552,7 @@ export interface FileRouteTypes {
     | '/desktops/'
     | '/pair/'
     | '/settings/'
+    | '/d/$desktopId/report-bug'
     | '/desktops/$id/verify'
     | '/settings/admin/invites'
     | '/settings/admin/users'
@@ -548,6 +578,8 @@ export interface FileRouteTypes {
     | '/d/$desktopId/p/$projectId/'
     | '/d/$desktopId/monos/$monoId/profile/documents'
     | '/d/$desktopId/monos/$monoId/profile/edit'
+    | '/d/$desktopId/monos/$monoId/profile/log'
+    | '/d/$desktopId/monos/$monoId/profile/tasks'
     | '/d/$desktopId/p/$projectId/changes/$'
     | '/d/$desktopId/p/$projectId/files/$'
     | '/d/$desktopId/monos/$monoId/profile/'
@@ -575,6 +607,7 @@ export interface FileRouteTypes {
     | '/desktops'
     | '/pair'
     | '/settings'
+    | '/d/$desktopId/report-bug'
     | '/desktops/$id/verify'
     | '/settings/admin/invites'
     | '/settings/admin/users'
@@ -600,6 +633,8 @@ export interface FileRouteTypes {
     | '/d/$desktopId/p/$projectId'
     | '/d/$desktopId/monos/$monoId/profile/documents'
     | '/d/$desktopId/monos/$monoId/profile/edit'
+    | '/d/$desktopId/monos/$monoId/profile/log'
+    | '/d/$desktopId/monos/$monoId/profile/tasks'
     | '/d/$desktopId/p/$projectId/changes/$'
     | '/d/$desktopId/p/$projectId/files/$'
     | '/d/$desktopId/monos/$monoId/profile'
@@ -629,6 +664,7 @@ export interface FileRouteTypes {
     | '/desktops/'
     | '/pair/'
     | '/settings/'
+    | '/d/$desktopId/report-bug'
     | '/desktops/$id/verify'
     | '/settings/admin/invites'
     | '/settings/admin/users'
@@ -654,6 +690,8 @@ export interface FileRouteTypes {
     | '/d/$desktopId/p/$projectId/'
     | '/d/$desktopId/monos/$monoId/profile/documents'
     | '/d/$desktopId/monos/$monoId/profile/edit'
+    | '/d/$desktopId/monos/$monoId/profile/log'
+    | '/d/$desktopId/monos/$monoId/profile/tasks'
     | '/d/$desktopId/p/$projectId/changes/$'
     | '/d/$desktopId/p/$projectId/files/$'
     | '/d/$desktopId/monos/$monoId/profile/'
@@ -844,6 +882,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DDesktopIdIndexRouteImport
       parentRoute: typeof DDesktopIdRouteRoute
     }
+    '/d/$desktopId/report-bug': {
+      id: '/d/$desktopId/report-bug'
+      path: '/report-bug'
+      fullPath: '/d/$desktopId/report-bug'
+      preLoaderRoute: typeof DDesktopIdReportBugRouteImport
+      parentRoute: typeof DDesktopIdRouteRoute
+    }
     '/desktops/$id/': {
       id: '/desktops/$id/'
       path: '/desktops/$id'
@@ -1019,6 +1064,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DDesktopIdMonosMonoIdProfileEditRouteImport
       parentRoute: typeof DDesktopIdRouteRoute
     }
+    '/d/$desktopId/monos/$monoId/profile/log': {
+      id: '/d/$desktopId/monos/$monoId/profile/log'
+      path: '/monos/$monoId/profile/log'
+      fullPath: '/d/$desktopId/monos/$monoId/profile/log'
+      preLoaderRoute: typeof DDesktopIdMonosMonoIdProfileLogRouteImport
+      parentRoute: typeof DDesktopIdRouteRoute
+    }
+    '/d/$desktopId/monos/$monoId/profile/tasks': {
+      id: '/d/$desktopId/monos/$monoId/profile/tasks'
+      path: '/monos/$monoId/profile/tasks'
+      fullPath: '/d/$desktopId/monos/$monoId/profile/tasks'
+      preLoaderRoute: typeof DDesktopIdMonosMonoIdProfileTasksRouteImport
+      parentRoute: typeof DDesktopIdRouteRoute
+    }
     '/d/$desktopId/p/$projectId/changes/$': {
       id: '/d/$desktopId/p/$projectId/changes/$'
       path: '/p/$projectId/changes/$'
@@ -1085,6 +1144,7 @@ const SettingsRouteRouteWithChildren = SettingsRouteRoute._addFileChildren(
 )
 
 interface DDesktopIdRouteRouteChildren {
+  DDesktopIdReportBugRoute: typeof DDesktopIdReportBugRoute
   DDesktopIdIndexRoute: typeof DDesktopIdIndexRoute
   DDesktopIdSSessionIdRoute: typeof DDesktopIdSSessionIdRoute
   DDesktopIdTTerminalIdRoute: typeof DDesktopIdTTerminalIdRoute
@@ -1103,6 +1163,8 @@ interface DDesktopIdRouteRouteChildren {
   DDesktopIdPProjectIdIndexRoute: typeof DDesktopIdPProjectIdIndexRoute
   DDesktopIdMonosMonoIdProfileDocumentsRoute: typeof DDesktopIdMonosMonoIdProfileDocumentsRoute
   DDesktopIdMonosMonoIdProfileEditRoute: typeof DDesktopIdMonosMonoIdProfileEditRoute
+  DDesktopIdMonosMonoIdProfileLogRoute: typeof DDesktopIdMonosMonoIdProfileLogRoute
+  DDesktopIdMonosMonoIdProfileTasksRoute: typeof DDesktopIdMonosMonoIdProfileTasksRoute
   DDesktopIdPProjectIdChangesSplatRoute: typeof DDesktopIdPProjectIdChangesSplatRoute
   DDesktopIdPProjectIdFilesSplatRoute: typeof DDesktopIdPProjectIdFilesSplatRoute
   DDesktopIdMonosMonoIdProfileIndexRoute: typeof DDesktopIdMonosMonoIdProfileIndexRoute
@@ -1111,6 +1173,7 @@ interface DDesktopIdRouteRouteChildren {
 }
 
 const DDesktopIdRouteRouteChildren: DDesktopIdRouteRouteChildren = {
+  DDesktopIdReportBugRoute: DDesktopIdReportBugRoute,
   DDesktopIdIndexRoute: DDesktopIdIndexRoute,
   DDesktopIdSSessionIdRoute: DDesktopIdSSessionIdRoute,
   DDesktopIdTTerminalIdRoute: DDesktopIdTTerminalIdRoute,
@@ -1130,6 +1193,9 @@ const DDesktopIdRouteRouteChildren: DDesktopIdRouteRouteChildren = {
   DDesktopIdMonosMonoIdProfileDocumentsRoute:
     DDesktopIdMonosMonoIdProfileDocumentsRoute,
   DDesktopIdMonosMonoIdProfileEditRoute: DDesktopIdMonosMonoIdProfileEditRoute,
+  DDesktopIdMonosMonoIdProfileLogRoute: DDesktopIdMonosMonoIdProfileLogRoute,
+  DDesktopIdMonosMonoIdProfileTasksRoute:
+    DDesktopIdMonosMonoIdProfileTasksRoute,
   DDesktopIdPProjectIdChangesSplatRoute: DDesktopIdPProjectIdChangesSplatRoute,
   DDesktopIdPProjectIdFilesSplatRoute: DDesktopIdPProjectIdFilesSplatRoute,
   DDesktopIdMonosMonoIdProfileIndexRoute:

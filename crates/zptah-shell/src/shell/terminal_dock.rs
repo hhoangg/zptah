@@ -191,7 +191,6 @@ impl Shell {
     /// instead of the dock, wherever that panel can open.
     pub(super) fn terminal_in_panel(&self, cx: &App) -> bool {
         self.workspace.preferences.terminal_placement() == "panel"
-            && !self.workspace.classic_layout
             && !self.workspace.project.starts_with("remote://")
             && !self.mono_active(cx)
             && self.git.read(cx).available()
@@ -235,6 +234,10 @@ impl Shell {
         } else {
             self.terminal_cwd(cx)
         };
+        // Runs from render: no shell for a project without a folder, and no error either.
+        if cloud_id.is_none() && monocode_core::files::is_unscoped_folder(&cwd) {
+            return;
+        }
         let dock = self.workspace.docks.entry(project.clone()).or_default();
         dock.add(cwd.clone());
         // The dock stays shut until the terminal moves back out of the panel.
@@ -1044,10 +1047,7 @@ impl Shell {
                 .text_color(terminal_chip_color(true, false))
                 .hover(|s| s.bg(content(0.1)))
                 .child(icon("terminal", 14.))
-                .tooltip(move |_, cx| {
-                    cx.new(|_| super::project_rail::ProjectTooltip(tip.clone()))
-                        .into()
-                })
+                .tooltip(move |_, cx| cx.new(|_| super::ProjectTooltip(tip.clone())).into())
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -1155,8 +1155,7 @@ impl Shell {
                             )
                             .when_some(web.clone(), |d, tip| {
                                 d.tooltip(move |_, cx| {
-                                    cx.new(|_| super::project_rail::ProjectTooltip(tip.clone()))
-                                        .into()
+                                    cx.new(|_| super::ProjectTooltip(tip.clone())).into()
                                 })
                                 .on_mouse_down(
                                     MouseButton::Right,
@@ -1230,7 +1229,7 @@ impl Shell {
                         })
                         .when_some(web.clone(), |d, tip| {
                             d.tooltip(move |_, cx| {
-                                cx.new(|_| super::project_rail::ProjectTooltip(tip.clone())).into()
+                                cx.new(|_| super::ProjectTooltip(tip.clone())).into()
                             })
                             .on_mouse_down(
                                 MouseButton::Right,
@@ -1344,7 +1343,6 @@ mod tests {
         window
             .update(cx, |shell, window, cx| {
                 cx.set_reduce_motion(true);
-                shell.workspace.classic_layout = false;
                 shell.workspace.new_layout_boxy = true;
                 shell.layout_changed(cx);
                 shell.workspace.preferences.set_terminal_placement("panel");
@@ -1557,7 +1555,6 @@ mod tests {
         window
             .update(visual, |shell, window, cx| {
                 cx.set_reduce_motion(true);
-                shell.workspace.classic_layout = false;
                 shell.workspace.new_layout_boxy = true;
                 shell.layout_changed(cx);
                 shell.workspace.preferences.set_terminal_placement("panel");
@@ -1618,70 +1615,14 @@ mod tests {
             visual.debug_bounds("footer-web-terminals").is_some(),
             "no project"
         );
-        // Classic pages hide the footer: settings, an app view and search keep the chip.
+        // Back on a project with the button in the footer, the indicator goes.
         window
             .update(visual, |shell, _, cx| {
-                shell.workspace.classic_layout = true;
                 shell.workspace.project = "/work/monocode".into();
                 shell.workspace.preferences.set_terminal_placement("bottom");
                 shell.apply_preferences(cx);
                 shell.layout_changed(cx);
             })
-            .unwrap();
-        visual.run_until_parked();
-        assert!(
-            visual.debug_bounds("footer-terminal").is_some(),
-            "classic session"
-        );
-        assert!(visual.debug_bounds("classic-web-terminal-strip").is_none());
-        window
-            .update(visual, |shell, _, cx| {
-                shell.active_app_view = Some(crate::workspace::AppView::Today);
-                cx.notify();
-            })
-            .unwrap();
-        visual.run_until_parked();
-        assert!(
-            visual.debug_bounds("footer-web-terminals").is_some(),
-            "classic app view"
-        );
-        window
-            .update(visual, |shell, _, cx| {
-                shell.active_app_view = None;
-                cx.notify();
-            })
-            .unwrap();
-        window
-            .update(visual, |shell, window, cx| {
-                shell.workspace.preferences.search_panel = false;
-                shell.open_app_search(window, cx);
-            })
-            .unwrap();
-        visual.run_until_parked();
-        window
-            .update(visual, |shell, _, _| assert!(shell.search_page()))
-            .unwrap();
-        assert!(
-            visual.debug_bounds("footer-web-terminals").is_some(),
-            "classic search"
-        );
-        window
-            .update(visual, |shell, window, cx| {
-                shell.close_app_search(window, cx)
-            })
-            .unwrap();
-        window
-            .update(visual, |shell, window, cx| {
-                shell.open_settings(crate::settings::Section::General, window, cx)
-            })
-            .unwrap();
-        visual.run_until_parked();
-        assert!(
-            visual.debug_bounds("footer-web-terminals").is_some(),
-            "classic settings"
-        );
-        window
-            .update(visual, |shell, window, cx| shell.close_settings(window, cx))
             .unwrap();
         visual.run_until_parked();
         assert!(visual.debug_bounds("footer-web-terminals").is_none());

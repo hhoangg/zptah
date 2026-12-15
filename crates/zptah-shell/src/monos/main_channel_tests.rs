@@ -1748,3 +1748,112 @@ fn a_context_compaction_row_is_not_counted_toward_the_main_nudge(cx: &mut TestAp
         "a compaction row is no tool call of the agent: {answer}"
     );
 }
+
+/// Whether `text` was queued for, or sent into, thread `thread` of Mono `mono`.
+fn thread_was_told(
+    s: &Setup,
+    mono: &str,
+    thread: &str,
+    session: i64,
+    view: &Entity<Conversation>,
+    text: &str,
+    cx: &mut TestAppContext,
+) -> bool {
+    let queued =
+        cx.update(|cx| {
+            let m = s.manager.read(cx);
+            m.roster.get(mono).unwrap().outbox.iter().any(|message| {
+                message.thread.as_deref() == Some(thread) && message.text.contains(text)
+            }) || m
+                .inflight
+                .get(&session)
+                .is_some_and(|message| message.text.contains(text))
+        });
+    queued || launched(view, cx).iter().any(|sent| sent.contains(text))
+}
+
+#[gpui::test]
+fn a_threads_monos_approval_card_shows_in_the_asking_thread_and_its_answer_goes_back_there(
+    cx: &mut TestAppContext,
+) {
+    use monocode_core::mono::autonomy::{self, Level};
+    use monocode_core::mono::browser::trust::approval::{self, UserAnswer};
+    let (s, mono) = make(cx, ChatType::Threads);
+    cx.executor().allow_parking();
+    say(&s, &mono, "set up a digest", cx);
+    let main = main_session(&s, &mono, cx);
+    let opened = call(
+        &s,
+        main,
+        "open",
+        "threads.open",
+        json!({"title": "Digest", "brief": "Add the digest habit"}),
+        cx,
+    )
+    .expect("threads.open needs no approval at the default level");
+    let thread = opened["threadId"].as_str().unwrap().to_owned();
+    cx.run_until_parked();
+    let session = cx
+        .update(|cx| s.manager.read(cx).session_of_thread(&thread))
+        .unwrap();
+    let thread_view = cx.update(|cx| s.manager.read(cx).chats.get(&session).cloned().unwrap());
+    s.manager.update(cx, |m, cx| {
+        m.set_autonomy(&mono, |a| a.level = Level::Propose, cx)
+    });
+    let habit = json!({"name":"Digest","instructions":"Summarize changes","schedule":{"kind":"daily","time":"09:00"}});
+    let reply = call(&s, session, "propose", "habits.add", habit, cx).unwrap();
+    assert_eq!(reply["status"], "waitingForApproval");
+    let card = reply["approvalId"].as_str().unwrap().to_owned();
+    let queue = approval::queue_for(&mono);
+    super::autonomy_tests::wait_for(cx, |_| queue.pending().iter().any(|c| c.id == card));
+    assert_eq!(
+        queue
+            .pending()
+            .iter()
+            .find(|c| c.id == card)
+            .unwrap()
+            .session_id,
+        autonomy::CARD_SESSION
+    );
+    // The card shows in the thread whose call asked, and only there.
+    super::autonomy_tests::wait_for(cx, |cx| {
+        thread_view.read_with(cx, |v, _| {
+            v.browser_surface().cards.iter().any(|c| c.id == card)
+        })
+    });
+    let main_view = main_view(&s, &mono, cx);
+    assert!(
+        main_view.read_with(cx, |v, _| v.browser_surface().cards.is_empty()),
+        "the main channel does not show a thread's card"
+    );
+    // Declined: nothing is added and the thread that asked is told.
+    assert!(queue.answer(&card, UserAnswer::Deny));
+    super::autonomy_tests::wait_for(cx, |cx| {
+        thread_was_told(
+            &s,
+            &mono,
+            &thread,
+            session,
+            &thread_view,
+            "Not approved: habits.add",
+            cx,
+        )
+    });
+    let reports = cx.update(|cx| {
+        s.manager
+            .read(cx)
+            .roster
+            .get(&mono)
+            .unwrap()
+            .pending_reports
+            .clone()
+    });
+    assert!(
+        reports.is_empty(),
+        "a Threads Mono never reads pending_reports: {reports:?}"
+    );
+    assert!(
+        cx.update(|cx| s.manager.read(cx).autonomy_card_sessions.is_empty()),
+        "the answered card forgets its session"
+    );
+}

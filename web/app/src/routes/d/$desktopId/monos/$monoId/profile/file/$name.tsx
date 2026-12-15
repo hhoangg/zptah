@@ -5,7 +5,8 @@ import { createFileRoute } from "@tanstack/react-router";
 import { MonoFileScreen } from "@/features/monos/MonoFileScreen";
 
 export const Route = createFileRoute("/d/$desktopId/monos/$monoId/profile/file/$name")({
-  validateSearch: (search: Record<string, unknown>): { mind?: "soul" | "memory" } => (search.mind === "soul" || search.mind === "memory" ? { mind: search.mind } : {}),
+  validateSearch: (search: Record<string, unknown>): { mind?: "soul" | "memory" | "playbook" } =>
+    search.mind === "soul" || search.mind === "memory" || search.mind === "playbook" ? { mind: search.mind } : {},
   component: Page,
 });
 

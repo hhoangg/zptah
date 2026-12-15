@@ -187,6 +187,56 @@ impl Groups {
     }
 }
 
+/// Merges the per-project folder sets of older versions into the one global set.
+///
+/// `per_project` lists `(project path, its groups)` in project order. Folders keep their order
+/// inside a project, projects keep theirs, and every folder keeps its members, colors and
+/// collapsed state. A folder whose name is also used in another project becomes
+/// "Name (project name)" so none is merged silently; ids that clash get a suffix. The pinned and
+/// reminders fold states come from the first project that has any groups.
+pub fn merge_project_groups(per_project: &[(String, Groups)]) -> Groups {
+    let key = |name: &str| fold_for_search(name.trim());
+    let mut projects_using: std::collections::HashMap<String, HashSet<usize>> = Default::default();
+    for (at, (_, groups)) in per_project.iter().enumerate() {
+        for folder in &groups.folders {
+            projects_using
+                .entry(key(&folder.name))
+                .or_default()
+                .insert(at);
+        }
+    }
+    let mut merged = Groups::default();
+    if let Some((_, first)) = per_project.first() {
+        merged.pinned_collapsed = first.pinned_collapsed;
+        merged.reminders_collapsed = first.reminders_collapsed;
+    }
+    let mut ids = HashSet::new();
+    let mut names = HashSet::new();
+    for (project, groups) in per_project {
+        let label = crate::search::project_name(project);
+        for folder in &groups.folders {
+            let mut folder = folder.clone();
+            if projects_using[&key(&folder.name)].len() > 1 {
+                folder.name = format!("{} ({label})", folder.name.trim());
+            }
+            let base = folder.name.clone();
+            let mut n = 1;
+            while !names.insert(key(&folder.name)) {
+                n += 1;
+                folder.name = format!("{base} {n}");
+            }
+            let base = folder.id.clone();
+            let mut n = 1;
+            while !ids.insert(folder.id.clone()) {
+                n += 1;
+                folder.id = format!("{base}-{n}");
+            }
+            merged.folders.push(folder);
+        }
+    }
+    merged
+}
+
 /// The sidebar's entries, top to bottom: pinned, reminders, folders, then
 /// loose sessions. `visible` is already in the list's order.
 #[derive(Clone, Debug, PartialEq, Eq)]

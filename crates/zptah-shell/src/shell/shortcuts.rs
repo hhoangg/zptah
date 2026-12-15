@@ -68,7 +68,7 @@ pub(super) fn block_menu_actions<E: InteractiveElement>(element: E) -> E {
         PreviousSession, NextSession, PreviousProject, NextProject, SwitchModel,
         ToggleRightPanel, SplitRight, SplitDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp,
         FocusPaneDown, ToggleTerminal, NewTerminal, NewTerminalHome, SplitTerminal,
-        ToggleLayout, ToggleWorkspaceStyle, OpenSettings, GoToFile, OpenCommandPalette,
+        ToggleWorkspaceStyle, OpenSettings, GoToFile, OpenCommandPalette,
         OpenInbox, OpenNotes, CheckForUpdates, ZoomIn, ZoomOut, ResetZoom, Reload,
         SidebarAppearance, crate::file_editor::ToggleAutosave,
         crate::file_editor::ToggleGitBlame,

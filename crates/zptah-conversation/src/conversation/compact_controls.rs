@@ -38,6 +38,70 @@ impl Conversation {
         settings.environment.extend(self.app_environment.clone());
         settings.apply_compact_window(kind, Self::app_compact_window(cx));
     }
+    /// The app's own backstop for Claude's auto-compact. Claude Code compacts on its own near the
+    /// chosen window, but only while its auto-compact is on: `autoCompactEnabled: false` (its
+    /// `/config` toggle) or `DISABLE_AUTO_COMPACT` turns it off whatever the window says, and the
+    /// conversation then grows past the threshold the meter shows. So when a turn ends at or above
+    /// that threshold with nothing queued, this does what the Compact now button does: a Mono
+    /// (not the Chief) asks its manager, which writes the checkpoint first; everything else
+    /// compacts at once. Nothing starts while a Compact now is already in progress.
+    pub(super) fn auto_compact_if_over(&mut self, cx: &mut Context<Self>) {
+        let kind = Kind::from_id(&self.summary.provider);
+        if self.status != "Ready"
+            || self.compact_phase.is_some()
+            || self.compact_unavailable().is_some()
+        {
+            return;
+        }
+        let Some(used) =
+            auto_compact_due(kind, self.context_meter_state(cx), self.auto_compact_tried)
+        else {
+            return;
+        };
+        self.auto_compact_tried = Some(used);
+        self.compact_like_the_button(cx);
+    }
+    /// Compact now: a Mono (not the Chief) writes its checkpoint first (the manager asks, then
+    /// calls `compact_now`); the Chief and sessions compact at once.
+    fn compact_like_the_button(&mut self, cx: &mut Context<Self>) {
+        if self
+            .settings
+            .mono
+            .as_ref()
+            .is_some_and(|mono| !mono.is_chief())
+        {
+            cx.emit(CompactRequested);
+        } else {
+            self.compact_context(cx);
+        }
+    }
+    /// What the end of a turn does after the queue has been pumped (the run loop calls this when
+    /// a turn finishes).
+    pub(super) fn after_turn_finished(&mut self, stopping: bool, cx: &mut Context<Self>) {
+        if !stopping {
+            self.auto_compact_if_over(cx);
+        }
+    }
+    /// Test hook: a finished turn that reported `used` of a `window` context, as the run loop
+    /// ends it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn finish_turn_with_context_for_test(
+        &mut self,
+        status: &str,
+        stopping: bool,
+        used: u64,
+        window: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = false;
+        self.stopping = false;
+        self.status = status.into();
+        self.context = Some(monocode_core::context::Usage {
+            used,
+            window: Some(window),
+        });
+        self.after_turn_finished(stopping, cx);
+    }
     /// Why Compact now cannot run right now, in a short sentence.
     pub(super) fn compact_unavailable(&self) -> Option<&'static str> {
         let kind = Kind::from_id(&self.summary.provider);
@@ -359,18 +423,7 @@ impl Conversation {
                             |this, _, _, cx| {
                                 if this.compact_unavailable().is_none() {
                                     this.context_open = false;
-                                    // A Mono writes its checkpoint first (the manager asks, then
-                                    // calls `compact_now`); the Chief and sessions compact now.
-                                    if this
-                                        .settings
-                                        .mono
-                                        .as_ref()
-                                        .is_some_and(|mono| !mono.is_chief())
-                                    {
-                                        cx.emit(CompactRequested);
-                                    } else {
-                                        this.compact_context(cx);
-                                    }
+                                    this.compact_like_the_button(cx);
                                     cx.notify();
                                 }
                             },
@@ -403,5 +456,140 @@ impl Conversation {
                     }),
             )
             .into_any_element()
+    }
+}
+
+/// The context size to compact at when a finished Claude turn sits at or above its compact
+/// threshold, unless the app already tried at that very size (a failed compaction or one that
+/// left the conversation as large must not repeat after every turn).
+fn auto_compact_due(kind: Kind, meter: Option<Meter>, tried: Option<u64>) -> Option<u64> {
+    let meter = meter?;
+    (kind == Kind::Claude && meter.threshold > 0 && meter.used >= meter.threshold)
+        .then_some(meter.used)
+        .filter(|used| tried != Some(*used))
+}
+
+#[cfg(test)]
+mod auto_compact_tests {
+    use super::*;
+
+    fn meter(used: u64) -> Option<Meter> {
+        Some(Meter {
+            used,
+            threshold: 400_000,
+            max: 1_000_000,
+        })
+    }
+
+    #[test]
+    fn a_claude_turn_ending_past_the_threshold_compacts() {
+        assert_eq!(
+            auto_compact_due(Kind::Claude, meter(523_000), None),
+            Some(523_000)
+        );
+        assert_eq!(
+            auto_compact_due(Kind::Claude, meter(400_000), None),
+            Some(400_000)
+        );
+    }
+
+    #[test]
+    fn below_the_threshold_or_unknown_window_does_nothing() {
+        assert_eq!(auto_compact_due(Kind::Claude, meter(367_000), None), None);
+        assert_eq!(auto_compact_due(Kind::Claude, None, None), None);
+    }
+
+    #[test]
+    fn other_harnesses_are_left_to_themselves() {
+        assert_eq!(auto_compact_due(Kind::Codex, meter(523_000), None), None);
+    }
+
+    #[test]
+    fn the_same_size_is_not_retried_but_a_larger_one_is() {
+        assert_eq!(
+            auto_compact_due(Kind::Claude, meter(523_000), Some(523_000)),
+            None
+        );
+        assert_eq!(
+            auto_compact_due(Kind::Claude, meter(530_000), Some(523_000)),
+            Some(530_000)
+        );
+    }
+
+    fn claude_session(cx: &mut gpui::TestAppContext) -> gpui::WindowHandle<Conversation> {
+        let store = monocode_core::store::Store::open(std::path::Path::new(":memory:")).unwrap();
+        // A folder that does not exist, so a started compaction can never launch a real CLI.
+        let mut summary = store
+            .create("claude", "/missing/auto-compact-project")
+            .unwrap();
+        summary.provider_id = Some("claude-session".into());
+        cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut view = Conversation::new(
+                        summary,
+                        std::sync::Arc::new(std::sync::Mutex::new(store)),
+                        cx,
+                    );
+                    view.loaded = true;
+                    view
+                })
+            })
+            .unwrap()
+        })
+    }
+
+    /// The compaction row and busy state `compact_context` sets before it launches anything.
+    fn compacting(view: &Conversation) -> bool {
+        view.busy
+    }
+
+    #[gpui::test]
+    fn a_session_turn_that_ends_over_the_threshold_starts_one_compaction(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = claude_session(cx);
+        window
+            .update(cx, |view, _, cx| {
+                view.finish_turn_with_context_for_test("Ready", false, 523_000, 1_000_000, cx);
+                assert!(compacting(view), "the backstop starts Compact now");
+                assert_eq!(view.auto_compact_tried, Some(523_000));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_stopped_failed_or_under_threshold_turn_does_not_compact(cx: &mut gpui::TestAppContext) {
+        let window = claude_session(cx);
+        window
+            .update(cx, |view, _, cx| {
+                view.finish_turn_with_context_for_test("Ready", true, 523_000, 1_000_000, cx);
+                assert!(!compacting(view), "a stopped turn");
+                view.finish_turn_with_context_for_test(
+                    "Rate limited",
+                    false,
+                    523_000,
+                    1_000_000,
+                    cx,
+                );
+                assert!(!compacting(view), "a turn that did not end Ready");
+                view.finish_turn_with_context_for_test("Ready", false, 367_000, 1_000_000, cx);
+                assert!(!compacting(view), "below the threshold");
+                assert_eq!(view.auto_compact_tried, None);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn no_backstop_while_compact_now_is_already_running(cx: &mut gpui::TestAppContext) {
+        let window = claude_session(cx);
+        window
+            .update(cx, |view, _, cx| {
+                view.compact_phase = Some("Saving checkpoint…");
+                view.finish_turn_with_context_for_test("Ready", false, 523_000, 1_000_000, cx);
+                assert!(!compacting(view));
+                assert_eq!(view.auto_compact_tried, None);
+            })
+            .unwrap();
     }
 }

@@ -30,6 +30,18 @@ pub enum UserAnswer {
     Deny,
 }
 
+/// Where an answer came from (the audit trail records it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answerer {
+    /// The card on the computer.
+    Computer,
+    /// A paired web device (`remote::answer`).
+    Device,
+}
+
+/// How many answered cards remember where their answer came from (oldest are forgotten).
+const ANSWERERS_KEPT: usize = 32;
+
 /// How an ask ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -114,6 +126,8 @@ struct Inner {
     notices: Vec<Notice>,
     /// The app sessions whose latest run cannot answer a card (plan, read-only, no controls).
     mute: HashSet<i64>,
+    /// Where the latest answers came from, by card id.
+    answerers: Vec<(String, Answerer)>,
 }
 
 /// Something the user must know that is not a question.
@@ -311,13 +325,25 @@ impl ApprovalQueue {
     /// Delivers the user's answer. False when the card is not open any more (answered, timed out
     /// or withdrawn).
     pub fn answer(&self, id: &str, answer: UserAnswer) -> bool {
+        self.answer_from(id, answer, Answerer::Computer)
+    }
+
+    /// [`Self::answer`], noting where the answer came from ([`Self::take_answerer`]).
+    pub fn answer_from(&self, id: &str, answer: UserAnswer, by: Answerer) -> bool {
         let found = {
             let mut inner = self.lock();
-            inner
+            let found = inner
                 .open
                 .iter()
                 .position(|o| o.pending.id == id)
-                .map(|at| inner.open.remove(at))
+                .map(|at| inner.open.remove(at));
+            if found.is_some() {
+                if inner.answerers.len() >= ANSWERERS_KEPT {
+                    inner.answerers.remove(0);
+                }
+                inner.answerers.push((id.to_owned(), by));
+            }
+            found
         };
         let Some(open) = found else {
             return false;
@@ -331,6 +357,13 @@ impl ApprovalQueue {
         let _ = open.reply.send(Outcome::Answered(answer));
         self.notify();
         true
+    }
+
+    /// Where the answer to card `id` came from, once (None when it was not answered here).
+    pub fn take_answerer(&self, id: &str) -> Option<Answerer> {
+        let mut inner = self.lock();
+        let at = inner.answerers.iter().position(|(card, _)| card == id)?;
+        Some(inner.answerers.remove(at).1)
     }
 
     /// Closes every open card of the Mono (the run ended, Stop was pressed): each ask ends
@@ -373,9 +406,21 @@ impl ApprovalQueue {
         request: Request,
         timeout: Duration,
         tick_every: Duration,
+        tick: impl FnMut(),
+    ) -> (String, Outcome) {
+        self.ask_as(new_card_id(), request, timeout, tick_every, tick)
+    }
+
+    /// [`Self::ask`] with a card id the caller made with [`new_card_id`], so it can name the
+    /// card before the answer comes (an app action's card is answered long after its call).
+    pub fn ask_as(
+        &self,
+        id: String,
+        request: Request,
+        timeout: Duration,
+        tick_every: Duration,
         mut tick: impl FnMut(),
     ) -> (String, Outcome) {
-        let id = format!("{:032x}", rand::random::<u128>());
         if !self.can_answer(request.session_id) || !self.has_listener() {
             return (id, Outcome::Withdrawn);
         }
@@ -423,6 +468,11 @@ impl ApprovalQueue {
         }
         (id, outcome)
     }
+}
+
+/// A new card id: unguessable.
+pub fn new_card_id() -> String {
+    format!("{:032x}", rand::random::<u128>())
 }
 
 fn registry() -> &'static Mutex<HashMap<String, Arc<ApprovalQueue>>> {

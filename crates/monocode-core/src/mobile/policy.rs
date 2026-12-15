@@ -488,6 +488,14 @@ pub const METHODS: &[Entry] = &[
     app("mono.delete", Class::Denied),
     app("mono.create", Class::Control),
     app("mono.file", Class::Read),
+    // A Mono's task board (`mono::board`): reading is a read; marking done, reopening,
+    // reprioritizing, deleting an item or leaving the Mono a note is Control, as the user.
+    app("mono.board", Class::Read),
+    app("mono.boardUpdate", Class::Control),
+    app("mono.actionLog", Class::Read),
+    // A Mono action (`mono::quick_actions`) sends its prompt to the Mono's chat as the user,
+    // like a message: Control. Its task category can only lower the Mono's levels.
+    app("mono.runAction", Class::Control),
     app("mono.emoji", Class::Read),
     app("mono.saveFile", Class::Denied),
     // A Mono's open browser approval cards (`mono::browser::trust::remote`). Listing is a read;
@@ -536,6 +544,11 @@ pub const METHODS: &[Entry] = &[
     host("sessions.list", Class::Read),
     host("device.push", Class::UnsupportedWeb),
     host("device.selection", Class::Param),
+    // Any confirmed web device may answer a pending device; the host method itself enforces the
+    // ticket, that the target is not the caller and that it is waiting. Audited on success
+    // (`audit::param_dependent`) although it is a "read".
+    host("device.confirm", Class::Read),
+    host("device.deny", Class::Read),
     host("conversation.watch", Class::Read),
     host("terminal.open", Class::Terminal),
     host("terminal.read", Class::Terminal),
@@ -1062,11 +1075,6 @@ fn narrow_catalog(device: &DeviceContext, reply: &mut Value) {
             list.retain(|p| selected(&device.projects, p["id"].as_str()));
         }
     }
-    if device.projects.is_some() {
-        if let Some(list) = reply.get_mut("folders").and_then(Value::as_array_mut) {
-            list.retain(|f| selected(&device.projects, f["projectId"].as_str()));
-        }
-    }
     // Mono sessions that belong to an unselected Mono.
     let mut hidden_sessions: Vec<String> = Vec::new();
     if let Some(list) = reply.get_mut("monos").and_then(Value::as_array_mut) {
@@ -1098,6 +1106,17 @@ fn narrow_catalog(device: &DeviceContext, reply: &mut Value) {
                 .is_some_and(|id| hidden_sessions.iter().any(|v| v == id));
             selected(&device.projects, s["projectId"].as_str()) && mono_ok && !hidden
         });
+    }
+    // Folders are global. A device with a project selection gets only the folders that hold at
+    // least one session it may see, with their sessions cut to those. An unrestricted device
+    // keeps every folder (a folder that names a project it did not select is dropped).
+    if device.projects.is_some() {
+        if let Some(list) = reply.get_mut("folders").and_then(Value::as_array_mut) {
+            list.retain(|f| {
+                f["projectId"].is_null() || selected(&device.projects, f["projectId"].as_str())
+            });
+        }
+        super::folders::scope(reply);
     }
 }
 
@@ -1217,6 +1236,11 @@ pub fn device_capabilities(flags: &PolicyFlags, device: &Device) -> Vec<String> 
         if !hidden("visualControls") {
             list.push("visualControls".to_owned());
         }
+        // Answering a pending device (`device.confirm`, `device.deny`): every web device, each
+        // answer needs a ticket the server minted (a passkey for a confirm).
+        if !hidden("deviceApproval") {
+            list.push("deviceApproval".to_owned());
+        }
         // Resetting a Mono is a Control action (and needs a fresh passkey ticket).
         if device.permission == Permission::Control && !hidden("monoReset") {
             list.push("monoReset".to_owned());
@@ -1287,6 +1311,10 @@ fn capabilities_with(flags: &PolicyFlags, approvals_gate: bool) -> Vec<String> {
     list.push("workflows".to_owned());
     // `host.health` (a read): CPU, memory and the heavy processes, for the status chip of the footer.
     list.push("hostHealth".to_owned());
+    // `sessions.list` without a `projectId` lists every project the device may see, and `folder.*`
+    // methods take no project: the web shows its All list and global folders on these.
+    list.push("allSessions".to_owned());
+    list.push("globalFolders".to_owned());
     list
 }
 
@@ -1305,6 +1333,18 @@ mod tests {
         }
         let flags = PolicyFlags::default();
         assert!(capabilities_with(&flags, false).contains(&"workflows".to_owned()));
+    }
+
+    #[test]
+    fn the_catalog_advertises_all_sessions_and_global_folders() {
+        let list = capabilities_with(&PolicyFlags::default(), false);
+        for name in ["allSessions", "globalFolders"] {
+            assert!(list.contains(&name.to_owned()), "{name}");
+            assert!(
+                super::super::web_link::frame::KNOWN_CAPABILITIES.contains(&name),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -1384,6 +1424,14 @@ mod tests {
             ),
             Access::Read
         );
+        // Answering a pending device: the host checks the ticket, the target and the caller.
+        for method in ["device.confirm", "device.deny"] {
+            assert_eq!(
+                c(method, json!({"deviceId": "x"})),
+                Access::Read,
+                "{method}"
+            );
+        }
         assert_eq!(c("session.start", json!({})), Access::Control);
         assert_eq!(
             c("session.start", json!({"target": {"kind": "cloud"}})),
@@ -2066,6 +2114,55 @@ mod tests {
     }
 
     #[test]
+    fn restricted_devices_get_only_global_folders_with_a_session_they_may_see() {
+        let with_folders = || {
+            let mut reply = catalog();
+            reply["folders"] = json!([
+                {"id": "mixed", "name": "Mixed", "sessionIds": ["a", "b"]},
+                {"id": "other", "name": "Other", "sessionIds": ["b"]},
+                {"id": "mine", "name": "Mine", "sessionIds": ["a"]},
+            ]);
+            reply
+        };
+        let ids = |reply: &Value| -> Vec<(String, Value)> {
+            reply["folders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| {
+                    (
+                        f["id"].as_str().unwrap().to_owned(),
+                        f["sessionIds"].clone(),
+                    )
+                })
+                .collect()
+        };
+        let mut device = ctx(DeviceKind::Web, Permission::Read);
+        device.projects = Some(vec!["p1".into()]);
+        let mut reply = with_folders();
+        filter_reply(&device, "workspace.list", &mut reply);
+        assert_eq!(
+            ids(&reply),
+            [
+                ("mixed".to_owned(), json!(["a"])),
+                ("mine".to_owned(), json!(["a"]))
+            ]
+        );
+        // An unrestricted device gets every folder with its sessions.
+        let all = ctx(DeviceKind::Web, Permission::Read);
+        let mut reply = with_folders();
+        filter_reply(&all, "workspace.list", &mut reply);
+        assert_eq!(
+            ids(&reply),
+            [
+                ("mixed".to_owned(), json!(["a", "b"])),
+                ("other".to_owned(), json!(["b"])),
+                ("mine".to_owned(), json!(["a"]))
+            ]
+        );
+    }
+
+    #[test]
     fn filter_reply_hides_unselected_projects_and_monos() {
         let all = ctx(DeviceKind::Web, Permission::Read);
         let mut reply = catalog();
@@ -2184,7 +2281,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
         assert_eq!(
@@ -2199,7 +2298,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
         // The gate alone does not list approvals: the desktop toggle is needed too.
@@ -2212,7 +2313,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
         let toggle = PolicyFlags {
@@ -2228,7 +2331,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
         assert_eq!(
@@ -2241,7 +2346,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
         assert_eq!(
@@ -2257,7 +2364,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
     }
@@ -2282,7 +2391,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
         assert_eq!(
@@ -2295,7 +2406,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
         assert_eq!(
@@ -2310,7 +2423,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
         assert_eq!(
@@ -2322,7 +2437,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
     }
@@ -2405,7 +2522,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
         assert_eq!(
@@ -2418,7 +2537,9 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "allSessions",
+                "globalFolders"
             ]
         );
     }
@@ -2678,6 +2799,67 @@ mod tests {
     }
 
     #[test]
+    fn folder_methods_take_an_optional_project_and_refuse_one_the_device_did_not_select() {
+        let mut control = ctx(DeviceKind::Web, Permission::Control);
+        control.projects = Some(vec!["a".into()]);
+        for method in [
+            "folder.create",
+            "folder.rename",
+            "folder.move",
+            "folder.delete",
+        ] {
+            // No project hint: allowed (folders are global).
+            assert_eq!(
+                code(authorize_full(
+                    &control,
+                    method,
+                    &json!({}),
+                    &ON,
+                    true,
+                    true
+                )),
+                None,
+                "{method}"
+            );
+            let selected = json!({"projectId": "a"});
+            assert_eq!(
+                code(authorize_full(&control, method, &selected, &ON, true, true)),
+                None,
+                "{method}"
+            );
+            let other = json!({"projectId": "b"});
+            assert_eq!(
+                code(authorize_full(&control, method, &other, &ON, true, true)),
+                Some(Code::NotSelected),
+                "{method}"
+            );
+        }
+        // Sessions are listed with or without a project; an unselected one is refused.
+        assert_eq!(
+            code(authorize_full(
+                &control,
+                "sessions.list",
+                &json!({}),
+                &ON,
+                true,
+                true
+            )),
+            None
+        );
+        assert_eq!(
+            code(authorize_full(
+                &control,
+                "sessions.list",
+                &json!({"projectId": "b"}),
+                &ON,
+                true,
+                true
+            )),
+            Some(Code::NotSelected)
+        );
+    }
+
+    #[test]
     fn the_terminal_selection_still_applies() {
         let mut control = ctx(DeviceKind::Web, Permission::Control);
         control.projects = Some(vec!["a".into()]);
@@ -2778,6 +2960,9 @@ mod tests {
         assert!(!has(&phone, "monoReset") && !has(&phone, "monoEmoji"));
         assert!(has(&web_control, "visualControls") && has(&web_read, "visualControls"));
         assert!(!has(&phone, "visualControls"));
+        // Answering a pending device is offered to every web device, never to a phone.
+        assert!(has(&web_control, "deviceApproval") && has(&web_read, "deviceApproval"));
+        assert!(!has(&phone, "deviceApproval"));
         // Browser settings and a Mono's Full access: a web device with Control reads, lowers and
         // raises them with the default flags (no desktop opt-in); a read-only device or a phone
         // is never told it can.

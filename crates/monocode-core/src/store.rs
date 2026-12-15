@@ -12,6 +12,9 @@ mod cloud_rows;
 pub use cloud_rows::{AppendOutcome, RowAnchor};
 mod automation_cleanup;
 mod host_queue;
+mod mono_action_log;
+mod mono_board;
+mod mono_usage;
 mod monocode_import;
 pub mod monoptah_import;
 mod monos;
@@ -87,6 +90,9 @@ fn upsert_rows(
     Ok(())
 }
 
+/// Where the global session folders live. Distinct from the old per-project `groups:<path>` keys.
+const GLOBAL_GROUPS_KEY: &str = "folders:global";
+
 /// Upsert of a session's agent settings JSON. `Settings` does not carry the
 /// `surface` key that the removed terminal mode stored, and a saved `tui` there is
 /// what keeps an old terminal session listed, so a stored one is kept.
@@ -141,6 +147,10 @@ pub struct Store {
     path: std::path::PathBuf,
     shared: Option<shared::Shared>,
     cleanup_notes: std::cell::RefCell<Vec<String>>,
+    /// Set while the last read of the global session folders failed, so a later folder save
+    /// cannot write a set built from nothing over the real one (the old rows then never get
+    /// migrated). Cleared by the next successful read, so a restart retries.
+    folders_unread: std::cell::Cell<bool>,
 }
 impl Store {
     pub fn reset_provider_id_if(&self, id: i64, expected: Option<&str>) -> Result<(), String> {
@@ -287,6 +297,7 @@ impl Store {
             path: path.into(),
             shared: None,
             cleanup_notes: Default::default(),
+            folders_unread: Default::default(),
         };
         store.drop_automation_data(false);
         Ok(store)
@@ -788,6 +799,7 @@ impl Store {
             path: self.path.clone(),
             shared: None,
             cleanup_notes: Default::default(),
+            folders_unread: Default::default(),
         }))
     }
     /// Stream saved message bodies without loading conversations into the UI.
@@ -1140,37 +1152,159 @@ impl Store {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
-    /// A project's folders and folded groups.
-    pub fn groups(&self, cwd: &str) -> Result<crate::session_groups::Groups, String> {
-        if self.shared.is_some() {
-            return self.shared_groups(cwd);
-        }
-
-        use rusqlite::OptionalExtension;
-        let text: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT value FROM native_settings WHERE key=?1",
-                [format!("groups:{cwd}")],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        Ok(text
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default())
+    /// The one global set of session folders and the folded groups. The first read after an
+    /// upgrade builds it from the per-project folders of older versions (`projects` gives their
+    /// order) and saves it; later reads never look at the old rows again. The old
+    /// `groups:<project>` rows are never deleted or changed, so a downgrade still finds them.
+    pub fn groups(&self, projects: &[String]) -> Result<crate::session_groups::Groups, String> {
+        let result = self.read_groups(projects);
+        self.folders_unread.set(result.is_err());
+        result
     }
-    pub fn save_groups(
-        &self,
-        cwd: &str,
-        groups: &crate::session_groups::Groups,
-    ) -> Result<(), String> {
+    fn read_groups(&self, projects: &[String]) -> Result<crate::session_groups::Groups, String> {
+        let saved = if self.shared.is_some() {
+            self.shared_setting(GLOBAL_GROUPS_KEY)?
+        } else {
+            use rusqlite::OptionalExtension;
+            self.conn
+                .query_row(
+                    "SELECT value FROM native_settings WHERE key=?1",
+                    [GLOBAL_GROUPS_KEY],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+        };
+        if let Some(text) = &saved {
+            match serde_json::from_str(text) {
+                Ok(groups) => return Ok(groups),
+                // A value that cannot be parsed is kept under a backup key (never deleted) and
+                // the folders are rebuilt from the old per-project rows, which are never touched.
+                Err(_) => self.backup_corrupt_groups(text)?,
+            }
+        }
+        // A failed or partial read of the old rows is an error: it must never be saved as a
+        // finished migration, so the next start tries again.
+        let migrated = crate::session_groups::merge_project_groups(&self.legacy_groups(projects)?);
+        // A read-only store (or a failed write) just migrates again next time: same result.
+        if migrated != Default::default() {
+            // This read succeeded, so the earlier failure no longer blocks saving.
+            self.folders_unread.set(false);
+            let _ = self.save_groups(&migrated);
+        }
+        Ok(migrated)
+    }
+    fn backup_corrupt_groups(&self, text: &str) -> Result<(), String> {
+        let key = format!("{GLOBAL_GROUPS_KEY}.corrupt");
         if self.shared.is_some() {
-            return self.shared_save_setting(&format!("groups:{cwd}"), &shared::encode(groups)?);
+            return self.shared_save_setting(&key, text);
+        }
+        self.conn
+            .execute(
+                "INSERT INTO native_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![key, text],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    pub fn save_groups(&self, groups: &crate::session_groups::Groups) -> Result<(), String> {
+        if self.folders_unread.get() {
+            return Err("The session folders could not be read, so this change was not saved over them. The old folders are untouched and are read again at the next start.".into());
+        }
+        if self.shared.is_some() {
+            return self.shared_save_setting(GLOBAL_GROUPS_KEY, &shared::encode(groups)?);
         }
 
-        self.conn.execute("INSERT INTO native_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![format!("groups:{cwd}"), serde_json::to_string(groups).map_err(|e| e.to_string())?]).map_err(|e| e.to_string())?;
+        self.conn.execute("INSERT INTO native_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![GLOBAL_GROUPS_KEY, serde_json::to_string(groups).map_err(|e| e.to_string())?]).map_err(|e| e.to_string())?;
         Ok(())
+    }
+    /// Copies an unparsable old folder row to `groups-corrupt:<project>` unless a copy is there.
+    /// Best effort: the row itself is never changed or removed.
+    fn keep_unreadable_groups(&self, project: &str, raw: &str) {
+        let key = format!("groups-corrupt:{project}");
+        if self.shared.is_some() {
+            if matches!(self.shared_setting(&key), Ok(None)) {
+                let _ = self.shared_save_setting(&key, raw);
+            }
+            return;
+        }
+        let _ = self.conn.execute(
+            "INSERT OR IGNORE INTO native_settings(key,value) VALUES(?1,?2)",
+            params![key, raw],
+        );
+    }
+    /// Every project's folders as older versions saved them, `projects` first in their order,
+    /// then any other project that had folders, sorted by path.
+    fn legacy_groups(
+        &self,
+        projects: &[String],
+    ) -> Result<Vec<(String, crate::session_groups::Groups)>, String> {
+        // A row that was read but cannot be parsed is skipped, as it always was: it counts as empty
+        // for that one project. It stays in the database untouched and a copy is kept under
+        // `groups-corrupt:<project>`. Only errors that may pass (a busy database) fail the read.
+        let parse = |project: &str, raw: &str| -> Option<crate::session_groups::Groups> {
+            match serde_json::from_str(raw) {
+                Ok(groups) => Some(groups),
+                Err(e) => {
+                    eprintln!("The saved session folders of {project} cannot be read and are skipped: {e}");
+                    self.keep_unreadable_groups(project, raw);
+                    None
+                }
+            }
+        };
+        let mut saved: Vec<(String, crate::session_groups::Groups)> = Vec::new();
+        if self.shared.is_some() {
+            for (project, raw) in self.shared_settings_with_key_prefix("groups:")? {
+                if let Some(groups) = parse(&project, &raw) {
+                    saved.push((project, groups));
+                }
+            }
+            if let Some(preferences) = self.desktop_preferences() {
+                let mut candidates: Vec<String> = projects.to_vec();
+                candidates.extend(preferences.folder_projects());
+                for project in candidates {
+                    let key = crate::files::path_key(&project);
+                    if saved
+                        .iter()
+                        .any(|(known, _)| crate::files::path_key(known) == key)
+                    {
+                        continue;
+                    }
+                    if let Some(groups) =
+                        preferences.groups(&project, |id| self.resolve_existing_session_id(id))
+                    {
+                        saved.push((project, groups));
+                    }
+                }
+            }
+        } else {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT key,value FROM native_settings WHERE key LIKE 'groups:%'")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                let (key, raw) = row.map_err(|e| e.to_string())?;
+                if let Some(project) = key.strip_prefix("groups:") {
+                    if let Some(groups) = parse(project, &raw) {
+                        saved.push((project.to_owned(), groups));
+                    }
+                }
+            }
+        }
+        let rank = |project: &str| projects.iter().position(|p| p == project);
+        saved.retain(|(_, groups): &(String, crate::session_groups::Groups)| {
+            *groups != Default::default()
+        });
+        saved.sort_by(|(a, _), (b, _)| match (rank(a), rank(b)) {
+            (Some(x), Some(y)) => x.cmp(&y),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.cmp(b),
+        });
+        Ok(saved)
     }
     pub fn reminders(&self) -> Result<Vec<Reminder>, String> {
         if self.shared.is_some() {
@@ -1842,7 +1976,7 @@ mod tests {
         let mut groups = crate::session_groups::Groups::default();
         groups.create_folder(&[keep.id, gone.id], "f".into());
         groups.pinned_collapsed = true;
-        store.save_groups("/project", &groups).unwrap();
+        store.save_groups(&groups).unwrap();
         store.set_reminders(&[keep.id, gone.id], 100).unwrap();
         store.set_reminders(&[keep.id], 200).unwrap();
         drop(store);
@@ -1855,8 +1989,8 @@ mod tests {
             .unwrap();
         assert!(saved.pinned);
         assert_eq!(saved.work_item, Some(item));
-        assert_eq!(store.groups("/project").unwrap(), groups);
-        assert_eq!(store.groups("/other").unwrap(), Default::default());
+        assert_eq!(store.groups(&["/project".into()]).unwrap(), groups);
+        assert_eq!(store.groups(&[]).unwrap(), groups, "folders are global");
         let due = store.take_due_reminders(150).unwrap();
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].session_id, gone.id);
@@ -1880,6 +2014,234 @@ mod tests {
         store.set_pinned(&[keep.id], false).unwrap();
         let saved = &store.sessions().unwrap()[0];
         assert!(!saved.pinned && saved.work_item.is_none());
+    }
+    fn legacy_folder(
+        id: &str,
+        name: &str,
+        sessions: &[i64],
+        color: usize,
+    ) -> crate::session_groups::Folder {
+        crate::session_groups::Folder {
+            id: id.into(),
+            name: name.into(),
+            session_ids: sessions.to_vec(),
+            collapsed: color == 2,
+            color_index: Some(color),
+            custom_color: None,
+        }
+    }
+    fn save_legacy(store: &Store, project: &str, folders: Vec<crate::session_groups::Folder>) {
+        let groups = crate::session_groups::Groups {
+            folders,
+            ..Default::default()
+        };
+        store
+            .conn
+            .execute(
+                "INSERT INTO native_settings(key,value) VALUES(?1,?2)",
+                params![
+                    format!("groups:{project}"),
+                    serde_json::to_string(&groups).unwrap()
+                ],
+            )
+            .unwrap();
+    }
+    fn legacy_rows(store: &Store) -> Vec<(String, String)> {
+        let mut stmt = store
+            .conn
+            .prepare("SELECT key,value FROM native_settings WHERE key LIKE 'groups:%' ORDER BY key")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+    #[test]
+    fn per_project_folders_migrate_into_one_global_set_without_losing_anything() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        save_legacy(
+            &store,
+            "/work/alpha",
+            vec![
+                legacy_folder("a1", "Docs", &[1, 2], 1),
+                legacy_folder("a2", "Alpha only", &[3], 2),
+            ],
+        );
+        save_legacy(
+            &store,
+            "/work/beta",
+            vec![
+                legacy_folder("b1", "docs", &[4], 3),
+                legacy_folder("a1", "Beta only", &[5, 6], 4),
+            ],
+        );
+        let before = legacy_rows(&store);
+        // Beta is listed before alpha, so its folders come first.
+        let projects = ["/work/beta".to_string(), "/work/alpha".to_string()];
+        let groups = store.groups(&projects).unwrap();
+        let names: Vec<_> = groups.folders.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["docs (beta)", "Beta only", "Docs (alpha)", "Alpha only"]
+        );
+        let mut sessions: Vec<i64> = groups
+            .folders
+            .iter()
+            .flat_map(|f| f.session_ids.clone())
+            .collect();
+        sessions.sort();
+        assert_eq!(sessions, [1, 2, 3, 4, 5, 6], "every assignment is kept");
+        let ids: std::collections::HashSet<_> =
+            groups.folders.iter().map(|f| f.id.clone()).collect();
+        assert_eq!(ids.len(), 4, "ids stay unique");
+        assert_eq!(groups.folder_of(5).unwrap().color_index, Some(4));
+        assert!(
+            groups.folder_of(3).unwrap().collapsed,
+            "collapse state kept"
+        );
+        assert_eq!(groups.folder_of(1).unwrap().color_index, Some(1));
+        assert_eq!(
+            legacy_rows(&store),
+            before,
+            "the old rows are left as they were"
+        );
+        // Running again, even with another project order, changes nothing.
+        assert_eq!(store.groups(&projects).unwrap(), groups);
+        assert_eq!(store.groups(&[]).unwrap(), groups);
+        assert_eq!(legacy_rows(&store), before);
+    }
+    fn global_row(store: &Store, key: &str) -> Option<String> {
+        use rusqlite::OptionalExtension;
+        store
+            .conn
+            .query_row(
+                "SELECT value FROM native_settings WHERE key=?1",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap()
+    }
+    #[test]
+    fn a_corrupt_global_folder_value_is_backed_up_and_rebuilt_from_the_old_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(&tmp.path().join("native.db")).unwrap();
+        save_legacy(
+            &store,
+            "/work/alpha",
+            vec![legacy_folder("a", "Docs", &[1], 1)],
+        );
+        store
+            .conn
+            .execute(
+                "INSERT INTO native_settings(key,value) VALUES(?1,'not json')",
+                [GLOBAL_GROUPS_KEY],
+            )
+            .unwrap();
+        let groups = store.groups(&[]).unwrap();
+        assert_eq!(
+            groups.folders[0].session_ids,
+            [1],
+            "rebuilt from the old rows"
+        );
+        assert_eq!(
+            global_row(&store, "folders:global.corrupt").as_deref(),
+            Some("not json"),
+            "the bad value is kept"
+        );
+        assert_eq!(legacy_rows(&store).len(), 1, "the old rows are untouched");
+        // Folder saves work again and the next read sees them.
+        let mut edited = crate::session_groups::Groups::default();
+        edited.create_folder(&[9], "new".into());
+        store.save_groups(&edited).unwrap();
+        assert_eq!(store.groups(&[]).unwrap(), edited);
+    }
+    #[test]
+    fn a_transient_read_error_is_never_recorded_as_a_finished_migration() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        save_legacy(
+            &store,
+            "/work/alpha",
+            vec![legacy_folder("a", "Docs", &[1], 1)],
+        );
+        // Make the old rows unqueryable, as a failing database would.
+        store
+            .conn
+            .execute_batch("ALTER TABLE native_settings RENAME TO native_settings_moved")
+            .unwrap();
+        assert!(store.groups(&[]).is_err(), "a failed read is an error");
+        let mut edited = crate::session_groups::Groups::default();
+        edited.create_folder(&[9], "new".into());
+        assert!(
+            store.save_groups(&edited).is_err(),
+            "no save over unread folders"
+        );
+        store
+            .conn
+            .execute_batch("ALTER TABLE native_settings_moved RENAME TO native_settings")
+            .unwrap();
+        assert_eq!(
+            global_row(&store, GLOBAL_GROUPS_KEY),
+            None,
+            "nothing was recorded"
+        );
+        assert_eq!(legacy_rows(&store).len(), 1, "nothing is deleted");
+        // The next read succeeds and migrates everything.
+        let groups = store.groups(&[]).unwrap();
+        assert_eq!(groups.folders[0].session_ids, [1]);
+        assert!(global_row(&store, GLOBAL_GROUPS_KEY).is_some());
+    }
+    #[test]
+    fn an_unparsable_old_row_is_skipped_kept_and_backed_up_while_the_rest_migrates() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        save_legacy(
+            &store,
+            "/work/alpha",
+            vec![legacy_folder("a", "Docs", &[1], 1)],
+        );
+        store
+            .conn
+            .execute(
+                "INSERT INTO native_settings(key,value) VALUES('groups:/work/beta','{broken')",
+                [],
+            )
+            .unwrap();
+        let groups = store.groups(&[]).unwrap();
+        assert_eq!(groups.folders.len(), 1, "the readable project migrates");
+        assert_eq!(groups.folders[0].session_ids, [1]);
+        assert!(
+            global_row(&store, GLOBAL_GROUPS_KEY).is_some(),
+            "and is recorded"
+        );
+        assert_eq!(
+            global_row(&store, "groups:/work/beta").as_deref(),
+            Some("{broken"),
+            "the bad row is left as it was"
+        );
+        assert_eq!(
+            global_row(&store, "groups-corrupt:/work/beta").as_deref(),
+            Some("{broken"),
+            "and a copy is kept"
+        );
+        // Folder saves work, and a second read changes nothing.
+        let mut edited = groups.clone();
+        edited.create_folder(&[9], "new".into());
+        store.save_groups(&edited).unwrap();
+        assert_eq!(store.groups(&[]).unwrap(), edited);
+    }
+    #[test]
+    fn folders_without_a_name_clash_keep_their_names_and_unlisted_projects_follow() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        save_legacy(&store, "/z/zeta", vec![legacy_folder("z", "Zed", &[9], 1)]);
+        save_legacy(&store, "/a/alpha", vec![legacy_folder("a", "Aye", &[8], 1)]);
+        save_legacy(&store, "/m/mid", vec![legacy_folder("m", "Em", &[7], 1)]);
+        let groups = store.groups(&["/m/mid".into()]).unwrap();
+        let names: Vec<_> = groups.folders.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Em", "Aye", "Zed"],
+            "listed projects first, the rest by path"
+        );
     }
     #[test]
     fn old_native_schema_migrates_idempotently_and_recovers_recorded_times() {

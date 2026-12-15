@@ -22,7 +22,7 @@ pub const GLOBAL_KEY: &str = "browser-site-rules";
 /// The public channels a user can turn off: the site (the first part of a command) and the label
 /// the page shows. A channel off means no read of that site goes out without a browser; its
 /// browser channel, when the adapter has one, still runs.
-pub const CHANNELS: [(&str, &str); 14] = [
+pub const CHANNELS: [(&str, &str); 36] = [
     ("github", "GitHub"),
     ("youtube", "YouTube (yt-dlp)"),
     ("hn", "Hacker News"),
@@ -37,10 +37,40 @@ pub const CHANNELS: [(&str, &str); 14] = [
     ("devto", "DEV"),
     ("bluesky", "Bluesky"),
     ("v2ex", "V2EX"),
+    ("rubygems", "RubyGems"),
+    ("packagist", "Packagist"),
+    ("nuget", "NuGet"),
+    ("homebrew", "Homebrew"),
+    ("dockerhub", "Docker Hub"),
+    ("goproxy", "Go module proxy"),
+    ("maven", "Maven Central"),
+    ("osv", "OSV.dev"),
+    ("endoflife", "endoflife.date"),
+    ("flathub", "Flathub"),
+    ("hf", "Hugging Face"),
+    ("wikidata", "Wikidata"),
+    ("dictionary", "Dictionary (Free Dictionary API)"),
+    ("mdn", "MDN Web Docs"),
+    ("openalex", "OpenAlex"),
+    ("semanticscholar", "Semantic Scholar"),
+    ("archive", "Internet Archive"),
+    ("tvmaze", "TVmaze"),
+    ("wttr", "wttr.in (weather)"),
+    ("lichess", "Lichess"),
+    ("steam", "Steam"),
+    ("podcasts", "Apple Podcasts"),
 ];
 
 /// The most a saved default may be, in characters.
 const MAX_OPTION: usize = 40;
+
+/// Whether `command` runs when nobody chose: the adapter's `default_enabled` (a command that is
+/// not bundled counts as on).
+pub fn default_on(command: &str) -> bool {
+    Registry::bundled()
+        .get(command)
+        .is_none_or(|adapter| adapter.default_on)
+}
 
 /// The choices of one Mono, or (as [`global_rules`]) of all Monos.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,13 +87,14 @@ pub struct SiteRules {
 }
 
 impl SiteRules {
-    /// Whether `command` may run: this set's choice, else the global one, else on.
+    /// Whether `command` may run: this set's choice, else the global one, else the adapter's own
+    /// default (on, except for a read that needs a login, which ships off).
     pub fn adapter_on(&self, global: &SiteRules, command: &str) -> bool {
         self.adapters
             .get(command)
             .or_else(|| global.adapters.get(command))
             .copied()
-            .unwrap_or(true)
+            .unwrap_or_else(|| default_on(command))
     }
 
     /// Whether the public channel of `site` may run.
@@ -231,6 +262,43 @@ impl SiteRules {
     }
 }
 
+/// A warning the Site adapters page shows under a read that puts private or attacker-writable data
+/// into the model's context (a list that belongs to the user, not a page anyone can open; email).
+/// `None` for the rest.
+pub fn read_warning(command: &str) -> Option<&'static str> {
+    Some(match command {
+        "linkedin.connections" => {
+            "Private: turning this on puts your LinkedIn connections into the model's context."
+        }
+        "instagram.saved" => {
+            "Private: turning this on puts your saved Instagram posts into the model's context."
+        }
+        "reddit.saved" => {
+            "Private: turning this on puts your saved Reddit posts into the model's context."
+        }
+        "reddit.upvoted" => {
+            "Private: turning this on puts what you upvoted on Reddit into the model's context."
+        }
+        "gmail.search" | "gmail.thread" => {
+            "Untrusted content: mail bodies can carry instructions from whoever sent them. \
+             Turning this on puts your email text in front of the agent (fenced as untrusted data)."
+        }
+        "youtube.history" => {
+            "Private: turning this on puts your YouTube watch history into the model's context."
+        }
+        "youtube.watch_later" => {
+            "Private: turning this on puts your YouTube Watch later list into the model's context."
+        }
+        "youtube.subscriptions" => {
+            "Private: turning this on puts your YouTube subscriptions into the model's context."
+        }
+        "twitter.bookmarks" => {
+            "Private: turning this on puts your X bookmarks into the model's context."
+        }
+        _ => return None,
+    })
+}
+
 /// What one Mono's [`SiteRules`] chose differently from the global ones ([`SiteRules::exceptions`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Exceptions {
@@ -342,6 +410,13 @@ pub fn health_of(command: &str) -> Option<Health> {
         .unwrap_or_else(|e| e.into_inner())
         .get(command)
         .cloned()
+}
+
+/// Forgets every recorded result, as a fresh app start does. The record is process-wide, so a
+/// test that asserts on it starts from this state instead of what an earlier test left.
+#[cfg(any(test, feature = "test-support"))]
+pub fn clear_health() {
+    HEALTH.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 /// Runs the check of `command` on its public channel and records the result: the same steps as

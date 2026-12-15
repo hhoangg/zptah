@@ -492,6 +492,9 @@ fn the_context_carries_the_rules_of_its_role() {
         memory_hash: String::new(),
         memory_path: String::new(),
         checkpoint: String::new(),
+        board: String::new(),
+        playbook: String::new(),
+        playbook_hash: String::new(),
         topics: Vec::new(),
     };
     let main = crate::mono::context_for_role(&mono, &files, app(), false, None, SessionRole::Main);

@@ -203,6 +203,9 @@ fn the_prompt_and_help_describe_each_delivery_and_habit_reporting() {
         memory_hash: String::new(),
         memory_path: String::new(),
         checkpoint: String::new(),
+        board: String::new(),
+        playbook: String::new(),
+        playbook_hash: String::new(),
         topics: Vec::new(),
     };
     let context = context(&mono, &files, std::path::Path::new("/bin/app"), false, None);
@@ -258,6 +261,9 @@ fn the_prompt_and_help_describe_workflows() {
         memory_hash: String::new(),
         memory_path: String::new(),
         checkpoint: String::new(),
+        board: String::new(),
+        playbook: String::new(),
+        playbook_hash: String::new(),
         topics: Vec::new(),
     };
     let context = context(&mono, &files, std::path::Path::new("/bin/app"), false, None);
@@ -365,6 +371,9 @@ fn context_shows_how_to_delegate_without_running_help() {
         memory_hash: String::new(),
         memory_path: String::new(),
         checkpoint: String::new(),
+        board: String::new(),
+        playbook: String::new(),
+        playbook_hash: String::new(),
         topics: Vec::new(),
     };
     let executable = std::path::Path::new("/Applications/zptah.app/monocode");
@@ -592,6 +601,9 @@ fn rules_live_in_instructions_and_the_context_only_repeats_them_when_not_in_syst
         memory_hash: String::new(),
         memory_path: String::new(),
         checkpoint: String::new(),
+        board: String::new(),
+        playbook: String::new(),
+        playbook_hash: String::new(),
         topics: Vec::new(),
     };
     let path = std::path::Path::new("/bin/app");
@@ -1086,6 +1098,9 @@ fn the_context_block_carries_the_checkpoint_only_when_there_is_one() {
         memory_hash: String::new(),
         memory_path: String::new(),
         checkpoint: String::new(),
+        board: String::new(),
+        playbook: String::new(),
+        playbook_hash: String::new(),
         topics: Vec::new(),
     };
     let exe = std::path::Path::new("/bin/app");
@@ -1104,4 +1119,167 @@ fn the_context_block_carries_the_checkpoint_only_when_there_is_one() {
     assert!(with.contains("likes tea"));
     // The same file gives the same block, so the hash-gated re-send stays quiet on normal turns.
     assert_eq!(with, context(&mono, &files, exe, true, None));
+}
+
+#[test]
+fn the_board_tools_are_app_actions_with_their_own_inputs() {
+    for name in ["board.list", "board.add", "board.update", "board.done"] {
+        assert!(
+            bridge::HELP.contains(&format!("{name} {{")),
+            "help lacks {name}"
+        );
+        // An Operator session (no Mono) has no board.
+        assert!(
+            crate::app_access::validate_operator(name, &serde_json::json!({})).is_err(),
+            "{name} must need a Mono"
+        );
+    }
+    // Flags and lists pass validation; `board::handle` checks their types.
+    assert!(api::validate("board.list", &serde_json::json!({"all": true, "limit": 5})).is_ok());
+    assert!(api::validate(
+        "board.add",
+        &serde_json::json!({"title": "x", "links": ["https://a"], "waitingOn": "user"})
+    )
+    .is_ok());
+    assert!(api::validate(
+        "board.add",
+        &serde_json::json!({"title": "x", "mono": "m2"})
+    )
+    .is_err());
+    assert!(api::validate("board.done", &serde_json::json!({"id": "t1", "state": "x"})).is_err());
+    // The rules name the board and keep it apart from memory.
+    let rules = instructions(
+        &Roster::default().create(vec!["/p".into()]).clone(),
+        std::path::Path::new("/bin/app"),
+    );
+    assert!(
+        rules.contains("board.add") && rules.contains("never copy board items"),
+        "{rules}"
+    );
+}
+
+#[test]
+fn the_context_block_carries_the_board_after_the_checkpoint() {
+    let mut roster = Roster::default();
+    let mono = roster.create(vec!["/p".into()]).clone();
+    let mut files = files::AgentFiles {
+        id: mono.id.clone(),
+        dir: String::new(),
+        soul: None,
+        soul_hash: String::new(),
+        memory: String::new(),
+        memory_hash: String::new(),
+        memory_path: String::new(),
+        checkpoint: "## Next step\nship".into(),
+        board: String::new(),
+        playbook: String::new(),
+        playbook_hash: String::new(),
+        topics: Vec::new(),
+    };
+    let exe = std::path::Path::new("/bin/app");
+    assert!(!context(&mono, &files, exe, true, None).contains("<board>"));
+    let item = board::Item {
+        id: "t1".into(),
+        mono_id: mono.id.clone(),
+        title: "PR #3 waiting for CI".into(),
+        state: board::State::Waiting,
+        waiting_on: Some("CI".into()),
+        ..Default::default()
+    };
+    files.board = board::section(&[item]);
+    let with = context(&mono, &files, exe, true, None);
+    assert!(
+        with.contains("[waiting on CI] PR #3 waiting for CI"),
+        "{with}"
+    );
+    assert!(with.find("</checkpoint>").unwrap() < with.find("<board>").unwrap());
+    assert!(with.find("</board>").unwrap() < with.find("</monocode_context>").unwrap());
+}
+
+#[test]
+fn recall_search_is_an_app_action_for_monos_only() {
+    assert!(bridge::HELP.contains("recall.search {query,since?,project?,limit?}"));
+    assert!(api::validate(
+        "recall.search",
+        &serde_json::json!({"query": "deploy", "limit": 5, "since": "2026-01-01", "project": "/p"})
+    )
+    .is_ok());
+    assert!(api::validate(
+        "recall.search",
+        &serde_json::json!({"query": "x", "kinds": "user"})
+    )
+    .is_err());
+    assert!(api::validate("recall.search", &serde_json::json!({"query": 3})).is_err());
+    assert!(crate::app_access::validate_operator(
+        "recall.search",
+        &serde_json::json!({"query": "x"})
+    )
+    .is_err());
+    let rules = instructions(
+        &Roster::default().create(vec!["/p".into()]).clone(),
+        std::path::Path::new("/bin/app"),
+    );
+    assert!(rules.contains("recall.search"), "{rules}");
+}
+
+#[test]
+fn memory_actions_take_the_fact_fields_and_review_takes_nothing() {
+    use super::api::validate;
+    assert!(validate(
+        "memory.add",
+        &serde_json::json!({"fact": "x", "why": "y", "how": "z", "type": "gotcha", "source": "PR 1", "confidence": "disputed", "until": "2027-01-01", "topic": "ops"})
+    )
+    .is_ok());
+    assert!(validate(
+        "memory.replace",
+        &serde_json::json!({"find": "x", "fact": "y", "why": "z"})
+    )
+    .is_ok());
+    assert!(validate("memory.review", &serde_json::json!({})).is_ok());
+    assert!(validate("memory.review", &serde_json::json!({"all": true})).is_err());
+    assert!(validate(
+        "memory.remove",
+        &serde_json::json!({"find": "x", "why": "y"})
+    )
+    .is_err());
+    // The help names the format, the marks and the cleanup rule.
+    for needle in ["memory.review {}", "✔", "why …", "never remove a fact"] {
+        assert!(super::bridge::HELP.contains(needle), "{needle}");
+    }
+}
+
+fn launched(session_id: i64) -> Launch {
+    serde_json::from_value(serde_json::json!({
+        "sessionId": session_id,
+        "cwd": "/shared",
+        "title": "t",
+        "harness": "codex",
+        "originTurn": 0,
+        "notifyOnComplete": false,
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_mono_sees_only_peers_launches_as_not_its_own() {
+    // Two Monos share a project: A must not report B's session (issue #298).
+    let mut roster = Roster::default();
+    for id in ["a", "b"] {
+        roster.monos.push(Mono {
+            id: id.into(),
+            projects: vec!["/shared".into()],
+            ..Default::default()
+        });
+    }
+    roster.get_mut("a").unwrap().launches = vec![launched(1), launched(2)];
+    roster.get_mut("b").unwrap().launches = vec![launched(3), launched(2)];
+    let for_a = roster.others_launches("a");
+    assert!(for_a.contains(&3), "B's session is left with B");
+    assert!(
+        !for_a.contains(&1) && !for_a.contains(&2),
+        "A keeps its own"
+    );
+    let for_b = roster.others_launches("b");
+    assert!(for_b.contains(&1) && !for_b.contains(&3) && !for_b.contains(&2));
+    assert!(roster.others_launches("missing").len() == 3);
 }

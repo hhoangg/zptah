@@ -61,7 +61,7 @@ pub fn set_claude_installed(installed: bool) {
 }
 
 /// The only actions the Chief's chat may call.
-pub const ALLOWED: [&str; 14] = [
+pub const ALLOWED: [&str; 15] = [
     "chief.overview",
     "chief.desktops",
     "chief.readSession",
@@ -75,6 +75,7 @@ pub const ALLOWED: [&str; 14] = [
     "memory.add",
     "memory.replace",
     "memory.remove",
+    "memory.review",
     "soul.read",
 ];
 
@@ -1147,7 +1148,7 @@ impl Monos {
             "chief.proposeStart" => self.chief_propose_start(call, cx),
             "chief.digest" => self.chief_overview(call, nonce, cx),
             "soul.read" | "memory.read" | "memory.search" | "memory.add" | "memory.replace"
-            | "memory.remove" => self.chief_files_call(call, cx),
+            | "memory.remove" | "memory.review" => self.chief_files_call(call, cx),
             _ => {
                 let error = format!("The Chief cannot use {}", call.action);
                 self.finish_call(call, Err(error), cx);
@@ -1167,45 +1168,7 @@ impl Monos {
                 let target = chief::FILES_ID;
                 let value = match action.as_str() {
                     "soul.read" => json!(files::read(&root, target, None, "SOUL.md")?),
-                    "memory.read" => json!(memory::read(
-                        &root,
-                        target,
-                        input.get("topic").and_then(Value::as_str)
-                    )?),
-                    "memory.search" => json!(memory::search(
-                        &root,
-                        target,
-                        &text(&input, "query", 4000)?,
-                        input.get("since").and_then(Value::as_str)
-                    )?),
-                    _ => {
-                        let entry = if action == "memory.remove" {
-                            None
-                        } else {
-                            Some(memory::entry(
-                                &text(&input, "fact", 4000)?,
-                                &memory::date(),
-                                input.get("until").and_then(Value::as_str),
-                            )?)
-                        };
-                        let find = input
-                            .get("find")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        let hash = memory::edit(
-                            &root,
-                            target,
-                            input.get("topic").and_then(Value::as_str),
-                            |old| {
-                                if action == "memory.add" {
-                                    Ok(memory::add(old, entry.as_deref().unwrap()))
-                                } else {
-                                    memory::replace(old, find, entry.as_deref(), &memory::date())
-                                }
-                            },
-                        )?;
-                        json!({"hash":hash})
-                    }
+                    _ => memory::call(&root, target, &action, &input)?,
                 };
                 Ok((value, super::host::Effect::None))
             },

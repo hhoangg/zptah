@@ -1,6 +1,7 @@
 //! Mono workspaces: one runtime per identity, shared by the rail, title tabs,
 //! overview, settings and floating windows.
 pub mod ask_sweep;
+mod autonomy_ui;
 pub use zptah_base::avatar;
 pub mod browser_approval;
 pub mod browser_ardia;
@@ -36,6 +37,8 @@ pub mod host;
 pub mod hotkeys;
 #[allow(unused_imports)]
 pub(crate) use zptah_widgets::{color_picker, html};
+mod action_log_ui;
+mod board_ui;
 pub mod clone_dialog;
 pub mod main_channel;
 mod memory_ui;
@@ -52,6 +55,9 @@ pub mod peer_machines;
 pub mod peer_overview;
 pub mod peer_primary;
 mod peer_queue;
+mod playbook_ui;
+mod project_filter;
+mod quick_actions_ui;
 pub mod reset;
 pub mod scheduler;
 mod search;
@@ -149,7 +155,9 @@ pub struct OverviewChrome {
     active: Option<String>,
     tab: OverviewTab,
     routed: bool,
-    counts: (usize, usize, usize, usize),
+    counts: (usize, usize, usize, usize, usize),
+    /// The sidebar list is laid out again when the Monos Project filter changes.
+    project_filter: Option<String>,
 }
 pub struct RunningHabit {
     pub mono: String,
@@ -283,7 +291,6 @@ pub struct Monos {
     pub browser_ui: browser_ui::BrowserUi,
     notice_region: AnchorSlot,
     pub details: Entity<overview::Overview>,
-    original_chrome: bool,
     pub overview_tab: OverviewTab,
     pub overview_previous: OverviewTab,
     /// When the Overview tab last appeared for a Mono, so its graph draws in.
@@ -301,6 +308,10 @@ pub struct Monos {
     memory_edit: Option<String>,
     pub memory_adding: bool,
     memory_pending: HashSet<String>,
+    /// How often each fact of the open Mono's memory was recalled (`memory::facts`).
+    pub memory_uses: mono::memory::facts::Uses,
+    board: board_ui::BoardUi,
+    action_log: action_log_ui::ActionLogUi,
     field_blurs: HashSet<gpui::EntityId>,
     file_versions: HashMap<String, (String, String)>,
     saving_files: HashSet<String>,
@@ -398,6 +409,9 @@ pub struct Monos {
     pub keep_idle_threads: bool,
     /// The message each running thread is sending, by session id.
     pub inflight: HashMap<i64, Message>,
+    /// The session whose app call opened each autonomy card that is still open (the card itself
+    /// carries `autonomy::CARD_SESSION`): a Threads Mono shows the card in that thread.
+    pub autonomy_card_sessions: HashMap<String, i64>,
     /// Per Mono, whether its chat was already asked for a checkpoint at this climb toward
     /// compaction (memory only: a restart may ask once more).
     checkpoint_triggers: HashMap<String, mono::checkpoint::Trigger>,
@@ -433,8 +447,24 @@ pub struct Monos {
     card_refresh: HashMap<String, u64>,
     session_filters: filters::Filters,
     session_filter_anchor: AnchorSlot,
+    /// The sidebar Monos list's Project filter: None is All.
+    project_filter: Option<String>,
+    project_filter_anchor: AnchorSlot,
+    /// Counts the filter picks, so a save that a newer pick overtook is skipped and the last
+    /// pick is the one that stays on disk.
+    project_filter_saves: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    project_filter_menu: Option<(Entity<Menu>, Subscription)>,
+    /// The projects the filter menu offers with their labels, as the shell last passed them.
+    project_choices: Vec<(String, String)>,
     pub app_results: HashMap<(i64, String), (String, Result<serde_json::Value, String>)>,
     app_pending: HashSet<(i64, String)>,
+    /// The audit row of each running call that changes something, written when it finishes
+    /// (`mono::action_log`).
+    audit_drafts: HashMap<(i64, String), monocode_core::mono::action_log::Entry>,
+    quick_error: Option<String>,
+    /// Settings > Actions: the action being edited (`None`: a new one) and its category.
+    quick_editing: Option<String>,
+    quick_category: Option<String>,
     /// What the workflows.* actions and the workflow runner tell each other. The actions read
     /// `is_running` and call `request_check_now`, which rings the waker `start_workflow_checks`
     /// installed, so a `run`, `stop` or `resumeRun` request is acted on at once; the runner calls
@@ -803,6 +833,7 @@ impl Monos {
             .and_then(|s| s.setting("mono-session-filters").ok().flatten())
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        let project_filter = project_filter::load(&store);
         let emoji_store = crate::emoji_library::get(cx).unwrap_or_else(|| {
             crate::emoji_library::install(store.clone(), root.parent().unwrap_or(&root), cx)
         });
@@ -870,7 +901,6 @@ impl Monos {
             browser_ui: browser_ui::BrowserUi::new(),
             notice_region,
             details,
-            original_chrome: false,
             overview_tab: OverviewTab::Overview,
             overview_previous: OverviewTab::Overview,
             dashboard_shown: None,
@@ -885,6 +915,9 @@ impl Monos {
             memory_edit: None,
             memory_adding: false,
             memory_pending: HashSet::new(),
+            memory_uses: Default::default(),
+            board: board_ui::BoardUi::default(),
+            action_log: action_log_ui::ActionLogUi::default(),
             field_blurs: HashSet::new(),
             file_versions: HashMap::new(),
             saving_files: HashSet::new(),
@@ -950,6 +983,7 @@ impl Monos {
             #[cfg(any(test, feature = "test-support"))]
             keep_idle_threads: false,
             inflight: HashMap::new(),
+            autonomy_card_sessions: HashMap::new(),
             checkpoint_triggers: HashMap::new(),
             checkpoint_asks: HashMap::new(),
             checkpoint_seen: HashMap::new(),
@@ -965,8 +999,17 @@ impl Monos {
             card_refresh: HashMap::new(),
             session_filters,
             session_filter_anchor: AnchorSlot::default(),
+            project_filter,
+            project_filter_anchor: AnchorSlot::default(),
+            project_filter_saves: Default::default(),
+            project_filter_menu: None,
+            project_choices: Vec::new(),
             app_results: HashMap::new(),
             app_pending: HashSet::new(),
+            audit_drafts: HashMap::new(),
+            quick_editing: None,
+            quick_error: None,
+            quick_category: None,
             workflow_signals: signals.clone(),
             workflows: crate::workflows::WorkflowRunner::new(signals),
             workflows_entity: None,
@@ -1038,6 +1081,18 @@ impl Monos {
             mono::chief::Owners::None
         )
     }
+    /// Every project path any Mono works on, each once, in first-seen order. Some may not be
+    /// registered in the app.
+    pub fn project_paths(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        self.roster
+            .monos
+            .iter()
+            .flat_map(|m| m.projects.iter())
+            .filter(|p| seen.insert(monocode_core::files::path_key(p)))
+            .cloned()
+            .collect()
+    }
     pub fn hidden_session(&self, id: i64) -> bool {
         self.is_mono_session(id)
             || self.roster.monos.iter().any(|m| {
@@ -1066,15 +1121,6 @@ impl Monos {
             chat.update(cx, |chat, cx| chat.sweep_auto_resume(cx));
         }
     }
-    pub fn set_original_chrome(&mut self, original: bool, cx: &mut Context<Self>) {
-        if self.original_chrome == original {
-            return;
-        }
-        self.original_chrome = original;
-        self.details
-            .update(cx, |view, cx| view.set_original_chrome(original, cx));
-        cx.notify();
-    }
     /// The session the details panel shows as a page, if any.
     pub fn routed_session(&self) -> Option<i64> {
         match self.route {
@@ -1083,8 +1129,9 @@ impl Monos {
         }
     }
     pub fn overview_chrome(&self) -> OverviewChrome {
-        let counts = self.current().map_or((0, 0, 0, 0), |mono| {
+        let counts = self.current().map_or((0, 0, 0, 0, 0), |mono| {
             (
+                self.board.open_count(&mono.id),
                 mono.launches.len(),
                 mono.documents.len(),
                 self.habits.len(),
@@ -1096,69 +1143,13 @@ impl Monos {
             tab: self.overview_tab,
             routed: self.route.is_some(),
             counts,
+            project_filter: self.project_filter.clone(),
         }
     }
     fn show_overview(&self, cx: &mut Context<Self>) {
         if let Some(id) = self.active.clone() {
             cx.emit(ShowDetails(id));
         }
-    }
-    /// TitleBar.tsx's MonoTitle, used by the original full-width Mono view.
-    pub fn original_title(&self, inset: f32, cx: &App) -> AnyElement {
-        let Some(mono) = self.active_identity() else {
-            return div().flex_1().min_w_0().into_any_element();
-        };
-        let state = self
-            .chat_for(&mono.id)
-            .map(|chat| chat.read(cx).mono_status())
-            .unwrap_or("idle");
-        let status = match state {
-            "working" => "Working",
-            "needs-you" => "Needs you",
-            _ => "Idle",
-        };
-        div()
-            .id("original-mono-title")
-            .debug_selector(|| "original-mono-title".into())
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .pl(px(inset))
-            .pr_4()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(avatar::avatar(
-                &mono.mascot,
-                mono.color,
-                state,
-                16.,
-                state == "idle",
-            ))
-            .child(
-                div()
-                    .debug_selector(|| "original-mono-name".into())
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(13.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(content(1.))
-                    .child(mono.label()),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "original-mono-status".into())
-                    .flex_shrink_0()
-                    .text_size(px(12.))
-                    .font_weight(gpui::FontWeight::NORMAL)
-                    .text_color(if state == "needs-you" {
-                        accent_color()
-                    } else {
-                        content(0.45)
-                    })
-                    .child(status),
-            )
-            .into_any_element()
     }
     pub fn open_current_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.active.clone() else {
@@ -1202,23 +1193,51 @@ impl Monos {
         attachments: Vec<String>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        // A Threads Mono has no chat the phone can write to (15).
         let Some(mono) = self.roster.get(id) else {
             return Err("Mono is no longer available".into());
         };
-        // A Threads Mono has no chat the phone can write to (15).
         if mono.chat_type == ChatType::Threads {
             return Err(OPEN_ON_DESKTOP.into());
         }
+        self.send_as_user(id, text, attachments, cx).map(|_| ())
+    }
+    /// Queues `text` in Mono `id`'s chat as the user's message; the id of the message.
+    pub(crate) fn send_as_user(
+        &mut self,
+        id: &str,
+        text: String,
+        attachments: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        self.send_as_user_with(id, mono::new_id(), text, attachments, cx)
+    }
+    /// [`Self::send_as_user`] under a message id the caller chose.
+    pub(crate) fn send_as_user_with(
+        &mut self,
+        id: &str,
+        message_id: String,
+        text: String,
+        attachments: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let Some(chat_type) = self.roster.get(id).map(|m| m.chat_type) else {
+            return Err("Mono is no longer available".into());
+        };
         // The phone has no Retry button: a message it sends behind one that failed is the
         // user going on, so the failed ones are tried again first, in order. Left failed, they
-        // would hold this one back with nothing on the phone saying so.
-        if self.apply_failures(id, cx) {
-            self.save(cx);
+        // would hold this one back with nothing on the phone saying so. A Threads Mono's failed
+        // messages keep their Retry and Dismiss on the desktop, and its threads do not hold each
+        // other back.
+        if chat_type == ChatType::Single {
+            if self.apply_failures(id, cx) {
+                self.save(cx);
+            }
+            self.retry_held(id);
         }
-        self.retry_held(id);
         self.ensure_chat(id, cx);
-        self.enqueue(id, text, attachments, false, cx);
-        Ok(())
+        self.enqueue_with(id, message_id, text, attachments, false, cx)
+            .ok_or_else(|| "Mono is no longer available".into())
     }
     /// Clears the error of the user's failed messages, which hold back every later one (see
     /// `next_message`), as Retry does. Failed reports do not hold anything back and keep theirs.
@@ -2617,6 +2636,18 @@ impl Monos {
                     (false, true) => mono::peers::Outcome::Stopped,
                     (false, false) => mono::peers::Outcome::Failed,
                 };
+                // A Mono action's turn ends with its message; one put back after a failure keeps
+                // its cap, under the id it is sent again with.
+                if let Some(mono) = self.roster.get_mut(id)
+                    && let Some(index) = mono.quick_turns.iter().position(|t| t.message == sent_id)
+                {
+                    let mut turn = mono.quick_turns.remove(index);
+                    if let Some(again) = &requeued {
+                        turn.message = again.clone();
+                        mono.quick_turns.push(turn);
+                    }
+                    self.save(cx);
+                }
                 self.peer_turn_finished_in(
                     id,
                     Some(thread_view.clone()),
@@ -2659,6 +2690,10 @@ impl Monos {
             self.thread_ui.back_to_thread = None;
             self.details.update(cx, |details, cx| details.reset(cx));
             self.fields.retain(|k, _| k.starts_with("file:"));
+            // The Actions form and its error belong to the Mono they were opened for.
+            self.quick_editing = None;
+            self.quick_category = None;
+            self.quick_error = None;
             self.files = None;
             self.activity_turn = None;
             self.memory_adding = false;
@@ -2767,7 +2802,7 @@ impl Monos {
         window.focus(&self.settings_focus, cx);
         self.changed(cx);
     }
-    fn reload_files(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn reload_files(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.active.as_deref() != Some(id) {
             return;
         }
@@ -2782,6 +2817,7 @@ impl Monos {
             Ok::<_, String>((
                 mono::load_files(&root, &mono)?,
                 habits::load(&root, &mono.id)?,
+                mono::memory::facts::track(&root, &mono.id, &mono::memory::date()),
             ))
         });
         cx.spawn(async move |this, cx| {
@@ -2789,8 +2825,9 @@ impl Monos {
             let _ = this.update(cx, |this, cx| {
                 if this.active.as_deref() == Some(&id) && this.file_load_revision == revision {
                     match result {
-                        Ok((files, habits)) => {
+                        Ok((files, habits, uses)) => {
                             this.files = Some(files);
+                            this.memory_uses = uses;
                             this.habits = habits;
                             // The app's own workflows.* actions save through here too.
                             if this.workflows_requested() {
@@ -2805,91 +2842,57 @@ impl Monos {
         })
         .detach();
     }
-    pub fn rail(&mut self, project: Option<String>, cx: &mut Context<Self>) -> AnyElement {
-        self.rail_impl(project, false, false, cx)
-    }
-    /// Original navigation lists every Mono, before the projects; the inset
-    /// layout continues to list only the current project's Monos.
-    pub fn project_navigation_rail(&mut self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
-        self.rail_impl(None, true, compact, cx)
-    }
-    fn rail_impl(
+    /// The sidebar Monos list. `project` is the current project, which "+" seeds a new Mono
+    /// with; the list itself follows the Project filter, not the current project. `choices` are
+    /// the projects (path, label) the filter menu offers.
+    pub fn rail(
         &mut self,
         project: Option<String>,
-        original: bool,
-        compact: bool,
+        choices: Vec<(String, String)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if !self.prefs.monos {
             return div().into_any_element();
         }
+        self.project_choices = choices;
         let roster: Vec<_> = self
             .roster
             .monos
             .iter()
-            .filter(|m| !m.hidden && project.as_ref().is_none_or(|p| m.works_on(p)))
+            .filter(|m| !m.hidden && self.passes_project_filter(m))
             .cloned()
             .collect();
         self.rail_ids = roster.iter().map(|m| m.id.clone()).collect();
-        let hidden = self.hidden_group(project.as_ref(), compact, cx);
+        let hidden = self.hidden_group(cx);
+        let any_mono = !self.roster.monos.is_empty();
         for mono in &roster {
             self.rail_bounds.entry(mono.id.clone()).or_default();
         }
-        let count = roster.len();
-        let has = count > 0;
+        let has = !roster.is_empty();
         // The Chief heads every Monos rail, whether it lists every Mono or only one project's,
         // above its own divider.
-        let chief = self.chief_rail_entry(original, compact, cx);
-        if original && !has && compact && chief.is_none() {
-            return div().into_any_element();
-        }
+        let chief = self.chief_rail_entry(cx);
         let add_project = project.clone();
-        let heading = if original {
-            div()
-                .h(px(30.))
-                .pl(px(10.))
-                .pr_3()
-                .pt_1()
-                .pb(px(6.))
-                .flex()
-                .items_center()
-                .gap_1()
-                .when(compact, |d| d.px(px(14.)))
-                .when(!compact, |d| {
-                    d.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .px_1()
-                            .text_size(px(12.))
-                            .line_height(px(20.))
-                            .text_color(content(0.5))
-                            .child("Monos"),
-                    )
-                })
-        } else {
-            section_label("Monos")
-        }
-        .when(has, |d| {
-            d.child(
-                icon_button("new-mono", "New mono", "plus")
-                    .debug_selector(|| "sidebar-mono-button".into())
-                    .size(px(20.))
-                    // Centred on the sidebar's trailing column, with the
-                    // session filter and the navigation hints and counts.
-                    .when(!original, |d| d.mr(px(-3.)))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.create(add_project.clone().into_iter().collect(), w, cx)
-                    })),
-            )
-        });
+        let filter_button = any_mono.then(|| self.project_filter_button(cx));
+        let heading = section_label("Monos")
+            .children(filter_button)
+            .when(has, |d| {
+                d.child(
+                    icon_button("new-mono", "New mono", "plus")
+                        .debug_selector(|| "sidebar-mono-button".into())
+                        .size(px(20.))
+                        // Centred on the sidebar's trailing column, with the
+                        // session filter and the navigation hints and counts.
+                        .mr(px(-3.))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.create(add_project.clone().into_iter().collect(), w, cx)
+                        })),
+                )
+            });
         div()
-            .when(!original, |d| d.px_2().pb_3())
-            .when(original && !compact, |d| d.pb_2())
-            .when(compact, |d| {
-                d.w_full().flex().flex_col().items_center().gap(px(6.))
-            })
-            .when(!compact, |d| d.child(heading))
+            .px_2()
+            .pb_3()
+            .child(heading)
             .children(chief)
             .when(!has, |d| {
                 d.child(
@@ -2899,9 +2902,6 @@ impl Monos {
                         .role(Role::Button)
                         .aria_label("New mono")
                         .h(px(32.))
-                        .when(original, |d| {
-                            d.ml(px(6.)).mr_2().font_weight(gpui::FontWeight::MEDIUM)
-                        })
                         .px_2()
                         .rounded_md()
                         .flex()
@@ -2917,7 +2917,7 @@ impl Monos {
                         })),
                 )
             })
-            .children(roster.into_iter().enumerate().map(|(index, mono)| {
+            .children(roster.into_iter().map(|mono| {
                 let active = self.active.as_deref() == Some(&mono.id);
                 // One summary for both chat types (V3): a Single Mono's is its permanent
                 // thread's, with today's numbers; a Threads Mono's comes from its counts.
@@ -2946,9 +2946,6 @@ impl Monos {
                     .role(Role::Button)
                     .aria_label(label)
                     .h(px(32.))
-                    .when(original && !compact, |d| d.ml(px(6.)).mr_2())
-                    .when(original && !compact && index + 1 < count, |d| d.mb_px())
-                    .when(compact, |d| d.w(px(32.)))
                     .px_2()
                     .rounded_md()
                     .relative()
@@ -2963,41 +2960,20 @@ impl Monos {
                             .size(px(16.))
                             .relative()
                             .flex_shrink_0()
-                            .child(avatar::avatar(&mono.mascot, mono.color, state, 16., true))
-                            .when(original, |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .right(px(-2.))
-                                        .top(px(-2.))
-                                        .size(px(6.))
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(rgb(crate::right_panel::BACKGROUND_BASE))
-                                        .bg(if state == "working" {
-                                            rgb(mono.color).into()
-                                        } else if state == "needs-you" {
-                                            accent_color()
-                                        } else {
-                                            content(0.3)
-                                        }),
-                                )
-                            }),
+                            .child(avatar::avatar(&mono.mascot, mono.color, state, 16., true)),
                     )
-                    .when(!compact, |d| {
-                        d.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .when(unread > 0, |d| d.pr(px(24.)))
-                                .group_hover("mono-rail-row", |s| s.pr(px(24.)))
-                                .text_size(px(14.))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(mono.label()),
-                        )
-                    })
-                    .when(threads_mono && !compact && running > 0, |d| {
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(unread > 0, |d| d.pr(px(24.)))
+                            .group_hover("mono-rail-row", |s| s.pr(px(24.)))
+                            .text_size(px(14.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(mono.label()),
+                    )
+                    .when(threads_mono && running > 0, |d| {
                         d.child(
                             div()
                                 .debug_selector({
@@ -3010,7 +2986,7 @@ impl Monos {
                                 .child(format!("{running} running")),
                         )
                     })
-                    .when(threads_mono && !compact && needs_input, |d| {
+                    .when(threads_mono && needs_input, |d| {
                         d.child(
                             div()
                                 .debug_selector({
@@ -3024,7 +3000,7 @@ impl Monos {
                         )
                     })
                     .when(
-                        threads_mono && !compact && (attention == "failed" || attention == "limit"),
+                        threads_mono && (attention == "failed" || attention == "limit"),
                         |d| {
                             d.child(
                                 div()
@@ -3045,7 +3021,6 @@ impl Monos {
                     )
                     .when(
                         unread > 0
-                            && !compact
                             && !(threads_mono
                                 && matches!(attention, "waiting" | "failed" | "limit")),
                         |d| {
@@ -3065,53 +3040,35 @@ impl Monos {
                                                 let id = mono.id.clone();
                                                 move || format!("mono-rail-unread-{id}")
                                             })
-                                            .when(!original, |d| d.size(px(6.)))
-                                            .when(original, |d| {
-                                                d.h(px(16.))
-                                                    .min_w(px(16.))
-                                                    .px_1()
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .text_size(px(10.))
-                                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                                    .text_color(rgb(0xffffff))
-                                                    .child(if unread > 99 {
-                                                        "99+".into()
-                                                    } else {
-                                                        unread.to_string()
-                                                    })
-                                            })
+                                            .size(px(6.))
                                             .rounded_full()
                                             .bg(accent_color()),
                                     ),
                             )
                         },
                     )
-                    .when(!compact, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .right_1()
-                                .top(px(4.))
-                                .invisible()
-                                .group_hover("mono-rail-row", |s| s.visible())
-                                .child(
-                                    icon_button("mono-options", "Mono options", "more-horizontal")
-                                        .debug_selector({
-                                            let id = mono.id.clone();
-                                            move || format!("mono-rail-options-{id}")
-                                        })
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .on_click(cx.listener(move |this, _, w, cx| {
-                                            cx.stop_propagation();
-                                            this.open_options(&options, None, w, cx);
-                                        })),
-                                ),
-                        )
-                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .right_1()
+                            .top(px(4.))
+                            .invisible()
+                            .group_hover("mono-rail-row", |s| s.visible())
+                            .child(
+                                icon_button("mono-options", "Mono options", "more-horizontal")
+                                    .debug_selector({
+                                        let id = mono.id.clone();
+                                        move || format!("mono-rail-options-{id}")
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        cx.stop_propagation();
+                                        this.open_options(&options, None, w, cx);
+                                    })),
+                            ),
+                    )
                     .child(slot.probe())
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if std::mem::take(&mut this.skip_click) {
@@ -3134,6 +3091,7 @@ impl Monos {
                     )
             }))
             .children(hidden)
+            .children(self.project_filter_surface(cx))
             // MonoRailSection owns its menu and background dialog; the Mono
             // view paints them instead while it is open.
             .when(self.current().is_none(), |d| {
@@ -3145,20 +3103,15 @@ impl Monos {
     }
     /// The "Hidden" group under the rail: the way back to a Mono that is hidden from the
     /// sidebar and the dock, so it can be opened and shown again from its settings.
-    pub fn hidden_group(
-        &mut self,
-        project: Option<&String>,
-        compact: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    pub fn hidden_group(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let hidden: Vec<Mono> = self
             .roster
             .monos
             .iter()
-            .filter(|m| m.hidden && project.is_none_or(|p| m.works_on(p)))
+            .filter(|m| m.hidden && self.passes_project_filter(m))
             .cloned()
             .collect();
-        if compact || hidden.is_empty() {
+        if hidden.is_empty() {
             return None;
         }
         let open = self.hidden_open;
@@ -3392,7 +3345,7 @@ impl gpui::Render for Monos {
                             d
                         }
                     })
-                    .when(!self.original_chrome, |d| d.child(self.topbar(&mono, cx))),
+                    .child(self.topbar(&mono, cx)),
             )
             .children(self.settings_modal(&mono, window, cx))
             .children(self.reset_modal(window, cx))

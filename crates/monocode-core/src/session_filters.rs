@@ -70,10 +70,13 @@ pub struct Filters {
     pub hidden_providers: Vec<String>,
     pub time: TimeFilter,
     pub status: Status,
+    /// The one project whose sessions are listed. `None` is All.
+    pub project: Option<String>,
 }
 impl Filters {
     pub fn active(&self, show_archived: bool) -> bool {
         show_archived
+            || self.project.is_some()
             || !self.hidden_providers.is_empty()
             || self.time != TimeFilter::All
             || self.status.active()
@@ -89,6 +92,12 @@ impl Filters {
             && !self.hidden_providers.contains(&session.provider)
             && session.updated_at >= start
             && self.status.matches(state)
+    }
+    /// Whether a session of `project` passes the project filter.
+    pub fn project_matches(&self, project: &str) -> bool {
+        self.project
+            .as_deref()
+            .is_none_or(|wanted| crate::files::path_key(wanted) == crate::files::path_key(project))
     }
     pub fn toggle_provider(&mut self, provider: &str) {
         if Kind::parse(provider).is_none() {
@@ -177,6 +186,23 @@ mod tests {
         session.archived = true;
         assert!(!filters.matches(&session, working, 100, false));
         assert!(filters.matches(&session, working, 100, true));
+        let restored: Filters =
+            serde_json::from_str(&serde_json::to_string(&filters).unwrap()).unwrap();
+        assert_eq!(restored, filters);
+    }
+
+    #[test]
+    fn the_project_filter_defaults_to_all_and_compares_paths_by_key() {
+        let mut filters = Filters::default();
+        assert_eq!(filters.project, None);
+        assert!(!filters.active(false));
+        assert!(filters.project_matches("/work/a"));
+        filters.project = Some("/work/a/".into());
+        assert!(filters.active(false));
+        assert!(filters.project_matches("/work/a"));
+        assert!(!filters.project_matches("/work/b"));
+        let old: Filters = serde_json::from_str(r#"{"hidden_providers":["codex"]}"#).unwrap();
+        assert_eq!(old.project, None);
         let restored: Filters =
             serde_json::from_str(&serde_json::to_string(&filters).unwrap()).unwrap();
         assert_eq!(restored, filters);

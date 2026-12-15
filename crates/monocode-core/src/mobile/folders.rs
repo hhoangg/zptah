@@ -38,14 +38,9 @@ fn is_hex_color(color: &str) -> bool {
 
 /// The catalog card of one folder. `wire` turns a session id of the store
 /// into the id devices know it by; a session without one is left out.
-pub fn folder_card(
-    project_id: &str,
-    folder: &Folder,
-    wire: impl Fn(i64) -> Option<String>,
-) -> Value {
+pub fn folder_card(folder: &Folder, wire: impl Fn(i64) -> Option<String>) -> Value {
     let mut card = json!({
         "id": folder.id,
-        "projectId": project_id,
         "name": folder.name,
         "sessionIds": folder.session_ids.iter().filter_map(|id| wire(*id)).collect::<Vec<_>>(),
         "collapsed": folder.collapsed,
@@ -73,8 +68,9 @@ pub fn foldered_session_ids(catalog: &Value) -> HashSet<String> {
 }
 
 /// Cuts the reply's folders to what the device sees: a folder keeps only the
-/// sessions of the reply that belong to the folder's own project, and a
-/// folder left with none goes (the desktop drops empty folders too). Run
+/// sessions of the reply (a folder is global and has no project, but one that
+/// names a `projectId` keeps only that project's sessions), and a folder left
+/// with none goes (the desktop drops empty folders too). Run
 /// after the reply's sessions were narrowed to the device's selection.
 pub fn scope(reply: &mut Value) {
     let project_of: HashMap<String, String> = reply["sessions"]
@@ -92,14 +88,14 @@ pub fn scope(reply: &mut Value) {
         return;
     };
     folders.retain_mut(|folder| {
-        let project = folder["projectId"].as_str().unwrap_or("").to_owned();
+        let project = folder["projectId"].as_str().map(str::to_owned);
         let Some(ids) = folder.get_mut("sessionIds").and_then(Value::as_array_mut) else {
             return false;
         };
         ids.retain(|id| {
             id.as_str()
                 .and_then(|id| project_of.get(id))
-                .is_some_and(|owner| *owner == project)
+                .is_some_and(|owner| project.as_ref().is_none_or(|project| owner == project))
         });
         !ids.is_empty()
     });
@@ -129,7 +125,9 @@ pub enum Kind {
 /// A validated folder request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
-    pub project_id: String,
+    /// A hint only: folders are global, so it never scopes the request. Kept for the
+    /// older web clients that still send the session's project.
+    pub project_id: Option<String>,
     pub kind: Kind,
 }
 
@@ -157,7 +155,11 @@ fn name_field(value: &Value) -> Result<String, String> {
 
 /// Validates the params of a folder method, before anything is looked up.
 pub fn parse(method: &str, params: &Value) -> Result<Request, String> {
-    let project_id = id_field(params, "projectId")?;
+    // Optional, and never a scope: folders are global. When present it must still be sane.
+    let project_id = match &params["projectId"] {
+        Value::Null => None,
+        _ => Some(id_field(params, "projectId")?),
+    };
     let kind = match method {
         "folder.create" => {
             let ids = params["conversationIds"]
@@ -291,19 +293,19 @@ mod tests {
         f.collapsed = true;
         f.color_index = Some(4);
         let wire = |id: i64| (id != 2).then(|| format!("s{id}"));
-        let value = folder_card("p", &f, wire);
+        let value = folder_card(&f, wire);
         assert_eq!(
             value,
-            json!({"id":"f1","projectId":"p","name":"Docs","sessionIds":["s1","s3"],"collapsed":true,"colorIndex":4})
+            json!({"id":"f1","name":"Docs","sessionIds":["s1","s3"],"collapsed":true,"colorIndex":4})
         );
         // The default wash and a bad custom color are not passed on.
         f.color_index = Some(0);
         f.custom_color = Some("red; background:url(x)".into());
-        let value = folder_card("p", &f, |id| Some(id.to_string()));
+        let value = folder_card(&f, |id| Some(id.to_string()));
         assert!(value.get("colorIndex").is_none() && value.get("customColor").is_none());
         f.custom_color = Some("#a1B2c3".into());
         assert_eq!(
-            folder_card("p", &f, |id| Some(id.to_string()))["customColor"],
+            folder_card(&f, |id| Some(id.to_string()))["customColor"],
             "#a1B2c3"
         );
     }
@@ -332,6 +334,21 @@ mod tests {
     }
 
     #[test]
+    fn scope_keeps_every_visible_session_of_a_global_folder() {
+        let mut reply = json!({
+            "sessions": [card("a", "p"), card("c", "q")],
+            "folders": [
+                {"id":"g","name":"Global","sessionIds":["a","hidden","c"]},
+                {"id":"e","name":"Empty","sessionIds":["hidden"]},
+            ],
+        });
+        scope(&mut reply);
+        let folders = reply["folders"].as_array().unwrap();
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0]["sessionIds"], json!(["a", "c"]));
+    }
+
+    #[test]
     fn foldered_session_ids_lists_every_member() {
         let catalog = json!({"folders":[
             {"sessionIds":["a","b"]}, {"sessionIds":["b","c"]}
@@ -350,7 +367,7 @@ mod tests {
                 json!({"projectId":"p","conversationIds":["a","a","b"],"name":"  Docs "})
             ),
             Ok(Request {
-                project_id: "p".into(),
+                project_id: Some("p".into()),
                 kind: Kind::Create {
                     conversation_ids: vec!["a".into(), "b".into()],
                     name: Some("Docs".into())
@@ -392,7 +409,6 @@ mod tests {
                 "folder.create",
                 json!({"projectId":"p","conversationIds":["a"],"name":"  "}),
             ),
-            ("folder.create", json!({"conversationIds":["a"]})),
             (
                 "folder.rename",
                 json!({"projectId":"p","folderId":"f","name":long}),
@@ -416,6 +432,19 @@ mod tests {
         ] {
             assert!(p(method, params.clone()).is_err(), "{method} {params}");
         }
+        // The project id is optional: folders are global.
+        assert_eq!(
+            p("folder.create", json!({"conversationIds":["a"]}))
+                .unwrap()
+                .project_id,
+            None
+        );
+        assert_eq!(
+            p("folder.delete", json!({"projectId":null,"folderId":"f"}))
+                .unwrap()
+                .project_id,
+            None
+        );
         // A project id percent-encodes its path: a deep Vietnamese path is long.
         let long = "%E1%BB%87".repeat(100);
         assert!(long.len() > ID_MAX);

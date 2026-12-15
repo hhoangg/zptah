@@ -155,12 +155,20 @@ impl Shell {
             );
         path_key(scope) == path_key(self.working_copy())
     }
+    /// A project's worktree focus narrows the list only while the Project filter names that
+    /// project, and only that project's sessions. Under All it never hides anything (so
+    /// clicking a session of another project cannot make it, or its neighbours, vanish).
     pub(super) fn in_sidebar_worktree_scope(&self, id: i64, cx: &App) -> bool {
-        self.worktree_focus
-            .get(&self.workspace.project)
-            .is_none_or(|focus| {
-                path_key(self.session_working_copy(id, cx)) == path_key(&focus.path)
-            })
+        let Some(filtered) = self.workspace.session_filters.project.as_deref() else {
+            return true;
+        };
+        let session = self.session_metadata(id, cx);
+        if path_key(self.project_of(id, &session.summary.cwd)) != path_key(filtered) {
+            return true;
+        }
+        self.worktree_focus.get(filtered).is_none_or(|focus| {
+            path_key(self.session_working_copy(id, cx)) == path_key(&focus.path)
+        })
     }
     pub(super) fn record_worktree_session(&mut self, id: i64, _cx: &App) {
         let project = self.workspace.project.clone();
@@ -580,13 +588,18 @@ mod tests {
                 shell.open(main_session, w, cx);
                 shell
                     .groups
-                    .entry(project.into())
-                    .or_default()
                     .create_folder(&[main_session], "saved-folder".into());
                 shell.select_worktree(Some(feature.clone()), w, cx);
                 assert_eq!(shell.workspace.project, project);
                 assert_eq!(shell.workspace.active, Some(feature_session));
+                // Under All a worktree focus hides nothing; it narrows the filtered project's list.
+                assert_eq!(
+                    shell.sidebar_session_ids(cx).into_iter().collect::<HashSet<_>>(),
+                    HashSet::from([main_session, feature_session])
+                );
+                shell.workspace.session_filters.project = Some(project.into());
                 assert_eq!(shell.sidebar_session_ids(cx), [feature_session]);
+                shell.workspace.session_filters.project = None;
                 assert_eq!(shell.terminal_cwd(cx), feature.path);
                 shell.select_worktree(None, w, cx);
                 assert_eq!(shell.workspace.active, Some(main_session));

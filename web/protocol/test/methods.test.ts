@@ -4,6 +4,7 @@ import {
   METHOD_CLASSES,
   METHOD_LIST,
   FolderCardSchema,
+  MonoProfileResultSchema,
   SessionCardSchema,
   SessionStartTargetSchema,
   RuntimeModeSchema,
@@ -153,6 +154,25 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
   "mono.document": { params: { documentId: "d1" }, result: { id: "d1", title: "Doc" } },
   "mono.profile": { params: { monoId: "m1" }, result: { id: "m1" } },
   "mono.file": { params: { monoId: "m1", file: "soul" }, result: { text: "soul", hash: "abc" } },
+  "mono.board": { params: { monoId: "m1" }, result: { items: [], open: 0, closed: 0 } },
+  "mono.actionLog": {
+    params: { monoId: "m1", outcome: "refused" },
+    result: {
+      entries: [{ seq: 1, at: 1, action: "terminals.send", class: "terminals", classLabel: "Terminals", level: "observe", levelLabel: "Observe", outcome: "refused", outcomeLabel: "Refused", what: "type into a terminal" }],
+      more: false,
+      classes: [{ id: "terminals", label: "Terminals" }],
+      outcomes: [{ id: "refused", label: "Refused" }],
+    },
+  },
+  "mono.boardUpdate": {
+    params: { monoId: "m1", id: "t1", action: "priority", priority: "high" },
+    result: {
+      items: [{ id: "t1", title: "PR #1", state: "waiting", priority: "high", waitingOn: "user", needsUser: true }],
+      open: 1,
+      closed: 0,
+    },
+  },
+  "mono.runAction": { params: { monoId: "m1", actionId: "qa1" }, result: { queued: true, messageId: "msg1" } },
   "mono.create": { params: {}, result: { monoId: "m2" } },
   "mono.update": { params: { monoId: "m1", name: "Ada", color: "#aabbcc", subsessions: { harness: "claude", model: "claude:opus" } }, result: null },
   "mono.saveFile": { params: { monoId: "m1", file: "memory", text: "x", expectedHash: "abc" }, result: { hash: "def" } },
@@ -258,6 +278,8 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
   "device.push": { params: { token: "t" }, result: null },
   "device.enroll": { params: { invitation: "x" }, result: null },
   "device.selection": { params: {}, result: { projects: ["p1"], monos: null } },
+  "device.confirm": { params: { deviceId: "dev-2", ticket: "t" }, result: {} },
+  "device.deny": { params: { deviceId: "dev-2", ticket: "t" }, result: {} },
   "cloud.instances": {
     params: {},
     result: {
@@ -367,6 +389,8 @@ describe("every method has a typed entry", () => {
     expect(host.sort()).toEqual(
       [
         "conversation.watch",
+        "device.confirm",
+        "device.deny",
         "device.enroll",
         "device.leave",
         "device.push",
@@ -598,24 +622,40 @@ describe("param validation", () => {
     expect(create.safeParse({ projectId: "p", conversationIds: Array.from({ length: 51 }, (_, i) => `s${i}`) }).success).toBe(false);
     expect(create.safeParse({ projectId: "p", conversationIds: ["s"], name: "  " }).success).toBe(false);
     expect(create.safeParse({ projectId: "p", conversationIds: ["s"], name: "x".repeat(101) }).success).toBe(false);
-    expect(create.safeParse({ conversationIds: ["s"] }).success).toBe(false);
+    // Folders are global: a current desktop takes no projectId (an older one still does, above).
+    expect(create.safeParse({ conversationIds: ["s"] }).success).toBe(true);
+    expect(create.safeParse({ conversationIds: [] }).success).toBe(false);
     const rename = METHODS["folder.rename"].params;
     expect(rename.safeParse({ projectId: "p", folderId: "f", name: "A" }).success).toBe(true);
+    expect(rename.safeParse({ folderId: "f", name: "A" }).success).toBe(true);
     expect(rename.safeParse({ projectId: "p", folderId: "f", name: "" }).success).toBe(false);
     const move = METHODS["folder.move"].params;
     expect(move.safeParse({ projectId: "p", conversationId: "s", folderId: null }).success).toBe(true);
     expect(move.safeParse({ projectId: "p", conversationId: "s", folderId: "f" }).success).toBe(true);
+    expect(move.safeParse({ conversationId: "s", folderId: "f" }).success).toBe(true);
     expect(move.safeParse({ projectId: "p", conversationId: "s" }).success).toBe(false);
     expect(METHODS["folder.delete"].params.safeParse({ projectId: "p", folderId: "" }).success).toBe(false);
+    expect(METHODS["folder.delete"].params.safeParse({ folderId: "f" }).success).toBe(true);
   });
   it("a folder card needs a hex custom color and keeps unknown fields", () => {
     const card = { id: "f", projectId: "p", name: "N", sessionIds: ["s"] };
     expect(FolderCardSchema.safeParse(card).success).toBe(true);
     expect(FolderCardSchema.safeParse({ ...card, customColor: "red" }).success).toBe(false);
     expect(FolderCardSchema.parse({ ...card, future: 1 })).toMatchObject({ future: 1 });
+    // Folders are global on a current desktop: no projectId on the card. An older one still sends it (above).
+    const global = { id: "f", name: "N", sessionIds: ["s", "t"] };
+    expect(FolderCardSchema.safeParse(global).success).toBe(true);
+    expect(FolderCardSchema.parse(global).projectId).toBeUndefined();
     // A catalog from an older desktop has no folders.
     const { folders: _folders, ...older } = fixtures["workspace.list"].result as Record<string, unknown>;
     expect(METHODS["workspace.list"].result.safeParse(older).success).toBe(true);
+  });
+  it("sessions.list takes no projectId (every project the device may see) or one project", () => {
+    const list = METHODS["sessions.list"].params;
+    expect(list.safeParse({ offset: 0, limit: 30 }).success).toBe(true);
+    expect(list.safeParse({}).success).toBe(true);
+    expect(list.safeParse({ projectId: "p1", query: "fix" }).success).toBe(true);
+    expect(list.safeParse({ projectId: "" }).success).toBe(false);
   });
   it("cloud.stop takes a session or an instance", () => {
     const stop = METHODS["cloud.stop"].params;
@@ -653,6 +693,12 @@ describe("classify (architecture.md 7.1)", () => {
     expect(classify("cloud.delete", {})).toBe("unknown");
     expect(classify("nope.nope")).toBe("unknown");
     expect(classify("toString")).toBe("unknown");
+  });
+  it("device.confirm and device.deny are read: any confirmed device may ask, the desktop checks the ticket and the target", () => {
+    expect(classify("device.confirm", { deviceId: "d", ticket: "t" })).toBe("read");
+    expect(classify("device.deny", { deviceId: "d", ticket: "t" })).toBe("read");
+    expect(METHODS["device.confirm"].params.safeParse({ deviceId: "d" }).success).toBe(false);
+    expect(METHODS["device.deny"].params.safeParse({ deviceId: "d", ticket: "" }).success).toBe(false);
   });
   it("accounts.usage: refresh is control", () => {
     expect(classify("accounts.usage", { provider: "claude" })).toBe("read");
@@ -765,7 +811,13 @@ describe("mono.update heartbeat, peer messages and account", () => {
   });
   it("still has no key for the browser, access, paths, habits, workflows or the soul", () => {
     const keys = Object.keys(params.shape).sort();
-    expect(keys).toEqual(["acceptPeerMessages", "addProject", "color", "heartbeatMinutes", "mascot", "monoId", "name", "removeProject", "subsessions"]);
+    // `autonomy` only lowers: the desktop refuses any raise.
+    expect(keys).toEqual(["acceptPeerMessages", "addProject", "autonomy", "color", "heartbeatMinutes", "mascot", "monoId", "name", "removeProject", "subsessions"]);
+  });
+  it("takes an autonomy change of known levels only", () => {
+    expect(params.safeParse({ monoId: "m1", autonomy: { level: "observe", classes: { terminals: "propose", sessions: null }, tasks: [{ name: "VPS", level: "observe" }] } }).success).toBe(true);
+    expect(params.safeParse({ monoId: "m1", autonomy: { level: "full" } }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", autonomy: { tasks: [{ name: "", level: "act" }] } }).success).toBe(false);
   });
 });
 
@@ -871,5 +923,73 @@ describe("chief.machines", () => {
   });
   it("takes no parameters", () => {
     expect(METHODS["chief.machines"].params.safeParse({}).success).toBe(true);
+  });
+});
+
+describe("mono playbook", () => {
+  it("reads the playbook like the soul and memory, and saving stays denied for web", () => {
+    expect(METHODS["mono.file"].params.safeParse({ monoId: "m1", file: "playbook" }).success).toBe(true);
+    expect(METHODS["mono.file"].params.safeParse({ monoId: "m1", file: "habits" }).success).toBe(false);
+    expect(METHODS["mono.saveFile"].class).toBe("denied");
+  });
+
+  it("reports whether the nightly check is on, and ignores a malformed value", () => {
+    expect(MonoProfileResultSchema.parse({ nightlyCheck: true }).nightlyCheck).toBe(true);
+    expect(MonoProfileResultSchema.parse({ nightlyCheck: "yes" }).nightlyCheck).toBeUndefined();
+  });
+});
+
+describe("mono actions", () => {
+  it("runs one as control on the app transport, by its id", () => {
+    expect(METHODS["mono.runAction"].class).toBe("control");
+    expect(METHODS["mono.runAction"].transport).toBe("app");
+    const params = METHODS["mono.runAction"].params;
+    expect(params.safeParse({ monoId: "m1", actionId: "qa1" }).success).toBe(true);
+    expect(params.safeParse({ monoId: "m1" }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", actionId: "x".repeat(65) }).success).toBe(false);
+  });
+
+  it("lists the actions in the profile with their level, and ignores a malformed list", () => {
+    const profile = MonoProfileResultSchema.parse({
+      quickActions: [
+        { id: "qa1", name: "Review PRs", prompt: "Review", category: "Review fixes", level: "propose", levelLabel: "Propose", unavailable: null },
+        { id: "qa2", name: "Digest", prompt: "Summarize", category: null, level: null, levelLabel: null, unavailable: null },
+      ],
+    });
+    expect(profile.quickActions?.map((a) => a.level)).toEqual(["propose", null]);
+    expect(MonoProfileResultSchema.parse({ quickActions: "nope" }).quickActions).toBeUndefined();
+  });
+});
+
+describe("mono.actionLog", () => {
+  it("is a read on the app transport", () => {
+    expect(METHODS["mono.actionLog"].class).toBe("read");
+    expect(METHODS["mono.actionLog"].transport).toBe("app");
+  });
+
+  it("takes only known outcomes and a bounded page", () => {
+    const params = METHODS["mono.actionLog"].params;
+    expect(params.safeParse({ monoId: "m1", class: "sessions", outcome: "done", before: 9, limit: 200 }).success).toBe(true);
+    expect(params.safeParse({ monoId: "m1", outcome: "approved" }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", limit: 201 }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", before: 0 }).success).toBe(false);
+    expect(params.safeParse({ class: "sessions" }).success).toBe(false);
+  });
+});
+
+describe("mono.board", () => {
+  it("reads as a read and changes one item as control, on the app transport", () => {
+    expect(METHODS["mono.board"].class).toBe("read");
+    expect(METHODS["mono.boardUpdate"].class).toBe("control");
+    expect(METHODS["mono.boardUpdate"].transport).toBe("app");
+  });
+
+  it("takes only the user's five changes, a known priority and a bounded note", () => {
+    const params = METHODS["mono.boardUpdate"].params;
+    expect(params.safeParse({ monoId: "m1", id: "t1", action: "note", body: "x" }).success).toBe(true);
+    expect(params.safeParse({ monoId: "m1", id: "t1", action: "archive" }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", id: "t1", action: "priority", priority: "urgent" }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", id: "t1", action: "note", body: "x".repeat(2001) }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", action: "done" }).success).toBe(false);
   });
 });

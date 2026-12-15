@@ -1,0 +1,35 @@
+schema = 1
+command = "flathub.app"
+version = "1.0.0"
+summary = "A Flathub app by its id: name, summary, developer, license, categories, latest release and homepage"
+origins = ["flathub.org"]
+login = "none"
+channel = ["public"]
+required = ["id", "name"]
+
+[args.id]
+type = "string"
+pattern = '[A-Za-z0-9][A-Za-z0-9._-]{2,254}'
+description = "The app id, such as org.mozilla.firefox"
+
+[public]
+kind = "http"
+url = "https://flathub.org/api/v2/appstream/{id}"
+map = { developer = "$.developer_name", license = "$.project_license", eol = "$.is_eol", version = "$.releases[0].version", released = "$.releases[0].timestamp", homepage = "$.urls.homepage" }
+
+[fields]
+id = "string"
+name = "string"
+summary = "string"
+developer = "string"
+license = "string"
+eol = "bool"
+categories = "list"
+version = "string"
+released = "int"
+homepage = "url"
+
+[check]
+args = { id = "org.mozilla.firefox" }
+min_count = 1
+required = ["id", "name", "summary"]

@@ -1,0 +1,13 @@
+- banner
+  - link "Gmail" [ref=e1]
+- navigation
+  - link "Inbox 12 unread" [ref=e3]
+  - link "Sent" [ref=e4]
+- main
+  - table
+    - row "unread, Ada Byron, Weekly report - the numbers are in, 9:41 AM" [ref=e10]:
+      - gridcell "Ada Byron" [ref=e11]
+    - row "Grace Hopper, Re: Compiler notes - see the attached draft, Dec 8" [ref=e12]:
+      - gridcell "Grace Hopper" [ref=e13]
+    - row "unread, Linus Demo, Build failed on main, Dec 7" [ref=e14]
+    - row "Alan Example, Lunch on Friday?, Dec 5" [ref=e15]

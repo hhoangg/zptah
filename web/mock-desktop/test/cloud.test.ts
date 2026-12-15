@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CloudFieldSchema, HEARTBEAT_INTERVAL_MS, STARTUP_STEP_IDS, WatchFrameSchema, type WatchFrame } from "@monoptah/protocol";
+import { fingerprint } from "../src/index.ts";
 import { setup } from "./harness.ts";
 
 afterEach(() => {
@@ -34,6 +35,23 @@ describe("catalog and reads carry the cloud fields", () => {
     const rest = await client.call("sessions.list", { projectId: "proj-beta", offset: 2, limit: 2 });
     expect(rest.hasMore).toBe(false);
     expect((await client.call("sessions.list", { projectId: "proj-alpha", query: "parser" })).sessions.map((s) => s.id)).toEqual(["sess-local-1"]);
+  });
+
+  it("sessions.list without a projectId lists every project the device may see, and pages them", async () => {
+    const { client, desktop, deviceKey } = await setup();
+    const everything = await client.call("sessions.list", { limit: 100 });
+    const projects = new Set(everything.sessions.map((s) => s.projectId));
+    expect(projects).toEqual(new Set(["proj-alpha", "proj-beta"]));
+    const first = await client.call("sessions.list", { limit: 3 });
+    expect(first.sessions).toHaveLength(3);
+    expect(first.hasMore).toBe(true);
+    const rest = await client.call("sessions.list", { offset: 3, limit: 100 });
+    expect([...first.sessions, ...rest.sessions].map((s) => s.id)).toEqual(everything.sessions.map((s) => s.id));
+    // A device that shares one project never sees the other's sessions.
+    desktop.setDevice(fingerprint(deviceKey.publicKey), { selection: { projects: ["proj-beta"], monos: null } });
+    const narrowed = await client.call("sessions.list", { limit: 100 });
+    expect(narrowed.sessions.length).toBeGreaterThan(0);
+    expect(new Set(narrowed.sessions.map((s) => s.projectId))).toEqual(new Set(["proj-beta"]));
   });
 
   it("conversation.read has cloud for cloud sessions and approvals for the advertising desktop", async () => {

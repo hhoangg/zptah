@@ -337,24 +337,19 @@ impl Shell {
         }
         self.notify_sidebar(cx);
     }
+    /// The global folders. The Project filter only narrows which sessions the list shows
+    /// (`build_list` hides a folder none of whose sessions pass it); it never picks the folders.
     pub(super) fn project_groups(&self) -> Groups {
-        self.groups
-            .get(&self.workspace.project)
-            .cloned()
-            .unwrap_or_default()
+        self.groups.clone()
     }
     pub(super) fn update_groups(
         &mut self,
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Groups),
     ) {
-        let project = self.workspace.project.clone();
-        let groups = self.groups.entry(project.clone()).or_default();
-        change(groups);
-        let groups = groups.clone();
-        self.store_write("save folders", cx, move |store| {
-            store.save_groups(&project, &groups)
-        });
+        change(&mut self.groups);
+        let groups = self.groups.clone();
+        self.store_write("save folders", cx, move |store| store.save_groups(&groups));
         self.invalidate_chrome(cx);
         // A folder picker left open follows the change (a folder created or renamed under it).
         self.refresh_folder_picker(cx);
@@ -423,9 +418,6 @@ impl Shell {
                 !self.query.is_empty()
                     || match entry {
                         Entry::Folder { id, .. } => groups.folder(id).is_none_or(|f| !f.collapsed),
-                        Entry::Pinned { .. } if self.workspace.classic_layout => {
-                            !groups.pinned_collapsed
-                        }
                         _ => true,
                     }
             })
@@ -942,10 +934,7 @@ impl Shell {
                     due_at,
                     fired_at: None,
                 }));
-                let project = self.workspace.project.clone();
-                if let Some(groups) = self.groups.get_mut(&project) {
-                    groups.reminders_collapsed = false;
-                }
+                self.groups.reminders_collapsed = false;
                 self.update_groups(cx, |_| {});
                 self.store_write("set the reminder", cx, move |s| {
                     s.set_reminders(&ids, due_at)
@@ -1447,12 +1436,6 @@ impl Shell {
         {
             self.renaming = None;
         }
-        let projects: Vec<String> = self
-            .groups
-            .iter()
-            .filter(|(_, g)| g.folder_of(id).is_some())
-            .map(|(p, _)| p.clone())
-            .collect();
         // A child with no folder of its own shows under its parent, inside the
         // parent's folder. File it there first so the folder survives and the
         // child stays where it was on screen.
@@ -1466,18 +1449,15 @@ impl Shell {
             })
             .map(|(child, _)| *child)
             .collect();
-        for project in projects {
-            let groups = self.groups.get_mut(&project).unwrap();
-            if let Some(folder) = groups.folder_of(id).map(|f| f.id.clone()) {
+        if self.groups.folder_of(id).is_some() {
+            if let Some(folder) = self.groups.folder_of(id).map(|f| f.id.clone()) {
                 for &child in &children {
-                    groups.push_unfiled(&folder, child);
+                    self.groups.push_unfiled(&folder, child);
                 }
             }
-            groups.remove_deleted_session(id);
-            let groups = groups.clone();
-            self.store_write("save folders", cx, move |s| {
-                s.save_groups(&project, &groups)
-            });
+            self.groups.remove_deleted_session(id);
+            let groups = self.groups.clone();
+            self.store_write("save folders", cx, move |s| s.save_groups(&groups));
         }
         self.persist(cx);
     }
@@ -1499,11 +1479,7 @@ impl Shell {
                 content(0.35),
                 cx,
             );
-            input.set_font_size(if self.workspace.classic_layout {
-                13.
-            } else {
-                14.
-            });
+            input.set_font_size(14.);
             input
         });
         let len = text.len();
@@ -1571,85 +1547,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let renaming = self.renaming.as_ref().filter(|r| r.target == *target)?;
-        if self.workspace.classic_layout {
-            let folder = match target {
-                RenameTarget::Folder(id) => self.project_groups().folder(id).cloned(),
-                _ => None,
-            };
-            let mut outline = crate::theme::accent_color();
-            outline.a = 0.4;
-            let input = div()
-                .flex_1()
-                .min_w_0()
-                .h(px(if folder.is_some() { 21.875 } else { 25.875 }))
-                .px_2()
-                .flex()
-                .items_center()
-                .rounded_sm()
-                .bg(content(0.1))
-                .border_1()
-                .border_color(outline)
-                .text_size(px(13.))
-                .line_height(px(17.875))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(content(1.))
-                .child(renaming.input.clone());
-            let row = div()
-                .key_context("SessionRename")
-                .on_action(cx.listener(|this, _: &CancelRename, window, cx| {
-                    this.finish_rename(false, window, cx)
-                }))
-                .w_full()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .text_color(content(1.));
-            return Some(if let Some(folder) = folder {
-                row.px_2()
-                    .py(px(6.))
-                    .rounded_t_md()
-                    .bg(self.classic_group_fill(&Entry::Folder {
-                        id: folder.id.clone(),
-                        sessions: Vec::new(),
-                    }))
-                    .child(
-                        div()
-                            .size(px(16.))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon("chevron-down", 14.).text_color(content(0.5))),
-                    )
-                    .child(input)
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(11.))
-                            .line_height(px(16.5))
-                            .text_color(content(0.45))
-                            .child(folder.session_ids.len().to_string()),
-                    )
-                    .into_any_element()
-            } else {
-                let (active, approval) = match target {
-                    RenameTarget::Session(id) => (
-                        self.workspace.active == Some(*id),
-                        self.session_metadata(*id, cx).needs_approval(),
-                    ),
-                    _ => (false, false),
-                };
-                row.px(px(10.))
-                    .py_2()
-                    .rounded_md()
-                    .when(active, |d| d.bg(content(0.1)))
-                    .when(approval, |d| {
-                        d.bg(gpui::Hsla::from(rgb(0xfbbf24)).opacity(0.1))
-                    })
-                    .child(input)
-                    .into_any_element()
-            });
-        }
+
         Some(
             div()
                 .key_context("SessionRename")
@@ -1789,14 +1687,6 @@ impl Shell {
                     sessions,
                 )
             }
-            Entry::Pinned { sessions } if self.workspace.classic_layout => (
-                "pinned".into(),
-                "Pinned".into(),
-                "pin",
-                None,
-                folders.pinned_collapsed,
-                sessions,
-            ),
             Entry::Pinned { .. } | Entry::Session(_) => return div().into_any(),
         };
         let expanded = searching || !collapsed;
@@ -1817,9 +1707,6 @@ impl Shell {
         sessions: &[i64],
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.workspace.classic_layout {
-            return self.classic_group_row(key, name, glyph, color, expanded, sessions, cx);
-        }
         let approval = sessions
             .iter()
             .any(|id| self.session_metadata(*id, cx).needs_approval());
@@ -1992,280 +1879,6 @@ impl Shell {
                 )
             })
             .into_any()
-    }
-
-    /// Original FolderRow and its enclosing tinted shell. The count and label
-    /// retain their original alignment in collapsed and expanded states.
-    #[allow(clippy::too_many_arguments)]
-    fn classic_group_row(
-        &self,
-        key: &str,
-        name: String,
-        glyph: &'static str,
-        color: Option<gpui::Hsla>,
-        expanded: bool,
-        sessions: &[i64],
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let approval = sessions
-            .iter()
-            .any(|id| self.session_metadata(*id, cx).needs_approval());
-        let busy = sessions
-            .iter()
-            .any(|id| self.session_metadata(*id, cx).responding());
-        let busy_mark = sessions
-            .iter()
-            .find(|id| self.session_metadata(**id, cx).responding())
-            .and_then(|id| self.session_marks.get(id))
-            .cloned();
-        let done = sessions.iter().any(|id| self.unseen_finished.contains(id));
-        let group = SharedString::from(format!("classic-group-row-{key}"));
-        let toggle_key = key.to_owned();
-        let menu_key = key.to_owned();
-        let folder_id = key.strip_prefix("folder:").map(str::to_owned);
-        let bounds = folder_id
-            .as_ref()
-            .and_then(|id| self.folder_bounds.get(id))
-            .cloned();
-        let drop_target = folder_id.as_ref().is_some_and(|id| {
-            self.sidebar_drop == Some(ListDrop::Folder(id.clone()))
-                || self
-                    .folder_drag
-                    .as_ref()
-                    .is_some_and(|drag| drag.active && drag.over.as_ref() == Some(id))
-        });
-        let mut fill = color.unwrap_or_else(|| content(0.05));
-        if color.is_some() {
-            fill.a = 0.18;
-        }
-        div()
-            .id(SharedString::from(format!("session-group-{key}")))
-            .debug_selector({
-                let key = key.to_owned();
-                move || format!("session-group-{key}")
-            })
-            .group(group.clone())
-            .role(Role::Button)
-            .aria_label(name.clone())
-            .aria_expanded(expanded)
-            .cursor_pointer()
-            .relative()
-            .h(px(32.))
-            .px_2()
-            .rounded_t_md()
-            .when(!expanded, |d| d.rounded_b_md())
-            .bg(fill)
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .text_color(content(if expanded { 1. } else { 0.8 }))
-            .hover(|s| s.bg(fill.blend(content(0.1))).text_color(content(1.)))
-            .when(drop_target, |d| {
-                let mut accent = crate::theme::accent_color();
-                accent.a = 0.2;
-                d.bg(fill.blend(accent))
-            })
-            .when(
-                folder_id.as_ref().is_some_and(|id| {
-                    self.folder_drag
-                        .as_ref()
-                        .is_some_and(|drag| drag.active && &drag.id == id)
-                }),
-                |d| d.opacity(0.4),
-            )
-            .child(
-                div()
-                    .size(px(16.))
-                    .flex_shrink_0()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .when(expanded && glyph == "folder", |d| d.invisible())
-                            .group_hover(group.clone(), |s| s.invisible())
-                            .child(icon(glyph, 14.).text_color(content(1.))),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .invisible()
-                            .when(expanded && glyph == "folder", |d| d.visible())
-                            .group_hover(group.clone(), |s| s.visible())
-                            .child(
-                                icon(
-                                    if expanded {
-                                        "chevron-down"
-                                    } else {
-                                        "chevron-right"
-                                    },
-                                    14.,
-                                )
-                                .text_color(content(1.)),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(13.))
-                    .line_height(px(17.875))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(content(1.))
-                    .child(name),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_size(px(11.))
-                    .line_height(px(16.5))
-                    .text_color(content(0.45))
-                    .when(!expanded && approval, |d| {
-                        d.child(icon("circle-alert", 12.).text_color(rgb(0xfbbf24)))
-                    })
-                    .when(!expanded && !approval && busy, |d| d.children(busy_mark))
-                    .when(!expanded && !approval && !busy && done, |d| {
-                        d.child(icon("check", 12.).text_color(rgb(0x34d399)))
-                    })
-                    .child(sessions.len().to_string()),
-            )
-            .children(bounds.map(|slot| slot.probe().into_any_element()))
-            .when_some(folder_id, |d, id| {
-                d.on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                        this.skip_folder_click = false;
-                        this.folder_drag = Some(FolderDrag {
-                            id: id.clone(),
-                            start: event.position,
-                            active: false,
-                            over: None,
-                        });
-                    }),
-                )
-            })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if std::mem::take(&mut this.skip_folder_click) {
-                    return;
-                }
-                this.sidebar_target = toggle_key
-                    .strip_prefix("folder:")
-                    .map(|id| RenameTarget::Folder(id.into()));
-                window.focus(&this.sidebar_focus, cx);
-                if !this.query.is_empty() {
-                    return;
-                }
-                this.update_groups(cx, |groups| match toggle_key.as_str() {
-                    "pinned" => groups.pinned_collapsed = !groups.pinned_collapsed,
-                    "reminders" => groups.reminders_collapsed = !groups.reminders_collapsed,
-                    folder => groups.toggle_folder(folder.trim_start_matches("folder:")),
-                });
-            }))
-            .when(key.starts_with("folder:"), |d| {
-                d.on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                        this.open_menu(
-                            MenuTarget::Folder(menu_key.trim_start_matches("folder:").to_owned()),
-                            Anchor::Point(event.position),
-                            window,
-                            cx,
-                        );
-                    }),
-                )
-            })
-            .into_any_element()
-    }
-
-    fn classic_group_fill(&self, entry: &Entry) -> gpui::Hsla {
-        let color = match entry {
-            Entry::Reminders { .. } => Some(rgb(REMINDERS_COLOR).into()),
-            Entry::Folder { id, .. } => self.project_groups().folder(id).and_then(|folder| {
-                folder
-                    .custom_color
-                    .as_deref()
-                    .and_then(|color| color.strip_prefix('#'))
-                    .and_then(|color| u32::from_str_radix(color, 16).ok())
-                    .map(|color| rgb(color).into())
-                    .or_else(|| folder.color_index.and_then(folder_color))
-            }),
-            _ => None,
-        };
-        color
-            .map(|mut color| {
-                color.a = 0.18;
-                color
-            })
-            .unwrap_or_else(|| content(0.05))
-    }
-
-    pub(super) fn classic_group_member(
-        &self,
-        entry: &Entry,
-        id: i64,
-        first: bool,
-        last: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let folder = matches!(entry, Entry::Folder { .. });
-        div()
-            .bg(self.classic_group_fill(entry))
-            .px_1()
-            .when(first, |d| d.pt_1())
-            .when(last && !folder, |d| d.pb_1().rounded_b_md())
-            .when(!last, |d| d.pb_px())
-            .child(self.classic_session_card_at_depth(id, false, true, cx))
-            .into_any_element()
-    }
-
-    pub(super) fn classic_folder_new_session(
-        &self,
-        id: &str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let entry = Entry::Folder {
-            id: id.to_owned(),
-            sessions: Vec::new(),
-        };
-        let folder = id.to_owned();
-        div()
-            .bg(self.classic_group_fill(&entry))
-            .pt_1()
-            .rounded_b_md()
-            .child(
-                div().border_t_1().border_color(content(0.08)).p_1().child(
-                    div()
-                        .id(SharedString::from(format!("new-session-in-folder-{id}")))
-                        .role(Role::Button)
-                        .aria_label("New session")
-                        .cursor_pointer()
-                        .border_1()
-                        .border_color(content(0.))
-                        .rounded_md()
-                        .px(px(10.))
-                        .py(px(6.))
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_size(px(13.))
-                        .line_height(px(17.875))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(content(0.45))
-                        .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-                        .child(icon("plus", 12.))
-                        .child("New session")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.request_new_session_in_folder(folder.clone(), window, cx);
-                        })),
-                ),
-            )
-            .into_any_element()
     }
 
     pub(super) fn open_link_dialog(
@@ -2562,18 +2175,15 @@ mod tests {
                         .update(cx, |chat, _| chat.summary.has_messages = true);
                 }
                 let (plain, child) = (ids[0], ids[1]);
-                shell.groups.insert(
-                    shell.workspace.project.clone(),
-                    Groups {
-                        folders: vec![monocode_core::session_groups::Folder {
-                            id: "visual-folder".into(),
-                            name: "Review work".into(),
-                            session_ids: vec![a, b],
-                            ..Default::default()
-                        }],
+                shell.groups = Groups {
+                    folders: vec![monocode_core::session_groups::Folder {
+                        id: "visual-folder".into(),
+                        name: "Review work".into(),
+                        session_ids: vec![a, b],
                         ..Default::default()
-                    },
-                );
+                    }],
+                    ..Default::default()
+                };
                 shell.started_by.insert(child, a);
                 shell.workspace.active = Some(a);
                 shell.invalidate_chrome(cx);
@@ -2740,7 +2350,7 @@ mod tests {
                         || id == "copy-session-id"
                         || id == "link-work-item")
                 );
-                shell.run_menu(MenuTarget::Session(a), "pin", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "pin", w, cx);
             })
             .unwrap();
         cx.run_until_parked();
@@ -3171,7 +2781,7 @@ mod tests {
         let (window, a, b) = setup(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell.run_menu(MenuTarget::Session(a), "folder-new", None, w, cx)
+                shell.run_menu(MenuTarget::Session(a), "folder-new", w, cx)
             })
             .unwrap();
         cx.refresh().unwrap();
@@ -3192,7 +2802,6 @@ mod tests {
                 shell.run_menu(
                     MenuTarget::Session(b),
                     &format!("folder-add:{folder}"),
-                    None,
                     w,
                     cx,
                 );
@@ -3214,21 +2823,18 @@ mod tests {
         cx.run_until_parked();
         window
             .update(cx, |shell, w, cx| {
-                let saved = locked(&shell.store)
-                    .unwrap()
-                    .groups(&shell.workspace.project)
-                    .unwrap();
+                let saved = locked(&shell.store).unwrap().groups(&[]).unwrap();
                 let saved = saved.folder(&folder).unwrap();
                 assert_eq!(saved.name, "Work");
                 assert_eq!(saved.color_index, Some(3));
                 assert!(saved.collapsed);
                 assert!(saved.session_ids.contains(&a) && saved.session_ids.contains(&b));
-                shell.run_menu(MenuTarget::Session(b), "folder-remove", None, w, cx);
+                shell.run_menu(MenuTarget::Session(b), "folder-remove", w, cx);
                 assert_eq!(
                     shell.project_groups().folder(&folder).unwrap().session_ids,
                     [a]
                 );
-                shell.run_menu(MenuTarget::Folder(folder.clone()), "ungroup", None, w, cx);
+                shell.run_menu(MenuTarget::Folder(folder.clone()), "ungroup", w, cx);
                 assert_eq!(shell.sidebar_navigation_ids(cx).len(), 2);
             })
             .unwrap();
@@ -3238,7 +2844,7 @@ mod tests {
                 assert!(
                     locked(&shell.store)
                         .unwrap()
-                        .groups(&shell.workspace.project)
+                        .groups(&[])
                         .unwrap()
                         .folders
                         .is_empty()
@@ -3252,7 +2858,7 @@ mod tests {
         let (window, a, _) = setup(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell.run_menu(MenuTarget::Session(a), "rename", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "rename", w, cx);
                 shell
                     .renaming
                     .as_ref()
@@ -3272,7 +2878,7 @@ mod tests {
                     saved.iter().find(|s| s.id == a).unwrap().title,
                     "First name"
                 );
-                shell.run_menu(MenuTarget::Session(a), "rename", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "rename", w, cx);
                 shell
                     .renaming
                     .as_ref()
@@ -3297,7 +2903,7 @@ mod tests {
         let (window, a, _) = setup(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell.run_menu(MenuTarget::Session(a), "link-work-item", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "link-work-item", w, cx);
                 shell
                     .link_dialog
                     .as_ref()
@@ -3307,7 +2913,7 @@ mod tests {
                         i.set_text("https://github.com/acme/app/pull/42".into(), cx)
                     });
                 shell.save_link(true, w, cx);
-                shell.run_menu(MenuTarget::Session(a), "link-work-item", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "link-work-item", w, cx);
                 assert!(shell.link_dialog.as_ref().unwrap().editing);
             })
             .unwrap();
@@ -3329,7 +2935,7 @@ mod tests {
         let (window, a, _) = setup(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell.run_menu(MenuTarget::Session(a), "link-work-item", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "link-work-item", w, cx);
                 shell
                     .link_dialog
                     .as_ref()
@@ -3347,8 +2953,8 @@ mod tests {
                         i.set_text("https://github.com/acme/app/pull/42".into(), cx)
                     });
                 shell.save_link(true, w, cx);
-                shell.run_menu(MenuTarget::Session(a), "reminder:tomorrow", None, w, cx);
-                shell.run_menu(MenuTarget::Session(a), "reminder:1h", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "reminder:tomorrow", w, cx);
+                shell.run_menu(MenuTarget::Session(a), "reminder:1h", w, cx);
             })
             .unwrap();
         cx.run_until_parked();
@@ -3371,7 +2977,7 @@ mod tests {
                 );
                 drop(store);
                 assert!(shell.link_dialog.is_none());
-                shell.run_menu(MenuTarget::Session(a), "reminder:cancel", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "reminder:cancel", w, cx);
                 let due_at = monocode_core::time::now_ms().saturating_sub(1);
                 shell.reminders.push(Reminder {
                     session_id: a,
@@ -3471,13 +3077,13 @@ mod tests {
         let (window, a, b) = setup(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell.run_menu(MenuTarget::Session(a), "pin", None, w, cx);
-                shell.run_menu(MenuTarget::Session(a), "reminder:1h", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "pin", w, cx);
+                shell.run_menu(MenuTarget::Session(a), "reminder:1h", w, cx);
                 shell.update_groups(cx, |g| {
                     g.create_folder(&[a], "remove-me".into());
                 });
                 shell.open(a, w, cx);
-                shell.run_menu(MenuTarget::Session(a), "delete", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "delete", w, cx);
                 assert!(shell.session_summaries.contains_key(&a), "asks first");
                 shell.confirm_delete_dialog(w, cx);
                 shell.open(a, w, cx);
@@ -3498,13 +3104,7 @@ mod tests {
                 assert!(!store.sessions().unwrap().iter().any(|s| s.id == a));
                 assert!(store.load(a).unwrap().rows.is_empty());
                 assert!(store.reminders().unwrap().is_empty());
-                assert!(
-                    store
-                        .groups(&shell.workspace.project)
-                        .unwrap()
-                        .folders
-                        .is_empty()
-                );
+                assert!(store.groups(&[]).unwrap().folders.is_empty());
             })
             .unwrap();
     }
@@ -3553,16 +3153,13 @@ mod tests {
                         ..Default::default()
                     }
                 };
-                shell.groups.insert(
-                    shell.workspace.project.clone(),
-                    Groups {
-                        folders: vec![
-                            folder("tinted", a, Some(3), None),
-                            folder("plain", b, None, None),
-                        ],
-                        ..Default::default()
-                    },
-                );
+                shell.groups = Groups {
+                    folders: vec![
+                        folder("tinted", a, Some(3), None),
+                        folder("plain", b, None, None),
+                    ],
+                    ..Default::default()
+                };
                 shell.invalidate_chrome(cx);
             })
             .unwrap();
@@ -3670,10 +3267,7 @@ mod tests {
         visual.run_until_parked();
         window
             .update(visual, |shell, _, _| {
-                let saved = locked(&shell.store)
-                    .unwrap()
-                    .groups(&shell.workspace.project)
-                    .unwrap();
+                let saved = locked(&shell.store).unwrap().groups(&[]).unwrap();
                 assert_eq!(saved.folders[0].id, "first");
                 assert_eq!(saved.folder("first").unwrap().color_index, Some(3));
             })

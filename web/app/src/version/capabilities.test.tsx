@@ -45,7 +45,10 @@ describe("FEATURES", () => {
       visualControls: "Controls in visuals",
       workflows: "Workflows",
       hostHealth: "The desktop's health",
+      deviceApproval: "Confirming a new device from the web",
       monoFullAccess: "Full access for a Mono from the web",
+      allSessions: "The sessions of every project",
+      globalFolders: "Session folders shared by every project",
     });
   });
 });

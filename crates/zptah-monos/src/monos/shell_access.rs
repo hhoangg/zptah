@@ -5,7 +5,7 @@ use crate::conversation::Conversation;
 use crate::pane_layout::Edge;
 use crate::runtime::Database;
 use crate::workflows::{WaitChoice, WorkflowDefaults};
-use gpui::{AnyElement, App, AsyncApp, Entity, SharedString, Task, Window};
+use gpui::{AnyElement, App, Entity, SharedString, Task, Window};
 use monocode_core::{
     agent::Settings,
     app_update::remote::Request,
@@ -13,7 +13,7 @@ use monocode_core::{
     mono::{cloud_api::CloudTarget, move_api::MoveToCloud},
     project_appearance::ProjectAppearance,
     provider::Kind,
-    session_groups::Groups,
+    session_groups::{Folder, Groups},
     store::{Session, WorkflowStepMark},
 };
 use serde_json::Value;
@@ -139,6 +139,8 @@ pub trait ShellAccess: 'static {
     fn mono_cloud_label(&self, id: i64, cx: &App) -> Option<String>;
     fn mono_is_worker(&self, id: i64, cx: &App) -> Option<bool>;
     fn mono_groups(&self, project: &str, cx: &App) -> Option<Groups>;
+    /// The folders that hold sessions of `project`, cut to those sessions.
+    fn mono_project_folders(&self, project: &str, cx: &App) -> Option<Vec<Folder>>;
     fn cloud_archive_in_progress(&self, id: i64, cx: &App) -> Option<bool>;
     fn cloud_busy_snapshot(&self, cx: &App) -> Option<crate::cloud_actions::LiveBusy>;
     fn refuse_new_session_on(&self, target: &CloudTarget, cx: &App) -> Option<Result<(), String>>;
@@ -345,8 +347,6 @@ pub trait ShellAccess: 'static {
     fn open(&self, id: i64, window: &mut Window, cx: &mut App) -> gpui::Result<()>;
     fn close_mono_tab(&self, id: &str, window: &mut Window, cx: &mut App) -> gpui::Result<()>;
     fn click_mono_tab(&self, id: &str, window: &mut Window, cx: &mut App) -> gpui::Result<()>;
-    /// `Shell::close_mono_overview` from a task: in the window the shell is shown in.
-    fn close_mono_overview_in(&self, cx: &mut AsyncApp) -> gpui::Result<()>;
     fn preview_local_path(&self, raw: &str, window: &mut Window, cx: &mut App) -> gpui::Result<()>;
 }
 

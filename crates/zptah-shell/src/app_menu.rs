@@ -114,7 +114,6 @@ pub(crate) fn install(prefs: &crate::settings::Preferences, cx: &mut App) {
         Menu::new("View").items([
             MenuItem::action("Toggle Sidebar", ToggleSidebar),
             MenuItem::action("Toggle Session Sidebar", ToggleRightPanel),
-            MenuItem::action("Toggle Layout", ToggleLayout),
             MenuItem::action("Toggle Workspace Style", ToggleWorkspaceStyle),
             MenuItem::action("Inbox", OpenInbox),
             MenuItem::action("Notes", OpenNotes),
@@ -148,13 +147,7 @@ pub(crate) fn install(prefs: &crate::settings::Preferences, cx: &mut App) {
             MenuItem::action("zptah Website", OpenUrl("https://zptah.app")),
             MenuItem::action("View on GitHub", OpenUrl(REPO)),
             MenuItem::separator(),
-            MenuItem::action(
-                "Report a Bug…",
-                OpenUrl(concat!(
-                    "https://github.com/hhoangg/zptah",
-                    "/issues/new?template=bug_report.yml"
-                )),
-            ),
+            MenuItem::action("Report a Bug…", ReportBug),
             MenuItem::action(
                 "Request a Feature…",
                 OpenUrl(concat!(

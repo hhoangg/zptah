@@ -204,6 +204,20 @@ describe("review fixes", () => {
     unsubscribe();
   });
 
+  it("after a resync an all-projects sessions.list (no projectId) is refetched like a project's", async () => {
+    stop = startLinkDataSync(client.asClient(), queryClient);
+    const options = linkQueryOptions("dk1", "sessions.list", {}, { connection: client.asClient() });
+    const unsubscribe = new QueryObserver(queryClient, options as never).subscribe(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    const calls = () => client.request.mock.calls.filter((call) => call[0] === "sessions.list");
+    expect(calls()).toHaveLength(1);
+    expect(calls()[0]?.[1]).toEqual({});
+    client.reconnect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls()).toHaveLength(2);
+    unsubscribe();
+  });
+
   it("after a resync the active catalog queries are refetched (M11)", async () => {
     stop = startLinkDataSync(client.asClient(), queryClient);
     const options = linkQueryOptions("dk1", "sessions.list", { projectId: "p1" }, { connection: client.asClient() });

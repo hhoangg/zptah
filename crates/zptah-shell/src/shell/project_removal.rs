@@ -321,8 +321,24 @@ impl Shell {
         .detach();
     }
 
+    /// A Project filter pinned to a project that is archived or removed would show nothing:
+    /// back to All.
+    fn release_project_filter(&mut self, path: &str) {
+        if self
+            .workspace
+            .session_filters
+            .project
+            .as_deref()
+            .is_some_and(|p| {
+                monocode_core::files::path_key(p) == monocode_core::files::path_key(path)
+            })
+        {
+            self.workspace.session_filters.project = None;
+        }
+    }
     /// Closes the project's tabs and drops it from the rail. Its chats stay in
-    /// history, and opening the folder again (or a new chat there) restores it.
+    /// history, and adding the folder again restores it (opening a chat of it, or starting a
+    /// new one there, does not).
     pub(super) fn archive_project(
         &mut self,
         path: &str,
@@ -332,6 +348,7 @@ impl Shell {
         self.leave_project(path, window, cx);
         self.workspace.archived_projects.retain(|p| p != path);
         self.workspace.archived_projects.insert(0, path.to_owned());
+        self.release_project_filter(path);
         self.persist(cx);
         self.sync_settings(cx);
         cx.notify();
@@ -376,8 +393,8 @@ impl Shell {
     fn delete_project(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         let sessions = self.project_sessions(path);
         self.leave_project(path, window, cx);
+        self.release_project_filter(path);
         self.workspace.archived_projects.retain(|p| p != path);
-        self.workspace.project_rail_assignments.remove(path);
         self.workspace.project_appearance.remove(path);
         self.workspace.project_focus.remove(path);
         self.workspace.collapsed.remove(path);
@@ -923,7 +940,6 @@ impl Shell {
             self.close_pane(pane, window, cx);
         }
         self.workspace.projects.retain(|p| p != path);
-        self.workspace.project_rail_pinned.remove(path);
         if self.workspace.project == path {
             let next = self
                 .workspace
@@ -995,7 +1011,7 @@ mod tests {
         let (window, a, _, calls) = setup(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell.run_menu(MenuTarget::Session(a), "delete", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "delete", w, cx);
                 let dialog = shell.delete_dialog.as_ref().expect("a confirmation");
                 assert_eq!(dialog.ids, [a]);
                 assert_eq!(dialog.provider_files, Some(ProviderFiles::Codex));
@@ -1028,7 +1044,7 @@ mod tests {
         let (window, a, _, _) = setup(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell.run_menu(MenuTarget::Tab(a), "delete", None, w, cx);
+                shell.run_menu(MenuTarget::Tab(a), "delete", w, cx);
                 assert_eq!(shell.delete_dialog.as_ref().unwrap().ids, [a]);
             })
             .unwrap();
@@ -1039,7 +1055,7 @@ mod tests {
         let (window, a, b, calls) = setup(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell.run_menu(MenuTarget::Session(a), "delete", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "delete", w, cx);
                 shell.delete_dialog.as_mut().unwrap().delete_provider_files = false;
                 shell.confirm_delete_dialog(w, cx);
                 assert!(shell.delete_dialog.is_none());
@@ -1060,7 +1076,7 @@ mod tests {
         let (window, a, _, calls) = setup(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell.run_menu(MenuTarget::Session(a), "delete", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "delete", w, cx);
                 shell.confirm_delete_dialog(w, cx);
             })
             .unwrap();
@@ -1085,7 +1101,7 @@ mod tests {
                     seen.store(true, std::sync::atomic::Ordering::SeqCst);
                     CleanupReport::default()
                 });
-                shell.run_menu(MenuTarget::Session(a), "delete", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "delete", w, cx);
                 shell.confirm_delete_dialog(w, cx);
             })
             .unwrap();
@@ -1158,7 +1174,7 @@ mod tests {
                 if let Some(view) = shell.sessions.get(&a) {
                     view.update(cx, |v, _| v.summary.provider_id = None);
                 }
-                shell.run_menu(MenuTarget::Session(a), "delete", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "delete", w, cx);
                 let dialog = shell.delete_dialog.as_mut().unwrap();
                 assert_eq!(dialog.provider_files, None);
                 // A stale "on" must not request cleanup for a hidden box.
@@ -1179,7 +1195,7 @@ mod tests {
                 if let Some(view) = shell.sessions.get(&a) {
                     view.update(cx, |v, _| v.summary.cwd = "remote://box/srv/app".into());
                 }
-                shell.run_menu(MenuTarget::Session(a), "delete", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "delete", w, cx);
                 assert_eq!(shell.delete_dialog.as_ref().unwrap().provider_files, None);
                 shell.confirm_delete_dialog(w, cx);
             })
@@ -1193,7 +1209,7 @@ mod tests {
         let (window, a, _, _) = setup(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell.run_menu(MenuTarget::Session(a), "delete", None, w, cx);
+                shell.run_menu(MenuTarget::Session(a), "delete", w, cx);
             })
             .unwrap();
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
@@ -1493,26 +1509,22 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        locked(&shell.store)
-            .unwrap()
-            .save_groups(PROJECT, &groups)
-            .unwrap();
-        shell.groups.insert(PROJECT.into(), groups);
+        locked(&shell.store).unwrap().save_groups(&groups).unwrap();
+        shell.groups = groups;
     }
 
     fn folder_ids(shell: &Shell) -> (Vec<String>, Vec<String>) {
         let ids = |groups: &Groups| groups.folders.iter().map(|f| f.id.clone()).collect();
         (
-            ids(shell.groups.get(PROJECT).unwrap()),
-            ids(&locked(&shell.store).unwrap().groups(PROJECT).unwrap()),
+            ids(&shell.groups),
+            ids(&locked(&shell.store).unwrap().groups(&[]).unwrap()),
         )
     }
 
     fn members(shell: &Shell, folder: &str) -> Vec<i64> {
         shell
             .groups
-            .get(PROJECT)
-            .and_then(|g| g.folder(folder))
+            .folder(folder)
             .map(|f| f.session_ids.clone())
             .unwrap_or_default()
     }
@@ -1677,7 +1689,7 @@ mod tests {
                 assert_eq!(
                     locked(&shell.store)
                         .unwrap()
-                        .groups(PROJECT)
+                        .groups(&[])
                         .unwrap()
                         .folder("f")
                         .map(|f| f.session_ids.clone()),
@@ -1694,8 +1706,8 @@ mod tests {
             .update(cx, |shell, w, cx| {
                 let (parent, child) = (history_row(shell), history_row(shell));
                 put_folders(shell, &[("f", &[parent]), ("empty", &[])]);
-                shell.groups.get_mut(PROJECT).unwrap().toggle_folder("f");
-                assert!(shell.groups[PROJECT].folder("f").unwrap().collapsed);
+                shell.groups.toggle_folder("f");
+                assert!(shell.groups.folder("f").unwrap().collapsed);
                 shell.started_by.insert(child, parent);
                 shell.delete_session(parent, w, cx);
                 child
@@ -1705,7 +1717,7 @@ mod tests {
         window
             .update(cx, |shell, _, _| {
                 assert_eq!(members(shell, "f"), [child]);
-                assert!(shell.groups[PROJECT].folder("f").unwrap().collapsed);
+                assert!(shell.groups.folder("f").unwrap().collapsed);
                 assert_eq!(folder_ids(shell).0, ["f", "empty"]);
             })
             .unwrap();
@@ -1719,14 +1731,11 @@ mod tests {
                 let one = history_row(shell);
                 put_folders(shell, &[("f", &[one])]);
                 let before: HashSet<i64> = shell.session_summaries.keys().copied().collect();
-                shell.create_in_folder("f".into(), cx);
+                let choice = shell.default_choice();
+                shell.create_session_target(choice, false, Some("f".into()), cx);
                 // A delete finishes before the new row exists to be filed.
-                shell
-                    .groups
-                    .get_mut(PROJECT)
-                    .unwrap()
-                    .remove_deleted_session(one);
-                assert!(shell.groups[PROJECT].folder("f").is_none());
+                shell.groups.remove_deleted_session(one);
+                assert!(shell.groups.folder("f").is_none());
                 before
             })
             .unwrap();
@@ -1741,7 +1750,7 @@ mod tests {
                     .collect();
                 assert_eq!(new.len(), 1);
                 assert_eq!(members(shell, "f"), new, "same folder id, refilled");
-                assert_eq!(shell.groups[PROJECT].folder("f").unwrap().name, "f");
+                assert_eq!(shell.groups.folder("f").unwrap().name, "f");
             })
             .unwrap();
     }
@@ -1790,7 +1799,7 @@ mod tests {
             .update(cx, |shell, w, cx| {
                 let (one, two) = (history_row(shell), history_row(shell));
                 put_folders(shell, &[("f", &[one, two])]);
-                let mut moved = shell.groups[PROJECT].clone();
+                let mut moved = shell.groups.clone();
                 moved.create_folder(&[two], "g".into());
                 let rx = shell.mono_apply_groups(PROJECT.into(), moved, cx);
                 shell.delete_session(one, w, cx);
@@ -1802,13 +1811,10 @@ mod tests {
         window
             .update(cx, |shell, _, _| {
                 assert!(!shell.session_summaries.contains_key(&one));
-                let memory = shell.groups[PROJECT].clone();
+                let memory = shell.groups.clone();
                 assert_eq!(memory.folders.len(), 1, "f went with its last session");
                 assert!(memory.folder("g").is_some());
-                assert_eq!(
-                    locked(&shell.store).unwrap().groups(PROJECT).unwrap(),
-                    memory
-                );
+                assert_eq!(locked(&shell.store).unwrap().groups(&[]).unwrap(), memory);
             })
             .unwrap();
     }

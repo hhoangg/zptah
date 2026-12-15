@@ -193,13 +193,15 @@ export const FOLDER_NAME_MAX = 100;
 export const FOLDER_CREATE_MAX = 50;
 
 /**
- * A session folder of one project, as the desktop's sidebar keeps it (web devices only; a phone's catalog has
- * none). `sessionIds` are the sessions this device sees, in the desktop's order; a folder with none is not sent.
- * `collapsed` is the desktop's own state: the web starts from it and keeps its own toggle.
+ * A session folder, as the desktop's sidebar keeps it (web devices only; a phone's catalog has none). Folders are
+ * global: one may hold sessions of any project. `sessionIds` are the sessions this device sees, in the desktop's
+ * order; a folder with none is not sent. `collapsed` is the desktop's own state: the web starts from it and keeps its
+ * own toggle.
  */
 export const FolderCardSchema = z.looseObject({
   id: z.string(),
-  projectId: z.string(),
+  /** Only an older desktop, whose folders belong to one project, sends it; a current desktop omits it. */
+  projectId: z.string().optional(),
   name: z.string(),
   sessionIds: z.array(z.string()),
   collapsed: z.boolean().optional(),
@@ -214,7 +216,7 @@ export const WorkspaceListResultSchema = z.looseObject({
   projects: z.array(ProjectCardSchema),
   monos: z.array(MonoCardSchema),
   sessions: z.array(SessionCardSchema),
-  /** Session folders, in the desktop's order, per project (absent on older desktops). */
+  /** Session folders, in the desktop's order (absent on older desktops; those send them per project). */
   folders: z.array(FolderCardSchema).optional(),
   /** Capability flags the catalog has always carried (absent on older desktops). */
   monoTools: z.boolean().optional(),
@@ -225,7 +227,8 @@ export const WorkspaceListResultSchema = z.looseObject({
 });
 
 export const SessionsListParamsSchema = z.object({
-  projectId: ProjectId,
+  /** Omitted: the sessions of every project this device may see (its project selection is applied before paging). */
+  projectId: ProjectId.optional(),
   query: z.string().optional(),
   offset: z.number().int().min(0).optional(),
   /** The desktop clamps to 1..100, default 30. */
@@ -461,7 +464,7 @@ export const WorkflowsRunsResultSchema = z.looseObject({
 
 // --- Mono ---
 
-const MonoFile = z.enum(["soul", "memory"]);
+const MonoFile = z.enum(["soul", "memory", "playbook"]);
 /** What a visual control sends: null (button), a boolean (toggle), text of at most 4096 bytes (input), an index (select, tabs) or a number (slider). */
 const VisualEventValue = z.union([z.null(), z.boolean(), z.string().max(4096), z.number()]);
 const MonoEmojiHash = z.string().regex(/^[0-9a-f]{64}$/);
@@ -537,12 +540,51 @@ export const MonoBrowserStatusSchema = z.looseObject({
 });
 export type MonoBrowserStatus = z.infer<typeof MonoBrowserStatusSchema>;
 
+/** The autonomy levels, lowest first (`mono::autonomy::Level`). */
+export const MONO_AUTONOMY_LEVELS = ["observe", "propose", "act"] as const;
+export const MonoAutonomyLevelSchema = z.enum(MONO_AUTONOMY_LEVELS);
+export type MonoAutonomyLevel = z.infer<typeof MonoAutonomyLevelSchema>;
+/**
+ * A Mono's autonomy as `mono.profile` reports it: its level, every class of app action with its level (`own`: set apart
+ * from the level), the task categories the user named and the hard rules that hold at every level. A device may only
+ * lower it through `mono.update` `autonomy`; a raise is refused by the desktop. A malformed block reads as absent.
+ */
+export const MonoAutonomySchema = z.looseObject({
+  level: MonoAutonomyLevelSchema,
+  classes: z.array(z.looseObject({ id: z.string(), label: z.string(), hint: z.string(), level: MonoAutonomyLevelSchema, own: z.boolean() })),
+  tasks: z.array(z.looseObject({ name: z.string(), level: MonoAutonomyLevelSchema })),
+  hardRules: z.array(z.looseObject({ id: z.string(), title: z.string(), enforced: z.string() })),
+  levels: z.array(z.looseObject({ id: MonoAutonomyLevelSchema, label: z.string(), hint: z.string() })),
+});
+export type MonoAutonomy = z.infer<typeof MonoAutonomySchema>;
+
+/**
+ * A Mono action (`mono::quick_actions`): a one-click button the user defined on the desktop. `level` is the level its
+ * task category caps the turn at (absent without a category); `unavailable` says why it cannot run (its category was
+ * removed). Run it with `mono.runAction`.
+ */
+export const MonoQuickActionSchema = z.looseObject({
+  id: z.string(),
+  name: z.string(),
+  prompt: z.string(),
+  category: z.string().nullable().optional(),
+  level: MonoAutonomyLevelSchema.nullable().optional(),
+  levelLabel: z.string().nullable().optional(),
+  unavailable: z.string().nullable().optional(),
+});
+export type MonoQuickAction = z.infer<typeof MonoQuickActionSchema>;
+
 export const MonoProfileResultSchema = z.looseObject({
   resetFiles: z.object({ label: z.string(), supported: z.boolean(), note: z.string().optional() }).optional().catch(undefined),
   // The heartbeat (0 = off) and the intervals the desktop offers, and whether other Monos may message this one.
   heartbeatMinutes: z.number().int().nonnegative().optional().catch(undefined),
   heartbeatIntervals: z.array(z.number().int().positive()).optional().catch(undefined),
   acceptPeerMessages: z.boolean().optional().catch(undefined),
+  autonomy: MonoAutonomySchema.optional().catch(undefined),
+  // Whether the opt-in nightly check (a habit with id `nightly-check`) is on. Set on the desktop only.
+  nightlyCheck: z.boolean().optional().catch(undefined),
+  // The Mono's actions, defined on the desktop. Absent on an older desktop.
+  quickActions: z.array(MonoQuickActionSchema).optional().catch(undefined),
   browser: MonoBrowserStatusSchema.optional().catch(undefined),
 });
 export type MonoProfileResult = z.infer<typeof MonoProfileResultSchema>;
@@ -625,6 +667,67 @@ export const CloudRemovalPlanSchema = z.looseObject({
 
 export type CloudSettingsState = z.infer<typeof CloudSettingsStateSchema>;
 export type CloudRemovalPlan = z.infer<typeof CloudRemovalPlanSchema>;
+
+export const MonoBoardState = z.enum(["todo", "doing", "waiting", "done", "dropped"]);
+export const MonoBoardPriority = z.enum(["high", "normal", "low"]);
+export const MonoBoardItemSchema = z.looseObject({
+  id: z.string(),
+  title: z.string(),
+  state: MonoBoardState,
+  priority: MonoBoardPriority,
+  waitingOn: z.string().nullable().optional(),
+  checkAt: z.string().nullable().optional(),
+  checkDue: z.boolean().optional(),
+  needsUser: z.boolean().optional(),
+  links: z.array(z.string()).optional(),
+  notes: z
+    .array(z.looseObject({ at: z.number(), by: z.enum(["mono", "habit", "user"]), body: z.string() }))
+    .optional(),
+  createdAt: z.number().optional(),
+  updatedAt: z.number().optional(),
+  closedAt: z.number().nullable().optional(),
+});
+export const MonoBoardSchema = z.looseObject({
+  items: z.array(MonoBoardItemSchema),
+  open: z.number().int().nonnegative(),
+  closed: z.number().int().nonnegative(),
+});
+export type MonoBoardItem = z.infer<typeof MonoBoardItemSchema>;
+
+// A Mono's audit trail (`mono.actionLog`): every action of the Mono that changed something, newest first, with what,
+// why, based on what, the autonomy level and who approved it and when. Rows are append-only on the desktop and masked
+// there (no secrets); the device only reads them.
+export const MONO_ACTION_OUTCOMES = ["done", "failed", "refused", "waiting", "declined", "expired"] as const;
+export const MonoActionOutcomeSchema = z.enum(MONO_ACTION_OUTCOMES);
+export const MonoActionEntrySchema = z.looseObject({
+  seq: z.number().int(),
+  at: z.number(),
+  action: z.string(),
+  class: z.string(),
+  classLabel: z.string(),
+  level: MonoAutonomyLevelSchema,
+  levelLabel: z.string(),
+  outcome: MonoActionOutcomeSchema,
+  outcomeLabel: z.string(),
+  approver: z.enum(["autonomy", "computer", "device", "chief"]).optional(),
+  approverLabel: z.string().optional(),
+  approvedAt: z.number().optional(),
+  what: z.string(),
+  why: z.string().optional(),
+  basedOn: z.string().optional(),
+  task: z.string().optional(),
+  rule: z.string().optional(),
+  ruleTitle: z.string().optional(),
+  result: z.string().optional(),
+});
+const MonoActionChoiceSchema = z.looseObject({ id: z.string(), label: z.string() });
+export const MonoActionLogSchema = z.looseObject({
+  entries: z.array(MonoActionEntrySchema),
+  more: z.boolean(),
+  classes: z.array(MonoActionChoiceSchema),
+  outcomes: z.array(MonoActionChoiceSchema),
+});
+export type MonoActionEntry = z.infer<typeof MonoActionEntrySchema>;
 
 export const METHODS = {
   // The `/` menu (capability `slashCommands`)
@@ -806,12 +909,13 @@ export const METHODS = {
    */
   "sessions.handoff": method({ class: "control", transport: "app", params: z.object({ conversationId: ConversationId }), result: z.looseObject({ sessionId: z.string() }) }),
 
-  // Session folders (control): the sidebar's own folder edits, for sessions of one shared project.
+  // Session folders (control): the sidebar's own folder edits. Folders are global; an older desktop still keys them
+  // by project, so `projectId` is sent only to it (the web sends none once the catalog's folders carry none).
   "folder.create": method({
     class: "control",
     transport: "app",
     params: z.object({
-      projectId: ProjectId,
+      projectId: ProjectId.optional(),
       /** The sessions to put in the new folder; they leave their old folders. */
       conversationIds: z.array(ConversationId).min(1).max(FOLDER_CREATE_MAX),
       name: z.string().trim().min(1).max(FOLDER_NAME_MAX).optional(),
@@ -821,21 +925,21 @@ export const METHODS = {
   "folder.rename": method({
     class: "control",
     transport: "app",
-    params: z.object({ projectId: ProjectId, folderId: z.string().min(1).max(256), name: z.string().trim().min(1).max(FOLDER_NAME_MAX) }),
+    params: z.object({ projectId: ProjectId.optional(), folderId: z.string().min(1).max(256), name: z.string().trim().min(1).max(FOLDER_NAME_MAX) }),
     result: z.looseObject({ folderId: z.string() }),
   }),
   "folder.move": method({
     class: "control",
     transport: "app",
     /** `folderId: null` takes the session out of its folder. */
-    params: z.object({ projectId: ProjectId, conversationId: ConversationId, folderId: z.string().min(1).max(256).nullable() }),
+    params: z.object({ projectId: ProjectId.optional(), conversationId: ConversationId, folderId: z.string().min(1).max(256).nullable() }),
     result: z.looseObject({ folderId: z.string().nullable() }),
   }),
   "folder.delete": method({
     class: "control",
     transport: "app",
     /** Ungroups: the folder goes and its sessions return to the list. */
-    params: z.object({ projectId: ProjectId, folderId: z.string().min(1).max(256) }),
+    params: z.object({ projectId: ProjectId.optional(), folderId: z.string().min(1).max(256) }),
     result: z.looseObject({ folderId: z.string() }),
   }),
 
@@ -1087,6 +1191,48 @@ export const METHODS = {
     params: z.object({ monoId: z.string().min(1), file: MonoFile }),
     result: z.looseObject({ text: z.string(), hash: z.string() }),
   }),
+  // A Mono's task board: the work state it tracks (open PRs, waiting for CI or review, waiting for the user's
+  // decision), apart from Today. Read lists every open item and the newest closed ones; the update is the user's
+  // change to one item (done, reopen, delete, priority, or a note for the Mono). Items are never deleted from the
+  // desktop's event log; a delete hides the item everywhere.
+  "mono.board": method({
+    class: "read",
+    transport: "app",
+    params: z.object({ monoId: z.string().min(1).max(256) }),
+    result: MonoBoardSchema,
+  }),
+  "mono.boardUpdate": method({
+    class: "control",
+    transport: "app",
+    params: z.object({
+      monoId: z.string().min(1).max(256),
+      id: z.string().min(1).max(64),
+      action: z.enum(["done", "reopen", "delete", "priority", "note"]),
+      priority: MonoBoardPriority.optional(),
+      body: z.string().max(2000).optional(),
+    }),
+    result: MonoBoardSchema,
+  }),
+  // A selected Mono's audit trail, read only (see MonoActionLogSchema).
+  "mono.actionLog": method({
+    class: "read",
+    transport: "app",
+    params: z.object({
+      monoId: z.string().min(1).max(256),
+      class: z.string().min(1).max(32).optional(),
+      outcome: MonoActionOutcomeSchema.optional(),
+      before: z.number().int().positive().optional(),
+      limit: z.number().int().positive().max(200).optional(),
+    }),
+    result: MonoActionLogSchema,
+  }),
+  // Runs one of a selected Mono's actions: its prompt goes to the Mono's chat as the user's message.
+  "mono.runAction": method({
+    class: "control",
+    transport: "app",
+    params: z.object({ monoId: z.string().min(1).max(256), actionId: z.string().min(1).max(64) }),
+    result: z.looseObject({ queued: z.literal(true), messageId: z.string() }),
+  }),
   "mono.create": method({ class: "control", transport: "app", params: Empty, result: z.looseObject({ monoId: z.string() }) }),
   "mono.update": method({
     class: "control",
@@ -1101,6 +1247,14 @@ export const METHODS = {
       heartbeatMinutes: z.union([z.literal(0), z.literal(15), z.literal(30), z.literal(60), z.literal(120)]).optional(),
       // Whether other Monos may message this one (`monos.send`).
       acceptPeerMessages: z.boolean().optional(),
+      // Lowers the Mono's autonomy (a class set to null follows the level; tasks replace the list). A raise is refused.
+      autonomy: z
+        .object({
+          level: MonoAutonomyLevelSchema.optional(),
+          classes: z.record(z.string(), MonoAutonomyLevelSchema.nullable()).optional(),
+          tasks: z.array(z.object({ name: z.string().min(1).max(40), level: MonoAutonomyLevelSchema })).max(12).optional(),
+        })
+        .optional(),
       addProject: z.string().optional(),
       removeProject: z.string().optional(),
     }),
@@ -1208,6 +1362,24 @@ export const METHODS = {
       ticket: z.string().max(256).optional(),
     }),
     result: DeviceSelectionSchema,
+  }),
+
+  // A web device approves or denies another device of the same account that waits for confirmation on this desktop
+  // (security.md "Approving a device from the web"). Each call spends a single-use `ticket` the Worker minted for exactly
+  // this decision (`confirm` only after a fresh passkey re-auth). A confirmed device gets Read and the approver's own
+  // selection, never Control; the desktop stays the authority and can revoke it. Any confirmed device may ask: the
+  // host refuses itself, a device that is not waiting, and a ticket that is missing, spent, expired or for another decision.
+  "device.confirm": method({
+    class: "read",
+    transport: "host",
+    params: z.object({ deviceId: z.string().min(1).max(256), ticket: z.string().min(1).max(4096) }),
+    result: Json,
+  }),
+  "device.deny": method({
+    class: "read",
+    transport: "host",
+    params: z.object({ deviceId: z.string().min(1).max(256), ticket: z.string().min(1).max(4096) }),
+    result: Json,
   }),
 
   // Cloud (architecture.md 6.6)

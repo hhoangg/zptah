@@ -139,7 +139,6 @@ impl Shell {
                 })
                 .unwrap_or_default(),
             catalogs,
-            classic: self.workspace.classic_layout,
             new_layout_boxy: self.workspace.new_layout_boxy,
             cwd: self.workspace.project.clone(),
             project_label: self.project_label(&self.workspace.project),
@@ -293,12 +292,6 @@ impl Shell {
                     this.persist(cx);
                     this.invalidate_chrome(cx);
                     cx.notify();
-                }
-                SettingsEvent::NewLayout(on) => {
-                    if this.workspace.classic_layout == *on {
-                        this.toggle_layout(cx);
-                    }
-                    this.sync_settings(cx);
                 }
                 SettingsEvent::NewLayoutBoxy(boxy) => {
                     this.workspace.new_layout_boxy = *boxy;

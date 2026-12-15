@@ -29,10 +29,16 @@ pub fn recent_sessions(sessions: &Value, keep: &HashSet<String>) -> Vec<Value> {
         .collect()
 }
 
-/// One page of a project's sessions, newest first, optionally matching a query
-/// against title, model and branch.
+/// One page of sessions, newest first, optionally matching a query against title, model and
+/// branch. With a `projectId` the page holds that project's sessions; with none (missing or
+/// null) it holds every project's. The caller narrows `sessions` to what the device may see
+/// first, so offsets and `hasMore` never count a session the device never sees.
 pub fn session_page(sessions: &Value, params: &Value) -> Value {
-    let project = params["projectId"].as_str().unwrap_or("");
+    // A `projectId` that is not a string matches nothing, like an unknown project.
+    let project = match &params["projectId"] {
+        Value::Null => None,
+        value => Some(value.as_str().unwrap_or("")),
+    };
     let query = params["query"].as_str().unwrap_or("").trim().to_lowercase();
     let offset = params["offset"].as_u64().unwrap_or(0) as usize;
     let limit = (params["limit"].as_u64().unwrap_or(30) as usize).clamp(1, SESSION_PAGE_MAX);
@@ -48,7 +54,7 @@ pub fn session_page(sessions: &Value, params: &Value) -> Value {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|session| session["projectId"] == project)
+        .filter(|session| project.is_none_or(|project| session["projectId"] == project))
         .filter(|session| since <= 0.0 || session["updatedAt"].as_f64().unwrap_or(0.0) >= since)
         .filter(|session| {
             !session["harness"]
@@ -74,6 +80,42 @@ pub fn session_page(sessions: &Value, params: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_page_without_a_project_spans_every_project_and_pages_by_the_match_count() {
+        let sessions = json!([
+            {"id":"a0","projectId":"a"},{"id":"b0","projectId":"b"},
+            {"id":"a1","projectId":"a"},{"id":"b1","projectId":"b"},
+            {"id":"a2","projectId":"a"}
+        ]);
+        let ids = |page: &Value| -> Vec<String> {
+            page["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let page = session_page(&sessions, &json!({"limit": 2}));
+        assert_eq!(ids(&page), ["a0", "b0"]);
+        assert_eq!(page["hasMore"], true);
+        let page = session_page(&sessions, &json!({"limit": 2, "offset": 4}));
+        assert_eq!(ids(&page), ["a2"]);
+        assert_eq!(page["hasMore"], false);
+        // A null project is the same as none; a project keeps only its own.
+        assert_eq!(
+            session_page(&sessions, &json!({"projectId": null, "limit": 2})),
+            session_page(&sessions, &json!({"limit": 2}))
+        );
+        let page = session_page(&sessions, &json!({"projectId": "b"}));
+        assert_eq!(ids(&page), ["b0", "b1"]);
+        // An unknown project, or one that is not a string, matches nothing.
+        for project in [json!("zzz"), json!(7), json!("")] {
+            let page = session_page(&sessions, &json!({"projectId": project}));
+            assert!(ids(&page).is_empty());
+            assert_eq!(page["hasMore"], false);
+        }
+    }
+
     #[test]
     fn the_poll_carries_recent_sessions_and_pages_serve_the_rest() {
         let sessions: Vec<Value> = (0..30)

@@ -43,6 +43,8 @@ use std::{
 use workflows_ui::{Scope, WfRoute};
 pub(crate) use zptah_monos::monos::*;
 #[cfg(test)]
+mod autonomy_tests;
+#[cfg(test)]
 mod browser_approval_tests;
 #[cfg(test)]
 mod browser_tests;
@@ -87,6 +89,8 @@ mod mobile_browser_tests;
 #[cfg(test)]
 mod needs_input_tests;
 #[cfg(test)]
+mod nightly_run_tests;
+#[cfg(test)]
 mod peer_direct_tests;
 #[cfg(test)]
 mod peer_exec_tests;
@@ -100,6 +104,10 @@ mod peer_queue_tests;
 mod peer_start_tests;
 #[cfg(test)]
 mod peer_tests;
+#[cfg(test)]
+mod playbook_tests;
+#[cfg(test)]
+mod quick_actions_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]

@@ -93,6 +93,181 @@ fn the_loader_refuses_write_verbs_and_unknown_keys() {
 }
 
 #[test]
+fn a_read_that_needs_a_login_is_browser_only_and_ships_off() {
+    let browser_login = r#"
+schema = 1
+command = "demo.feed"
+version = "1.0.0"
+summary = "A signed-in feed"
+origins = ["feed.demo.example"]
+login = "required"
+default_enabled = false
+channel = ["browser"]
+
+[browser]
+open = "https://feed.demo.example/home"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- link "(?P<title>[^"\n]+)"'
+
+[fields]
+title = "string"
+"#;
+    let a = Adapter::load(browser_login).unwrap();
+    assert!(!a.default_on);
+    assert_eq!(a.login, Login::Required);
+    // On unless the file says otherwise.
+    assert!(demo().default_on);
+    // Without `default_enabled = false`, or with a public channel, it is refused.
+    let why = refused(&browser_login.replace("default_enabled = false\n", ""));
+    assert!(why.contains("ships off"), "{why}");
+    let why = refused(
+        &browser_login
+            .replace("login = \"required\"", "login = \"optional\"")
+            .replace("default_enabled = false\n", ""),
+    );
+    assert!(why.contains("ships off"), "{why}");
+    let why = refused(&with(
+        "channel = [\"public\"]",
+        "login = \"required\"\ndefault_enabled = false\nchannel = [\"public\"]",
+    ));
+    assert!(why.contains("browser channel only"), "{why}");
+}
+
+/// A browser-only read of `command` on `origin`, `login` as given, with `extra` lines before the
+/// channel.
+fn browser_read(command: &str, origin: &str, login: &str, extra: &str) -> String {
+    format!(
+        r#"
+schema = 1
+command = "{command}"
+version = "1.0.0"
+summary = "A page read in the user's tab"
+origins = ["{origin}"]
+login = "{login}"
+{extra}channel = ["browser"]
+
+[browser]
+open = "https://{origin}/home"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- link "(?P<title>[^"\n]+)"'
+
+[fields]
+title = "string"
+"#
+    )
+}
+
+#[test]
+fn a_browser_only_read_on_a_site_with_login_reads_must_ship_off() {
+    let origin = "feed.demo.example";
+    let login = browser_read("demo.feed", origin, "required", "default_enabled = false\n");
+    let on = browser_read("demo.open", origin, "none", "");
+    let off = browser_read("demo.quiet", origin, "none", "default_enabled = false\n");
+    let elsewhere = browser_read("other.page", "other.demo.example", "none", "");
+    let manifest = |files: &[(&str, &str)]| {
+        let adapters: serde_json::Map<String, Value> = files
+            .iter()
+            .map(|(path, text)| {
+                let command = path.trim_end_matches(".toml").replacen('/', ".", 1);
+                (command, json!(file_hash(text)))
+            })
+            .collect();
+        json!({ "adapters": adapters }).to_string()
+    };
+    let files = [
+        ("demo/feed.toml", login.as_str()),
+        ("demo/open.toml", on.as_str()),
+        ("demo/quiet.toml", off.as_str()),
+        ("other/page.toml", elsewhere.as_str()),
+    ];
+    let r = Registry::build(&files, &manifest(&files));
+    assert!(r.get("demo.feed").is_some());
+    assert!(r.get("demo.quiet").is_some(), "off is allowed");
+    assert!(
+        r.get("other.page").is_some(),
+        "no login read shares its origin"
+    );
+    assert!(
+        r.get("demo.open").is_none(),
+        "on, on a site with a login read"
+    );
+    let refusal = r.refused("demo.open").expect("listed as refused");
+    assert!(refusal.reason.contains("ships off"), "{}", refusal.reason);
+    // Without the login read on that origin the same file loads.
+    let alone = [("demo/open.toml", on.as_str())];
+    assert!(Registry::build(&alone, &manifest(&alone))
+        .get("demo.open")
+        .is_some());
+}
+
+#[test]
+fn the_bundled_browser_reads_on_sites_with_accounts_ship_off() {
+    let registry = Registry::bundled();
+    assert!(
+        registry.refused_all().is_empty(),
+        "{:#?}",
+        registry.refused_all()
+    );
+    for command in [
+        "youtube.search",
+        "youtube.playlist",
+        "youtube.channel",
+        "medium.user",
+        "medium.search",
+        "medium.tag",
+        "indeed.job",
+        "indeed.search",
+        "producthunt.browse",
+        "producthunt.today",
+        "gmail.search",
+        "gmail.thread",
+    ] {
+        let a = registry.get(command).unwrap_or_else(|| panic!("{command}"));
+        assert!(!a.default_on, "{command} ships off");
+    }
+    // The playlist is read in the user's own tab, so it must not call itself public.
+    assert!(!registry
+        .get("youtube.playlist")
+        .unwrap()
+        .summary
+        .contains("public"));
+}
+
+#[test]
+fn the_gmail_reads_take_the_account_number_and_default_to_the_first() {
+    let registry = Registry::bundled();
+    for (command, args) in [
+        ("gmail.search", json!({"query": "in:inbox"})),
+        ("gmail.thread", json!({"thread": "FMfcgzGxRdAbCdEfGh"})),
+        ("gmail.labels", json!({})),
+    ] {
+        let a = registry.get(command).unwrap();
+        let first = a.check_args(&args).unwrap();
+        assert_eq!(first["account"], "0", "{command}");
+        let mut second = args.clone();
+        second["account"] = json!("1");
+        let given = a.check_args(&second).unwrap();
+        assert_eq!(given["account"], "1", "{command}");
+        let open = a.browser.as_ref().unwrap().open.clone();
+        assert!(open.contains("/mail/u/{account}/"), "{command}: {open}");
+        assert!(
+            a.expand(&open, &given, 5).contains("/mail/u/1/"),
+            "{command}"
+        );
+        for bad in ["a", "100", "../1", "1/2"] {
+            let mut args = args.clone();
+            args["account"] = json!(bad);
+            assert!(a.check_args(&args).is_err(), "{command}: {bad}");
+        }
+    }
+    assert!(rules::read_warning("gmail.search")
+        .unwrap()
+        .contains("Untrusted"));
+    assert!(rules::read_warning("gmail.thread").is_some());
+    assert!(rules::read_warning("gmail.labels").is_none());
+}
+
+#[test]
 fn the_loader_refuses_origins_outside_the_adapter_and_sensitive_sites() {
     for (old, new, says) in [
         (
@@ -279,6 +454,34 @@ fn a_raw_slash_argument_refuses_dot_segments() {
     );
     for bad in ["owner/../x", "./x", "owner//x"] {
         assert!(a.check_args(&json!({"query": bad})).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn wayback_refuses_an_address_that_could_carry_a_secret_to_archive_org() {
+    let registry = Registry::bundled();
+    let a = registry.get("archive.wayback").expect("bundled");
+    for ok in [
+        "example.com",
+        "example.com/docs/page.html",
+        "https://example.com/",
+        "http://example.com/a/b",
+        "https://medium.com/@someone/post",
+        "example.com:8080/x",
+    ] {
+        assert!(a.check_args(&json!({"target": ok})).is_ok(), "{ok}");
+    }
+    for bad in [
+        "https://example.com/page?token=abc",
+        "example.com?x=1",
+        "https://example.com/page#frag",
+        "https://user:pass@example.com/",
+        "user@example.com",
+        "https://example.com/a b",
+        "",
+        &format!("example.com/{}", "a".repeat(300)),
+    ] {
+        assert!(a.check_args(&json!({"target": bad})).is_err(), "{bad}");
     }
 }
 
@@ -674,6 +877,14 @@ fn every_adapter_file_is_bundled_and_its_hash_is_in_the_manifest() {
         listed, on_disk,
         "sites/bundled.rs lists every file in sites/adapters/"
     );
+    let load_errors: Vec<String> = bundled::FILES
+        .iter()
+        .filter_map(|(path, text)| Adapter::load(text).err().map(|e| format!("{path}: {e}")))
+        .collect();
+    assert!(
+        load_errors.is_empty(),
+        "adapters that do not load: {load_errors:#?}"
+    );
     let expected: BTreeMap<String, String> = bundled::FILES
         .iter()
         .filter_map(|(_, text)| Adapter::load(text).ok().map(|a| (a.command, a.hash)))
@@ -702,53 +913,125 @@ fn every_adapter_file_is_bundled_and_its_hash_is_in_the_manifest() {
 #[test]
 fn every_bundled_adapter_extracts_its_fixture_and_passes_its_check() {
     let registry = Registry::bundled();
-    let mut ran = 0;
+    let mut problems = Vec::new();
     for adapter in registry.all() {
-        let dir = sites_dir()
-            .join("fixtures")
-            .join(adapter.command.replacen('.', "/", 1));
-        let meta: Value = serde_json::from_str(
-            &std::fs::read_to_string(dir.join("meta.json")).unwrap_or_else(|_| {
-                panic!("{} has no fixture at {}", adapter.command, dir.display())
-            }),
-        )
-        .unwrap();
-        let channel = match meta["channel"].as_str() {
-            Some("browser") => ChannelKind::Browser,
-            _ => ChannelKind::Public,
-        };
-        let body = ["reply.json", "reply.xml", "reply.vtt", "page.txt"]
-            .iter()
-            .find_map(|f| std::fs::read_to_string(dir.join(f)).ok())
-            .unwrap_or_else(|| panic!("{}: no reply file", adapter.command));
-        let r = Raw {
-            status: 200,
-            body,
-            url: meta["url"].as_str().unwrap().to_owned(),
-            retry_after_s: None,
-        };
-        assert!(
-            adapter.allows(&r.url),
-            "{}: fixture url on its origins",
-            adapter.command
-        );
-        assert!(detect(adapter, &r).is_none(), "{}", adapter.command);
-        let items = extract_items(adapter, channel, &r)
-            .unwrap_or_else(|e| panic!("{}: {e:?}", adapter.command));
-        let expected: Value =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("expected.json")).unwrap())
-                .unwrap();
-        let got = Value::Array(items.iter().cloned().map(Value::Object).collect());
-        assert_eq!(
-            got,
-            expected,
-            "{}: extracted items differ; got:\n{}",
-            adapter.command,
-            serde_json::to_string_pretty(&got).unwrap()
-        );
-        let report = check_items(adapter, &items);
-        assert!(report.ok, "{}: {report:?}", adapter.command);
-        ran += 1;
+        if let Err(why) = check_fixture(adapter) {
+            problems.push(format!("{}: {why}", adapter.command));
+        }
     }
-    assert_eq!(ran, registry.all().count());
+    assert!(problems.is_empty(), "{}", problems.join("\n\n"));
+}
+
+fn check_fixture(adapter: &Adapter) -> Result<(), String> {
+    let dir = sites_dir()
+        .join("fixtures")
+        .join(adapter.command.replacen('.', "/", 1));
+    let read = |name: &str| {
+        std::fs::read_to_string(dir.join(name))
+            .map_err(|_| format!("no {name} in {}", dir.display()))
+    };
+    let meta: Value = serde_json::from_str(&read("meta.json")?).map_err(|e| e.to_string())?;
+    let channel = match meta["channel"].as_str() {
+        Some("browser") => ChannelKind::Browser,
+        _ => ChannelKind::Public,
+    };
+    let body = ["reply.json", "reply.xml", "reply.vtt", "page.txt"]
+        .iter()
+        .find_map(|f| read(f).ok())
+        .ok_or("no reply file")?;
+    let r = Raw {
+        status: 200,
+        body,
+        url: meta["url"].as_str().ok_or("meta has no url")?.to_owned(),
+        retry_after_s: None,
+    };
+    if !adapter.allows(&r.url) {
+        return Err("fixture url is not on its origins".into());
+    }
+    if let Some(blocked) = detect(adapter, &r) {
+        return Err(format!("its own fixture is detected as {:?}", blocked.code));
+    }
+    let items = extract_items(adapter, channel, &r).map_err(|e| format!("{e:?}"))?;
+    let expected: Value =
+        serde_json::from_str(&read("expected.json")?).map_err(|e| e.to_string())?;
+    let got = Value::Array(items.iter().cloned().map(Value::Object).collect());
+    if got != expected {
+        return Err(format!(
+            "extracted items differ; got:\n{}",
+            serde_json::to_string_pretty(&got).unwrap_or_default()
+        ));
+    }
+    let report = check_items(adapter, &items);
+    if !report.ok {
+        return Err(format!("its [check] fails on its fixture: {report:?}"));
+    }
+    Ok(())
+}
+
+/// Browser adapters: `waf.txt` (a consent or bot-check page) must answer `waf`, `login.txt` (the
+/// signed-out wall) must answer `login_required` for every read that needs a login, a page that
+/// is none of the expected ones is `changed`, and a login read ships off.
+#[test]
+fn browser_adapters_name_consent_and_login_pages_and_a_generic_page_is_changed() {
+    let registry = Registry::bundled();
+    let mut problems = Vec::new();
+    let mut seen = 0;
+    for adapter in registry.all() {
+        if adapter.channels.contains(&ChannelKind::Browser) {
+            seen += 1;
+            if let Err(why) = check_blocks(adapter) {
+                problems.push(format!("{}: {why}", adapter.command));
+            }
+        }
+    }
+    assert!(seen > 0);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+fn check_blocks(adapter: &Adapter) -> Result<(), String> {
+    let dir = sites_dir()
+        .join("fixtures")
+        .join(adapter.command.replacen('.', "/", 1));
+    let page = |body: String| Raw {
+        status: 200,
+        body,
+        url: format!("https://{}/", adapter.origins[0]),
+        retry_after_s: None,
+    };
+    let read = |name: &str| {
+        std::fs::read_to_string(dir.join(name)).map_err(|_| format!("no {name} fixture"))
+    };
+    // A consent or bot-check page is `waf` (every login read must say how, others when they can).
+    if adapter.login != Login::None && adapter.detect.waf.is_none() {
+        return Err("a login read has no [detect] waf".into());
+    }
+    if adapter.detect.waf.is_some() {
+        let code = detect(adapter, &page(read("waf.txt")?)).map(|e| e.code);
+        if code != Some(ErrorCode::Waf) {
+            return Err(format!("waf.txt answers {code:?}, not waf"));
+        }
+    }
+    if adapter.login != Login::None {
+        let code = detect(adapter, &page(read("login.txt")?)).map(|e| e.code);
+        if code != Some(ErrorCode::LoginRequired) {
+            return Err(format!("login.txt answers {code:?}, not login_required"));
+        }
+        if adapter.default_on {
+            return Err("a login read must ship off".into());
+        }
+        if adapter.channels != [ChannelKind::Browser] {
+            return Err("a login read is browser only".into());
+        }
+        let none = SiteRules::default();
+        if none.adapter_on(&none, &adapter.command) {
+            return Err("a login read is on when nobody chose".into());
+        }
+    }
+    let generic = page(
+        "- main\n  - heading \"A redesigned page\" [level=1]\n  - link \"Home\" [ref=e1]".into(),
+    );
+    match extract_items(adapter, ChannelKind::Browser, &generic) {
+        Err(e) if e.code == ErrorCode::Changed => Ok(()),
+        other => Err(format!("a generic page answers {other:?}, not changed")),
+    }
 }

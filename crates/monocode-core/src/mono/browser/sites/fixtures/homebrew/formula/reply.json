@@ -1,0 +1,23 @@
+{
+  "name": "tinyparse",
+  "full_name": "tinyparse",
+  "tap": "homebrew/core",
+  "oldnames": [],
+  "aliases": ["tparse"],
+  "desc": "Tiny incremental parser command line tool",
+  "license": "MIT",
+  "homepage": "https://example.org/tinyparse",
+  "versions": { "stable": "2.3.1", "head": "HEAD", "bottle": true },
+  "urls": {
+    "stable": {
+      "url": "https://example.org/tinyparse/tinyparse-2.3.1.tar.gz",
+      "tag": null,
+      "revision": null
+    }
+  },
+  "revision": 0,
+  "dependencies": ["pcre2", "openssl@3"],
+  "build_dependencies": ["cmake"],
+  "deprecated": false,
+  "disabled": false
+}

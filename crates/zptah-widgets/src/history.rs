@@ -139,7 +139,7 @@ impl History {
         true
     }
     fn available(&self) -> bool {
-        !self.cwd.is_empty() && self.cwd != "~"
+        !monocode_core::files::is_unscoped_folder(&self.cwd)
     }
     fn load(&mut self, cx: &mut Context<Self>) {
         if !self.enabled || !self.available() {

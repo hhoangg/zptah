@@ -1,9 +1,6 @@
 // The two WS-T screens of W-06: the catalog home of a desktop and the project's sessions list.
 import { Link } from "@tanstack/react-router";
-import { useCallback, useState } from "react";
-import { createPortal } from "react-dom";
 import { useCatalog } from "@/data";
-import { useLayoutPrefs } from "@/features/layout/layoutPrefs";
 import { ProjectBar } from "@/features/layout/ProjectBar";
 import { Button } from "@/ui/button";
 import { DelayedSpinner } from "@/ui/DelayedSpinner";
@@ -12,7 +9,6 @@ import { Icon } from "@/ui/Icon";
 import { useMediaQuery } from "@/ui/useMediaQuery";
 import { Notice } from "@/ui/Notice";
 import { IconTip } from "@/ui/tooltip";
-import { SessionCard } from "./SessionCard";
 import { useCatalogUnreadMonos } from "./monoSeen";
 import { MonoRow, ProjectRow, accentFor } from "./WorkspaceNav";
 import { ProjectMascot } from "./ProjectMascot";
@@ -42,15 +38,11 @@ export function WorkspaceEmpty({ desktopId }: { desktopId: string }) {
   );
 }
 
-const RECENT_COUNT = 8;
-
-/** `/d/:desktopId`: Monos, projects and the most recent sessions of the desktop. */
+/** `/d/:desktopId`: Monos, projects and the sessions of every project (filter by project, default All). */
 export function HomeScreen({ desktopId }: { desktopId: string }) {
   const catalog = useCatalog();
-  const readOnly = useReadOnly();
   const unread = useCatalogUnreadMonos(desktopId);
   const data = catalog.data;
-  const recent = data ? [...data.sessions].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, RECENT_COUNT) : [];
   const empty = !!data && data.projects.length === 0 && data.monos.length === 0;
   // F-13: with "Monos only" on, the home is the messaging-style Mono list instead of projects and sessions.
   const monosOnly = useMonoPrefs((state) => state.monosOnly);
@@ -100,75 +92,25 @@ export function HomeScreen({ desktopId }: { desktopId: string }) {
               ))}
             </section>
           ) : null}
-          {recent.length > 0 ? (
-            <section aria-label="Recent sessions" className="flex flex-col">
-              <h2 className="px-2.5 pb-1 text-meta font-medium text-muted-text">Recent sessions</h2>
-              {recent.map((session) => (
-                <SessionCard key={session.id} desktopId={desktopId} session={session} readOnly={readOnly} />
-              ))}
-            </section>
-          ) : null}
+          <section aria-label="Sessions" className="flex flex-col">
+            <h2 className="px-2.5 pb-1 text-meta font-medium text-muted-text">Sessions</h2>
+            <SessionListBody desktopId={desktopId} />
+          </section>
         </div>
       )}
     </WorkspaceFrame>
   );
 }
 
-/** F-18: from 1024 px (design-system.md section 11, `--breakpoint-lg`) the app shell shows the project's session list as a sidebar and the New session page fills the chat pane. */
-export const SPLIT_QUERY = "(min-width: 64rem)";
-
 /**
- * The two project routes, `/p/:projectId` (sessions) and `/p/:projectId/new` (New session). Below 1024 px each is
- * its own page. From 1024 px the session list is the app shell's second sidebar (`SessionListPane`) and both URLs show
- * the New session page, which fills the chat pane edge to edge.
- *
- * The New session page is rendered once, while visible, through a portal into a host element that is moved between the
- * full-page slot and the chat pane. React sees the same element in the same place on both sides of 1024 px, so
- * a rotation or a window resize keeps the typed draft, the attachments and the chosen model.
+ * The two project routes, `/p/:projectId` (the project's sessions) and `/p/:projectId/new` (New session). Each is its own
+ * page at every width: the app has one (focused) layout.
  */
 export function ProjectRoute({ desktopId, projectId, page }: { desktopId: string; projectId: string; page: "sessions" | "new" }) {
-  const wideEnough = useMediaQuery(SPLIT_QUERY);
-  const classic = useLayoutPrefs((state) => state.layoutMode) === "classic";
-  // The focused layout keeps the project page and New session as separate pages, like a tablet.
-  const split = wideEnough && classic;
-  // The element of the host that holds focus. React removes the old slot (and the host with it) before the new slot's
-  // ref runs, which drops the focus, so it is remembered here and given back once the host is placed again. A blur
-  // while the host is still in the document is a real one and clears it.
-  const [state] = useState(() => {
-    const element = document.createElement("div");
-    element.className = "flex min-h-0 flex-1 flex-col";
-    const created = { host: element, focused: null as HTMLElement | null };
-    element.addEventListener("focusin", (event) => {
-      created.focused = event.target instanceof HTMLElement ? event.target : null;
-    });
-    element.addEventListener("focusout", () => {
-      queueMicrotask(() => {
-        if (element.isConnected) created.focused = null;
-      });
-    });
-    return created;
-  });
-  const host = state.host;
-  const place = useCallback(
-    (element: HTMLElement | null) => {
-      if (!element || host.parentElement === element) return;
-      element.appendChild(host);
-      const target = state.focused;
-      if (target && host.contains(target) && (document.activeElement === null || document.activeElement === document.body)) target.focus();
-    },
-    [host, state],
-  );
-  const showNew = split || page === "new";
-  return (
-    <>
-      {showNew ? <div ref={place} data-testid={split ? "chat-new-session" : undefined} className="flex min-h-0 flex-1 flex-col" /> : <ProjectScreen desktopId={desktopId} projectId={projectId} />}
-      {/* Mounted only while it can be seen: a phone on the sessions page must not fetch models for it. The draft survives in the per-project store (newSessionDraft.ts). */}
-      {showNew ? createPortal(<NewSessionScreen desktopId={desktopId} projectId={projectId} embedded={split} />, host) : null}
-    </>
-  );
+  return page === "new" ? <NewSessionScreen desktopId={desktopId} projectId={projectId} /> : <ProjectScreen desktopId={desktopId} projectId={projectId} />;
 }
 
-/** `/d/:desktopId/p/:projectId` below 1024 px: the project's sessions list with search and the now-working pill. */
+/** `/d/:desktopId/p/:projectId`: the project's sessions list with search and the now-working pill. */
 export function ProjectScreen({ desktopId, projectId }: { desktopId: string; projectId: string }) {
   const catalog = useCatalog();
   const readOnly = useReadOnly();

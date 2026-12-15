@@ -353,6 +353,62 @@ impl Index {
         Ok(out)
     }
 
+    /// Limits [`Index::ranked`] and [`Index::count`] to these sessions (persisted ids), on this
+    /// connection only.
+    pub fn set_scope(&self, sessions: &[String]) -> Result<(), String> {
+        sql(self.conn.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS recall_scope(session_id TEXT PRIMARY KEY);
+             DELETE FROM temp.recall_scope;",
+        ))?;
+        let mut insert = sql(self
+            .conn
+            .prepare("INSERT OR IGNORE INTO temp.recall_scope(session_id) VALUES(?1)"))?;
+        for id in sessions {
+            sql(insert.execute([id]))?;
+        }
+        Ok(())
+    }
+
+    /// The rows of the scoped sessions that match an FTS5 `expression`, best bm25 rank first:
+    /// `(session_id, row_ix, role, text)`. Call [`Index::set_scope`] first.
+    pub fn ranked(
+        &self,
+        expression: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, usize, String, String)>, String> {
+        let mut statement = sql(self.conn.prepare(
+            "SELECT r.session_id, r.row_ix, r.role, r.text
+             FROM rows_fts JOIN rows r ON r.id = rows_fts.rowid
+             WHERE rows_fts MATCH ?1
+               AND r.session_id IN (SELECT session_id FROM temp.recall_scope)
+             ORDER BY bm25(rows_fts), r.id DESC
+             LIMIT ?2",
+        ))?;
+        let rows = sql(
+            statement.query_map(params![expression, limit as i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)? as usize,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            }),
+        )?;
+        sql(rows.collect())
+    }
+
+    /// How many rows of the scoped sessions match an FTS5 `expression`.
+    pub fn count(&self, expression: &str) -> Result<usize, String> {
+        sql(self.conn.query_row(
+            "SELECT count(*) FROM rows_fts JOIN rows r ON r.id = rows_fts.rowid
+             WHERE rows_fts MATCH ?1
+               AND r.session_id IN (SELECT session_id FROM temp.recall_scope)",
+            [expression],
+            |row| row.get::<_, i64>(0),
+        ))
+        .map(|n| n.max(0) as usize)
+    }
+
     pub fn text(&self, id: i64) -> Result<String, String> {
         sql(self
             .conn

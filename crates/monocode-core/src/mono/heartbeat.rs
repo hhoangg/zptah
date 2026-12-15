@@ -393,6 +393,7 @@ Do one round:
 1. Reread your soul's standing instructions. Do the next round of any recurring check they describe, within the access you were given.
 2. Review your memory and the recent chat below for open commitments or follow-ups you promised.
 3. Scan what changed. Open at most 3 promising items with sessions.read, notes.read or the GitHub CLI before judging them; never load everything.
+4. Check your task board (board.list): for waiting items whose checkAt has passed (checkDue), look again and update or close them with board.update or board.done.
 
 The headlines below are only filtered to your assigned projects, not to your role. Your soul decides what kind of work is yours: skip anything outside it. For example, if you are not meant to review or work on pull requests, ignore PRs entirely. Most headlines will not concern you; that is expected.
 
@@ -761,6 +762,7 @@ mod tests {
         );
         assert!(text.contains("NOTHING_TO_REPORT"));
         assert!(text.contains("ignore PRs entirely"));
+        assert!(text.contains("board.list") && text.contains("checkDue"));
         assert!(text.contains("- Keep CI green"));
         assert!(text.contains("(sessionId 7) · idle 3h"));
         assert!(text.contains("+2 more"));

@@ -1,0 +1,4 @@
+- main
+  - heading "Log in to Reddit" [level=1]
+  - StaticText "By continuing, you agree to our User Agreement and acknowledge our Privacy Policy."
+  - button "Continue" [ref=e5]

@@ -31,7 +31,8 @@ pub fn is_format_char(c: char) -> bool {
 pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     let cloud_fields;
     let fields=match action{
-        "models.list"|"soul.read"|"checkpoint.read"|"habits.list"|"projects.list"=>"",
+        "models.list"|"soul.read"|"checkpoint.read"|"playbook.read"|"habits.list"|"projects.list"=>"",
+        "usage.recent"=>"hours",
         "accounts.list"=>"provider",
         "sessions.list"|"folders.list"|"worktrees.list"=>"project",
         "sessions.read"=>"sessionId project before limit maxChars",
@@ -64,17 +65,20 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "notes.list"=>"limit offset","notes.read"=>"id","notes.write"=>"id title body tags",
         "artifacts.list"=>"kind limit offset","artifacts.read"=>"id","artifacts.write"=>"id kind title body summary",
         "soul.update"=>"text expectedHash","checkpoint.write"=>"text","memory.read"=>"topic","memory.search"=>"query since",
-        "memory.add"=>"fact topic until","memory.replace"=>"find fact topic until","memory.remove"=>"find topic",
+        "recall.search"=>crate::search::recall::FIELDS,
+        "memory.add"=>"fact topic until why how type source confidence","memory.replace"=>"find fact topic until why how type source confidence","memory.remove"=>"find topic","memory.review"=>"",
         "habits.add"=>"name instructions schedule","habits.update"=>"id name instructions schedule enabled","habits.run"|"habits.remove"|"habits.export"=>"id","habits.import"=>"yaml",
         "monos.list"=>"","monos.send"=>"mono message notifyOnReply",
         action if super::channel_main::is_action(action) => super::channel_main::fields(action).unwrap_or_default(),
         "chat.card"=>"type repo number note sessionId options name instructions schedule",
         _=>crate::today::actions::fields(action)
+            .or_else(|| super::board::fields(action))
             .or_else(|| super::workflows::cli::fields(action))
             .ok_or("Unknown app action. Run app help")?,
     };
     // today.* takes lists and flags (items, tags); its handler checks every field strictly.
-    let today = action.starts_with("today.");
+    // board.* takes flags and lists too (all, links); `board::handle` checks every field.
+    let today = action.starts_with("today.") || action.starts_with("board.");
     for (key, value) in input.as_object().ok_or("Input must be an object")? {
         if !fields.split_whitespace().any(|f| f == key) {
             return Err(format!("{action} does not take {key}"));
@@ -130,7 +134,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         {
             return Err(format!("{key} must be true or false"));
         }
-        if ["limit", "offset", "maxChars", "number", "lines"].contains(&key.as_str())
+        if ["limit", "offset", "maxChars", "number", "lines", "hours"].contains(&key.as_str())
             && value.as_u64().is_none()
         {
             return Err(format!("{key} must be a non-negative integer"));
@@ -168,6 +172,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "maxChars",
             "number",
             "lines",
+            "hours",
             "id",
             "sessionId",
             "session",
@@ -200,6 +205,14 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     }
     if action == "sessions.answer" {
         super::needs_input::validate_input(input)?;
+    }
+    // One rule, one message: the handler's range (1 to 168 hours) is checked here too.
+    if action == "usage.recent"
+        && input["hours"]
+            .as_u64()
+            .is_some_and(|h| !(1..=super::playbook::USAGE_MAX_HOURS).contains(&h))
+    {
+        return Err("hours must be 1 to 168".into());
     }
     if input.get("modelSettings").is_some_and(|value| {
         value
@@ -688,6 +701,12 @@ mod tests {
             "runId must be text"
         );
         assert!(ok("workflows.runs", json!({"id": "wf-1", "limit": 3})).is_ok());
+        assert!(ok("usage.recent", json!({"hours": 24})).is_ok());
+        assert!(ok("usage.recent", json!({})).is_ok());
+        assert_eq!(
+            ok("usage.recent", json!({"hours": "24"})).unwrap_err(),
+            "hours must be a non-negative integer"
+        );
         for bad in [json!("3"), json!(-1), json!(1.5)] {
             assert_eq!(
                 ok("workflows.runs", json!({"id": "wf-1", "limit": bad})).unwrap_err(),

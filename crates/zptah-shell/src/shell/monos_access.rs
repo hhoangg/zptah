@@ -8,7 +8,7 @@ use crate::monos::{
     UpdateReply, shell_access::Placement,
 };
 use crate::workflows::{WaitChoice, WorkflowDefaults};
-use gpui::{AnyElement, App, AsyncApp, Entity, Task, WeakEntity, Window};
+use gpui::{AnyElement, App, Entity, Task, WeakEntity, Window};
 use monocode_core::{
     agent::Settings,
     app_update::remote::Request,
@@ -16,7 +16,7 @@ use monocode_core::{
     mono::{cloud_api::CloudTarget, move_api::MoveToCloud},
     project_appearance::ProjectAppearance,
     provider::Kind,
-    session_groups::Groups,
+    session_groups::{Folder, Groups},
     store::{Session, WorkflowStepMark},
 };
 use serde_json::Value;
@@ -74,6 +74,11 @@ impl ShellAccess for ShellLink {
         self.0
             .upgrade()
             .map(|shell| shell.read(cx).mono_groups(project))
+    }
+    fn mono_project_folders(&self, project: &str, cx: &App) -> Option<Vec<Folder>> {
+        self.0
+            .upgrade()
+            .map(|shell| shell.read(cx).mono_project_folders(project))
     }
     fn cloud_archive_in_progress(&self, id: i64, cx: &App) -> Option<bool> {
         self.0
@@ -449,11 +454,6 @@ impl ShellAccess for ShellLink {
     fn click_mono_tab(&self, id: &str, window: &mut Window, cx: &mut App) -> gpui::Result<()> {
         self.0
             .update(cx, |shell, cx| shell.click_mono_tab(id, window, cx))
-    }
-    fn close_mono_overview_in(&self, cx: &mut AsyncApp) -> gpui::Result<()> {
-        self.0.update_in(cx, |shell, window, cx| {
-            shell.close_mono_overview(window, cx)
-        })
     }
     fn preview_local_path(&self, raw: &str, window: &mut Window, cx: &mut App) -> gpui::Result<()> {
         self.0

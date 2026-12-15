@@ -10,6 +10,7 @@
 //!     ├── SOUL.md           who it is; edited by the user or at their request
 //!     ├── MEMORY.md         what it has learned; loads into every turn
 //!     ├── CHECKPOINT.md     its working state, rewritten before a compaction; see `checkpoint`
+//!     ├── PLAYBOOK.md       the process it owns, written by the user only; see `playbook`
 //!     ├── habits.json       what it does on its own, on a schedule
 //!     ├── workflows.json    its workflows, as a pretty JSON list
 //!     ├── workflow-runs/    `<workflow id>.json`: the newest runs of each workflow
@@ -32,6 +33,11 @@ const INDEX_FILE: &str = "index.json";
 const SOUL_FILE: &str = "SOUL.md";
 const MEMORY_FILE: &str = "MEMORY.md";
 pub const CHECKPOINT_FILE: &str = "CHECKPOINT.md";
+/// The process the Mono owns, as the user wrote it. The Mono reads it and has no action that
+/// writes it (`playbook`).
+pub const PLAYBOOK_FILE: &str = "PLAYBOOK.md";
+/// How often each memory fact was recalled (`memory::facts`), kept out of the memory text.
+pub const MEMORY_USES_FILE: &str = "memory-uses.json";
 const MEMORY_DIR: &str = "memory";
 const HABITS_FILE: &str = "habits.json";
 pub const WORKFLOWS_FILE: &str = "workflows.json";
@@ -91,6 +97,15 @@ pub struct AgentFiles {
     /// CHECKPOINT.md: the Mono's working state, empty until it writes one. Not memory.
     #[serde(default)]
     pub checkpoint: String,
+    /// The `<board>` block of the Mono's open task board items (`board::section`), filled in by
+    /// the app from the store; empty when nothing is open. Not a file.
+    #[serde(default)]
+    pub board: String,
+    /// PLAYBOOK.md: the process the Mono owns, written by the user; empty until they write one.
+    #[serde(default)]
+    pub playbook: String,
+    #[serde(default)]
+    pub playbook_hash: String,
     /// Topic notes under memory/, by name without `.md`; not the archive.
     pub topics: Vec<String>,
 }
@@ -106,7 +121,7 @@ pub fn is_workflow_id(id: &str) -> bool {
 }
 
 /// The files the app reads and writes for an agent, relative to its folder:
-/// SOUL.md, MEMORY.md, habits.json, heartbeat.json, workflows.json, one
+/// SOUL.md, MEMORY.md, memory-uses.json, habits.json, heartbeat.json, workflows.json, one
 /// `workflow-runs/<workflow id>.json`, or one `memory/<name>.md`. Nothing nested, nothing
 /// hidden, so a path from the agent's CLI can never leave the folder.
 fn resolve_file(dir: &Path, relative: &str) -> Result<PathBuf, String> {
@@ -114,6 +129,8 @@ fn resolve_file(dir: &Path, relative: &str) -> Result<PathBuf, String> {
         SOUL_FILE,
         MEMORY_FILE,
         CHECKPOINT_FILE,
+        PLAYBOOK_FILE,
+        MEMORY_USES_FILE,
         HABITS_FILE,
         HEARTBEAT_FILE,
         WORKFLOWS_FILE,
@@ -276,6 +293,7 @@ pub fn load(root: &Path, mono: &str, legacy_project: Option<&str>) -> Result<Age
     let memory_path = dir.join(MEMORY_FILE);
     let memory = read_optional(&memory_path)?.unwrap_or_default();
     let checkpoint = read_optional(&dir.join(CHECKPOINT_FILE))?.unwrap_or_default();
+    let playbook = read_optional(&dir.join(PLAYBOOK_FILE))?.unwrap_or_default();
     Ok(AgentFiles {
         id: mono.to_string(),
         soul_hash: content_hash(soul.as_deref().unwrap_or("")),
@@ -284,6 +302,9 @@ pub fn load(root: &Path, mono: &str, legacy_project: Option<&str>) -> Result<Age
         memory,
         memory_path: memory_path.to_string_lossy().into_owned(),
         checkpoint,
+        board: String::new(),
+        playbook_hash: content_hash(&playbook),
+        playbook,
         topics: topics(&dir),
         dir: dir.to_string_lossy().into_owned(),
     })

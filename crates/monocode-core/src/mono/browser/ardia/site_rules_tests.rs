@@ -353,6 +353,112 @@ fn a_mono_can_set_the_adapters_own_default_over_a_different_global_one() {
     assert!(mono.set_option_over(&global, &list, "limit", "9").is_err());
 }
 
+/// A personal list (one `read_warning` marks "Private:") can hold fewer than three items for a
+/// new account, and `site_check` stores a miss in the shared Health, so its `[check]` needs one.
+#[test]
+fn private_lists_need_only_one_item_to_pass_their_check() {
+    let reg = Registry::bundled();
+    let mut found = 0;
+    for adapter in reg.all() {
+        let command = adapter.command.as_str();
+        let private = rules::read_warning(command).is_some_and(|w| w.starts_with("Private:"));
+        if private {
+            found += 1;
+            if let Some(check) = adapter.check.as_ref() {
+                assert_eq!(
+                    check.min_count, 1,
+                    "{command}: a personal list may be short"
+                );
+            }
+        }
+    }
+    assert!(found >= 8, "the private lists are found: {found}");
+}
+
+/// `site_check` runs `[check]` on a live page and stores a failure in the shared Health. A list
+/// only its owner can open (saved, upvoted, bookmarks, connections) fails for every other
+/// account, so a `[check]` that names a fixed account would show a sound adapter as broken: such
+/// a read has no `[check]` page, and `site_check` says so.
+#[test]
+fn no_owner_only_read_checks_a_fixed_account() {
+    let reg = Registry::bundled();
+    // Derived from `read_warning`, so the next private list cannot slip past: every read marked
+    // "Private:" is owner-only.
+    let mut owner_only = 0;
+    for adapter in reg.all() {
+        let command = adapter.command.as_str();
+        if rules::read_warning(command).is_some_and(|w| w.starts_with("Private:")) {
+            owner_only += 1;
+            assert!(
+                adapter.check.as_ref().is_none_or(|c| c.args.is_empty()),
+                "{command}: an owner-only read must not check a fixed account"
+            );
+        }
+    }
+    assert!(owner_only >= 8, "the private lists are found: {owner_only}");
+    // Reads of one post, job or thread by id have no known long-lived public id either. Derived,
+    // so the next id-based browser read cannot slip past: a browser-only read whose `[check]`
+    // sets `id` or `thread` has no `[check]`. `youtube.playlist` is the one real id (the uploads
+    // list of a public channel, which stays open).
+    let mut by_id = 0;
+    for adapter in reg.all() {
+        let browser_only = adapter.channels == [crate::mono::browser::sites::ChannelKind::Browser];
+        let command = adapter.command.as_str();
+        if browser_only && (adapter.args.contains_key("id") || adapter.args.contains_key("thread"))
+        {
+            by_id += 1;
+            assert!(
+                command == "youtube.playlist" || adapter.check.is_none(),
+                "{command}: no placeholder id as a check page"
+            );
+        }
+    }
+    assert!(by_id >= 6, "the by-id browser reads are found: {by_id}");
+    for command in [
+        "twitter.thread",
+        "linkedin.job_detail",
+        "gmail.thread",
+        "upwork.detail",
+        "indeed.job",
+    ] {
+        assert!(reg.get(command).unwrap().check.is_none(), "{command}");
+    }
+}
+
+#[test]
+fn private_list_reads_carry_a_warning_and_public_ones_do_not() {
+    use crate::mono::browser::sites::rules::read_warning;
+    let reg = Registry::bundled();
+    let warned = [
+        "linkedin.connections",
+        "instagram.saved",
+        "reddit.saved",
+        "reddit.upvoted",
+        "twitter.bookmarks",
+        "youtube.history",
+        "youtube.watch_later",
+        "youtube.subscriptions",
+    ];
+    for command in warned {
+        let adapter = reg
+            .get(command)
+            .unwrap_or_else(|| panic!("{command} is bundled"));
+        assert!(!adapter.default_on, "{command} ships off");
+        assert!(
+            read_warning(command).is_some_and(|w| w.starts_with("Private:")),
+            "{command}"
+        );
+    }
+    for command in [
+        "hn.top",
+        "linkedin.profile",
+        "reddit.thread",
+        "twitter.search",
+    ] {
+        assert!(read_warning(command).is_none(), "{command}");
+    }
+}
+
 #[test]
 fn normalize_drops_unknown_commands_channels_and_bad_options() {
     let mut rules = SiteRules {
@@ -505,4 +611,59 @@ fn the_tool_status_names_the_yt_dlp_version() {
     assert_eq!(pinned.ytdlp, rules::YtDlp::Pinned(YTDLP_VERSION.into()));
     let other = status(vec!["yt-dlp"], "2020.01.01");
     assert_eq!(other.ytdlp, rules::YtDlp::Other("2020.01.01".into()));
+}
+
+// ---- reads that need a login ship off ----
+
+#[test]
+fn a_read_that_needs_a_login_is_off_until_turned_on_and_a_mono_can_turn_it_on() {
+    let registry = Registry::bundled();
+    let page = include_str!("../sites/fixtures/twitter/timeline/page.txt");
+    let fetch = Arc::new(Fetch {
+        reply: Mutex::new(reply(&[])),
+        calls: AtomicUsize::new(0),
+        seen: Mutex::new(Vec::new()),
+    });
+    let a = act_with(BrowserLevel::ReadOnly, no_limits());
+    a.up.set_sites(registry.clone(), fetch.clone());
+    a.up.policy_changed(&Policy::ardia(BrowserLevel::ReadOnly, vec![]));
+    a.r.runner.lock().snapshot = Some(page.to_owned());
+    // Nobody chose: it is off, and nothing was opened.
+    let (error, text) = a.call("site_read", json!({"command": "twitter.timeline"}));
+    assert!(error, "{text}");
+    assert_eq!(envelope(&text)["error"]["code"], "disabled", "{text}");
+    assert_eq!(a.r.runner.count("tabs open"), 0);
+    let (_, list) = a.call("site_list", json!({"site": "twitter"}));
+    let commands = envelope(&list)["commands"].as_array().unwrap().clone();
+    assert!(!commands.is_empty());
+    assert!(commands.iter().all(|c| c["enabled"] == false
+        && c["default_enabled"] == false
+        && c["login"] == "required"));
+    // The Mono turns that one on: it reads in its own tab. Another one stays off.
+    let on = SiteRules {
+        adapters: [("twitter.timeline".to_owned(), true)].into(),
+        ..Default::default()
+    };
+    a.up.policy_changed(&Policy::ardia(BrowserLevel::ReadOnly, vec![]).with_site(on.clone()));
+    let (error, text) = a.call("site_read", json!({"command": "twitter.timeline"}));
+    assert!(!error, "{text}");
+    assert_eq!(envelope(&text)["ok"], true, "{text}");
+    assert_eq!(a.r.runner.count("tabs open"), 1);
+    let (error, text) = a.call("site_read", json!({"command": "twitter.bookmarks"}));
+    assert!(error, "{text}");
+    assert_eq!(envelope(&text)["error"]["code"], "disabled", "{text}");
+    // As a choice it differs from the default (off), so it is an exception; turning it off again
+    // says what the default says and is none.
+    let none = SiteRules::default();
+    assert_eq!(
+        on.exceptions(&none, &registry).adapters,
+        ["twitter.timeline"]
+    );
+    let off = SiteRules {
+        adapters: [("twitter.timeline".to_owned(), false)].into(),
+        ..Default::default()
+    };
+    assert!(off.exceptions(&none, &registry).is_empty());
+    assert!(!none.adapter_on(&none, "twitter.timeline"));
+    assert!(none.adapter_on(&none, "hn.top"));
 }

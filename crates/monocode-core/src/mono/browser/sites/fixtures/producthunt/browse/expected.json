@@ -1,0 +1,17 @@
+[
+  {
+    "name": "Tinyparse",
+    "tagline": "A tiny parser generator for Rust",
+    "reviews": 1204
+  },
+  {
+    "name": "Notekeeper",
+    "tagline": "Plain text notes that sync everywhere",
+    "reviews": 310
+  },
+  {
+    "name": "Gridly",
+    "tagline": "Spreadsheets for small teams",
+    "reviews": 87
+  }
+]

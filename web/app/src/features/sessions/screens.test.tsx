@@ -5,7 +5,8 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { FIXTURE_HANDLERS } from "@monoptah/mock-desktop";
-import { registerPersistAdapter, MemoryPersistAdapter, type PersistAdapter } from "@/data";
+import { KNOWN_CAPABILITIES } from "@monoptah/protocol";
+import { catalogKey, registerPersistAdapter, MemoryPersistAdapter, type PersistAdapter } from "@/data";
 import { getLinkConnection, resetLinkConnections } from "@/link";
 import { clearLinkStores } from "@/link/store.ts";
 import { createQueryClient } from "@/lib/queryClient";
@@ -80,14 +81,16 @@ function mount(path: string, options: MockLinkOptions & { empty?: boolean } = {}
 }
 
 describe("catalog home", () => {
-  it("lists projects, Monos and recent sessions of the desktop", async () => {
+  it("lists projects, Monos and the sessions of every project of the desktop", async () => {
     mount("");
     expect(await screen.findByRole("heading", { level: 1, name: "Workspace" })).toBeInTheDocument();
     const projects = await screen.findByRole("region", { name: "Projects" });
     expect(within(projects).getByText("Example Alpha")).toBeInTheDocument();
     expect(within(projects).getByText("Gamma Service")).toBeInTheDocument();
     expect(within(screen.getByRole("region", { name: "Monos" })).getByText("Example Mono")).toBeInTheDocument();
-    expect(within(screen.getByRole("region", { name: "Recent sessions" })).getAllByTestId("session-card").length).toBe(8);
+    const sessions = screen.getByRole("region", { name: "Sessions" });
+    expect((await within(sessions).findAllByTestId("session-card")).length).toBeGreaterThan(0);
+    expect(within(sessions).getByRole("searchbox", { name: "Search sessions" })).toBeInTheDocument();
   });
 
   it("draws each Mono with the mascot and color the desktop sent, not an initial", async () => {
@@ -114,7 +117,7 @@ describe("catalog home", () => {
     stubMatchMedia(true);
     mount("");
     await screen.findByRole("heading", { level: 1, name: "Workspace" });
-    await screen.findByRole("region", { name: "Recent sessions" });
+    await screen.findByRole("region", { name: "Sessions" });
     expect(screen.queryByRole("region", { name: "Projects" })).toBeNull();
   });
 
@@ -294,13 +297,14 @@ describe("workspace drawer (F-12)", () => {
     }
   });
 
-  it("has no desktop name row, Filter projects input or filter button", async () => {
+  it("has no desktop name row or Filter projects input; its one filter button is the Monos project filter", async () => {
     const user = userEvent.setup();
     mount("");
     const nav = await openDrawer(user);
     await within(nav).findByText("Example Alpha");
     expect(within(nav).queryByRole("searchbox")).toBeNull();
-    expect(within(nav).queryByRole("button", { name: /^Filter/ })).toBeNull();
+    expect(within(nav).queryByRole("button", { name: /^Filter projects/ })).toBeNull();
+    expect(within(nav).getAllByRole("button", { name: /^Filter/ }).map((button) => button.getAttribute("aria-label"))).toEqual(["Filter Monos"]);
   });
 
   it("shows every Mono and project even with a narrowing filter saved by an older version", async () => {
@@ -313,7 +317,8 @@ describe("workspace drawer (F-12)", () => {
     expect(within(nav).getByRole("region", { name: "Projects" })).toBeInTheDocument();
     expect(within(nav).getByText("Example Alpha")).toBeInTheDocument();
     expect(within(nav).getByText("Gamma Service")).toBeInTheDocument();
-    expect(within(nav).queryByRole("button", { name: /^Filter/ })).toBeNull();
+    // The old saved filter is ignored; the only filter is the Monos project filter, off (All).
+    expect(within(nav).getAllByRole("button", { name: /^Filter/ }).map((button) => button.getAttribute("aria-label"))).toEqual(["Filter Monos"]);
   });
 
   it("puts New Mono in the Monos heading row", async () => {
@@ -526,9 +531,13 @@ function stubQueries(matching: string[]) {
   })) as unknown as typeof window.matchMedia;
 }
 
-describe("project screen wide layout (F-18, design-system.md section 11)", () => {
-  it("below 1024 px the list and New session stay separate pages (tablet and phone)", async () => {
-    stubQueries(["(min-width: 640px)"]);
+describe("project screens: one layout at every width", () => {
+  it.each([
+    ["a phone", ["(min-width: 640px)"]],
+    ["a tablet", ["(min-width: 640px)"]],
+    ["a desktop", ["(min-width: 640px)", "(min-width: 64rem)"]],
+  ])("on %s the project URL is the project's sessions page and New session is its own page", async (_name, queries) => {
+    stubQueries(queries);
     mount("/p/proj-alpha");
     await screen.findByRole("heading", { level: 1, name: "Example Alpha" });
     expect(screen.queryByTestId("chat-new-session")).toBeNull();
@@ -536,152 +545,22 @@ describe("project screen wide layout (F-18, design-system.md section 11)", () =>
     expect(screen.getByRole("link", { name: "New session" })).toHaveAttribute("href", `/d/${DESKTOP_ID}/p/proj-alpha/new`);
   });
 
-  it("below 1024 px /new is the full page with its own header", async () => {
-    stubQueries(["(min-width: 640px)"]);
+  it.each([
+    ["below 1024 px", ["(min-width: 640px)"]],
+    ["from 1024 px", ["(min-width: 640px)", "(min-width: 64rem)"]],
+  ])("%s /new is the full page with its own header and a way back", async (_name, queries) => {
+    stubQueries(queries);
     mount("/p/proj-alpha/new");
-    expect(await screen.findByTestId("new-session-screen")).not.toHaveAttribute("data-embedded");
+    expect(await screen.findByTestId("new-session-screen")).toBeInTheDocument();
     // Let the catalog arrive before the test ends, so the link is not torn down mid-handshake.
     await screen.findByText("Example Alpha");
     expect(screen.getByRole("heading", { level: 1, name: "New session" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back" })).toBeInTheDocument();
     expect(screen.queryByTestId("chat-new-session")).toBeNull();
   });
-
-  it("from 1024 px the project URL shows the New session page filling the chat; the list is the app shell's sidebar", async () => {
-    stubQueries(["(min-width: 640px)", "(min-width: 64rem)"]);
-    mount("/p/proj-alpha");
-    const chat = await screen.findByTestId("chat-new-session");
-    const embedded = await within(chat).findByTestId("new-session-screen");
-    expect(embedded).toHaveAttribute("data-embedded", "true");
-    expect(within(chat).getByRole("heading", { level: 2, name: "What should we work on?" })).toBeInTheDocument();
-    // The sessions page of the narrow layout is gone (the SessionListPane of the shell carries the list, see layout.test.tsx).
-    expect(screen.queryByTestId("sessions-list")).toBeNull();
-    // Edge to edge: the page fills the chat with no card of its own.
-    expect(chat).toHaveClass("min-h-0", "flex-1");
-    expect(embedded.className).not.toMatch(/rounded|border|max-w-/);
-    await screen.findByText("Example Alpha");
-  });
-
-  it("from 1024 px the /new URL shows the same chat, so a bookmark or a link still lands on it", async () => {
-    stubQueries(["(min-width: 640px)", "(min-width: 64rem)"]);
-    mount("/p/proj-alpha/new");
-    const chat = await screen.findByTestId("chat-new-session");
-    expect(await within(chat).findByTestId("new-session-screen")).toHaveAttribute("data-embedded", "true");
-  });
 });
 
-describe("New session survives crossing 1024 px (F-18)", () => {
-  /** A matchMedia stub whose 64rem query can be flipped, notifying subscribers like a real window resize. */
-  function flippable(initial: boolean) {
-    let wide = initial;
-    const listeners = new Set<() => void>();
-    window.matchMedia = ((query: string) => ({
-      get matches() {
-        return query === "(min-width: 64rem)" ? wide : query === "(min-width: 640px)";
-      },
-      media: query,
-      onchange: null,
-      addEventListener: (_: string, listener: () => void) => listeners.add(listener),
-      removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => false,
-    })) as unknown as typeof window.matchMedia;
-    return (next: boolean) => {
-      wide = next;
-      act(() => listeners.forEach((listener) => listener()));
-    };
-  }
-
-  it("keeps the typed draft when a narrow /new page becomes the split layout and back", async () => {
-    const setWide = flippable(false);
-    const user = userEvent.setup();
-    mount("/p/proj-alpha/new");
-    const field = await screen.findByRole("textbox", { name: "Message" });
-    await screen.findByText("Example Alpha");
-    await user.type(field, "keep this draft");
-
-    setWide(true);
-    const split = await screen.findByTestId("chat-new-session");
-    expect(within(split).getByTestId("new-session-screen")).toHaveAttribute("data-embedded", "true");
-    expect(within(split).getByRole("textbox", { name: "Message" })).toBe(field);
-    expect(field).toHaveValue("keep this draft");
-
-    setWide(false);
-    await waitFor(() => expect(screen.queryByTestId("chat-new-session")).toBeNull());
-    expect(screen.getByRole("textbox", { name: "Message" })).toBe(field);
-    expect(field).toHaveValue("keep this draft");
-    expect(screen.getByTestId("new-session-screen")).not.toHaveAttribute("data-embedded");
-  });
-
-  it("does not move focus into the side pane when the project list opens wide (embedded: no autofocus)", async () => {
-    stubQueries(["(min-width: 640px)", "(min-width: 64rem)"]);
-    mount("/p/proj-alpha");
-    const split = await screen.findByTestId("chat-new-session");
-    await within(split).findByTestId("new-session-screen");
-    expect(within(split).getByRole("textbox", { name: "Message" })).not.toHaveFocus();
-  });
-});
-
-describe("New session draft on the sessions URL across 1024 px (F-18)", () => {
-  function flippable(initial: boolean) {
-    let wide = initial;
-    const listeners = new Set<() => void>();
-    window.matchMedia = ((query: string) => ({
-      get matches() {
-        return query === "(min-width: 64rem)" ? wide : query === "(min-width: 640px)";
-      },
-      media: query,
-      onchange: null,
-      addEventListener: (_: string, listener: () => void) => listeners.add(listener),
-      removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => false,
-    })) as unknown as typeof window.matchMedia;
-    return (next: boolean) => {
-      wide = next;
-      act(() => listeners.forEach((listener) => listener()));
-    };
-  }
-
-  it("keeps a draft typed in the side pane through wide, narrow, wide", async () => {
-    const setWide = flippable(true);
-    const user = userEvent.setup();
-    mount("/p/proj-alpha");
-    const split = await screen.findByTestId("chat-new-session");
-    await within(split).findByText("Example Alpha");
-    const field = within(split).getByRole("textbox", { name: "Message" });
-    await user.type(field, "side pane draft");
-
-    setWide(false);
-    await waitFor(() => expect(screen.queryByTestId("chat-new-session")).toBeNull());
-    expect(screen.queryByTestId("new-session-screen")).toBeNull();
-
-    setWide(true);
-    const again = await screen.findByTestId("chat-new-session");
-    const back = within(again).getByRole("textbox", { name: "Message" });
-    expect(back).not.toBe(field); // the page was unmounted while narrow; the store gave the draft back
-    expect(back).toHaveValue("side pane draft");
-  });
-
-  it("restores focus to the field after the host moves between the page and the pane", async () => {
-    const setWide = flippable(false);
-    const user = userEvent.setup();
-    mount("/p/proj-alpha/new");
-    const field = await screen.findByRole("textbox", { name: "Message" });
-    await screen.findByText("Example Alpha");
-    await user.click(field);
-    expect(document.activeElement).toBe(field);
-    setWide(true);
-    await screen.findByTestId("chat-new-session");
-    expect(document.activeElement).toBe(field);
-    setWide(false);
-    await waitFor(() => expect(screen.queryByTestId("chat-new-session")).toBeNull());
-    expect(document.activeElement).toBe(field);
-  });
-});
-
-describe("narrow sessions page does not load the New session page (F-18)", () => {
+describe("the sessions page does not load the New session page", () => {
   function spyRequests() {
     const methods: string[] = [];
     const connection = getLinkConnection(DESKTOP_ID);
@@ -693,8 +572,11 @@ describe("narrow sessions page does not load the New session page (F-18)", () =>
     return methods;
   }
 
-  it("sends no models.list or cloud.startOptions on the sessions URL below 1024 px, and does once wide", async () => {
-    stubQueries(["(min-width: 640px)"]);
+  it.each([
+    ["below 1024 px", ["(min-width: 640px)"]],
+    ["from 1024 px", ["(min-width: 640px)", "(min-width: 64rem)"]],
+  ])("sends no models.list or cloud.startOptions on the sessions URL %s", async (_name, queries) => {
+    stubQueries(queries);
     mount("/p/proj-alpha");
     const methods = spyRequests();
     await screen.findByRole("heading", { level: 1, name: "Example Alpha" });
@@ -707,9 +589,142 @@ describe("narrow sessions page does not load the New session page (F-18)", () =>
 
   it("does ask for models when the New session page is on screen (the spy sees them)", async () => {
     stubQueries(["(min-width: 640px)", "(min-width: 64rem)"]);
-    mount("/p/proj-alpha");
+    mount("/p/proj-alpha/new");
     const methods = spyRequests();
-    await screen.findByTestId("chat-new-session");
+    await screen.findByTestId("new-session-screen");
     await waitFor(() => expect(methods).toContain("models.list"));
+  });
+});
+
+describe("session list of every project: the Project filter (default All)", () => {
+  function spyList() {
+    const calls: Record<string, unknown>[] = [];
+    const connection = getLinkConnection(DESKTOP_ID);
+    const original = connection.request.bind(connection);
+    connection.request = ((method: string, ...rest: unknown[]) => {
+      if (method === "sessions.list") calls.push(rest[0] as Record<string, unknown>);
+      return (original as (...args: unknown[]) => unknown)(method, ...rest);
+    }) as typeof connection.request;
+    return calls;
+  }
+  const crossProject = (desktop: Parameters<NonNullable<MockLinkOptions["seed"]>>[0]) => {
+    desktop.world.createFolder(undefined, ["sess-local-files", "sess-sandbox-stopped"], "Across projects");
+  };
+  const openFilter = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(await screen.findByRole("button", { name: /^Filter sessions/ }));
+    return screen.findByRole("menu");
+  };
+
+  it("opens on All: no projectId is sent, the filter shows no active state and All projects is checked", async () => {
+    const user = userEvent.setup();
+    mount("");
+    const calls = spyList();
+    await within(await screen.findByRole("region", { name: "Sessions" })).findAllByTestId("session-card");
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) expect("projectId" in call).toBe(false);
+    const menu = await openFilter(user);
+    expect(within(menu).getByRole("menuitemradio", { name: "All projects" })).toHaveAttribute("aria-checked", "true");
+    expect(within(menu).getByRole("menuitemradio", { name: "Example Beta" })).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("choosing a project asks the desktop for that project's sessions, and All again drops the project", async () => {
+    const user = userEvent.setup();
+    mount("");
+    const calls = spyList();
+    await within(await screen.findByRole("region", { name: "Sessions" })).findAllByTestId("session-card");
+    await user.click(within(await openFilter(user)).getByRole("menuitemradio", { name: "Example Beta" }));
+    await waitFor(() => expect(calls.at(-1)).toMatchObject({ projectId: "proj-beta" }));
+    expect(await screen.findByRole("button", { name: "Filter sessions, on" })).toBeInTheDocument();
+    const list = await screen.findByTestId("sessions-list");
+    await waitFor(() => {
+      const ids = within(list).getAllByTestId("session-card").map((card) => card.dataset.sessionId);
+      expect(ids.length).toBeGreaterThan(0);
+      // Alpha's seeded sessions are gone from the list.
+      expect(ids.some((id) => id?.startsWith("sess-seed-") || id === "sess-local-1")).toBe(false);
+    });
+    await user.click(within(await openFilter(user)).getByRole("menuitemradio", { name: "All projects" }));
+    await waitFor(() => expect("projectId" in (calls.at(-1) as object)).toBe(false));
+    expect(await screen.findByRole("button", { name: "Filter sessions" })).toBeInTheDocument();
+  });
+
+  it("the Agents of the menu follow the project filter: a project with no session offers none", async () => {
+    const user = userEvent.setup();
+    mount("");
+    await within(await screen.findByRole("region", { name: "Sessions" })).findAllByTestId("session-card");
+    const all = await openFilter(user);
+    expect(within(all).getAllByRole("menuitemcheckbox").length).toBeGreaterThan(0);
+    await user.click(within(all).getByRole("menuitemradio", { name: "Gamma Service" }));
+    await waitFor(() => expect(screen.queryByTestId("session-card")).toBeNull());
+    expect(within(await openFilter(user)).queryAllByRole("menuitemcheckbox")).toHaveLength(0);
+  });
+
+  it("a desktop without allSessions lists one project at a time: the first project, no All, and never a projectless request", async () => {
+    const user = userEvent.setup();
+    mount("", { capabilities: KNOWN_CAPABILITIES.filter((name) => name !== "allSessions" && name !== "fileTransfer" && name !== "terminal") });
+    const calls = spyList();
+    await within(await screen.findByRole("region", { name: "Sessions" })).findAllByTestId("session-card");
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) expect(call).toMatchObject({ projectId: "proj-alpha" });
+    const menu = await openFilter(user);
+    expect(within(menu).queryByRole("menuitemradio", { name: "All projects" })).toBeNull();
+    expect(within(menu).getByRole("menuitemradio", { name: "Example Alpha" })).toHaveAttribute("aria-checked", "true");
+    await user.click(within(menu).getByRole("menuitemradio", { name: "Example Beta" }));
+    await waitFor(() => expect(calls.at(-1)).toMatchObject({ projectId: "proj-beta" }));
+    for (const call of calls) expect(call.projectId).toBeTruthy();
+  });
+
+  it("drops a chosen project that is no longer one of the device's projects and falls back to All", async () => {
+    const user = userEvent.setup();
+    const { queryClient } = mount("");
+    const calls = spyList();
+    await within(await screen.findByRole("region", { name: "Sessions" })).findAllByTestId("session-card");
+    await user.click(within(await openFilter(user)).getByRole("menuitemradio", { name: "Example Beta" }));
+    await waitFor(() => expect(calls.at(-1)).toMatchObject({ projectId: "proj-beta" }));
+    // The desktop stops sharing Example Beta: later catalogs no longer list it.
+    const connection = getLinkConnection(DESKTOP_ID);
+    const original = connection.request.bind(connection) as unknown as (method: string, ...rest: unknown[]) => Promise<Record<string, unknown>>;
+    connection.request = (async (method: string, ...rest: unknown[]) => {
+      const result = await original(method, ...rest);
+      if (method !== "workspace.list") return result;
+      return { ...result, projects: (result.projects as { id: string }[]).filter((project) => project.id !== "proj-beta") };
+    }) as unknown as typeof connection.request;
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: catalogKey(DESKTOP_ID) });
+    });
+    await waitFor(() => expect("projectId" in (calls.at(-1) as object)).toBe(false));
+    expect(within(await openFilter(user)).getByRole("menuitemradio", { name: "All projects" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("the project list of a project's own page has no Project section: the project is fixed there", async () => {
+    const user = userEvent.setup();
+    mount("/p/proj-alpha");
+    const menu = await openFilter(user);
+    expect(within(menu).queryByRole("menuitemradio", { name: "All projects" })).toBeNull();
+    expect(within(menu).getByRole("menuitemradio", { name: "All sessions" })).toBeInTheDocument();
+  });
+
+  it("groups sessions of two projects into the one global folder under All", async () => {
+    mount("", { seed: crossProject });
+    const folder = await screen.findByRole("region", { name: "Folder Across projects" });
+    const ids = within(folder).getAllByTestId("session-card").map((card) => card.dataset.sessionId);
+    expect(ids).toEqual(["sess-local-files", "sess-sandbox-stopped"]);
+    // The loose list does not repeat them.
+    expect(within(screen.getByRole("list", { name: "Sessions" })).queryByText("Stopped sandbox work")).toBeNull();
+  });
+
+  it("under a project filter a folder shows only that project's sessions, and is hidden when none is left", async () => {
+    const user = userEvent.setup();
+    mount("", { seed: crossProject });
+    await screen.findByRole("region", { name: "Folder Across projects" });
+    await user.click(within(await openFilter(user)).getByRole("menuitemradio", { name: "Example Beta" }));
+    await waitFor(() => {
+      const folder = screen.getByRole("region", { name: "Folder Across projects" });
+      expect(within(folder).getAllByTestId("session-card").map((card) => card.dataset.sessionId)).toEqual(["sess-sandbox-stopped"]);
+    });
+    // Gamma has no session at all: neither folder is shown.
+    await user.click(within(await openFilter(user)).getByRole("menuitemradio", { name: "Gamma Service" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: /^Folder / })).toBeNull());
+    await user.click(within(await openFilter(user)).getByRole("menuitemradio", { name: "All projects" }));
+    expect(await screen.findByRole("region", { name: "Folder Across projects" })).toBeInTheDocument();
   });
 });

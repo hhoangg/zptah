@@ -1,0 +1,17 @@
+[
+  {
+    "id": "org.demo.TinyViewer",
+    "name": "TinyViewer",
+    "summary": "A small image and document viewer",
+    "developer": "Demo Org",
+    "license": "GPL-3.0-or-later",
+    "eol": false,
+    "categories": [
+      "Graphics",
+      "Viewer"
+    ],
+    "version": "5.0.1",
+    "released": 1796169600,
+    "homepage": "https://example.org/tinyviewer"
+  }
+]

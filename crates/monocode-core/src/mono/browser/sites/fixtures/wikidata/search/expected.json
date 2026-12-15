@@ -1,0 +1,22 @@
+[
+  {
+    "id": "Q900001",
+    "label": "parser",
+    "description": "program that analyses text against a grammar",
+    "matched": "parser",
+    "url": "https://www.wikidata.org/wiki/Q900001"
+  },
+  {
+    "id": "Q900002",
+    "label": "Parser combinator",
+    "description": "higher-order function used to build parsers",
+    "matched": "Parser combinator",
+    "url": "https://www.wikidata.org/wiki/Q900002"
+  },
+  {
+    "id": "Q900003",
+    "label": "Lark",
+    "matched": "Lark parser",
+    "url": "https://www.wikidata.org/wiki/Q900003"
+  }
+]

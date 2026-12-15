@@ -528,7 +528,10 @@ pub const KNOWN_CAPABILITIES: &[&str] = &[
     "visualControls",
     "workflows",
     "hostHealth",
+    "deviceApproval",
     "monoFullAccess",
+    "allSessions",
+    "globalFolders",
 ];
 
 /// Codes in the ERROR relay frame body.

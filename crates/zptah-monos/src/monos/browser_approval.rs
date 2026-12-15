@@ -220,13 +220,17 @@ impl Monos {
         self.browser_surfaces_refresh(with_rules, cx);
     }
 
-    /// Rebuilds the browser surface of every Mono that has its browser on.
+    /// Rebuilds the approval surface of every Mono that has its browser on or a card open (an
+    /// app action its autonomy sent for approval, see `mono::autonomy`).
     pub fn browser_surfaces_refresh(&mut self, with_rules: bool, cx: &mut Context<Self>) {
         let ids: Vec<String> = self
             .roster
             .monos
             .iter()
-            .filter(|m| m.browser.as_ref().is_some_and(|b| b.enabled))
+            .filter(|m| {
+                m.browser.as_ref().is_some_and(|b| b.enabled)
+                    || approval::existing_queue(&m.id).is_some_and(|q| q.has_pending())
+            })
             .map(|m| m.id.clone())
             .collect();
         for id in ids {
@@ -325,6 +329,11 @@ impl Monos {
             .get(mono_id)
             .filter(|m| m.chat_type == ChatType::Single)
             .and_then(|m| m.session_id);
+        let threads_mono = self
+            .roster
+            .get(mono_id)
+            .is_some_and(|m| m.chat_type == ChatType::Threads);
+        let main_session = self.main_session(mono_id);
         let mut any_changed = false;
         if views.is_empty() {
             // No loaded chat: the Mono itself is the slot, so its Settings page still follows.
@@ -355,6 +364,17 @@ impl Monos {
                             || (permanent == Some(session) && !known.contains(&card.session_id))
                             // A habit or heartbeat run's card shows in the thread its report went to.
                             || self.run_thread_session(card.session_id) == Some(session)
+                            // A Threads Mono's autonomy card shows in the thread whose call
+                            // asked, else in the main channel.
+                            || (threads_mono
+                                && card.session_id == monocode_core::mono::autonomy::CARD_SESSION
+                                && self
+                                    .autonomy_card_sessions
+                                    .get(&card.id)
+                                    .copied()
+                                    .filter(|s| known.contains(s))
+                                    .or(main_session)
+                                    == Some(session))
                     })
                     .cloned()
                     .collect(),

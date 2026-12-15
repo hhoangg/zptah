@@ -192,15 +192,15 @@ export function trackSessions(desktopId: string, sessions: readonly ActivitySess
   if (changed) publish({ desktopId, working, finished, arrivals });
 }
 
-/** A project's sessions at work, finished, and newly arrived. */
-export function useSessionActivity(projectId: string) {
+/** A project's sessions (every project's with `null`) at work, finished, and newly arrived. */
+export function useSessionActivity(projectId: string | null) {
   const working = useActivityStore((state) => state.working);
   const finished = useActivityStore((state) => state.finished);
   const arrivals = useActivityStore((state) => state.arrivals);
   return useMemo(
     () => ({
-      working: working.filter((session) => session.projectId === projectId),
-      finished: finished.filter((entry) => entry.session.projectId === projectId),
+      working: projectId === null ? working : working.filter((session) => session.projectId === projectId),
+      finished: projectId === null ? finished : finished.filter((entry) => entry.session.projectId === projectId),
       arrivals,
     }),
     [working, finished, arrivals, projectId],

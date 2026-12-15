@@ -4,13 +4,14 @@
 import { useState, type FormEvent } from "react";
 import { FOLDER_NAME_MAX, type FolderCard, type SessionCard } from "@monoptah/protocol";
 import { useCatalog, useLinkMutation } from "@/data";
+import { useCapability } from "@/version";
 import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/ConfirmDialog";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/ui/dialog";
 import { Field } from "@/ui/Field";
 import { Icon } from "@/ui/Icon";
 import { cn } from "@/lib/utils";
-import { folderColor, folderOf, projectFolders } from "./folders";
+import { folderColor, folderOf, folderProjectParam, scopeFolders } from "./folders";
 import { useRefreshSessions } from "./SessionActionDialogs";
 
 interface SessionDialogProps {
@@ -20,7 +21,7 @@ interface SessionDialogProps {
   onOpenChange: (open: boolean) => void;
 }
 
-/** "Add to folder": the project's folders to move the session into, or a name for a new one. */
+/** "Add to folder": the folders to move the session into, or a name for a new one. */
 export function AddToFolderDialog({ desktopId, session, open, onOpenChange }: SessionDialogProps) {
   // Re-mounted per opening, so the field starts empty.
   return (
@@ -32,7 +33,9 @@ export function AddToFolderDialog({ desktopId, session, open, onOpenChange }: Se
 
 function AddToFolderForm({ desktopId, session, onOpenChange }: Omit<SessionDialogProps, "open">) {
   const catalog = useCatalog();
-  const folders = projectFolders(catalog.data?.folders, session.projectId);
+  const globalFolders = useCapability("globalFolders");
+  const folders = scopeFolders(catalog.data?.folders, session.projectId);
+  const scope = folderProjectParam(globalFolders, session.projectId);
   const current = folderOf(folders, session.id);
   const [name, setName] = useState("");
   const move = useLinkMutation("folder.move");
@@ -48,7 +51,7 @@ function AddToFolderForm({ desktopId, session, onOpenChange }: Omit<SessionDialo
   const pick = (folder: FolderCard) => {
     if (pending) return;
     if (folder.id === current?.id) return onOpenChange(false);
-    move.mutate({ projectId: session.projectId, conversationId: session.id, folderId: folder.id }, { onSuccess: done });
+    move.mutate({ ...scope, conversationId: session.id, folderId: folder.id }, { onSuccess: done });
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -56,7 +59,7 @@ function AddToFolderForm({ desktopId, session, onOpenChange }: Omit<SessionDialo
     // A folder with this name already there is the one to use: the desktop's picker never makes a twin.
     const same = folders.find((folder) => folder.name.toLowerCase() === trimmed.toLowerCase());
     if (same) return pick(same);
-    create.mutate({ projectId: session.projectId, conversationIds: [session.id], name: trimmed }, { onSuccess: done });
+    create.mutate({ ...scope, conversationIds: [session.id], name: trimmed }, { onSuccess: done });
   };
   const failed = move.isError || create.isError;
   return (
@@ -133,7 +136,7 @@ function RenameFolderForm({ desktopId, folder, onOpenChange }: Omit<FolderDialog
     if (!valid || rename.isPending) return;
     if (trimmed === folder.name) return onOpenChange(false);
     rename.mutate(
-      { projectId: folder.projectId, folderId: folder.id, name: trimmed },
+      { ...(folder.projectId ? { projectId: folder.projectId } : {}), folderId: folder.id, name: trimmed },
       {
         onSuccess: () => {
           refresh();
@@ -186,7 +189,7 @@ export function UngroupFolderDialog({ desktopId, folder, open, onOpenChange }: F
       error={remove.isError ? "Could not ungroup the folder." : null}
       onConfirm={() =>
         remove.mutate(
-          { projectId: folder.projectId, folderId: folder.id },
+          { ...(folder.projectId ? { projectId: folder.projectId } : {}), folderId: folder.id },
           {
             onSuccess: () => {
               refresh();

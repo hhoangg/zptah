@@ -2,7 +2,11 @@
 <html lang="en" data-scheme="dark">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content" />
+    <!-- No viewport-fit=cover, on purpose. With it the installed iOS app extends under the status bar and iOS 27 draws a
+         soft blur over the top of the page (the header band looks washed out, measured on a real iPhone 11 through Web
+         Inspector: no element of the page has a filter, backdrop-filter, mask or overlay). Without it the web view stays
+         below the status bar, the layout viewport is the visible area, and env(safe-area-inset-*) resolves to 0. -->
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#131313" />
     <meta name="apple-mobile-web-app-capable" content="yes" />

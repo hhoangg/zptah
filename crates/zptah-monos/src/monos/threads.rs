@@ -490,6 +490,23 @@ impl Monos {
             }
         }
     }
+    /// Every known session of a Threads Mono's rows (its threads and its main channel), with the
+    /// Mono that owns it: the loaded views and the store's index (complete once prefilled).
+    pub fn thread_session_owners(&self) -> Vec<(i64, String)> {
+        let mut found: HashMap<i64, String> = self
+            .threads
+            .indexed
+            .borrow()
+            .iter()
+            .map(|(session, live)| (*session, live.mono.clone()))
+            .collect();
+        for (session, live) in &self.threads.live {
+            if live.thread.is_some() {
+                found.insert(*session, live.mono.clone());
+            }
+        }
+        found.into_iter().collect()
+    }
     /// The Mono that owns a session as a chat of its own: its permanent session or a thread's.
     pub fn mono_of_session(&self, session: i64) -> Option<&Mono> {
         self.roster

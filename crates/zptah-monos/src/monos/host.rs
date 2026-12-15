@@ -620,10 +620,17 @@ impl Monos {
         }
         let key = (call.session, call.request_id.clone());
         self.app_pending.remove(&key);
+        if let Some(draft) = self.audit_drafts.remove(&key) {
+            self.audit(draft.finished(now_ms(), &result), cx);
+        }
         // A read has nothing to replay, and a day's list is large to keep as a receipt.
         if matches!(
             call.action.as_str(),
             "today.list"
+                | "board.list"
+                | "playbook.read"
+                | "usage.recent"
+                | "recall.search"
                 | "today.sources"
                 | "today.statuses"
                 | "today.tags"
@@ -1017,6 +1024,9 @@ impl Monos {
                     if call.action.starts_with("habits.") {
                         this.reload_today_habits(cx);
                     }
+                    if call.action.starts_with("board.") && call.action != "board.list" {
+                        this.board_changed(&mono_id, cx);
+                    }
                     this.reload_files(&mono_id, cx);
                     // Workflows are global: the open page shows what a Mono saved, whichever Mono
                     // is open.
@@ -1137,7 +1147,16 @@ impl Monos {
             self.app_caller(call).map(Some)
         }
     }
-    pub fn app_call(&mut self, call: Call, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn app_call(&mut self, mut call: Call, _window: &mut Window, cx: &mut Context<Self>) {
+        // What the Mono says about the call (why, based on what, its task category) is the
+        // app's, never the action's: it is taken out before anything reads the input.
+        let intent = match mono::autonomy::take_intent(&mut call.input) {
+            Ok(intent) => intent,
+            Err(error) => {
+                let _ = call.reply.send(Err(error));
+                return;
+            }
+        };
         if let Err(error) = self.caller_of(&call) {
             let _ = call.reply.send(Err(error));
             return;
@@ -1190,7 +1209,7 @@ impl Monos {
                 };
                 match stored {
                     Ok(None) => match mono {
-                        Some(mono) => this.app_call_ready(call, mono, window, cx),
+                        Some(mono) => this.app_call_gated(call, mono, intent, window, cx),
                         None => this.chief_call(call, window, cx),
                     },
                     Ok(Some((hash, result))) => {
@@ -1213,6 +1232,388 @@ impl Monos {
             });
         })
         .detach();
+    }
+    /// The autonomy gate (`mono::autonomy`): every app call of a Mono passes here once, after
+    /// its receipt was looked up and before anything runs. Observe refuses a change, Propose and
+    /// the hard rules turn it into an approval card, Act runs it.
+    fn app_call_gated(
+        &mut self,
+        call: Call,
+        mono: Mono,
+        mut intent: mono::autonomy::Intent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use mono::action_log::{self, Approver, Entry};
+        use mono::autonomy::{self, Caller, Decision};
+        // A nightly check reads and reports: its run is held at Observe whatever the Mono allows.
+        let nightly = self
+            .running
+            .get(&call.session)
+            .is_some_and(|run| run.habit == mono::playbook::NIGHTLY_ID);
+        // A Mono action's turn runs at most at its task category's level; the call belongs to
+        // that category unless the Mono names one itself (which can only lower it further).
+        let quick = self.quick_turn_for(&mono, call.session);
+        let autonomy_now = if nightly {
+            mono::playbook::nightly_autonomy()
+        } else if let Some(turn) = &quick {
+            if intent.task.is_none() {
+                intent.task = Some(turn.category.clone());
+            }
+            mono::quick_actions::capped(&mono.autonomy, turn.level)
+        } else {
+            mono.autonomy.clone()
+        };
+        let (held_by, level) =
+            autonomy::level_of(&call.action, &call.input, &autonomy_now, &intent);
+        let draft = |rule: Option<&str>| {
+            Entry::new(
+                now_ms(),
+                &mono.id,
+                call.session,
+                &call.action,
+                &call.input,
+                level,
+                &intent,
+                rule,
+            )
+            .held_by(held_by)
+        };
+        let key = (call.session, call.request_id.clone());
+        let logged = action_log::logged(&call.action);
+        // The nightly check reads untrusted PR and session text, so it writes nothing at all, its
+        // own notes (soul, memory, board) included: it only reports. Checked before the Chief's
+        // `proposalId` path, so it cannot spend an approved proposal either.
+        if nightly && !matches!(autonomy::kind_of(&call.action), Some(autonomy::Kind::Read)) {
+            let reason = mono::playbook::NIGHTLY_REFUSED.to_owned();
+            if logged {
+                self.audit(draft(None).refused(now_ms(), &reason), cx);
+            }
+            self.finish_call(call, Err(reason), cx);
+            return;
+        }
+        // An owner's command relayed by the Chief was approved on its own card; the app checks
+        // the proposal before anything runs (`chief_check_bound`), so a made-up id gets nowhere.
+        // That check binds the prompt (and refuses a hard-rule ask in the context around it);
+        // any setting the card did not show is refused here.
+        if matches!(call.action.as_str(), "sessions.send" | "sessions.start")
+            && call.input.get("proposalId").is_some()
+        {
+            if let Some(reason) = autonomy::bound_call_refusal(&call.input) {
+                if logged {
+                    let mut entry = draft(None);
+                    entry.approver = Some(Approver::Chief);
+                    self.audit(entry.refused(now_ms(), &reason), cx);
+                }
+                self.finish_call(call, Err(reason), cx);
+                return;
+            }
+            let mut entry = draft(None);
+            entry.approver = Some(Approver::Chief);
+            self.audit_drafts.insert(key, entry);
+            self.app_call_ready(call, mono, window, cx);
+            return;
+        }
+        // A call the app would refuse anyway is refused with its own reason, and never asks.
+        if let Some(reason) = self.refused_before_asking(&call, cx) {
+            if logged {
+                self.audit(draft(None).refused(now_ms(), &reason), cx);
+            }
+            self.finish_call(call, Err(reason), cx);
+            return;
+        }
+        let caller = if self.running.contains_key(&call.session) {
+            Caller::Unattended
+        } else {
+            Caller::Chat
+        };
+        let gate_input = self.gate_input(&call, cx);
+        match autonomy::decide(&call.action, &gate_input, &autonomy_now, &intent, caller) {
+            Decision::Allow => {
+                if logged {
+                    let mut entry = draft(None);
+                    entry.approver = Some(Approver::Autonomy);
+                    self.audit_drafts.insert(key, entry);
+                }
+                self.app_call_ready(call, mono, window, cx)
+            }
+            Decision::Refuse(reason) => {
+                if logged {
+                    self.audit(draft(None).refused(now_ms(), &reason), cx);
+                }
+                self.finish_call(call, Err(reason), cx)
+            }
+            Decision::Ask(ask) => {
+                let entry = draft(ask.rule.map(|rule| rule.id));
+                self.autonomy_ask(call, mono, ask, intent, gate_input, entry, cx)
+            }
+        }
+    }
+    /// What the gate checks the hard rules against: the call's input and, for `sessions.answer`,
+    /// the request it answers (`pendingRequest`), so approving a session's "gh pr merge" prompt
+    /// or answering its "Merge the PR?" question asks the owner like merging does.
+    fn gate_input(&self, call: &Call, cx: &App) -> Value {
+        use mono::needs_input::Pending;
+        let mut input = call.input.clone();
+        if call.action != "sessions.answer" {
+            return input;
+        }
+        let Some(pending) = id(&call.input, "sessionId")
+            .ok()
+            .and_then(|session| self.owner.mono_session_entity(session, cx))
+            .and_then(|view| view.read(cx).mono_pending_input(cx))
+        else {
+            // Nothing waits now: a card for it is bound to "no request", so it can never answer
+            // a request that arrives later.
+            input["pendingRequestId"] = Value::String(String::new());
+            return input;
+        };
+        input["pendingRequestId"] = Value::String(pending.fingerprint());
+        let text = match pending {
+            // Only an approval needs checking; a denial changes nothing.
+            Pending::Approval(a) if call.input["approve"] == true => {
+                format!("{}\n{}", a.title, a.detail)
+            }
+            Pending::Approval(_) => return input,
+            Pending::Question(_) if call.input["skip"] == true => return input,
+            Pending::Question(q) => std::iter::once(q.title)
+                .chain(q.items.into_iter().map(|item| item.prompt))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        };
+        input["pendingRequest"] = Value::String(text);
+        input
+    }
+    /// The refusals of `app_call_ready` that do not depend on when the call runs (the Chief's
+    /// chat, a session the Mono may not manage): checked before a card opens, and again when the
+    /// approved call runs.
+    fn refused_before_asking(&self, call: &Call, cx: &App) -> Option<String> {
+        if call.action == "projects.add" {
+            // The folder checks the app runs anyway: a path that cannot be added never asks.
+            let raw = call.input["path"].as_str().unwrap_or_default();
+            let home = monocode_core::project_add::home_dir();
+            return monocode_core::project_add::resolve(raw, home.as_deref()).err();
+        }
+        if !call.action.starts_with("sessions.") {
+            return None;
+        }
+        let target = id(&call.input, "sessionId").ok()?;
+        if self.is_chief_session(target) {
+            return Some(super::chief::CHIEF_CHAT_REFUSED.into());
+        }
+        let manages = call.action == "sessions.delete"
+            || (call.action == "sessions.archive"
+                && matches!(call.input["cloud"].as_str(), Some("stop" | "delete")));
+        (manages && self.unmanaged_session(target, call.session, cx))
+            .then(|| "Only other regular project sessions can be managed here".into())
+    }
+    /// Appends one row to the Mono's audit trail, off the UI thread. A row that cannot be written
+    /// (a read-only store) is dropped: the trail never blocks or fails an action.
+    pub(super) fn audit(&mut self, entry: mono::action_log::Entry, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let mono = entry.mono_id.clone();
+        let write = cx
+            .background_executor()
+            .spawn(async move { locked(&store)?.mono_action_append(&entry) });
+        cx.spawn(async move |this, cx| {
+            if write.await.is_ok() {
+                let _ = this.update(cx, |this, cx| this.action_log_changed(&mono, cx));
+            }
+        })
+        .detach();
+    }
+    /// Opens the approval card of a call that asks and answers the call at once: nothing runs
+    /// until the owner approves. The card waits on its own thread (the queue blocks); its answer
+    /// runs exactly this call or tells the chat it was not approved.
+    #[allow(clippy::too_many_arguments)]
+    fn autonomy_ask(
+        &mut self,
+        call: Call,
+        mono: Mono,
+        ask: mono::autonomy::Ask,
+        intent: mono::autonomy::Intent,
+        shown: Value,
+        mut entry: mono::action_log::Entry,
+        cx: &mut Context<Self>,
+    ) {
+        use mono::action_log::Outcome as Logged;
+        use mono::autonomy;
+        use mono::browser::trust::approval::{self, Outcome, UserAnswer};
+        let queue = approval::queue_for(&mono.id);
+        let open = queue
+            .pending()
+            .iter()
+            .filter(|c| c.session_id == autonomy::CARD_SESSION)
+            .count();
+        if open >= autonomy::MAX_OPEN_CARDS {
+            self.audit(entry.refused(now_ms(), autonomy::TOO_MANY_CARDS), cx);
+            self.finish_call(call, Err(autonomy::TOO_MANY_CARDS.into()), cx);
+            return;
+        }
+        if !queue.has_listener() {
+            let reason = "Autonomy: this needs the owner's approval, but no approval card can be shown right now. Nothing was done; ask the owner in your reply.";
+            self.audit(entry.refused(now_ms(), reason), cx);
+            self.finish_call(call, Err(reason.into()), cx);
+            return;
+        }
+        let request =
+            autonomy::card_request(&mono.id, &mono.label(), &call.action, &shown, &ask, &intent);
+        let card = approval::new_card_id();
+        entry.card = Some(card.clone());
+        self.autonomy_card_sessions
+            .insert(card.clone(), call.session);
+        self.audit(entry.clone(), cx);
+        let (done, answered) = async_channel::bounded(1);
+        {
+            let card = card.clone();
+            let queue = queue.clone();
+            std::thread::spawn(move || {
+                let (_, outcome) = queue.ask_as(
+                    card,
+                    request,
+                    autonomy::CARD_TIMEOUT,
+                    std::time::Duration::from_secs(5),
+                    || {},
+                );
+                let _ = done.send_blocking(outcome);
+            });
+        }
+        // A `sessions.answer` card is for the request the owner was shown, not for whatever the
+        // session asks by the time they approve (`answer_input` refuses when it changed).
+        let mut bound = call.input.clone();
+        if call.action == "sessions.answer" {
+            bound["boundRequest"] = shown["pendingRequestId"].clone();
+        }
+        let pending = (mono.id.clone(), call.session, call.action.clone(), bound);
+        self.finish_call(call, Ok(autonomy::waiting_reply(&card, &ask)), cx);
+        cx.spawn(async move |this, cx| {
+            let outcome = answered.recv().await.unwrap_or(Outcome::Withdrawn);
+            let approved = matches!(
+                outcome,
+                Outcome::Answered(UserAnswer::AllowOnce | UserAnswer::AllowConversation)
+            );
+            let by = queue.take_answerer(&card);
+            let now = now_ms();
+            let entry = match outcome {
+                _ if approved => {
+                    let mut entry = entry;
+                    entry.approver = Some(match by {
+                        Some(approval::Answerer::Device) => mono::action_log::Approver::Device,
+                        _ => mono::action_log::Approver::Computer,
+                    });
+                    entry.approved_at = Some(now);
+                    entry
+                }
+                Outcome::Answered(_) => entry.with(now, Logged::Declined),
+                Outcome::TimedOut | Outcome::Withdrawn => entry.with(now, Logged::Expired),
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.autonomy_answered(pending, &card, entry, approved, window, cx)
+            });
+        })
+        .detach();
+    }
+    /// A card was answered (or timed out): an approved call runs now, as the Mono, past the gate;
+    /// either way its chat is told.
+    fn autonomy_answered(
+        &mut self,
+        (mono_id, session, action, input): (String, i64, String, Value),
+        card: &str,
+        entry: mono::action_log::Entry,
+        approved: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use mono::autonomy::answered_post;
+        self.autonomy_card_sessions.remove(card);
+        if !approved {
+            self.audit(entry, cx);
+            self.autonomy_post(&mono_id, session, answered_post(&action, false, None), cx);
+            return;
+        }
+        let (reply, result) = std::sync::mpsc::channel();
+        let call = Call {
+            session,
+            request_id: format!("approved:{card}"),
+            action: action.clone(),
+            input,
+            reply,
+        };
+        // The Mono, its chat or its run may be gone since the card opened.
+        let mono = match self.caller_of(&call) {
+            Ok(Some(mono)) if mono.id == mono_id => mono,
+            _ => {
+                let error = Err("The Mono can no longer run it (its chat or run ended)".to_owned());
+                self.audit(entry.finished(now_ms(), &error), cx);
+                self.autonomy_post(
+                    &mono_id,
+                    session,
+                    answered_post(&action, true, Some(&error)),
+                    cx,
+                );
+                return;
+            }
+        };
+        self.audit_drafts
+            .insert((call.session, call.request_id.clone()), entry);
+        self.app_call_ready(call, mono, window, cx);
+        let (done, finished) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let outcome = result
+                .recv()
+                .unwrap_or_else(|_| Err("The app closed before it finished".into()));
+            let _ = done.send_blocking(outcome);
+        });
+        cx.spawn(async move |this, cx| {
+            let result = finished
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("The app closed before it finished".into()));
+            let _ = this.update(cx, |this, cx| {
+                this.autonomy_post(
+                    &mono_id,
+                    session,
+                    answered_post(&action, true, Some(&result)),
+                    cx,
+                )
+            });
+        })
+        .detach();
+    }
+    /// Puts what became of a card in the Mono's chat, like a run's report: a Single Mono's
+    /// permanent chat, or the thread of a Threads Mono whose session (`session`) made the call.
+    fn autonomy_post(&mut self, mono_id: &str, session: i64, text: String, cx: &mut Context<Self>) {
+        let Some(chat_type) = self.roster.get(mono_id).map(|m| m.chat_type) else {
+            return;
+        };
+        if chat_type == ChatType::Threads {
+            // A Threads Mono never reads `pending_reports`: the report wakes the thread that
+            // asked (a new root thread when that one is gone). A call of the main session
+            // reports, like its cards, to the thread that turn opened, else to a new root thread.
+            let thread = if self.is_main_session(session) {
+                self.main_turn_thread(session)
+            } else {
+                self.session_thread(mono_id, session, cx)
+            };
+            self.enqueue_event(
+                mono_id,
+                RouteEvent::Completion { thread },
+                mono::new_id(),
+                text,
+                Vec::new(),
+                true,
+                cx,
+            );
+            self.ensure_chat(mono_id, cx);
+            return;
+        }
+        let Some(mono) = self.roster.get_mut(mono_id) else {
+            return;
+        };
+        mono.pending_reports.push(text);
+        self.ensure_chat(mono_id, cx);
+        self.save(cx);
+        self.dispatch(mono_id, cx);
     }
     fn app_call_ready(
         &mut self,
@@ -1314,6 +1715,11 @@ impl Monos {
         if action == "sessions.start"
             && let Some(proposal) = input.get("proposalId").and_then(Value::as_str)
         {
+            // The owner approved the prompt: text added beside it was never shown to them.
+            if input.get("goal").is_some_and(|g| !g.is_null() && g != "") {
+                self.finish_call(call, Err(autonomy_goal_refused()), cx);
+                return;
+            }
             let prompt = text(&input, "prompt", 65536).unwrap_or_default();
             let draft = flag(&input, "draft", false);
             if let Err(reason) =
@@ -1727,9 +2133,8 @@ impl Monos {
             }
             "folders.list" => Ok(json!(
                 self.owner
-                    .mono_groups(&project, cx)
+                    .mono_project_folders(&project, cx)
                     .unwrap_or_default()
-                    .folders
             )),
             "folders.move" => {
                 let session = match id(&input, "sessionId") {
@@ -1755,7 +2160,18 @@ impl Monos {
                         groups.rename_folder(&folder, name);
                     }
                 } else if let Some(folder) = input.get("folderId").and_then(Value::as_str) {
-                    if groups.folder(folder).is_none() {
+                    // A folder that holds sessions is a folder of this project only when one of
+                    // them is this project's.
+                    let hidden = groups
+                        .folder(folder)
+                        .is_some_and(|f| !f.session_ids.is_empty())
+                        && !self
+                            .owner
+                            .mono_project_folders(&project, cx)
+                            .unwrap_or_default()
+                            .iter()
+                            .any(|f| f.id == folder);
+                    if groups.folder(folder).is_none() || hidden {
                         self.finish_call(call, Err("Folder not found".into()), cx);
                         return;
                     }
@@ -1945,22 +2361,60 @@ impl Monos {
                 }
             }
             "soul.read" | "soul.update" | "checkpoint.read" | "checkpoint.write"
-            | "memory.read" | "memory.search" | "memory.add" | "memory.replace"
-            | "memory.remove" | "habits.list" | "habits.add" | "habits.export"
-            | "habits.import" | "habits.update" | "habits.run" | "habits.remove" | "notes.list"
-            | "notes.read" | "notes.write" | "worktrees.list" | "worktrees.create" => {
+            | "playbook.read" | "usage.recent" | "memory.read" | "memory.search" | "memory.add"
+            | "memory.replace" | "memory.remove" | "memory.review" | "habits.list"
+            | "habits.add" | "habits.export" | "habits.import" | "habits.update" | "habits.run"
+            | "habits.remove" | "notes.list" | "notes.read" | "notes.write" | "worktrees.list"
+            | "worktrees.create" => {
                 let caller = call.session;
                 let request = call.request_id.clone();
                 let projects = mono.projects.clone();
+                // The sessions `usage.recent` counts: the Mono's chat (a Threads Mono's main
+                // channel and threads) and the sessions it started.
+                let mut chats: Vec<i64> = mono.session_id.into_iter().collect();
+                if mono.chat_type == ChatType::Threads {
+                    let mut threads: Vec<i64> = self
+                        .thread_session_owners()
+                        .into_iter()
+                        .filter(|(_, owner)| *owner == mono.id)
+                        .map(|(session, _)| session)
+                        .chain(self.main_session(&mono.id))
+                        .collect();
+                    threads.sort_unstable();
+                    threads.dedup();
+                    chats.extend(threads);
+                }
+                let own_sessions: Vec<(i64, String, &'static str)> = chats
+                    .into_iter()
+                    .map(|id| (id, "Mono chat".to_owned(), "chat"))
+                    .chain(
+                        mono.launches
+                            .iter()
+                            .map(|l| (l.session_id, l.title.clone(), "started")),
+                    )
+                    .collect();
                 self.call_work(call,target.clone(),move|store|{
                     let value=match action.as_str(){
                         "soul.read"=>json!(files::read(&root,&target,None,"SOUL.md")?),
                         "soul.update"=>{let body=input.get("text").and_then(Value::as_str).filter(|t|t.len()<=128*1024).ok_or("Provide text")?;let expected=text(&input,"expectedHash",128)?;json!({"hash":files::save(&root,&target,None,"SOUL.md",body,Some(&expected)).map_err(|e|if e==files::CONFLICT{"conflict: soul changed by another thread, read it again".to_string()}else{e})?})},
                         "checkpoint.read"=>json!(monocode_core::mono::checkpoint::read(&root,&target)?),
+                        "playbook.read"=>json!(files::read(&root,&target,None,files::PLAYBOOK_FILE)?),
+                        "usage.recent"=>{
+                            use monocode_core::mono::playbook::{usage_json, USAGE_MAX_HOURS};
+                            let hours = match input.get("hours") {
+                                None | Some(Value::Null) => 24,
+                                Some(v) => v.as_u64().filter(|h| (1..=USAGE_MAX_HOURS).contains(h)).ok_or("hours must be 1 to 168")?,
+                            };
+                            let since = now_ms().saturating_sub(hours * 3_600_000);
+                            let db = locked(&store)?;
+                            // A session that is gone or unreadable counts as nothing used.
+                            let rows: Vec<_> = own_sessions.iter().map(|(id, title, role)| {
+                                (*id, title.clone(), *role, db.session_tokens_since(*id, since).unwrap_or_default())
+                            }).collect();
+                            usage_json(hours, &rows)
+                        },
                         "checkpoint.write"=>{let body=input.get("text").and_then(Value::as_str).ok_or("Provide text")?;json!({"hash":monocode_core::mono::checkpoint::write(&root,&target,body)?})},
-                        "memory.read"=>json!(memory::read(&root,&target,input.get("topic").and_then(Value::as_str))?),
-                        "memory.search"=>json!(memory::search(&root,&target,&text(&input,"query",4000)?,input.get("since").and_then(Value::as_str))?),
-                        "memory.add"|"memory.replace"|"memory.remove"=>{let entry=if action=="memory.remove"{None}else{Some(memory::entry(&text(&input,"fact",4000)?,&memory::date(),input.get("until").and_then(Value::as_str))?)};let find=input.get("find").and_then(Value::as_str).unwrap_or_default();let hash=memory::edit(&root,&target,input.get("topic").and_then(Value::as_str),|old|if action=="memory.add"{Ok(memory::add(old,entry.as_deref().unwrap()))}else{memory::replace(old,find,entry.as_deref(),&memory::date())})?;json!({"hash":hash})},
+                        "memory.read"|"memory.search"|"memory.add"|"memory.replace"|"memory.remove"|"memory.review"=>memory::call(&root,&target,&action,&input)?,
                         "habits.list"=>json!(habits::load(&root,&target)?),
                         "habits.add"=>{let schedule=habits::Schedule::from_cli(input.get("schedule").ok_or("Provide schedule")?)?;let h=Habit::new(text(&input,"name",480)?,text(&input,"instructions",32000)?,schedule,now_ms())?;habits::update(&root,&target,|all|{all.push(h.clone());Ok(())})?;json!(h)},
                         "habits.update"|"habits.run"|"habits.remove"=>{let id=text(&input,"id",128)?;habits::update(&root,&target,|all|{let index=all.iter().position(|h|h.id==id).ok_or("Habit not found")?;if action=="habits.remove"{all.remove(index);return Ok(json!({"removed":true}));}let h=&mut all[index];if action=="habits.run"{h.request_run()?;}else{if let Some(name)=input.get("name").and_then(Value::as_str){if name.trim().is_empty()||name.chars().count()>120{return Err("Invalid habit name".into());}h.name=name.trim().into();}
@@ -2066,6 +2520,77 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
                     let _ = this.update(cx, |this, cx| this.finish_call(call, result, cx));
                 })
                 .detach();
+                return;
+            }
+            "recall.search" => {
+                // The scope comes from the roster, never from the input: this Mono's chat, habit
+                // runs and launches, and the sessions of its projects that are not hidden.
+                let request = match monocode_core::search::recall::request(&input, &mono.projects) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        self.finish_call(call, Err(error), cx);
+                        return;
+                    }
+                };
+                let mut own: std::collections::HashSet<i64> =
+                    mono.habit_sessions.iter().copied().collect();
+                own.extend(mono.session_id);
+                own.extend(mono.launches.iter().map(|l| l.session_id));
+                let mut hidden: std::collections::HashSet<i64> =
+                    self.roster.hidden_sessions.iter().copied().collect();
+                // A Threads Mono's threads and main channel are its own chat; another Mono's are
+                // never searched.
+                for (session, owner) in self.thread_session_owners() {
+                    if owner == mono.id {
+                        own.insert(session);
+                    } else {
+                        hidden.insert(session);
+                    }
+                }
+                own.extend(self.main_session(&mono.id));
+                let scope = monocode_core::search::recall::Scope {
+                    projects: mono.projects.clone(),
+                    own,
+                    hidden,
+                };
+                self.call_work(
+                    call,
+                    target,
+                    move |store| {
+                        // A read-only reader, so a long search never holds the writer's lock.
+                        let reader = locked(&store)?.search_reader()?;
+                        let value = match reader {
+                            Some(reader) => reader.recall_search(&request, &scope)?,
+                            None => locked(&store)?.recall_search(&request, &scope)?,
+                        };
+                        Ok((value, Effect::None))
+                    },
+                    cx,
+                );
+                return;
+            }
+            board if board.starts_with("board.") => {
+                // The caller comes from the checked session capability, never from the input.
+                let caller = monocode_core::mono::board::Caller {
+                    mono_id: mono.id.clone(),
+                    in_run: self.running.contains_key(&call.session),
+                };
+                let name = action.clone();
+                self.call_work(
+                    call,
+                    target,
+                    move |store| {
+                        let value = monocode_core::mono::board::handle(
+                            &*locked(&store)?,
+                            &caller,
+                            &name,
+                            &input,
+                            now_ms(),
+                        )?;
+                        Ok((value, Effect::None))
+                    },
+                    cx,
+                );
                 return;
             }
             today if today.starts_with("today.") => {
@@ -2811,4 +3336,9 @@ pub(super) fn launch_project(store: &Database, id: i64, cwd: &str) -> String {
         .and_then(|store| store.remote_session(id).ok().flatten())
         .and_then(|remote| remote.project.local_project)
         .unwrap_or_else(|| cwd.to_owned())
+}
+
+/// Why a start that carries a `proposalId` may not also carry a `goal`.
+fn autonomy_goal_refused() -> String {
+    "A start with a proposalId runs exactly the prompt the owner approved: put the goal in that prompt instead".into()
 }

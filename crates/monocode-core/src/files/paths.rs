@@ -66,6 +66,32 @@ fn is_home_folder(path: &str) -> bool {
     }
 }
 
+/// The user's real home folder, from the environment.
+fn real_home() -> Option<String> {
+    crate::project_add::home_dir().map(|home| home.to_string_lossy().into_owned())
+}
+
+/// Whether `path` names no project folder to work in: empty, `~` or the user's home folder.
+/// Git, the explorer, searches, terminals and Project Actions refuse such a folder.
+pub fn is_unscoped_folder(path: &str) -> bool {
+    unscoped_folder(path, real_home().as_deref())
+}
+
+fn unscoped_folder(path: &str, home: Option<&str>) -> bool {
+    if path.is_empty() || path == "~" {
+        return true;
+    }
+    home.is_some_and(|home| !home.is_empty() && path_key(home) == path_key(path))
+}
+
+/// Whether a local project folder is gone from disk. A remote path cannot be checked here.
+pub fn folder_missing(path: &str) -> bool {
+    crate::remote::parse_remote_path(path).is_none()
+        && !path.is_empty()
+        && path != "~"
+        && !std::path::Path::new(path).is_dir()
+}
+
 /// `looksLikeProject` of recents.ts: a folder worth treating as a project,
 /// so not a root, a drive, a home folder or the inside of an app bundle.
 pub fn looks_like_project(path: &str) -> bool {
@@ -391,5 +417,30 @@ mod tests {
         assert_eq!(dirs_touched_by_create("/repo", "src/"), ["/repo"]);
         assert_eq!(dirs_touched_by_move("/r/a/x", "/r/a/y"), ["/r/a"]);
         assert_eq!(dirs_touched_by_move("/r/a/x", "/r/b/x"), ["/r/a", "/r/b"]);
+    }
+}
+
+#[cfg(test)]
+mod unscoped_tests {
+    use super::*;
+
+    #[test]
+    fn empty_tilde_and_the_home_folder_are_unscoped() {
+        assert!(unscoped_folder("", None));
+        assert!(unscoped_folder("~", None));
+        assert!(unscoped_folder("/home/ann", Some("/home/ann")));
+        assert!(unscoped_folder("/home/ann/", Some("/home/ann")));
+        assert!(!unscoped_folder("/home/ann/work", Some("/home/ann")));
+        assert!(!unscoped_folder("/work/app", None));
+    }
+
+    #[test]
+    fn a_missing_local_folder_is_reported_and_a_present_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = dir.path().to_string_lossy().into_owned();
+        assert!(!folder_missing(&here));
+        assert!(folder_missing(&format!("{here}/gone")));
+        assert!(!folder_missing("~"));
+        assert!(!folder_missing(""));
     }
 }

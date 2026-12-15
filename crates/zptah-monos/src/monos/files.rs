@@ -40,7 +40,7 @@ impl Monos {
             .map_err(|e| e.to_string())?
         })
     }
-    fn file_editor(
+    pub(super) fn file_editor(
         &mut self,
         path: &str,
         text: String,
@@ -325,6 +325,13 @@ impl Monos {
         self.chief_mono_lost(id, false, "The Mono was deleted", cx);
         self.roster.monos.retain(|m| m.id != id);
         self.browser_forget(id);
+        // Its audit rows can hold prompt and terminal text: they go with it.
+        let (store, gone) = (self.store.clone(), id.to_owned());
+        cx.background_executor()
+            .spawn(async move {
+                let _ = locked(&store).and_then(|s| s.mono_actions_forget(&gone));
+            })
+            .detach();
         if self.active.as_deref() == Some(id) {
             self.active = None;
         }

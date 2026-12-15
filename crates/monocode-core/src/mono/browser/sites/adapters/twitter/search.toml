@@ -1,0 +1,49 @@
+schema = 1
+command = "twitter.search"
+version = "1.0.0"
+summary = "X search results for a query (top or latest tweets). Needs the user to be signed in to X."
+origins = ["x.com", "twitter.com"]
+login = "required"
+default_enabled = false
+channel = ["browser"]
+required = ["handle", "text"]
+
+[limit]
+default = 20
+max = 50
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,150}'
+description = "What to search for (X search operators work)"
+
+[args.tab]
+type = "string"
+pattern = 'top|live'
+required = false
+default = "top"
+description = "top or live (latest), default top"
+
+[browser]
+open = "https://x.com/search?q={query}&src=typed_query&f={tab}"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- article[^\n]*\n(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,3}?[ \t]*- link "(?P<name>[^"\n@][^"\n]*)" \[ref=e\d+\]\n(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,1}?[ \t]*- link "(?P<handle>@[A-Za-z0-9_]{1,15})" \[ref=e\d+\]\n(?:[ \t]*- link "(?P<posted>[^"\n]{1,40})" \[ref=e\d+\]\n)?(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,4}?[ \t]*- StaticText "(?P<text>[^"\n]+)"\n(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,8}?[ \t]*- button "(?:(?P<replies>[\d.,]+[KMB]?) Repl(?:y|ies)\. )?Reply" \[ref=e\d+\]\n(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,2}?[ \t]*- button "(?:(?P<reposts>[\d.,]+[KMB]?) (?i:reposts?)\. )?(?i:Repost)" \[ref=e\d+\]\n(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,2}?[ \t]*- button "(?:(?P<likes>[\d.,]+[KMB]?) (?i:likes?)\. )?(?i:Like)" \[ref=e\d+\]\n(?:[ \t]*- link "(?P<views>[\d.,]+[KMB]?) (?i:views?)[^"\n]*" \[ref=e\d+\]\n)?'
+
+[fields]
+name = "string"
+handle = "string"
+posted = "string"
+text = "text"
+replies = "int"
+reposts = "int"
+likes = "int"
+views = "int"
+
+[detect]
+login_required = { text = ["People on X are the first to know", "Sign in to X"] }
+waf = { text = ["Verify you are human", "Your account is temporarily locked", "Checking your browser"] }
+
+[check]
+args = { query = "rust" }
+min_count = 3
+required = ["handle", "text"]

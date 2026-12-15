@@ -152,6 +152,16 @@
       "transport": "app"
     },
     {
+      "name": "device.confirm",
+      "class": "read",
+      "transport": "host"
+    },
+    {
+      "name": "device.deny",
+      "class": "read",
+      "transport": "host"
+    },
+    {
       "name": "device.enroll",
       "class": "denied",
       "transport": "host"
@@ -207,7 +217,22 @@
       "transport": "app"
     },
     {
+      "name": "mono.actionLog",
+      "class": "read",
+      "transport": "app"
+    },
+    {
       "name": "mono.answerBrowserApproval",
+      "class": "control",
+      "transport": "app"
+    },
+    {
+      "name": "mono.board",
+      "class": "read",
+      "transport": "app"
+    },
+    {
+      "name": "mono.boardUpdate",
       "class": "control",
       "transport": "app"
     },
@@ -258,6 +283,11 @@
     },
     {
       "name": "mono.reset",
+      "class": "control",
+      "transport": "app"
+    },
+    {
+      "name": "mono.runAction",
       "class": "control",
       "transport": "app"
     },

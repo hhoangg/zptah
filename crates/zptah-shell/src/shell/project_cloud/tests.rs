@@ -14,10 +14,7 @@ fn project_items(
     w: &mut Window,
     cx: &mut Context<Shell>,
 ) -> Vec<MenuItem> {
-    let target = MenuTarget::Project {
-        path: path.into(),
-        rail: false,
-    };
+    let target = MenuTarget::Project { path: path.into() };
     shell.menu_items(&target, &mut Vec::new(), w, cx).1
 }
 
@@ -57,13 +54,7 @@ fn open_default(window: &WindowHandle<Shell>, cx: &mut TestAppContext, path: &st
     let path = path.to_owned();
     window
         .update(cx, |shell, w, cx| {
-            shell.run_menu(
-                MenuTarget::Project { path, rail: false },
-                "project-settings",
-                None,
-                w,
-                cx,
-            );
+            shell.run_menu(MenuTarget::Project { path }, "project-settings", w, cx);
             shell.set_project_settings_section(ProjectSettingsSection::Cloud, w, cx);
         })
         .unwrap();
@@ -1768,13 +1759,7 @@ fn open_from_menu(window: &WindowHandle<Shell>, cx: &mut TestAppContext, path: &
     let path = path.to_owned();
     window
         .update(cx, |shell, w, cx| {
-            shell.run_menu(
-                MenuTarget::Project { path, rail: false },
-                "project-settings",
-                None,
-                w,
-                cx,
-            )
+            shell.run_menu(MenuTarget::Project { path }, "project-settings", w, cx)
         })
         .unwrap();
     cx.run_until_parked();
@@ -2072,7 +2057,7 @@ fn the_header_project_settings_item_opens_the_dialog_directly(cx: &mut TestAppCo
             assert!(item.submenu.is_empty());
             assert_eq!(item.label, "Project settings…");
             let project = shell.workspace.project.clone();
-            shell.run_menu(MenuTarget::Header, "project-settings", None, w, cx);
+            shell.run_menu(MenuTarget::Header, "project-settings", w, cx);
             let open = shell.project_settings.as_ref().expect("the dialog opened");
             assert_eq!(open.path, project);
         })

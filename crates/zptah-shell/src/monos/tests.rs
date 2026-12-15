@@ -14,6 +14,16 @@ pub(crate) struct Setup {
     pub(crate) store: Database,
 }
 
+/// Hides every provider CLI for as long as the test's app lives, so a turn the test starts (the
+/// Mono's own chat, a peer reply, a compaction checkpoint) fails at once instead of running the
+/// CLI installed on the machine, whose turn never ends and hangs the test thread. It belongs to
+/// the app, not to `Setup`: `gpui::test` runs the work still queued after the test function
+/// returns (and `Setup` is gone), and a turn queued last starts only then.
+struct NoClisWhileTheAppLives {
+    _clis: monocode_core::test_support::NoClis,
+}
+impl gpui::Global for NoClisWhileTheAppLives {}
+
 /// A look at the global workflows now, as the clock or the waker makes it.
 pub(crate) fn check_workflows<C: gpui::AppContext>(s: &Setup, cx: &mut C) {
     let workflows = s
@@ -355,6 +365,13 @@ pub(crate) fn setup_prepared(
     shared: bool,
     prepare: impl FnOnce(&std::path::Path),
 ) -> Setup {
+    cx.update(|cx| {
+        if !cx.has_global::<NoClisWhileTheAppLives>() {
+            cx.set_global(NoClisWhileTheAppLives {
+                _clis: monocode_core::test_support::NoClis::new(),
+            });
+        }
+    });
     let dir = std::env::temp_dir().join(format!("native-monos-{}", mono::new_id()));
     std::fs::create_dir_all(&dir).unwrap();
     prepare(&dir);
@@ -445,6 +462,51 @@ pub(crate) fn call(
     cx: &mut TestAppContext,
 ) -> mpsc::Receiver<Result<Value, String>> {
     call_from(s, s.session, request, action, input, cx)
+}
+/// A call that may need the owner's approval (a hard rule, `mono::autonomy`): the owner approves
+/// its card on the computer, and the result of the approved run comes back. A call that does not
+/// ask comes back as it is. Call `cx.executor().allow_parking()` before the call: the card waits
+/// on a thread of its own.
+pub(crate) fn approved(
+    s: &Setup,
+    session: i64,
+    reply: mpsc::Receiver<Result<Value, String>>,
+    cx: &mut TestAppContext,
+) -> Result<Value, String> {
+    use monocode_core::mono::browser::trust::approval::{self, UserAnswer};
+    let first = reply.try_recv().unwrap()?;
+    if first["status"] != "waitingForApproval" {
+        return Ok(first);
+    }
+    let card = first["approvalId"].as_str().unwrap().to_owned();
+    let queue = approval::queue_for(&s.id);
+    let key = (session, format!("approved:{card}"));
+    for _ in 0..4000 {
+        cx.run_until_parked();
+        if queue.pending().iter().any(|c| c.id == card) {
+            assert!(queue.answer(&card, UserAnswer::AllowOnce));
+        }
+        if let Some((_, result)) = s
+            .manager
+            .read_with(cx, |m, _| m.app_results.get(&key).cloned())
+        {
+            return result;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the approved call did not finish");
+}
+/// [`call`], approved by the owner when it asks ([`approved`]).
+pub(crate) fn call_approved(
+    s: &Setup,
+    request: &str,
+    action: &str,
+    input: Value,
+    cx: &mut TestAppContext,
+) -> Result<Value, String> {
+    cx.executor().allow_parking();
+    let reply = call(s, request, action, input, cx);
+    approved(s, s.session, reply, cx)
 }
 pub(crate) fn call_from(
     s: &Setup,
@@ -552,6 +614,82 @@ fn settings_color_popover_follows_its_mascot_when_the_window_resizes(cx: &mut Te
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();
     visual.update(|_, cx| assert!(s.manager.read(cx).settings.is_none()));
+}
+
+#[gpui::test]
+fn the_memory_page_shows_marks_and_uses_and_the_user_decides_the_cleanup(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let old = "- 2020-01-02 · ? Never recalled";
+    let fresh = format!("- {} · ? Fresh fact · why it is new", mono::memory::date());
+    let text = format!("{old}\n{fresh}\n");
+    mono::files::save(&s.root, &s.id, None, "MEMORY.md", &text, None).unwrap();
+    // Opening the Mono already recorded today as the day counting began; move it far back, as
+    // for a Mono whose memory has been counted for months, so the old fact has gone unrecalled.
+    mono::memory::facts::count_uses(&s.root, &s.id, &[fresh.as_str()], "2026-12-01").unwrap();
+    let mut uses = mono::memory::facts::load_uses(&s.root, &s.id);
+    uses.get_mut(mono::memory::facts::TRACKING_SINCE)
+        .unwrap()
+        .last = "2020-06-01".into();
+    let hash = mono::files::read(&s.root, &s.id, None, mono::memory::facts::USES_FILE)
+        .unwrap()
+        .hash;
+    mono::files::save(
+        &s.root,
+        &s.id,
+        None,
+        mono::memory::facts::USES_FILE,
+        &serde_json::to_string(&uses).unwrap(),
+        Some(&hash),
+    )
+    .unwrap();
+    let id = s.id.clone();
+    s.window
+        .update(cx, |_, _, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.settings = Some(SettingsSection::Memory);
+                m.reload_files(&id, cx);
+            })
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    // Both facts carry the unverified mark; the old unrecalled one is proposed, not removed.
+    assert!(visual.debug_bounds("mono-memory-mark-0").is_some());
+    assert!(visual.debug_bounds("mono-memory-mark-1").is_some());
+    assert!(visual.debug_bounds("mono-memory-cleanup-0").is_some());
+    assert!(visual.debug_bounds("mono-memory-cleanup-1").is_none());
+    visual.update(|_, cx| {
+        assert_eq!(
+            mono::memory::facts::uses_of(&s.manager.read(cx).memory_uses, &fresh),
+            1
+        );
+    });
+    let read = |root: &std::path::Path, path: &str| {
+        mono::files::read(root, &s.id, None, path)
+            .unwrap()
+            .text
+            .unwrap_or_default()
+    };
+    assert_eq!(read(&s.root, "MEMORY.md"), text);
+
+    // The user archives the proposal: it leaves memory for the archive, nothing is deleted.
+    let archive = visual.debug_bounds("mono-memory-archive-0").unwrap();
+    visual.simulate_click(archive.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert_eq!(read(&s.root, "MEMORY.md"), format!("{fresh}\n"));
+    assert!(read(&s.root, "memory/archive.md").contains("Never recalled · archived "));
+    assert!(visual.debug_bounds("mono-memory-cleanup").is_none());
+
+    // Confirming marks the fact ✔ and keeps its date and reason.
+    let confirm = visual.debug_bounds("mono-memory-confirm-0").unwrap();
+    visual.simulate_click(confirm.center(), Default::default());
+    visual.run_until_parked();
+    assert_eq!(
+        read(&s.root, "MEMORY.md"),
+        format!("{}\n", fresh.replace("· ? Fresh", "· ✔ Fresh"))
+    );
 }
 
 #[gpui::test]
@@ -1599,6 +1737,52 @@ fn compact_now_in_a_mono_chat_asks_for_a_checkpoint_first(cx: &mut TestAppContex
     );
     assert_eq!(manager_phase, Some("checkpoint"));
     assert_eq!(chat_phase, Some("Saving checkpoint…"));
+}
+#[gpui::test]
+fn a_mono_turn_over_the_compact_threshold_saves_its_checkpoint_and_compacts_once(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    let chat = visual.update(|_, cx| s.manager.read(cx).chat().unwrap());
+    chat.update(visual, |view, _| {
+        view.summary.provider = "claude".into();
+        view.summary.provider_id = Some("claude-mono-session".into());
+    });
+    let checkpoint_requests = |visual: &mut gpui::VisualTestContext| {
+        visual.update(|_, cx| {
+            s.manager
+                .read(cx)
+                .roster
+                .get(&s.id)
+                .unwrap()
+                .outbox
+                .iter()
+                .filter(|message| message.text.starts_with("[Checkpoint]"))
+                .count()
+        })
+    };
+    // The turn ends past the threshold: the app goes through the manager, which asks for the
+    // checkpoint first, instead of compacting the chat itself.
+    chat.update(visual, |view, cx| {
+        view.finish_turn_with_context_for_test("Ready", false, 523_000, 1_000_000, cx)
+    });
+    let (phase, busy) =
+        visual.update(|_, cx| (s.manager.read(cx).compact_phase(&s.id), chat.read(cx).busy));
+    assert_eq!(phase, Some("checkpoint"));
+    assert!(!busy, "no compaction before the checkpoint");
+    assert_eq!(checkpoint_requests(visual), 1);
+    // The checkpoint turn itself ends past the threshold: the run in progress is left alone, so
+    // there is no second compaction and no second request.
+    chat.update(visual, |view, cx| {
+        view.finish_turn_with_context_for_test("Ready", false, 530_000, 1_000_000, cx)
+    });
+    let (phase, busy) =
+        visual.update(|_, cx| (s.manager.read(cx).compact_phase(&s.id), chat.read(cx).busy));
+    assert_eq!(phase, Some("checkpoint"));
+    assert!(!busy, "the backstop does not compact during Compact now");
+    assert_eq!(checkpoint_requests(visual), 1);
 }
 #[gpui::test]
 fn a_failed_checkpoint_turn_does_not_make_compact_now_wait_and_the_app_writes_its_own(
@@ -3045,7 +3229,7 @@ fn start_files_into_an_existing_folder_without_renaming_it(cx: &mut TestAppConte
     assert_eq!(groups.folders[0].name, "Ticket 1");
     assert_eq!(groups.folders[0].session_ids, vec![9001, child]);
     assert_eq!(
-        locked(&s.store).unwrap().groups(&s.project).unwrap(),
+        locked(&s.store).unwrap().groups(&[]).unwrap(),
         groups,
         "the folder is saved"
     );
@@ -5666,8 +5850,9 @@ fn saved_workflows(s: &Setup) -> Vec<monocode_core::mono::workflows::model::Work
 fn workflow_actions_work_from_the_mono_chat_and_signal_the_runner(cx: &mut TestAppContext) {
     let s = setup(cx);
     let signals = cx.update(|cx| s.manager.read(cx).workflow_signals.clone());
+    // A removal asks the owner (the hard rule on deletion), who approves it.
     let ask = |request: &str, action: &str, input: Value, cx: &mut TestAppContext| {
-        call(&s, request, action, input, cx).try_recv().unwrap()
+        call_approved(&s, request, action, input, cx)
     };
     let listed = ask("list-0", "workflows.list", json!({}), cx).unwrap();
     assert_eq!(listed, json!({"workflows": []}));
@@ -6107,9 +6292,9 @@ fn delete(
     input: Value,
     cx: &mut TestAppContext,
 ) -> Result<Value, String> {
-    call_from(s, caller, request, "sessions.delete", input, cx)
-        .try_recv()
-        .unwrap()
+    cx.executor().allow_parking();
+    let reply = call_from(s, caller, request, "sessions.delete", input, cx);
+    approved(s, caller, reply, cx)
 }
 
 #[gpui::test]
@@ -6281,8 +6466,10 @@ fn archive_with_cloud_stop_or_delete_has_the_same_guard_as_delete(cx: &mut TestA
     }
 }
 
+/// Deleting data asks the owner at every level (the hard rule on deletion), and a habit run has
+/// nobody to ask: it is refused and reports what it would delete instead.
 #[gpui::test]
-fn a_habit_run_can_delete_a_regular_session_with_its_files(cx: &mut TestAppContext) {
+fn a_habit_run_cannot_delete_a_session_it_reports_instead(cx: &mut TestAppContext) {
     let s = setup(cx);
     let seen = fake_cleanup(
         &s,
@@ -6295,17 +6482,17 @@ fn a_habit_run_can_delete_a_regular_session_with_its_files(cx: &mut TestAppConte
     );
     let run = fake_run(&s, cx);
     let id = regular_session(&s, "codex", Some(FILES_CODEX_ID), cx);
-    let result = delete(
+    let error = delete(
         &s,
         run,
         "run",
         json!({"sessionId":id,"providerFiles":true}),
         cx,
     )
-    .unwrap();
-    assert_eq!(result["providerFiles"], "removed");
-    assert_eq!(seen.lock().unwrap().len(), 1);
-    assert!(!stored(&s, id));
+    .unwrap_err();
+    assert!(error.contains("cannot ask for it"), "{error}");
+    assert!(seen.lock().unwrap().is_empty());
+    assert!(stored(&s, id));
 }
 
 #[gpui::test]
@@ -6415,10 +6602,7 @@ fn filing_into_a_folder_a_delete_removed_recreates_it_with_the_same_id_and_name(
     let folder = groups.folder("f1").expect("the folder is back");
     assert_eq!(folder.name, "Ticket 1");
     assert_eq!(folder.session_ids, vec![session]);
-    assert_eq!(
-        locked(&s.store).unwrap().groups(&s.project).unwrap(),
-        groups
-    );
+    assert_eq!(locked(&s.store).unwrap().groups(&[]).unwrap(), groups);
 }
 
 #[test]
@@ -6452,10 +6636,7 @@ fn folders_move_applies_at_once_saves_and_replies_after_the_save(cx: &mut TestAp
     assert_eq!(reply.unwrap(), json!({"moved":true}));
     let groups = groups_of(&s, cx);
     assert_eq!(groups.folder_of(id).unwrap().name, "Work");
-    assert_eq!(
-        locked(&s.store).unwrap().groups(&s.project).unwrap(),
-        groups
-    );
+    assert_eq!(locked(&s.store).unwrap().groups(&[]).unwrap(), groups);
 }
 
 #[gpui::test]
@@ -6484,27 +6665,48 @@ fn a_move_racing_a_delete_cannot_bring_the_deleted_session_back(cx: &mut TestApp
             .unwrap();
         rx
     };
-    // Both are in flight before anything runs.
-    let deleted = send("delete", "sessions.delete", json!({"sessionId":one}), cx);
+    // The delete asks the owner first (the hard rule on deletion). Once it is approved, the
+    // approved delete and the move are both in flight before anything runs.
+    use monocode_core::mono::browser::trust::approval::{self, UserAnswer};
+    cx.executor().allow_parking();
+    let waiting = send("delete", "sessions.delete", json!({"sessionId":one}), cx);
+    cx.run_until_parked();
+    let card = waiting.try_recv().unwrap().unwrap()["approvalId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let queue = approval::queue_for(&s.id);
+    for _ in 0..4000 {
+        if queue.pending().iter().any(|c| c.id == card) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(queue.answer(&card, UserAnswer::AllowOnce));
     let moved = send(
         "move",
         "folders.move",
         json!({"project":s.project,"sessionId":two,"folderId":"f"}),
         cx,
     );
-    cx.run_until_parked();
-    assert_eq!(
-        deleted.try_recv().unwrap().unwrap(),
-        json!({"accepted":true})
-    );
+    let key = (s.session, format!("approved:{card}"));
+    let mut deleted = None;
+    for _ in 0..4000 {
+        cx.run_until_parked();
+        deleted = s
+            .manager
+            .read_with(cx, |m, _| m.app_results.get(&key).cloned());
+        if deleted.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(deleted.unwrap().1.unwrap(), json!({"accepted":true}));
     assert_eq!(moved.try_recv().unwrap().unwrap(), json!({"moved":true}));
     let groups = groups_of(&s, cx);
     assert!(!stored(&s, one));
     assert_eq!(groups.folder("f").unwrap().session_ids, vec![two]);
-    assert_eq!(
-        locked(&s.store).unwrap().groups(&s.project).unwrap(),
-        groups
-    );
+    assert_eq!(locked(&s.store).unwrap().groups(&[]).unwrap(), groups);
 }
 
 #[gpui::test]
@@ -6919,17 +7121,12 @@ fn a_mono_adds_and_lists_a_project_and_a_second_add_is_idempotent(cx: &mut TestA
         .to_string_lossy()
         .into_owned();
     let input = json!({"path": project.to_str().unwrap()});
-    let first = call(&s, "p1", "projects.add", input.clone(), cx);
-    cx.run_until_parked();
-    let first = first.try_recv().unwrap().unwrap();
+    // Adding a project widens what the Mono reaches: the owner approves each add (hard rule).
+    let first = call_approved(&s, "p1", "projects.add", input.clone(), cx).unwrap();
     assert_eq!(first["path"], json!(canonical));
     assert_eq!(first["alreadyExisted"], json!(false));
-    let second = call(&s, "p2", "projects.add", input, cx);
-    cx.run_until_parked();
-    assert_eq!(
-        second.try_recv().unwrap().unwrap()["alreadyExisted"],
-        json!(true)
-    );
+    let second = call_approved(&s, "p2", "projects.add", input, cx).unwrap();
+    assert_eq!(second["alreadyExisted"], json!(true));
     let listed = call(&s, "p3", "projects.list", json!({}), cx);
     cx.run_until_parked();
     let listed = listed.try_recv().unwrap().unwrap();
@@ -6942,9 +7139,7 @@ fn a_mono_adds_and_lists_a_project_and_a_second_add_is_idempotent(cx: &mut TestA
             .count(),
         1
     );
-    let bad = call(&s, "p4", "projects.add", json!({"path": "relative"}), cx);
-    cx.run_until_parked();
-    assert!(bad.try_recv().unwrap().is_err());
+    assert!(call_approved(&s, "p4", "projects.add", json!({"path": "relative"}), cx).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -7905,4 +8100,121 @@ fn the_completion_report_leads_with_how_the_goal_ended(cx: &mut TestAppContext) 
         report(HashMap::new()),
         "[Goal met: PR opened, CI green]\nProse"
     );
+}
+
+#[gpui::test]
+fn the_mono_tasks_tab_shows_the_board_and_the_user_edits_it(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.update(input::bind);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    // The Mono keeps its board through its app tool.
+    let added = call(
+        &s,
+        "board-1",
+        "board.add",
+        json!({"title": "PR #12 waiting for CI", "waitingOn": "CI"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let ci = added["item"]["id"].as_str().unwrap().to_owned();
+    let decide = call(
+        &s,
+        "board-2",
+        "board.add",
+        json!({"title": "Pick a database", "waitingOn": "user"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap()["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    s.window
+        .update(cx, |shell, _, cx| {
+            shell.workspace.right_panel_width = 400.;
+            s.manager.update(cx, |m, cx| {
+                m.settings = None;
+                cx.notify();
+            })
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    let tab = visual.debug_bounds("mono-overview-Board").unwrap();
+    visual.simulate_click(tab.center(), Default::default());
+    visual.run_until_parked();
+    assert!(
+        s.manager
+            .read_with(visual, |m, _| m.overview_tab == OverviewTab::Board)
+    );
+    // What waits for the user is pinned above the rest.
+    let first = visual
+        .debug_bounds(Box::leak(format!("mono-board-{decide}").into_boxed_str()))
+        .unwrap();
+    let second = visual
+        .debug_bounds(Box::leak(format!("mono-board-{ci}").into_boxed_str()))
+        .unwrap();
+    assert!(first.top() < second.top());
+    // The user marks the CI item done: the store records it as the user's change.
+    let done = visual
+        .debug_bounds(Box::leak(format!("mono-board-done-{ci}").into_boxed_str()))
+        .unwrap();
+    visual.simulate_click(done.center(), Default::default());
+    visual.run_until_parked();
+    let item = s
+        .store
+        .lock()
+        .unwrap()
+        .mono_board_item(&ci)
+        .unwrap()
+        .unwrap();
+    assert_eq!(item.state, mono::board::State::Done);
+    let events = s.store.lock().unwrap().mono_board_events(&ci).unwrap();
+    assert_eq!(events.last().unwrap().by, mono::board::By::User);
+    // The closed item leaves the open list.
+    assert!(
+        visual
+            .debug_bounds(Box::leak(format!("mono-board-{ci}").into_boxed_str()))
+            .is_none()
+    );
+    // A note for the Mono, typed in the row's editor.
+    let note = visual
+        .debug_bounds(Box::leak(
+            format!("mono-board-note-{decide}").into_boxed_str(),
+        ))
+        .unwrap();
+    visual.simulate_click(note.center(), Default::default());
+    visual.run_until_parked();
+    visual.simulate_input("Use Postgres");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    let item = s
+        .store
+        .lock()
+        .unwrap()
+        .mono_board_item(&decide)
+        .unwrap()
+        .unwrap();
+    let last = item.notes.last().expect("the note was saved");
+    assert_eq!(
+        (last.by, last.body.as_str()),
+        (mono::board::By::User, "Use Postgres")
+    );
+    // The Mono reads it back as the user's words.
+    let caller = mono::board::Caller {
+        mono_id: s.id.clone(),
+        in_run: false,
+    };
+    let listed = mono::board::handle(
+        &s.store.lock().unwrap(),
+        &caller,
+        "board.list",
+        &json!({}),
+        monocode_core::time::now_ms(),
+    )
+    .unwrap();
+    assert_eq!(listed["items"][0]["notes"][0]["by"], "user");
 }

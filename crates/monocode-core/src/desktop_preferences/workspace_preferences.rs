@@ -376,10 +376,11 @@ impl DesktopPreferences {
         next: &mut Map<String, Value>,
     ) {
         let old = baseline.get("workspace").unwrap_or(&Value::Null);
-        // A fresh desktop import names the actual navigation layout. Old
-        // native sidecars used classic_layout solely for the boxy frame and
-        // migrate in Workspace::restore instead.
-        if !target.contains_key("classic_layout") {
+        // A fresh desktop import starts on the rounded frame. Old native
+        // sidecars that only have classic_layout (the boxy frame) migrate in
+        // Workspace::restore instead. The navigation layout is not imported:
+        // every install uses the Focus layout.
+        if !target.contains_key("classic_layout") && !target.contains_key("new_layout_boxy") {
             target.insert("new_layout_boxy".into(), json!(false));
         }
         let mut source = Map::new();
@@ -387,40 +388,8 @@ impl DesktopPreferences {
             target,
             old,
             &mut source,
-            "new_layout_prompt_dismissed",
-            json!(self.flag("newLayoutPromptDismissed").unwrap_or(false)),
-        );
-        reconcile_preference(
-            target,
-            old,
-            &mut source,
-            "classic_layout",
-            json!(!self.flag("insetLayout").unwrap_or(false)),
-        );
-        reconcile_preference(
-            target,
-            old,
-            &mut source,
             "sidebar_visible",
             json!(self.flag("sessionSidebarOpen").unwrap_or(true)),
-        );
-        reconcile_preference(
-            target,
-            old,
-            &mut source,
-            "project_rail_open",
-            json!(self.flag("projectRailOpen").unwrap_or(true)),
-        );
-        reconcile_preference(
-            target,
-            old,
-            &mut source,
-            "project_rail_width",
-            json!(self
-                .number("projectRailWidth")
-                .unwrap_or(220.)
-                .clamp(176., 360.)
-                .round()),
         );
         reconcile_preference(
             target,
@@ -769,11 +738,8 @@ mod tests {
         assert_eq!(settings["default_models"]["claude"], "claude-opus-4-8");
         assert_eq!(settings["keybindings"]["App: Search"], "cmd-j");
         assert!(settings["keybindings"]["App: Settings"].is_null());
-        assert_eq!(workspace["classic_layout"], false);
         assert_eq!(workspace["sidebar_visible"], false);
         assert_eq!(workspace["new_layout_boxy"], false);
-        assert_eq!(workspace["project_rail_open"], true);
-        assert_eq!(workspace["project_rail_width"], 248.);
         assert_eq!(settings["collapsed_project_rail"], "compact");
         assert_eq!(
             workspace["right_panel_tabs"],
@@ -896,12 +862,14 @@ mod tests {
     }
 
     #[test]
-    fn absent_desktop_inset_setting_uses_the_desktop_classic_default() {
+    fn desktop_import_never_writes_the_navigation_layout() {
         let mut workspace = json!({});
-        source(&[]).apply_workspace(&mut workspace);
-        assert_eq!(workspace["classic_layout"], true);
+        source(&[("monocode.insetLayout", "false")]).apply_workspace(&mut workspace);
+        assert!(workspace.get("classic_layout").is_none());
+        assert_eq!(workspace["new_layout_boxy"], false);
         let mut isolated = json!({"classic_layout":false});
         DesktopPreferences::default().apply_workspace(&mut isolated);
         assert_eq!(isolated["classic_layout"], false);
+        assert!(isolated.get("new_layout_boxy").is_none());
     }
 }

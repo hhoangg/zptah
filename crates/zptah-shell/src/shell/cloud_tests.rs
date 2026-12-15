@@ -2147,8 +2147,6 @@ fn begin_start_opens_a_session_with_a_start_view_and_the_codespace_tab(cx: &mut 
             assert_eq!(panel.read(cx).codespace_title(), "Codespace");
             assert!(shell.workspace.right_panel_open);
             assert!(shell.right_panel_shown(cx));
-            shell.workspace.classic_layout = true;
-            assert!(shell.right_panel_shown(cx));
             assert!(shell.cloud_marks.contains_key(&id));
             assert_ne!(
                 shell.cloud_states.get("octo-new1"),
@@ -4760,10 +4758,10 @@ fn a_cloud_session_is_marked_beside_its_title_and_a_local_one_is_not(cx: &mut Te
         .unwrap();
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
-    for classic in [false, true] {
+    for boxy in [false, true] {
         window
             .update(visual, |shell, _, cx| {
-                shell.workspace.classic_layout = classic;
+                shell.workspace.new_layout_boxy = boxy;
                 shell.layout_changed(cx);
             })
             .unwrap();
@@ -4774,47 +4772,47 @@ fn a_cloud_session_is_marked_beside_its_title_and_a_local_one_is_not(cx: &mut Te
                 visual
                     .debug_bounds(leak(format!("session-title-{id}")))
                     .is_some(),
-                "row {id} drawn (classic {classic})"
+                "row {id} drawn (boxy {boxy})"
             );
         }
         let mark = visual
             .debug_bounds(leak(format!("cloud-badge-{cloud_id}")))
-            .unwrap_or_else(|| panic!("cloud row marked (classic {classic})"));
+            .unwrap_or_else(|| panic!("cloud row marked (boxy {boxy})"));
         let title = visual
             .debug_bounds(leak(format!("session-title-{cloud_id}")))
             .unwrap();
         // Beside the title, on its line, before it.
-        assert!(mark.origin.x < title.origin.x, "classic {classic}");
+        assert!(mark.origin.x < title.origin.x, "boxy {boxy}");
         assert!(
             mark.origin.y >= title.origin.y - px(4.)
                 && mark.origin.y <= title.origin.y + title.size.height,
-            "classic {classic}"
+            "boxy {boxy}"
         );
         assert!(
             visual
                 .debug_bounds(leak(format!("cloud-badge-{local_id}")))
                 .is_none(),
-            "local row unmarked (classic {classic})"
+            "local row unmarked (boxy {boxy})"
         );
         for id in [cloud_id, local_id] {
             assert!(
                 visual
                     .debug_bounds(leak(format!("title-tab-{id}")))
                     .is_some(),
-                "tab {id} drawn (classic {classic})"
+                "tab {id} drawn (boxy {boxy})"
             );
         }
         assert!(
             visual
                 .debug_bounds(leak(format!("title-tab-cloud-mark-{cloud_id}")))
                 .is_some(),
-            "cloud tab marked (classic {classic})"
+            "cloud tab marked (boxy {boxy})"
         );
         assert!(
             visual
                 .debug_bounds(leak(format!("title-tab-cloud-mark-{local_id}")))
                 .is_none(),
-            "local tab unmarked (classic {classic})"
+            "local tab unmarked (boxy {boxy})"
         );
     }
     window

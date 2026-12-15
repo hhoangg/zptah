@@ -26,8 +26,9 @@ pub use name::{
     leaf_name, validate_file_name, well_formed_file_name, NameIssue, NameIssueKind, Severity,
 };
 pub use paths::{
-    create_parent_of, dirs_touched_by_create, dirs_touched_by_move, display_path,
-    is_equal_or_inside, join_path, looks_like_project, parent_path, path_key, rebase_path,
+    create_parent_of, dirs_touched_by_create, dirs_touched_by_move, display_path, folder_missing,
+    is_equal_or_inside, is_unscoped_folder, join_path, looks_like_project, parent_path, path_key,
+    rebase_path,
 };
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

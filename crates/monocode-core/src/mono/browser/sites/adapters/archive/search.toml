@@ -1,0 +1,35 @@
+schema = 1
+command = "archive.search"
+version = "1.0.0"
+summary = "Internet Archive items (books, video, audio, software, web) matching a search, most downloaded first. The page of an item is archive.org/details/<identifier>"
+origins = ["archive.org"]
+login = "none"
+channel = ["public"]
+required = ["identifier", "title"]
+
+[limit]
+default = 10
+max = 50
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,200}'
+description = "What to search for (title, creator, subject; the Lucene syntax of archive.org works, such as mediatype:texts)"
+
+[public]
+kind = "http"
+url = "https://archive.org/advancedsearch.php?q={query}&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=date&fl%5B%5D=mediatype&fl%5B%5D=downloads&sort%5B%5D=downloads%20desc&rows={limit}&output=json"
+select = "$.response.docs[*]"
+
+[fields]
+identifier = "string"
+title = "string"
+creator = "string"
+date = "datetime"
+mediatype = "string"
+downloads = "int"
+
+[check]
+args = { query = "public domain cookbook" }
+min_count = 3
+required = ["identifier", "title"]

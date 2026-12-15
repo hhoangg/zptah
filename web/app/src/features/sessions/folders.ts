@@ -1,5 +1,6 @@
-// Session folders in a project's list: the desktop's folders (`workspace.list` `folders`) grouped over the sessions
-// the list has loaded, and the collapse state. Pure functions here; `useFolderCollapse` keeps the toggle on this device.
+// Session folders in the session list: the desktop's folders (`workspace.list` `folders`) grouped over the sessions
+// the list has loaded, and the collapse state. Folders are global (a folder may hold sessions of any project); only an
+// older desktop still sends a `projectId` on each, and then its folders stay with that project. Pure functions here; `useFolderCollapse` keeps the toggle on this device.
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { FolderCard, SessionCard } from "@monoptah/protocol";
 
@@ -8,9 +9,20 @@ export interface SessionGroup {
   sessions: SessionCard[];
 }
 
-/** A project's folders, in the desktop's order. */
-export function projectFolders(folders: readonly FolderCard[] | undefined, projectId: string): FolderCard[] {
-  return (folders ?? []).filter((folder) => folder.projectId === projectId);
+/**
+ * The folders a list scoped to `projectId` (null: every project) may use, in the desktop's order. A current desktop's
+ * folders are global, so every one counts; an older desktop's carry a `projectId`, and only that project's count.
+ */
+export function scopeFolders(folders: readonly FolderCard[] | undefined, projectId: string | null): FolderCard[] {
+  return (folders ?? []).filter((folder) => projectId === null || !folder.projectId || folder.projectId === projectId);
+}
+
+/**
+ * The `projectId` a folder method takes. A desktop with the `globalFolders` capability has folders of no project and
+ * takes none; an older one refuses a folder method without it, so it gets the session's project.
+ */
+export function folderProjectParam(globalFolders: boolean, projectId: string): { projectId?: string } {
+  return globalFolders ? {} : { projectId };
 }
 
 /** The ids of every session some folder holds. */

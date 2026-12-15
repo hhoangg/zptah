@@ -1452,9 +1452,13 @@ impl Monos {
             })
             .filter(|m| !self.mono_busy(&m.id, cx))
             .filter(|m| self.mono_inflight(&m.id).is_none())
-            .map(|m| HeartbeatCandidate {
-                mono: m.clone(),
-                skip: skip.clone(),
+            .map(|m| {
+                let mut skip = skip.clone();
+                skip.extend(self.roster.others_launches(&m.id));
+                HeartbeatCandidate {
+                    mono: m.clone(),
+                    skip,
+                }
             })
             .collect()
     }
@@ -1775,12 +1779,13 @@ impl Monos {
                             .as_ref()
                             .map(|b| b.environment(session))
                             .unwrap_or_default();
-                        if !triage {
-                            settings.access = AccessMode::FullAccess;
-                        }
+                        settings.access =
+                            mono::playbook::run_access(&run_id, triage, settings.access);
+                        settings.isolate_mcp = mono::playbook::run_isolates_mcp(&run_id);
                         settings.internal_message = true;
                         settings.mono = None;
                         settings.environment.clear();
+                        let mono = mono::playbook::run_mono(&run_id, mono);
                         let mono_id = mono.id.clone();
                         #[cfg(any(test, feature = "test-support"))]
                         let hold = this.hold_new_chats;

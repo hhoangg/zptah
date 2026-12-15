@@ -1781,6 +1781,9 @@ fn run_operation(
     {
         return Err(CHIEF_HARNESS_REFUSAL.into());
     }
+    if let Some(refusal) = isolation_refusal(request.kind, &request.settings) {
+        return Err(refusal);
+    }
     // A Mono's shell command that runs `ardia` skips the browser gate: it is recorded in the audit.
     let mut shell_audit = crate::mono::browser::ardia::shell::ShellAudit::new(
         request.settings.mono.as_ref(),
@@ -1844,197 +1847,16 @@ fn run_operation(
     let mut _mcp_config_file: Option<tempfile::NamedTempFile> = None;
     crate::scm::shell::apply_gui_env(&mut command);
     command.envs(&request.settings.environment);
+    keep_claude_auto_compact_on(&mut command, &request);
     request.settings.account.apply(request.kind, &mut command)?;
     match request.kind {
-        Kind::Codex => {
-            command.arg("app-server");
-            crate::visual_bridge::configure_codex(&mut command, &request.settings.environment);
-            crate::mono::bridge::configure_codex(
+        Kind::Codex | Kind::Claude => {
+            _mcp_config_file = configure_cli(
                 &mut command,
-                request.settings.mono.as_ref(),
-                &request.settings.environment,
-            );
-            if let Some(browser) = &browser {
-                browser.configure_codex(&mut command);
-            }
-            if let Some(mono) = &request.settings.mono {
-                if let Some(home) =
-                    crate::mono::codex_home(&mono.root, &request.settings.account.id)?
-                {
-                    let sqlite_home = serde_json::to_string(&home).map_err(|e| e.to_string())?;
-                    command
-                        .env("CODEX_HOME", &home)
-                        .env("CODEX_SQLITE_HOME", &home)
-                        .args(["-c", &format!("sqlite_home={sqlite_home}")]);
-                }
-            }
-        }
-        Kind::Claude => {
-            command.args([
-                "--verbose",
-                "--input-format",
-                "stream-json",
-                "--output-format",
-                "stream-json",
-                "--include-partial-messages",
-                "--replay-user-messages",
-                "--permission-prompt-tool",
-                "stdio",
-            ]);
-            let settings = &request.settings;
-            let chief = settings.mono.as_ref().is_some_and(|m| m.is_chief());
-            // The Chief always asks: any tool but the allowlisted app tool needs the owner's
-            // approval in its chat, whatever mode the saved chat settings name.
-            let mode = if chief {
-                CHIEF_PERMISSION_MODE
-            } else if settings.plan {
-                "plan"
-            } else {
-                settings.access.claude()
-            };
-            command.args(["--permission-mode", mode]);
-            if settings.text_only {
-                command.args([
-                    "--tools",
-                    "",
-                    "--max-turns",
-                    "1",
-                    "--no-session-persistence",
-                    "--strict-mcp-config",
-                    "--mcp-config",
-                    "{\"mcpServers\":{}}",
-                ]);
-            } else if chief {
-                command.args(CHIEF_CLAUDE_ARGS);
-            }
-            let visual_server = (!settings.text_only && !chief)
-                .then(|| crate::visual_bridge::mcp_server(&settings.environment))
-                .flatten();
-            let mut allowed: Vec<String> = Vec::new();
-            if !settings.text_only && !chief && settings.access == AccessMode::ReadOnly {
-                command.args(["--tools", "Read,Glob,Grep,Bash"]);
-                allowed.push("Read,Glob,Grep,Bash(git status *),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(pwd),Bash(ls *),Bash(rg *)".into());
-            }
-            let app_server = (!settings.text_only)
-                .then(|| {
-                    crate::mono::bridge::mcp_server(settings.mono.as_ref(), &settings.environment)
-                })
-                .flatten();
-            let mut servers = serde_json::Map::new();
-            if let Some(server) = app_server {
-                servers.insert(crate::mono::bridge::MCP_SERVER.into(), server);
-                allowed.push(crate::mono::bridge::CLAUDE_ALLOWED_TOOLS.into());
-            }
-            let mut disallowed: Vec<String> = Vec::new();
-            if let Some(browser) = &browser {
-                servers.insert(
-                    crate::mono::browser::MCP_SERVER.into(),
-                    browser.claude_server(),
-                );
-                allowed.push(browser.claude_allowed());
-                disallowed.push(browser.claude_disallowed());
-            }
-            // The browser is off or could not be attached: the shell route to Ardia is closed
-            // all the same.
-            disallowed.extend(unattached_shell_deny(settings, browser.is_some()).map(String::from));
-            let mut system = Vec::new();
-            if let Some(mono) = settings.mono.as_ref().filter(|_| !settings.text_only) {
-                system.push(match &mono.role {
-                    crate::agent::Role::Chief(chief) => crate::mono::chief::instructions(chief),
-                    crate::agent::Role::Mono => crate::mono::browser::launch_instructions(
-                        mono,
-                        browser.is_some(),
-                        settings.browser_unavailable.as_deref(),
-                    ),
-                });
-            }
-            if let Some(server) = visual_server {
-                servers.insert("monocode_visual".into(), server);
-                allowed.push(crate::visual_bridge::CLAUDE_ALLOWED_TOOLS.into());
-                if let Some(instructions) =
-                    crate::visual_bridge::instructions(&settings.environment, true)
-                {
-                    system.push(instructions);
-                }
-            }
-            if !system.is_empty() {
-                command.args(["--append-system-prompt", &system.join("\n\n")]);
-            }
-            if !servers.is_empty() {
-                // A file, not argv: the servers carry the gate's bearer token and argv is readable
-                // by other users (`/proc/<pid>/cmdline`). `NamedTempFile` is created 0600.
-                let file = write_mcp_config(&servers)?;
-                command.arg("--mcp-config").arg(file.path());
-                _mcp_config_file = Some(file);
-            }
-            if !allowed.is_empty() {
-                command.args(["--allowedTools", &allowed.join(",")]);
-            }
-            if !disallowed.is_empty() {
-                command.args(["--disallowedTools", &disallowed.join(",")]);
-            }
-            if mode == "bypassPermissions" {
-                command.arg("--allow-dangerously-skip-permissions");
-            }
-            let mut config = json!({});
-            if settings.disable_claude_hooks || settings.text_only || chief {
-                config["disableAllHooks"] = true.into();
-            }
-            if settings.fast {
-                config["fastMode"] = true.into();
-            }
-            if settings.thinking == Some(true) {
-                config["alwaysThinkingEnabled"] = true.into();
-            }
-            if let Some(effort) = settings.effort.as_deref().filter(|e| *e != "ultrathink") {
-                let effort = if effort == "ultracode" {
-                    config["ultracode"] = true.into();
-                    "xhigh"
-                } else if effort == "xhigh"
-                    && request.model.as_deref().is_some_and(|m| {
-                        matches!(
-                            m,
-                            "claude-opus-4-6"
-                                | "claude-sonnet-4-6"
-                                | "claude-opus-4-5"
-                                | "claude-haiku-4-5"
-                                | "claude-opus-4-1"
-                                | "claude-opus-4-0"
-                                | "claude-sonnet-4-0"
-                                | "claude-sonnet-4-5"
-                        )
-                    })
-                {
-                    "max"
-                } else if effort == "max" && request.model.as_deref() == Some("claude-sonnet-4-6") {
-                    "high"
-                } else {
-                    effort
-                };
-                command.args(["--effort", effort]);
-            }
-            command.args(["--settings", &config.to_string()]);
-            if !settings.text_only {
-                command.arg("--setting-sources=user,project,local");
-            }
-            if let Some(id) = &request.provider_id {
-                command.args(["--resume", id]);
-            } else if let Some(id) = &claude_new_session {
-                command.args(["--session-id", id]);
-            }
-            if let Some(model) = &request.model {
-                let model = if settings
-                    .model_settings
-                    .get("context")
-                    .is_some_and(|value| value == "1m")
-                    && !model.ends_with("[1m]")
-                {
-                    format!("{model}[1m]")
-                } else {
-                    model.clone()
-                };
-                command.args(["--model", &model]);
-            }
+                &request,
+                browser.as_ref(),
+                claude_new_session.as_ref(),
+            )?;
         }
         kind if kind.is_pi() => pi::configure(&mut command, &request, probe || command_probe),
         _ => acp::configure(&mut command, &request)?,
@@ -2438,6 +2260,338 @@ fn run_operation(
     result
 }
 
+/// Whether this launch gets no MCP server but the app's own: a Mono run marked `isolate_mcp`
+/// (the nightly check), never the Chief or a text-only job, which have their own rules.
+fn isolated_mcp(settings: &Settings) -> bool {
+    settings.isolate_mcp
+        && !settings.text_only
+        && settings.mono.as_ref().is_some_and(|m| !m.is_chief())
+}
+
+/// Refuses an isolated launch (`isolate_mcp`, the nightly check) on a harness that cannot keep
+/// the user's MCP servers out: only the Claude and Codex launches implement the isolation. Pi,
+/// OpenCode and the ACP agents load their own MCP configuration, so they fail closed here
+/// instead of running unattended with servers outside every app gate.
+fn isolation_refusal(kind: Kind, settings: &Settings) -> Option<String> {
+    (isolated_mcp(settings) && !matches!(kind, Kind::Claude | Kind::Codex)).then(|| {
+        format!(
+            "The nightly check runs only on Claude or Codex: {} would load your own MCP servers, which the check must not use. Switch this Mono's chat to Claude or Codex, or turn the nightly check off.",
+            kind.label()
+        )
+    })
+}
+
+/// The Codex home this command will read: its own `CODEX_HOME`, else the app's, else `~/.codex`.
+fn codex_home_of(command: &Command) -> PathBuf {
+    command
+        .get_envs()
+        .find(|(key, _)| *key == "CODEX_HOME")
+        .and_then(|(_, value)| value.map(PathBuf::from))
+        .or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from))
+        .or_else(|| crate::project_add::home_dir().map(|home| home.join(".codex")))
+        .unwrap_or_default()
+}
+
+/// Turns off every MCP server Codex would load from the user's configuration: each server named
+/// in the Codex home's, the system's or a project's (`cwd` and its parents) `config.toml`, plus
+/// apps (connectors) and plugins, which bring their own. Codex merges `-c` overrides into its
+/// configuration table by table, so `mcp_servers={}` would leave the user's servers in place, and
+/// an override for a server that is not configured fails the launch: hence one `enabled=false`
+/// per name found. A name that cannot be written as a key refuses the launch rather than leave
+/// the server on. The scan errs towards more names: a habit run starts in `$HOME`, so with a
+/// non-default Codex home (`CODEX_HOME` of another account) `$HOME/.codex/config.toml` is still
+/// read as a project layer. If Codex does not load that file, an override for one of its servers
+/// fails the launch; that stops the run (fail closed) and never leaves a server on.
+fn codex_user_mcp_off(command: &mut Command, home: &Path, cwd: &Path) -> Result<(), String> {
+    command.args(["-c", "features.apps=false", "-c", "features.plugins=false"]);
+    let mut files = vec![home.join("config.toml")];
+    // Codex reads a system layer only on Unix.
+    if cfg!(unix) {
+        files.push(PathBuf::from("/etc/codex/config.toml"));
+    }
+    files.extend(cwd.ancestors().map(|dir| dir.join(".codex/config.toml")));
+    let mut names = std::collections::BTreeSet::new();
+    for file in files {
+        let Some(config) = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok())
+        else {
+            continue;
+        };
+        if let Some(servers) = config.get("mcp_servers").and_then(toml::Value::as_table) {
+            names.extend(servers.keys().cloned());
+        }
+    }
+    for name in names {
+        let plain = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        if !plain {
+            return Err(format!(
+                "The nightly check could not turn off the Codex MCP server \"{name}\": rename it to letters, digits, - and _ only."
+            ));
+        }
+        command.args(["-c", &format!("mcp_servers.{name}.enabled=false")]);
+    }
+    Ok(())
+}
+
+/// The command line of a Codex or Claude launch (every other kind is configured elsewhere).
+/// Returns the Claude MCP config file, which must outlive the process start.
+fn configure_cli(
+    command: &mut Command,
+    request: &Request,
+    browser: Option<&crate::mono::browser::Runtime>,
+    claude_new_session: Option<&String>,
+) -> Result<Option<tempfile::NamedTempFile>, String> {
+    let mut mcp_config_file = None;
+    match request.kind {
+        Kind::Codex => {
+            command.arg("app-server");
+            if let Some(mono) = &request.settings.mono {
+                if let Some(home) =
+                    crate::mono::codex_home(&mono.root, &request.settings.account.id)?
+                {
+                    let sqlite_home = serde_json::to_string(&home).map_err(|e| e.to_string())?;
+                    command
+                        .env("CODEX_HOME", &home)
+                        .env("CODEX_SQLITE_HOME", &home)
+                        .args(["-c", &format!("sqlite_home={sqlite_home}")]);
+                } else {
+                    // What Codex will see: `Profile::apply` already set or removed these.
+                    let has_api_key = ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"]
+                        .iter()
+                        .any(
+                            |key| match command.get_envs().find(|(name, _)| name == key) {
+                                Some((_, value)) => value.is_some_and(|v| !v.is_empty()),
+                                None => std::env::var_os(key).is_some_and(|v| !v.is_empty()),
+                            },
+                        );
+                    crate::mono::codex_login_check(
+                        &codex_home_of(command),
+                        has_api_key,
+                        &request.settings.account.id,
+                    )?;
+                }
+            }
+            if isolated_mcp(&request.settings) {
+                // Before the app server is added: its own `mcp_servers.<app>` keys come after.
+                let home = codex_home_of(command);
+                codex_user_mcp_off(command, &home, &request.cwd)?;
+            } else {
+                crate::visual_bridge::configure_codex(command, &request.settings.environment);
+            }
+            crate::mono::bridge::configure_codex(
+                command,
+                request.settings.mono.as_ref(),
+                &request.settings.environment,
+            );
+            if let Some(browser) = &browser {
+                browser.configure_codex(command);
+            }
+        }
+        Kind::Claude => {
+            command.args([
+                "--verbose",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--include-partial-messages",
+                "--replay-user-messages",
+                "--permission-prompt-tool",
+                "stdio",
+            ]);
+            let settings = &request.settings;
+            let chief = settings.mono.as_ref().is_some_and(|m| m.is_chief());
+            // The Chief always asks: any tool but the allowlisted app tool needs the owner's
+            // approval in its chat, whatever mode the saved chat settings name.
+            let mode = if chief {
+                CHIEF_PERMISSION_MODE
+            } else if settings.plan {
+                "plan"
+            } else {
+                settings.access.claude()
+            };
+            command.args(["--permission-mode", mode]);
+            if settings.text_only {
+                command.args([
+                    "--tools",
+                    "",
+                    "--max-turns",
+                    "1",
+                    "--no-session-persistence",
+                    "--strict-mcp-config",
+                    "--mcp-config",
+                    "{\"mcpServers\":{}}",
+                ]);
+            } else if chief {
+                command.args(CHIEF_CLAUDE_ARGS);
+            }
+            let isolated = isolated_mcp(settings);
+            if isolated {
+                command.arg("--strict-mcp-config");
+            }
+            let visual_server = (!settings.text_only && !chief && !isolated)
+                .then(|| crate::visual_bridge::mcp_server(&settings.environment))
+                .flatten();
+            let mut allowed: Vec<String> = Vec::new();
+            if !settings.text_only && !chief && settings.access == AccessMode::ReadOnly {
+                command.args(["--tools", "Read,Glob,Grep,Bash"]);
+                allowed.push("Read,Glob,Grep,Bash(git status *),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(pwd),Bash(ls *),Bash(rg *)".into());
+            }
+            let app_server = (!settings.text_only)
+                .then(|| {
+                    crate::mono::bridge::mcp_server(settings.mono.as_ref(), &settings.environment)
+                })
+                .flatten();
+            let mut servers = serde_json::Map::new();
+            if let Some(server) = app_server {
+                servers.insert(crate::mono::bridge::MCP_SERVER.into(), server);
+                allowed.push(crate::mono::bridge::CLAUDE_ALLOWED_TOOLS.into());
+            }
+            let mut disallowed: Vec<String> = Vec::new();
+            if let Some(browser) = &browser {
+                servers.insert(
+                    crate::mono::browser::MCP_SERVER.into(),
+                    browser.claude_server(),
+                );
+                allowed.push(browser.claude_allowed());
+                disallowed.push(browser.claude_disallowed());
+            }
+            // The browser is off or could not be attached: the shell route to Ardia is closed
+            // all the same.
+            disallowed.extend(unattached_shell_deny(settings, browser.is_some()).map(String::from));
+            let mut system = Vec::new();
+            if let Some(mono) = settings.mono.as_ref().filter(|_| !settings.text_only) {
+                system.push(match &mono.role {
+                    crate::agent::Role::Chief(chief) => crate::mono::chief::instructions(chief),
+                    crate::agent::Role::Mono => crate::mono::browser::launch_instructions(
+                        mono,
+                        browser.is_some(),
+                        settings.browser_unavailable.as_deref(),
+                    ),
+                });
+            }
+            if let Some(server) = visual_server {
+                servers.insert("monocode_visual".into(), server);
+                allowed.push(crate::visual_bridge::CLAUDE_ALLOWED_TOOLS.into());
+                if let Some(instructions) =
+                    crate::visual_bridge::instructions(&settings.environment, true)
+                {
+                    system.push(instructions);
+                }
+            }
+            if !system.is_empty() {
+                command.args(["--append-system-prompt", &system.join("\n\n")]);
+            }
+            if !servers.is_empty() {
+                // A file, not argv: the servers carry the gate's bearer token and argv is readable
+                // by other users (`/proc/<pid>/cmdline`). `NamedTempFile` is created 0600.
+                let file = write_mcp_config(&servers)?;
+                command.arg("--mcp-config").arg(file.path());
+                mcp_config_file = Some(file);
+            }
+            if !allowed.is_empty() {
+                command.args(["--allowedTools", &allowed.join(",")]);
+            }
+            if !disallowed.is_empty() {
+                command.args(["--disallowedTools", &disallowed.join(",")]);
+            }
+            if mode == "bypassPermissions" {
+                command.arg("--allow-dangerously-skip-permissions");
+            }
+            let mut config = json!({});
+            if settings.disable_claude_hooks || settings.text_only || chief || isolated {
+                config["disableAllHooks"] = true.into();
+            }
+            if settings.fast {
+                config["fastMode"] = true.into();
+            }
+            if settings.thinking == Some(true) {
+                config["alwaysThinkingEnabled"] = true.into();
+            }
+            if let Some(effort) = settings.effort.as_deref().filter(|e| *e != "ultrathink") {
+                let effort = if effort == "ultracode" {
+                    config["ultracode"] = true.into();
+                    "xhigh"
+                } else if effort == "xhigh"
+                    && request.model.as_deref().is_some_and(|m| {
+                        matches!(
+                            m,
+                            "claude-opus-4-6"
+                                | "claude-sonnet-4-6"
+                                | "claude-opus-4-5"
+                                | "claude-haiku-4-5"
+                                | "claude-opus-4-1"
+                                | "claude-opus-4-0"
+                                | "claude-sonnet-4-0"
+                                | "claude-sonnet-4-5"
+                        )
+                    })
+                {
+                    "max"
+                } else if effort == "max" && request.model.as_deref() == Some("claude-sonnet-4-6") {
+                    "high"
+                } else {
+                    effort
+                };
+                command.args(["--effort", effort]);
+            }
+            command.args(["--settings", &config.to_string()]);
+            if isolated {
+                // No user, project or local settings: their allow rules would let a tool run
+                // without reaching `can_use_tool`, and their hooks run commands.
+                command.arg("--setting-sources=");
+            } else if !settings.text_only {
+                command.arg("--setting-sources=user,project,local");
+            }
+            if let Some(id) = &request.provider_id {
+                command.args(["--resume", id]);
+            } else if let Some(id) = &claude_new_session {
+                command.args(["--session-id", id]);
+            }
+            if let Some(model) = &request.model {
+                let model = if settings
+                    .model_settings
+                    .get("context")
+                    .is_some_and(|value| value == "1m")
+                    && !model.ends_with("[1m]")
+                {
+                    format!("{model}[1m]")
+                } else {
+                    model.clone()
+                };
+                command.args(["--model", &model]);
+            }
+        }
+        _ => {}
+    }
+    Ok(mcp_config_file)
+}
+
+/// The variables that turn Claude Code's auto-compact off whatever its window says
+/// (`DISABLE_COMPACT` also turns off `/compact`, which the app's own backstop runs).
+const DISABLE_COMPACT_ENVS: [&str; 2] = ["DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"];
+
+/// A Claude launch that carries the app's compact window must be able to compact at it. A
+/// `DISABLE_AUTO_COMPACT` or `DISABLE_COMPACT` inherited from the login shell would silently
+/// switch compaction off, so the conversation grows past the threshold the meter shows; only the
+/// session's own environment may still set them.
+fn keep_claude_auto_compact_on(command: &mut Command, request: &Request) {
+    let environment = &request.settings.environment;
+    if request.kind != Kind::Claude || !environment.contains_key(crate::context::COMPACT_WINDOW_ENV)
+    {
+        return;
+    }
+    for name in DISABLE_COMPACT_ENVS {
+        if !environment.contains_key(name) {
+            command.env_remove(name);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2588,6 +2742,164 @@ mod tests {
             assert_eq!(rules.contains("## Browser"), available);
         }
     }
+    /// A Mono request whose app server is configured (its three environment keys are set).
+    fn isolated_request(kind: Kind, cwd: &Path, isolate: bool) -> Request {
+        let mut settings = Settings {
+            isolate_mcp: isolate,
+            access: AccessMode::ReadOnly,
+            ..Default::default()
+        };
+        let mut mono = browser_mono_context();
+        mono.mono.browser = None;
+        settings.mono = Some(mono);
+        for key in [
+            "MONOCODE_APP_ENDPOINT",
+            "MONOCODE_APP_TOKEN",
+            "MONOCODE_APP_SESSION",
+        ] {
+            settings.environment.insert(key.into(), "x".into());
+        }
+        Request {
+            kind,
+            binary: "/bin/agent".into(),
+            cwd: cwd.into(),
+            prompt: String::new(),
+            provider_id: None,
+            model: None,
+            settings,
+        }
+    }
+
+    #[test]
+    fn an_isolated_launch_on_a_harness_without_isolation_is_refused_before_spawn() {
+        let dir = tempfile::tempdir().unwrap();
+        for kind in Kind::ALL {
+            let request = isolated_request(kind, dir.path(), true);
+            let supported = matches!(kind, Kind::Claude | Kind::Codex);
+            assert_eq!(
+                isolation_refusal(kind, &request.settings).is_none(),
+                supported,
+                "{kind:?}"
+            );
+            let plain = isolated_request(kind, dir.path(), false);
+            assert!(
+                isolation_refusal(kind, &plain.settings).is_none(),
+                "{kind:?}"
+            );
+            if supported {
+                continue;
+            }
+            // The refusal comes from `run_operation` itself, before any process is spawned.
+            let err = run_operation(
+                request,
+                Arc::new(AtomicBool::new(false)),
+                None,
+                false,
+                false,
+                false,
+                |_| Ok(()),
+            )
+            .unwrap_err();
+            assert!(err.contains("only on Claude or Codex"), "{kind:?}: {err}");
+            assert!(err.contains(kind.label()), "{kind:?}: {err}");
+        }
+    }
+
+    fn args_of(command: &Command) -> Vec<String> {
+        command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn the_nightly_claude_launch_loads_only_the_app_server_and_no_user_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        for isolate in [true, false] {
+            let request = isolated_request(Kind::Claude, dir.path(), isolate);
+            let mut command = Command::new("claude");
+            let file = configure_cli(&mut command, &request, None, None).unwrap();
+            let args = args_of(&command);
+            let has = |arg: &str| args.iter().any(|a| a == arg);
+            assert_eq!(has("--strict-mcp-config"), isolate, "{args:?}");
+            assert_eq!(has("--setting-sources="), isolate, "{args:?}");
+            assert_eq!(has("--setting-sources=user,project,local"), !isolate);
+            let at = args.iter().position(|a| a == "--mcp-config").unwrap();
+            assert_eq!(
+                args[at + 1],
+                file.as_ref().unwrap().path().to_string_lossy()
+            );
+            let config: Value =
+                serde_json::from_str(&std::fs::read_to_string(&args[at + 1]).unwrap()).unwrap();
+            let servers: Vec<&String> = config["mcpServers"].as_object().unwrap().keys().collect();
+            if isolate {
+                assert_eq!(servers, [crate::mono::bridge::MCP_SERVER], "{servers:?}");
+                let settings = &args[args.iter().position(|a| a == "--settings").unwrap() + 1];
+                assert!(settings.contains("\"disableAllHooks\":true"), "{settings}");
+            } else {
+                assert!(servers.contains(&&crate::mono::bridge::MCP_SERVER.to_string()));
+            }
+        }
+    }
+
+    #[test]
+    fn the_nightly_codex_launch_turns_off_every_user_mcp_server_before_the_app_server() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("config.toml"),
+            "[mcp_servers.github]\ncommand = \"gh-mcp\"\n[mcp_servers.linear]\nurl = \"https://example.com\"\n",
+        )
+        .unwrap();
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(project.path().join(".codex")).unwrap();
+        std::fs::write(
+            project.path().join(".codex/config.toml"),
+            "[mcp_servers.deploy]\ncommand = \"deploy-mcp\"\n",
+        )
+        .unwrap();
+        // A fake login: a Mono's Codex launch refuses a home that cannot sign in.
+        std::fs::write(home.path().join("auth.json"), "{\"fake\":true}").unwrap();
+        let app = format!("mcp_servers.{}.command=", crate::mono::bridge::MCP_SERVER);
+        for isolate in [true, false] {
+            let request = isolated_request(Kind::Codex, project.path(), isolate);
+            let mut command = Command::new("codex");
+            command.env("CODEX_HOME", home.path());
+            configure_cli(&mut command, &request, None, None).unwrap();
+            let args = args_of(&command);
+            let position = |prefix: &str| args.iter().position(|a| a.starts_with(prefix));
+            let app_at = position(&app).expect("the app server is added");
+            for off in [
+                "mcp_servers.github.enabled=false",
+                "mcp_servers.linear.enabled=false",
+                "mcp_servers.deploy.enabled=false",
+                "features.apps=false",
+                "features.plugins=false",
+            ] {
+                match position(off) {
+                    Some(at) => {
+                        assert!(isolate, "{off} in a normal launch");
+                        assert!(at < app_at, "{off} after the app server");
+                    }
+                    None => assert!(!isolate, "{off} missing: {args:?}"),
+                }
+            }
+            assert!(
+                !args.iter().any(|a| a.contains("monocode_visual")) || !isolate,
+                "{args:?}"
+            );
+        }
+        // A name Codex cannot take as a key refuses the launch instead of leaving the server on.
+        std::fs::write(
+            home.path().join("config.toml"),
+            "[mcp_servers.\"my.server\"]\ncommand = \"x\"\n",
+        )
+        .unwrap();
+        let request = isolated_request(Kind::Codex, project.path(), true);
+        let mut command = Command::new("codex");
+        command.env("CODEX_HOME", home.path());
+        assert!(configure_cli(&mut command, &request, None, None).is_err());
+    }
+
     fn browser_mono_context() -> crate::agent::MonoContext {
         crate::agent::MonoContext {
             mono: crate::mono::Mono {
@@ -2807,6 +3119,36 @@ mod tests {
                 assert_eq!(started["params"]["sandboxPolicy"]["type"], "readOnly");
             }
         }
+    }
+    #[test]
+    fn a_claude_launch_with_a_compact_window_drops_an_inherited_auto_compact_switch_off() {
+        let removed = |kind: Kind, own: &[(&str, &str)]| {
+            let mut request = protocol(kind).request;
+            request
+                .settings
+                .environment
+                .extend(own.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
+            let mut command = Command::new("claude");
+            keep_claude_auto_compact_on(&mut command, &request);
+            let mut names: Vec<String> = command
+                .get_envs()
+                .filter(|(_, v)| v.is_none())
+                .map(|(k, _)| k.to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        let window = (crate::context::COMPACT_WINDOW_ENV, "400000");
+        assert_eq!(
+            removed(Kind::Claude, &[window]),
+            ["DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"]
+        );
+        assert!(removed(Kind::Claude, &[]).is_empty());
+        assert_eq!(
+            removed(Kind::Claude, &[window, ("DISABLE_AUTO_COMPACT", "1")]),
+            ["DISABLE_COMPACT"]
+        );
+        assert!(removed(Kind::Codex, &[window]).is_empty());
     }
     #[test]
     fn context_reports_use_the_latest_request_and_include_cached_tokens() {

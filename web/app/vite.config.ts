@@ -10,6 +10,7 @@ import { landingPlugin } from "./vite-plugins/landing.ts";
 import { lazyMermaidPrecache } from "./vite-plugins/lazyMermaidPrecache.ts";
 import { staticLibraryCss } from "./vite-plugins/staticLibraryCss.ts";
 import { xtermStaticStyles } from "./vite-plugins/xtermStaticStyles.ts";
+import { precacheShellUnderFallback } from "./src/sw/routing.ts";
 
 // `vite dev` runs the SPA, the Worker, the Durable Objects and local D1 together through
 // @cloudflare/vite-plugin, which reads the Worker config one level up (web/wrangler.jsonc).
@@ -57,7 +58,11 @@ export default defineConfig({
         // The landing page is decided by the Worker (never the cached shell) and is not part of the app shell.
         globIgnores: ["landing/**"],
         // Mermaid and its diagram chunks (about 5 MiB) are fetched when a diagram is first drawn, not at install.
-        manifestTransforms: [(entries) => ({ manifest: entries.filter((entry) => !mermaidPrecache.isLazy(entry.url)), warnings: [] })],
+        manifestTransforms: [
+          (entries) => ({ manifest: entries.filter((entry) => !mermaidPrecache.isLazy(entry.url)), warnings: [] }),
+          // The shell is precached as /app, not /index.html, which the asset server redirects to `/` (src/sw/routing.ts).
+          (entries) => ({ manifest: precacheShellUnderFallback(entries), warnings: [] }),
+        ],
         // The shell is a few hundred kB per chunk; a chunk over 2 MiB is a regression, not something to precache.
         maximumFileSizeToCacheInBytes: 2 * 1024 * 1024,
       },

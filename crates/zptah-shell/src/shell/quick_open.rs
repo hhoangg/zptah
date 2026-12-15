@@ -53,7 +53,6 @@ impl Shell {
                     Command::Panel => window.dispatch_action(Box::new(ToggleRightPanel), cx),
                     Command::Terminal => window.dispatch_action(Box::new(ToggleTerminal), cx),
                     Command::TerminalHome => window.dispatch_action(Box::new(NewTerminalHome), cx),
-                    Command::Layout => window.dispatch_action(Box::new(ToggleLayout), cx),
                     Command::WorkspaceStyle => {
                         window.dispatch_action(Box::new(ToggleWorkspaceStyle), cx)
                     }
@@ -133,12 +132,11 @@ mod tests {
             })
             .unwrap();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        for classic in [false, true] {
+        for boxy in [false, true] {
             window
                 .update(visual, |shell, _, cx| {
-                    shell.workspace.classic_layout = classic;
-                    shell.invalidate_chrome(cx);
-                    cx.notify();
+                    shell.workspace.new_layout_boxy = boxy;
+                    shell.layout_changed(cx);
                 })
                 .unwrap();
             visual.run_until_parked();
@@ -157,13 +155,7 @@ mod tests {
                 })
                 .unwrap();
             visual.run_until_parked();
-            let search = visual
-                .debug_bounds(if classic {
-                    "sidebar-search-field"
-                } else {
-                    "sidebar-search-button"
-                })
-                .unwrap();
+            let search = visual.debug_bounds("sidebar-search-button").unwrap();
             visual.simulate_click(search.center(), Default::default());
             visual.run_until_parked();
             window
