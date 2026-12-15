@@ -60,7 +60,7 @@ detail, and when the session asks something else by the time the card is approve
 told. A `sessions.send` or `sessions.start` that carries a `proposalId` (an owner command relayed by the Chief) skips
 the levels, because the owner approved it on the Chief's card, so it may only run what that card showed: the prompt
 must contain the confirmed text unchanged, the context the Mono adds around it (at most 4000 bytes) is refused when it
-asks to merge or force-push, and a `goal`, `target`, `runtimeMode`, `account`, `harness` or `model` beside it is refused (a cloud
+asks to merge or force-push, and a `goal`, `target`, `runtimeMode`, `account` or `model` beside it is refused (a cloud
 start therefore always goes through the Cloud class as a normal call). A call the
 app would refuse anyway (for example `projects.add` with a path that cannot be added) is refused with its reason and
 never opens a card.
