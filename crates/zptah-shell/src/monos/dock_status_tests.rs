@@ -292,10 +292,10 @@ fn the_rail_skips_a_hidden_mono(cx: &mut TestAppContext) {
     let s = setup(cx);
     s.manager.update(cx, |m, cx| {
         m.roster.get_mut(&s.id).unwrap().hidden = true;
-        let _ = m.rail(None, cx);
+        let _ = m.rail(None, Vec::new(), cx);
         assert!(m.rail_ids.is_empty());
         m.roster.get_mut(&s.id).unwrap().hidden = false;
-        let _ = m.rail(None, cx);
+        let _ = m.rail(None, Vec::new(), cx);
         assert_eq!(m.rail_ids, vec![s.id.clone()]);
     });
 }
@@ -339,8 +339,8 @@ fn a_report_that_fails_while_the_dock_is_off_shows_when_it_is_turned_on(cx: &mut
 fn hidden_monos_stay_reachable_from_the_hidden_group(cx: &mut TestAppContext) {
     let s = setup(cx);
     s.manager.update(cx, |m, cx| {
-        assert!(m.hidden_group(None, cx).is_none(), "nothing hidden");
+        assert!(m.hidden_group(cx).is_none(), "nothing hidden");
         m.roster.get_mut(&s.id).unwrap().hidden = true;
-        assert!(m.hidden_group(None, cx).is_some());
+        assert!(m.hidden_group(cx).is_some());
     });
 }

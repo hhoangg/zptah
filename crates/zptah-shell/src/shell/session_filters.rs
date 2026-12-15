@@ -85,7 +85,7 @@ impl Shell {
     /// The projects the Project filter offers: the app's projects that are not archived, then
     /// the ones only a Mono or a listable session points at. A project picked earlier stays
     /// offered, so it can be switched off.
-    fn filter_projects(&self, cx: &App) -> Vec<String> {
+    pub(super) fn filter_projects(&self, cx: &App) -> Vec<String> {
         use monocode_core::files::path_key;
         let mut seen = HashSet::new();
         let mut list = Vec::new();

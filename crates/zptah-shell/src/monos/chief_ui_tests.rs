@@ -3,7 +3,7 @@
 use super::chief_command_tests::{
     TEXT, confirm, open_mono_chat, outbox, proposal, propose, session_view,
 };
-use super::chief_tests::{World, call_world, world};
+use super::chief_tests::{World, call_world, world, world_with};
 use super::chief_ui::CHIEF_ID;
 use super::*;
 use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
@@ -952,4 +952,145 @@ fn the_ask_chief_shortcut_registers_only_when_it_is_set() {
     );
     let mut controller = crate::quick_composer::Controller::default();
     assert!(controller.configure_chief(&prefs).is_none());
+}
+
+const OTHER: &str = "/work/other-project";
+
+/// A world with the Mono of the current project plus one of another project, one without a
+/// project, and a hidden one of the other project.
+fn mixed_world(cx: &mut TestAppContext) -> World {
+    world_with(cx, "claude", |roster, _| {
+        for (id, projects, hidden) in [
+            ("mono-other", vec![OTHER.to_string()], false),
+            ("mono-none", vec![], false),
+            ("mono-hidden", vec![OTHER.to_string()], true),
+        ] {
+            roster.monos.push(Mono {
+                id: id.into(),
+                name: id.into(),
+                projects,
+                hidden,
+                ..Default::default()
+            });
+        }
+    })
+}
+
+fn redraw(w: &World, visual: &mut VisualTestContext) {
+    w.window.update(visual, |_, _, cx| cx.notify()).unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+}
+
+fn drawn(visual: &mut VisualTestContext, id: &str) -> bool {
+    bounds(visual, format!("mono-rail-{id}")).is_some()
+}
+
+#[gpui::test]
+fn the_sidebar_lists_every_mono_whatever_the_current_project(cx: &mut TestAppContext) {
+    let w = mixed_world(cx);
+    let mut visual = sidebar(&w, cx);
+    for id in [w.mono.as_str(), "mono-other", "mono-none"] {
+        assert!(drawn(&mut visual, id), "{id} shows under All");
+    }
+    assert!(
+        visual.debug_bounds("mono-hidden-toggle").is_some(),
+        "the hidden group shows under All"
+    );
+    // Changing the current project does not change the list.
+    w.window
+        .update(&mut visual, |shell, _, _| {
+            shell.workspace.add_project(OTHER);
+            shell.workspace.project = OTHER.into();
+        })
+        .unwrap();
+    redraw(&w, &mut visual);
+    for id in [w.mono.as_str(), "mono-other", "mono-none"] {
+        assert!(drawn(&mut visual, id), "{id} still shows");
+    }
+    let ids = w.manager.read_with(&visual, |m, _| m.rail_ids.clone());
+    assert_eq!(ids.len(), 3);
+}
+
+#[gpui::test]
+fn the_project_filter_narrows_the_monos_and_the_hidden_group_and_keeps_the_chief(
+    cx: &mut TestAppContext,
+) {
+    let w = mixed_world(cx);
+    let mut visual = sidebar(&w, cx);
+    w.manager.update(&mut visual, |m, cx| {
+        assert_eq!(m.project_filter(), None, "the default is All");
+        m.set_project_filter(Some(OTHER.into()), cx);
+    });
+    redraw(&w, &mut visual);
+    assert!(drawn(&mut visual, "mono-other"));
+    assert!(
+        !drawn(&mut visual, &w.mono),
+        "another project's Mono is out"
+    );
+    assert!(
+        !drawn(&mut visual, "mono-none"),
+        "a Mono without a project shows only under All"
+    );
+    assert!(
+        visual.debug_bounds("mono-hidden-toggle").is_some(),
+        "the hidden Mono of that project is in the hidden group"
+    );
+    let chief = visual.debug_bounds("chief-rail").expect("the Chief stays");
+    let other = bounds(&mut visual, "mono-rail-mono-other".into()).unwrap();
+    assert!(chief.top() < other.top(), "the Chief stays on top");
+    // Another project: the hidden group goes with the filter.
+    let project = w.project.clone();
+    w.manager
+        .update(&mut visual, |m, cx| m.set_project_filter(Some(project), cx));
+    redraw(&w, &mut visual);
+    assert!(drawn(&mut visual, &w.mono));
+    assert!(!drawn(&mut visual, "mono-other"));
+    assert!(visual.debug_bounds("mono-hidden-toggle").is_none());
+    assert!(visual.debug_bounds("chief-rail").is_some());
+    w.manager
+        .update(&mut visual, |m, cx| m.set_project_filter(None, cx));
+    redraw(&w, &mut visual);
+    assert!(drawn(&mut visual, "mono-other") && drawn(&mut visual, &w.mono));
+}
+
+#[gpui::test]
+fn the_filter_button_sits_next_to_plus_and_its_menu_picks_a_project(cx: &mut TestAppContext) {
+    let w = mixed_world(cx);
+    cx.update(crate::popover::bind);
+    let mut visual = sidebar(&w, cx);
+    let plus = visual.debug_bounds("sidebar-mono-button").unwrap();
+    let filter = visual.debug_bounds("sidebar-mono-filter-button").unwrap();
+    assert!(filter.right() <= plus.left() + px(1.));
+    assert!((filter.center().y - plus.center().y).abs() <= px(1.));
+    click(&mut visual, "sidebar-mono-filter-button");
+    let pick = Box::leak(format!("menu-action-project:{OTHER}").into_boxed_str());
+    assert!(
+        visual.debug_bounds("menu-action-project:").is_some(),
+        "the menu offers All"
+    );
+    click(&mut visual, pick);
+    w.manager.read_with(&visual, |m, _| {
+        assert_eq!(m.project_filter(), Some(OTHER), "the pick narrows the list");
+    });
+    redraw(&w, &mut visual);
+    assert!(!drawn(&mut visual, &w.mono));
+    assert!(drawn(&mut visual, "mono-other"));
+}
+
+#[gpui::test]
+fn plus_seeds_the_new_mono_with_the_current_project_even_under_a_filter(cx: &mut TestAppContext) {
+    let w = mixed_world(cx);
+    let mut visual = sidebar(&w, cx);
+    w.manager.update(&mut visual, |m, cx| {
+        m.set_project_filter(Some(OTHER.into()), cx)
+    });
+    redraw(&w, &mut visual);
+    let before = w.manager.read_with(&visual, |m, _| m.roster.monos.len());
+    click(&mut visual, "sidebar-mono-button");
+    w.manager.read_with(&visual, |m, _| {
+        assert_eq!(m.roster.monos.len(), before + 1);
+        let created = m.roster.monos.last().unwrap();
+        assert_eq!(created.projects, vec![w.project.clone()]);
+    });
 }

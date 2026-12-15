@@ -429,12 +429,22 @@ impl Shell {
             match row {
                 Row::Navigation => return self.sidebar_navigation(cx),
                 Row::Monos => {
+                    // The Monos list is global; the project filter menu offers the same
+                    // projects, with the same labels, as the session filter.
+                    let choices: Vec<(String, String)> = self
+                        .filter_projects(cx)
+                        .into_iter()
+                        .map(|path| {
+                            let label = self.project_label(&path);
+                            (path, label)
+                        })
+                        .collect();
                     return self
                         .monos
                         .clone()
                         .map(|monos| {
                             monos.update(cx, |monos, cx| {
-                                monos.rail(Some(self.workspace.project.clone()), cx)
+                                monos.rail(Some(self.workspace.project.clone()), choices, cx)
                             })
                         })
                         .unwrap_or_else(|| div().into_any());

@@ -54,6 +54,7 @@ pub mod peer_primary;
 mod peer_queue;
 mod playbook_ui;
 mod quick_actions_ui;
+mod project_filter;
 pub mod reset;
 pub mod scheduler;
 mod search;
@@ -144,6 +145,8 @@ pub struct OverviewChrome {
     tab: OverviewTab,
     routed: bool,
     counts: (usize, usize, usize, usize, usize),
+    /// The sidebar list is laid out again when the Monos Project filter changes.
+    project_filter: Option<String>,
 }
 pub struct RunningHabit {
     pub mono: String,
@@ -378,6 +381,12 @@ pub struct Monos {
     card_refresh: HashMap<String, u64>,
     session_filters: filters::Filters,
     session_filter_anchor: AnchorSlot,
+    /// The sidebar Monos list's Project filter: None is All.
+    project_filter: Option<String>,
+    project_filter_anchor: AnchorSlot,
+    project_filter_menu: Option<(Entity<Menu>, Subscription)>,
+    /// The projects the filter menu offers with their labels, as the shell last passed them.
+    project_choices: Vec<(String, String)>,
     pub app_results: HashMap<(i64, String), (String, Result<serde_json::Value, String>)>,
     app_pending: HashSet<(i64, String)>,
     /// The audit row of each running call that changes something, written when it finishes
@@ -754,6 +763,7 @@ impl Monos {
             .and_then(|s| s.setting("mono-session-filters").ok().flatten())
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        let project_filter = project_filter::load(&store);
         let emoji_store = crate::emoji_library::get(cx).unwrap_or_else(|| {
             crate::emoji_library::install(store.clone(), root.parent().unwrap_or(&root), cx)
         });
@@ -911,6 +921,10 @@ impl Monos {
             card_refresh: HashMap::new(),
             session_filters,
             session_filter_anchor: AnchorSlot::default(),
+            project_filter,
+            project_filter_anchor: AnchorSlot::default(),
+            project_filter_menu: None,
+            project_choices: Vec::new(),
             app_results: HashMap::new(),
             app_pending: HashSet::new(),
             audit_drafts: HashMap::new(),
@@ -1047,6 +1061,7 @@ impl Monos {
             tab: self.overview_tab,
             routed: self.route.is_some(),
             counts,
+            project_filter: self.project_filter.clone(),
         }
     }
     fn show_overview(&self, cx: &mut Context<Self>) {
@@ -2023,19 +2038,29 @@ impl Monos {
         })
         .detach();
     }
-    pub fn rail(&mut self, project: Option<String>, cx: &mut Context<Self>) -> AnyElement {
+    /// The sidebar Monos list. `project` is the current project, which "+" seeds a new Mono
+    /// with; the list itself follows the Project filter, not the current project. `choices` are
+    /// the projects (path, label) the filter menu offers.
+    pub fn rail(
+        &mut self,
+        project: Option<String>,
+        choices: Vec<(String, String)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if !self.prefs.monos {
             return div().into_any_element();
         }
+        self.project_choices = choices;
         let roster: Vec<_> = self
             .roster
             .monos
             .iter()
-            .filter(|m| !m.hidden && project.as_ref().is_none_or(|p| m.listed_under(p)))
+            .filter(|m| !m.hidden && self.passes_project_filter(m))
             .cloned()
             .collect();
         self.rail_ids = roster.iter().map(|m| m.id.clone()).collect();
-        let hidden = self.hidden_group(project.as_ref(), cx);
+        let hidden = self.hidden_group(cx);
+        let any_mono = !self.roster.monos.is_empty();
         for mono in &roster {
             self.rail_bounds.entry(mono.id.clone()).or_default();
         }
@@ -2044,19 +2069,22 @@ impl Monos {
         // above its own divider.
         let chief = self.chief_rail_entry(cx);
         let add_project = project.clone();
-        let heading = section_label("Monos").when(has, |d| {
-            d.child(
-                icon_button("new-mono", "New mono", "plus")
-                    .debug_selector(|| "sidebar-mono-button".into())
-                    .size(px(20.))
-                    // Centred on the sidebar's trailing column, with the
-                    // session filter and the navigation hints and counts.
-                    .mr(px(-3.))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.create(add_project.clone().into_iter().collect(), w, cx)
-                    })),
-            )
-        });
+        let filter_button = any_mono.then(|| self.project_filter_button(cx));
+        let heading = section_label("Monos")
+            .children(filter_button)
+            .when(has, |d| {
+                d.child(
+                    icon_button("new-mono", "New mono", "plus")
+                        .debug_selector(|| "sidebar-mono-button".into())
+                        .size(px(20.))
+                        // Centred on the sidebar's trailing column, with the
+                        // session filter and the navigation hints and counts.
+                        .mr(px(-3.))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.create(add_project.clone().into_iter().collect(), w, cx)
+                        })),
+                )
+            });
         div()
             .px_2()
             .pb_3()
@@ -2228,6 +2256,7 @@ impl Monos {
                     )
             }))
             .children(hidden)
+            .children(self.project_filter_surface(cx))
             // MonoRailSection owns its menu and background dialog; the Mono
             // view paints them instead while it is open.
             .when(self.current().is_none(), |d| {
@@ -2238,16 +2267,12 @@ impl Monos {
     }
     /// The "Hidden" group under the rail: the way back to a Mono that is hidden from the
     /// sidebar and the dock, so it can be opened and shown again from its settings.
-    pub fn hidden_group(
-        &mut self,
-        project: Option<&String>,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    pub fn hidden_group(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let hidden: Vec<Mono> = self
             .roster
             .monos
             .iter()
-            .filter(|m| m.hidden && project.is_none_or(|p| m.listed_under(p)))
+            .filter(|m| m.hidden && self.passes_project_filter(m))
             .cloned()
             .collect();
         if hidden.is_empty() {
