@@ -1029,8 +1029,8 @@ fn the_project_filter_narrows_the_monos_and_the_hidden_group_and_keeps_the_chief
         "another project's Mono is out"
     );
     assert!(
-        !drawn(&mut visual, "mono-none"),
-        "a Mono without a project shows only under All"
+        drawn(&mut visual, "mono-none"),
+        "a Mono without a project stays findable under a project filter"
     );
     assert!(
         visual.debug_bounds("mono-hidden-toggle").is_some(),
@@ -1045,6 +1045,7 @@ fn the_project_filter_narrows_the_monos_and_the_hidden_group_and_keeps_the_chief
         .update(&mut visual, |m, cx| m.set_project_filter(Some(project), cx));
     redraw(&w, &mut visual);
     assert!(drawn(&mut visual, &w.mono));
+    assert!(drawn(&mut visual, "mono-none"));
     assert!(!drawn(&mut visual, "mono-other"));
     assert!(visual.debug_bounds("mono-hidden-toggle").is_none());
     assert!(visual.debug_bounds("chief-rail").is_some());
@@ -1052,6 +1053,49 @@ fn the_project_filter_narrows_the_monos_and_the_hidden_group_and_keeps_the_chief
         .update(&mut visual, |m, cx| m.set_project_filter(None, cx));
     redraw(&w, &mut visual);
     assert!(drawn(&mut visual, "mono-other") && drawn(&mut visual, &w.mono));
+}
+
+/// Adapted from #309 ("a Mono without a project is listed in every project's rail"): the rail is
+/// now one list with a Project filter. A Mono with no project is listed under All and under every
+/// project filter, so it can still be found and given a project; the others stay per project.
+#[gpui::test]
+fn a_mono_without_a_project_is_listed_under_all_and_every_project_filter(cx: &mut TestAppContext) {
+    let w = mixed_world(cx);
+    let mut visual = sidebar(&w, cx);
+    let project = w.project.clone();
+    redraw(&w, &mut visual);
+    let ids = w.manager.read_with(&visual, |m, _| m.rail_ids.clone());
+    assert!(ids.iter().any(|id| id == "mono-none"), "listed under All");
+    for (filter, kept, left_out) in [
+        (project, w.mono.clone(), "mono-other".to_owned()),
+        (OTHER.to_owned(), "mono-other".to_owned(), w.mono.clone()),
+    ] {
+        w.manager
+            .update(&mut visual, |m, cx| m.set_project_filter(Some(filter), cx));
+        redraw(&w, &mut visual);
+        let ids = w.manager.read_with(&visual, |m, _| m.rail_ids.clone());
+        assert!(ids.iter().any(|id| id == "mono-none"));
+        assert!(ids.contains(&kept));
+        assert!(!ids.contains(&left_out));
+    }
+}
+
+/// A web retry after a partial save resends `addPath`; the project must not be added twice.
+/// (Moved from the deleted `project_rail.rs` tests, unchanged.)
+#[gpui::test]
+fn a_repeated_add_path_does_not_duplicate_a_monos_project(cx: &mut TestAppContext) {
+    let w = mixed_world(cx);
+    w.manager.update(cx, |monos, cx| {
+        let id = monos.roster.create(vec![]).id.clone();
+        for _ in 0..2 {
+            let params = serde_json::json!({"addPath": "/work/monocode"});
+            monos.mobile_update(&id, &params, cx).unwrap();
+        }
+        assert_eq!(
+            monos.roster.get(&id).unwrap().projects,
+            vec!["/work/monocode".to_owned()]
+        );
+    });
 }
 
 #[gpui::test]
