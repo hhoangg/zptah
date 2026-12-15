@@ -1142,9 +1142,20 @@ impl Monos {
         }
         // An owner's command relayed by the Chief was approved on its own card; the app checks
         // the proposal before anything runs (`chief_check_bound`), so a made-up id gets nowhere.
+        // That check binds the prompt (and refuses a hard-rule ask in the context around it);
+        // any setting the card did not show is refused here.
         if matches!(call.action.as_str(), "sessions.send" | "sessions.start")
             && call.input.get("proposalId").is_some()
         {
+            if let Some(reason) = autonomy::bound_call_refusal(&call.input) {
+                if logged {
+                    let mut entry = draft(None);
+                    entry.approver = Some(Approver::Chief);
+                    self.audit(entry.refused(now_ms(), &reason), cx);
+                }
+                self.finish_call(call, Err(reason), cx);
+                return;
+            }
             let mut entry = draft(None);
             entry.approver = Some(Approver::Chief);
             self.audit_drafts.insert(key, entry);
@@ -1283,17 +1294,13 @@ impl Monos {
             .filter(|c| c.session_id == autonomy::CARD_SESSION)
             .count();
         if open >= autonomy::MAX_OPEN_CARDS {
-            entry = entry.with(now_ms(), Logged::Refused);
-            entry.result = Some(autonomy::TOO_MANY_CARDS.into());
-            self.audit(entry, cx);
+            self.audit(entry.refused(now_ms(), autonomy::TOO_MANY_CARDS), cx);
             self.finish_call(call, Err(autonomy::TOO_MANY_CARDS.into()), cx);
             return;
         }
         if !queue.has_listener() {
             let reason = "Autonomy: this needs the owner's approval, but no approval card can be shown right now. Nothing was done; ask the owner in your reply.";
-            entry = entry.with(now_ms(), Logged::Refused);
-            entry.result = Some(reason.into());
-            self.audit(entry, cx);
+            self.audit(entry.refused(now_ms(), reason), cx);
             self.finish_call(call, Err(reason.into()), cx);
             return;
         }
