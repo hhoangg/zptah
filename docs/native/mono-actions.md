@@ -26,7 +26,9 @@ roster). The PWA cannot define or change them.
 - **Desktop.** The Overview tab shows the Mono's actions as a row of buttons under its name. Settings > Actions has a
   Run button per action too.
 - **PWA.** The Mono profile lists them under Actions, with their category and level. Run calls `mono.runAction`
-  (Control). A read-only device sees the list without Run.
+  (Control). A read-only device sees the list without Run. Only a device that has this Mono in its selection gets the
+  list (with each action's prompt template) or can run one: `mono.get` and `mono.runAction` refuse any other Mono.
+  Keep hosts and tokens out of templates, since every such device shows them.
 
 A run queues the expanded prompt in the Mono's chat as the user's message, through the same outbox as a message the
 user typed. It runs only when the chat is idle: a message sent into a running turn would join that turn, which runs at
