@@ -6743,8 +6743,10 @@ mod tests {
     ) {
         let (window, _, _) = super::super::tests::window(cx);
         let (id, _) = new_mono(&window, cx);
-        // Everything before the executor runs, while the checkpoint turn is still ahead.
-        window
+        // Everything before the executor runs, while the checkpoint turn is still ahead. The
+        // catalog is awaited after this update returns: polling foreground tasks (which
+        // `block_test` does) inside it would hit the app's borrow, depending on the scheduler seed.
+        let work = window
             .update(cx, |shell, window, cx| {
                 let mut calls = 0;
                 let mut run = |shell: &mut Shell,
@@ -6790,19 +6792,19 @@ mod tests {
                     Some(Err(_))
                 ));
                 // The Mono's card tells the phone which step it is at.
-                let work = shell.mobile_catalog_work(cx);
-                let (catalog, _, _) = cx
-                    .foreground_executor()
-                    .block_test(work)
-                    .expect("the catalog builds");
-                let card = catalog["monos"]
-                    .as_array()
-                    .and_then(|monos| monos.iter().find(|m| m["id"] == id.as_str()))
-                    .cloned()
-                    .unwrap_or_default();
-                assert_eq!(card["compactPhase"], "checkpoint");
+                shell.mobile_catalog_work(cx)
             })
             .unwrap();
+        let (catalog, _, _) = cx
+            .foreground_executor()
+            .block_test(work)
+            .expect("the catalog builds");
+        let card = catalog["monos"]
+            .as_array()
+            .and_then(|monos| monos.iter().find(|m| m["id"] == id.as_str()))
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(card["compactPhase"], "checkpoint");
     }
 
     #[gpui::test]
