@@ -1098,9 +1098,15 @@ impl Monos {
         use mono::autonomy::{self, Caller, Decision};
         // An owner's command relayed by the Chief was approved on its own card; the app checks
         // the proposal before anything runs (`chief_check_bound`), so a made-up id gets nowhere.
+        // That check binds the prompt (and refuses a hard-rule ask in the context around it);
+        // any setting the card did not show is refused here.
         if matches!(call.action.as_str(), "sessions.send" | "sessions.start")
             && call.input.get("proposalId").is_some()
         {
+            if let Some(reason) = autonomy::bound_call_refusal(&call.input) {
+                self.finish_call(call, Err(reason), cx);
+                return;
+            }
             self.app_call_ready(call, mono, window, cx);
             return;
         }

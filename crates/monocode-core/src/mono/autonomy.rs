@@ -789,9 +789,28 @@ pub enum Decision {
 fn touches_cloud(action: &str, input: &Value) -> bool {
     match action {
         "sessions.start" => !input["target"].is_null(),
-        "sessions.archive" => !input["cloud"].is_null(),
+        "sessions.archive" | "sessions.delete" => !input["cloud"].is_null(),
         _ => false,
     }
+}
+
+/// The settings a `sessions.send` or `sessions.start` that carries a `proposalId` may not set.
+/// The owner approved a prompt on the Chief's card, not where or how it runs, so a cloud target,
+/// runtime mode, account, harness or model beside it was never shown to them (`goal` is refused by the
+/// start itself).
+pub const UNBOUND_FIELDS: [&str; 5] = ["target", "runtimeMode", "account", "harness", "model"];
+
+/// Why a call that carries a `proposalId` is refused before it reaches the app's proposal check:
+/// it sets a field the owner's card did not bind ([`UNBOUND_FIELDS`]). Such a call skips the
+/// autonomy levels because the owner approved it, so it may only run what was approved; a cloud
+/// target in particular would otherwise create a billable instance past the Cloud class.
+pub fn bound_call_refusal(input: &Value) -> Option<String> {
+    let field = UNBOUND_FIELDS
+        .into_iter()
+        .find(|field| !matches!(&input[*field], Value::Null) && input[*field] != "")?;
+    Some(format!(
+        "A call with a proposalId runs exactly what the owner approved, so it cannot also set `{field}`. Leave it out, or make the call without the proposalId so the owner sees it on a card."
+    ))
 }
 
 /// The level a call runs at and the class that set it: what the gate and the audit trail use.
