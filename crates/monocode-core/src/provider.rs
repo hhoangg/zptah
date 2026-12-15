@@ -1843,6 +1843,7 @@ fn run_operation(
     let mut _mcp_config_file: Option<tempfile::NamedTempFile> = None;
     crate::scm::shell::apply_gui_env(&mut command);
     command.envs(&request.settings.environment);
+    keep_claude_auto_compact_on(&mut command, &request);
     request.settings.account.apply(request.kind, &mut command)?;
     match request.kind {
         Kind::Codex | Kind::Claude => {
@@ -2551,6 +2552,27 @@ fn configure_cli(
     Ok(mcp_config_file)
 }
 
+/// The variables that turn Claude Code's auto-compact off whatever its window says
+/// (`DISABLE_COMPACT` also turns off `/compact`, which the app's own backstop runs).
+const DISABLE_COMPACT_ENVS: [&str; 2] = ["DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"];
+
+/// A Claude launch that carries the app's compact window must be able to compact at it. A
+/// `DISABLE_AUTO_COMPACT` or `DISABLE_COMPACT` inherited from the login shell would silently
+/// switch compaction off, so the conversation grows past the threshold the meter shows; only the
+/// session's own environment may still set them.
+fn keep_claude_auto_compact_on(command: &mut Command, request: &Request) {
+    let environment = &request.settings.environment;
+    if request.kind != Kind::Claude || !environment.contains_key(crate::context::COMPACT_WINDOW_ENV)
+    {
+        return;
+    }
+    for name in DISABLE_COMPACT_ENVS {
+        if !environment.contains_key(name) {
+            command.env_remove(name);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3076,6 +3098,36 @@ mod tests {
                 assert_eq!(started["params"]["sandboxPolicy"]["type"], "readOnly");
             }
         }
+    }
+    #[test]
+    fn a_claude_launch_with_a_compact_window_drops_an_inherited_auto_compact_switch_off() {
+        let removed = |kind: Kind, own: &[(&str, &str)]| {
+            let mut request = protocol(kind).request;
+            request
+                .settings
+                .environment
+                .extend(own.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
+            let mut command = Command::new("claude");
+            keep_claude_auto_compact_on(&mut command, &request);
+            let mut names: Vec<String> = command
+                .get_envs()
+                .filter(|(_, v)| v.is_none())
+                .map(|(k, _)| k.to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        let window = (crate::context::COMPACT_WINDOW_ENV, "400000");
+        assert_eq!(
+            removed(Kind::Claude, &[window]),
+            ["DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"]
+        );
+        assert!(removed(Kind::Claude, &[]).is_empty());
+        assert_eq!(
+            removed(Kind::Claude, &[window, ("DISABLE_AUTO_COMPACT", "1")]),
+            ["DISABLE_COMPACT"]
+        );
+        assert!(removed(Kind::Codex, &[window]).is_empty());
     }
     #[test]
     fn context_reports_use_the_latest_request_and_include_cached_tokens() {
