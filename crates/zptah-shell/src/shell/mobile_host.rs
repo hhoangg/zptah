@@ -4928,6 +4928,8 @@ mod cloud_start;
 mod cloud_start_tests;
 #[cfg(test)]
 mod cloud_tests;
+#[cfg(test)]
+mod hidden_mono_sessions_tests;
 mod slash;
 mod workflows;
 #[cfg(test)]

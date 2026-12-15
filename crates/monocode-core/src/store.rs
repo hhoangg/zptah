@@ -31,6 +31,7 @@ pub use remote::{
 pub(crate) use shared::handle as desktop_session_handle;
 mod session_metadata;
 pub use session_metadata::{MobileSessionMetadata, SessionSidebarMetadata};
+mod run_sessions;
 mod session_preview;
 pub use session_preview::SessionPreviewData;
 mod edit;

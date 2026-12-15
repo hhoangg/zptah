@@ -1674,7 +1674,7 @@ impl Monos {
         self.start_run(
             id,
             heartbeat::RUN_ID.into(),
-            "Heartbeat".into(),
+            heartbeat::RUN_NAME.into(),
             None,
             text,
             true,

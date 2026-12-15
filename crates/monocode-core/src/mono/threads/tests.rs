@@ -601,6 +601,208 @@ fn roster_load_gives_single_monos_a_row_once_and_resets_running_rows() {
     );
 }
 
+/// What a build that does not know Threads leaves behind: the roster JSON without `chatType`
+/// (and with a permanent chat session it made), next to the `mono_threads` rows of the Mono.
+fn rewritten_by_an_older_build(store: &Store, id: &str, chat_type_json: &str, session: i64) {
+    store
+        .save_setting(
+            "mono-roster",
+            &format!(
+                r#"{{"monos":[{{"id":"{id}","name":"Copy","sessionId":{session}{chat_type_json}}}]}}"#
+            ),
+        )
+        .unwrap();
+}
+fn threads_store() -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("native.sqlite")).unwrap();
+    (dir, store)
+}
+fn seed_threads_rows(store: &Store, mono: &str) {
+    let conn = open(store).unwrap();
+    ensure_schema(&conn).unwrap();
+    let main = MonoThread::new(mono, ThreadSource::Main, "You", "", ThreadStatus::Done, 1);
+    insert(&conn, &main).unwrap();
+    let mut you = thread(mono, "t-you", 5);
+    you.session_id = Some(501);
+    insert(&conn, &you).unwrap();
+}
+
+#[test]
+fn a_threads_mono_stays_threads_after_an_older_build_dropped_its_chat_type() {
+    let (_dir, store) = threads_store();
+    seed_threads_rows(&store, "m1");
+    rewritten_by_an_older_build(&store, "m1", "", 900);
+    let roster = crate::mono::Roster::load(&store).unwrap();
+    let mono = roster.get("m1").unwrap();
+    assert_eq!(mono.chat_type, ChatType::Threads);
+    assert_eq!(mono.session_id, None);
+    assert!(roster.hidden_sessions.contains(&900));
+    let conn = open(&store).unwrap();
+    assert!(single_of(&conn, "m1").unwrap().is_none());
+    roster.save(&store).unwrap();
+    let again = crate::mono::Roster::load(&store).unwrap();
+    assert_eq!(again.get("m1").unwrap().chat_type, ChatType::Threads);
+    assert_eq!(again.get("m1").unwrap().session_id, None);
+}
+
+#[test]
+fn rows_of_a_threads_mono_beat_an_explicit_single_chat_type() {
+    let (_dir, store) = threads_store();
+    seed_threads_rows(&store, "m1");
+    rewritten_by_an_older_build(&store, "m1", r#","chatType":"single""#, 900);
+    let roster = crate::mono::Roster::load(&store).unwrap();
+    assert_eq!(roster.get("m1").unwrap().chat_type, ChatType::Threads);
+    assert!(roster.hidden_sessions.contains(&900));
+    assert!(single_of(&open(&store).unwrap(), "m1").unwrap().is_none());
+}
+
+#[test]
+fn an_id_in_the_threads_side_key_is_threads_even_without_rows() {
+    let (_dir, store) = threads_store();
+    store.save_setting("mono-threads-ids", r#"["m1"]"#).unwrap();
+    rewritten_by_an_older_build(&store, "m1", "", 900);
+    let roster = crate::mono::Roster::load(&store).unwrap();
+    assert_eq!(roster.get("m1").unwrap().chat_type, ChatType::Threads);
+    assert_eq!(roster.get("m1").unwrap().session_id, None);
+    assert!(roster.hidden_sessions.contains(&900));
+    assert!(single_of(&open(&store).unwrap(), "m1").unwrap().is_none());
+}
+
+#[test]
+fn saving_a_roster_records_its_threads_monos_in_the_side_key() {
+    let (_dir, store) = threads_store();
+    let mut roster = crate::mono::Roster::default();
+    let threads = roster.create_with(vec![], ChatType::Threads).id.clone();
+    let single = roster.create(vec![]).id.clone();
+    roster.save(&store).unwrap();
+    let ids: Vec<String> =
+        serde_json::from_str(&store.setting("mono-threads-ids").unwrap().unwrap()).unwrap();
+    assert_eq!(ids, vec![threads]);
+    assert!(!ids.contains(&single));
+}
+
+#[test]
+fn a_real_single_mono_with_only_its_single_row_stays_single() {
+    let (_dir, store) = threads_store();
+    let mut roster = crate::mono::Roster::default();
+    let id = roster.create(vec![]).id.clone();
+    roster.get_mut(&id).unwrap().session_id = Some(11);
+    roster.save(&store).unwrap();
+    crate::mono::Roster::load(&store).unwrap();
+    let again = crate::mono::Roster::load(&store).unwrap();
+    let mono = again.get(&id).unwrap();
+    assert_eq!(mono.chat_type, ChatType::Single);
+    assert_eq!(mono.session_id, Some(11));
+    assert!(again.hidden_sessions.is_empty());
+}
+
+#[test]
+fn the_stray_single_row_of_a_threads_mono_is_not_listed_as_a_thread() {
+    let conn = conn();
+    insert(
+        &conn,
+        &MonoThread::new("m1", ThreadSource::Main, "You", "", ThreadStatus::Done, 1),
+    )
+    .unwrap();
+    insert(&conn, &thread("m1", "t1", 5)).unwrap();
+    insert(
+        &conn,
+        &MonoThread::new("m1", ThreadSource::Single, "You", "", ThreadStatus::Done, 9),
+    )
+    .unwrap();
+    let rows = rows_of(&conn, "m1");
+    assert_eq!(
+        rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        ["t1"]
+    );
+}
+
+#[test]
+fn the_stray_single_row_of_a_threads_mono_is_not_counted() {
+    let conn = conn();
+    insert(
+        &conn,
+        &MonoThread::new("m1", ThreadSource::Main, "You", "", ThreadStatus::Done, 1),
+    )
+    .unwrap();
+    insert(&conn, &thread("m1", "t1", 5)).unwrap();
+    let mut stray = MonoThread::new(
+        "m1",
+        ThreadSource::Single,
+        "You",
+        "",
+        ThreadStatus::Failed,
+        99,
+    );
+    stray.unread = true;
+    insert(&conn, &stray).unwrap();
+    let counts = counts(&conn, "m1").unwrap();
+    assert_eq!((counts.failed, counts.unread), (0, 0));
+    assert_eq!(last_activity(&conn, "m1").unwrap(), 5);
+}
+
+#[test]
+fn a_single_monos_own_row_is_still_counted() {
+    let conn = conn();
+    let mut row = MonoThread::new(
+        "m1",
+        ThreadSource::Single,
+        "You",
+        "",
+        ThreadStatus::Failed,
+        7,
+    );
+    row.unread = true;
+    insert(&conn, &row).unwrap();
+    let counts = counts(&conn, "m1").unwrap();
+    assert_eq!((counts.failed, counts.unread), (1, 1));
+    assert_eq!(last_activity(&conn, "m1").unwrap(), 7);
+}
+
+#[test]
+fn a_threads_mono_stays_threads_in_the_shared_schema_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_monocode(&dir.path().join("monocode.db")).unwrap();
+    seed_threads_rows(&store, "m1");
+    rewritten_by_an_older_build(&store, "m1", "", 900);
+    let roster = crate::mono::Roster::load(&store).unwrap();
+    let mono = roster.get("m1").unwrap();
+    assert_eq!(mono.chat_type, ChatType::Threads);
+    assert_eq!(mono.session_id, None);
+    assert!(roster.hidden_sessions.contains(&900));
+    assert!(single_of(&open(&store).unwrap(), "m1").unwrap().is_none());
+    roster.save(&store).unwrap();
+    let again = crate::mono::Roster::load(&store).unwrap();
+    assert_eq!(again.get("m1").unwrap().chat_type, ChatType::Threads);
+}
+
+#[test]
+fn load_hides_heartbeat_run_sessions_the_roster_never_recorded() {
+    let (_dir, store) = threads_store();
+    let run = store.create("codex", "/home").unwrap();
+    store
+        .title(
+            run.id,
+            &format!("Cat \u{b7} {}", crate::mono::heartbeat::RUN_NAME),
+        )
+        .unwrap();
+    let chat = store.create("codex", "/home").unwrap();
+    store.title(chat.id, "Cat chat").unwrap();
+    let prompt = crate::mono::heartbeat::message(None, &Default::default(), &[], "", 0, 1);
+    let conn = Connection::open(store.database_path()).unwrap();
+    for id in [run.id, chat.id] {
+        conn.execute(
+            "INSERT INTO native_rows(session_id,row_ix,role,body,first) VALUES(?1,0,'user',?2,1)",
+            params![id, prompt],
+        )
+        .unwrap();
+    }
+    let roster = crate::mono::Roster::load(&store).unwrap();
+    assert_eq!(roster.hidden_sessions, vec![run.id]);
+    crate::mono::Roster::load(&store).unwrap();
+}
+
 #[test]
 fn old_json_without_the_thread_fields_reads_as_none() {
     let message: Message = serde_json::from_str(r#"{"id":"m","text":"hi","sentAt":null}"#).unwrap();

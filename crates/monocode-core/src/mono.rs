@@ -59,6 +59,9 @@ pub const DEFAULT_SOUL: &str =
 pub fn new_id() -> String {
     format!("{:032x}", rand::random::<u128>())
 }
+/// The store setting that lists the ids of the Threads Monos (a JSON array), written by
+/// [`Roster::save`].
+pub const THREADS_IDS_SETTING: &str = "mono-threads-ids";
 /// How a Mono's chat is shaped (V1): one permanent thread, or a channel of threads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -543,6 +546,8 @@ impl Roster {
         }
         // No turn is running at a start: peer entries a quit or crash cut off are settled.
         peers::settle_after_restart(&mut roster);
+        roster.recover_threads_monos(store);
+        roster.adopt_heartbeat_runs(store);
         // Threads (5.1, 5.3): running rows become done and each Single Mono gets its one row.
         threads::startup(store, &roster.monos, crate::time::now_ms());
         if let Some(chief) = &mut roster.chief {
@@ -555,7 +560,64 @@ impl Roster {
             "mono-roster",
             &serde_json::to_string(self).map_err(|e| e.to_string())?,
         )?;
+        // A key of its own, like `peer-links`: a build that does not know Threads rewrites
+        // `mono-roster` without `chatType`, but never reads or touches this key.
+        let threads: Vec<&str> = self
+            .monos
+            .iter()
+            .filter(|m| m.chat_type == ChatType::Threads)
+            .map(|m| m.id.as_str())
+            .collect();
+        store.save_setting(
+            THREADS_IDS_SETTING,
+            &serde_json::to_string(&threads).map_err(|e| e.to_string())?,
+        )?;
         Ok(())
+    }
+    /// Hides the heartbeat run sessions a roster never recorded (a save lost to a crash, or a
+    /// roster an older build rewrote). One bounded query: it looks at the head of the history of
+    /// sessions titled `<Mono> \u{b7} Heartbeat` only, never at every session, so no list has to
+    /// check a session's messages when it draws.
+    fn adopt_heartbeat_runs(&mut self, store: &Store) {
+        match store.run_sessions(heartbeat::RUN_NAME, heartbeat::prompt_marker()) {
+            Ok(found) => {
+                for session in found {
+                    if !self.hidden_sessions.contains(&session) {
+                        self.hidden_sessions.push(session);
+                    }
+                }
+            }
+            Err(e) => eprintln!("mono roster: cannot look for heartbeat run sessions: {e}"),
+        }
+    }
+    /// Restores the chat type of a Mono a build without Threads rewrote as Single. The type is
+    /// fixed for life, so a Mono is Threads when its id is in [`THREADS_IDS_SETTING`] or the
+    /// thread index holds a row of it other than the permanent `single` one. The Single chat that
+    /// build made for it is kept but hidden, and the Mono has no session of its own again.
+    /// Runs before `threads::startup`, so that never gives such a Mono a `single` row.
+    fn recover_threads_monos(&mut self, store: &Store) {
+        let mut known: HashSet<String> = store
+            .setting(THREADS_IDS_SETTING)
+            .ok()
+            .flatten()
+            .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        if self.monos.iter().any(|m| m.chat_type == ChatType::Single) {
+            known.extend(threads::threads_mono_ids(store));
+        }
+        for mono in &mut self.monos {
+            if mono.chat_type == ChatType::Threads || !known.contains(&mono.id) {
+                continue;
+            }
+            mono.chat_type = ChatType::Threads;
+            if let Some(session) = mono.session_id.take() {
+                if !self.hidden_sessions.contains(&session) {
+                    self.hidden_sessions.push(session);
+                }
+            }
+        }
     }
     /// The mascot and color a new Mono gets: the first of each that no Mono uses yet.
     pub(crate) fn fresh_look(&self) -> (String, u32) {

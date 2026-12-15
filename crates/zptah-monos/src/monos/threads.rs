@@ -451,13 +451,10 @@ impl Monos {
                 thread: None,
             });
         }
-        if !self
-            .roster
-            .monos
-            .iter()
-            .any(|m| m.chat_type == ChatType::Threads)
-            || self.threads.foreign.borrow().contains(&session)
-        {
+        // No check of the Monos' chat types: a session the index holds belongs to a Mono whatever
+        // type the roster reads it as (a roster rewritten by an older build). A user without
+        // Threads pays one memory lookup, and `foreign` keeps a miss from reaching the store twice.
+        if self.threads.foreign.borrow().contains(&session) {
             return None;
         }
         if let Some(known) = self.threads.indexed.borrow().get(&session) {

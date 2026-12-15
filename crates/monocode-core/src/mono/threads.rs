@@ -668,7 +668,8 @@ pub fn session_index(conn: &Connection) -> Result<Vec<(i64, String, String)>, St
 pub fn last_activity(conn: &Connection, mono_id: &str) -> Result<u64, String> {
     sql(conn.query_row(
         "SELECT COALESCE(MAX(last_activity_at),0) FROM mono_threads
-         WHERE mono_id=?1 AND source<>'main'",
+         WHERE mono_id=?1 AND source<>'main'
+         AND NOT (source='single' AND EXISTS (SELECT 1 FROM mono_threads WHERE mono_id=?1 AND source='main'))",
         [mono_id],
         |row| row.get::<_, i64>(0).map(|n| n.max(0) as u64),
     ))
@@ -817,6 +818,11 @@ pub(crate) fn page_query(
     // page is an index range scan with no sort. A row-value compare would not use that index.
     let mut query =
         format!("SELECT {COLUMNS} FROM mono_threads WHERE mono_id=?1 AND source<>'main'");
+    // A Mono with a main row is a Threads Mono: a permanent `single` row it may hold (written by a
+    // build that read it as Single) is no thread and stays out of its channel.
+    query.push_str(&format!(
+        " AND NOT (source='single' AND EXISTS ({HAS_MAIN_ROW}))"
+    ));
     let mut values = vec![Value::from(mono_id.to_owned())];
     if let Some(status) = filter.status {
         values.push(Value::from(status.as_str().to_owned()));
@@ -846,6 +852,8 @@ pub(crate) fn page_query(
     (query, values)
 }
 
+/// Whether `?1` has a main row, which only a Threads Mono has.
+const HAS_MAIN_ROW: &str = "SELECT 1 FROM mono_threads WHERE mono_id=?1 AND source='main'";
 pub(crate) const COUNT_BY_STATUS: &str =
     "SELECT status, COUNT(*) FROM mono_threads WHERE mono_id=?1 GROUP BY status";
 pub(crate) const COUNT_UNREAD: &str =
@@ -879,21 +887,31 @@ pub fn counts(conn: &Connection, mono_id: &str) -> Result<ThreadCounts, String> 
     // The indexed queries above are covering, so they cannot see the source: take the hidden
     // main row (one lookup through its unique index) back out.
     if let Some(main) = main_of(conn, mono_id)? {
-        let slot = match main.status {
-            ThreadStatus::Running => Some(&mut counts.running),
-            ThreadStatus::NeedsInput => Some(&mut counts.needs_input),
-            ThreadStatus::Failed => Some(&mut counts.failed),
-            ThreadStatus::Limit => Some(&mut counts.limited),
-            _ => None,
-        };
-        if let Some(slot) = slot {
-            *slot = slot.saturating_sub(1);
+        // A permanent `single` row a Threads Mono may hold (written by a build that read it as
+        // Single) is no thread either.
+        if let Some(stray) = single_of(conn, mono_id)? {
+            take_out(&mut counts, &stray);
         }
-        if main.unread {
-            counts.unread = counts.unread.saturating_sub(1);
-        }
+        take_out(&mut counts, &main);
     }
     Ok(counts)
+}
+
+/// Takes a row the indexed count queries counted back out of `counts`.
+fn take_out(counts: &mut ThreadCounts, row: &MonoThread) {
+    let slot = match row.status {
+        ThreadStatus::Running => Some(&mut counts.running),
+        ThreadStatus::NeedsInput => Some(&mut counts.needs_input),
+        ThreadStatus::Failed => Some(&mut counts.failed),
+        ThreadStatus::Limit => Some(&mut counts.limited),
+        _ => None,
+    };
+    if let Some(slot) = slot {
+        *slot = slot.saturating_sub(1);
+    }
+    if row.unread {
+        counts.unread = counts.unread.saturating_sub(1);
+    }
 }
 
 pub(crate) const SEARCH: &str =
@@ -1198,6 +1216,26 @@ fn delivered_in_store(
         .ok()
         .flatten()
         .is_some()
+}
+
+/// The ids of the Monos that are Threads Monos according to the thread index: a Single Mono only
+/// ever has its one `single` row (every other source is written for a Threads Mono, see
+/// `target::resolve`), so any other row marks its Mono as Threads. Empty when the store has no
+/// database or the query fails (logged).
+pub fn threads_mono_ids(store: &crate::store::Store) -> HashSet<String> {
+    let Some((conn, database)) = open_at(store) else {
+        return HashSet::new();
+    };
+    let read = ensure_schema_once(&conn, database).and_then(|()| {
+        let mut stmt =
+            sql(conn.prepare("SELECT DISTINCT mono_id FROM mono_threads WHERE source<>'single'"))?;
+        let rows = sql(stmt.query_map([], |row| row.get::<_, String>(0)))?;
+        sql(rows.collect::<rusqlite::Result<HashSet<_>>>())
+    });
+    read.unwrap_or_else(|e| {
+        eprintln!("mono threads: cannot read the Threads Monos: {e}");
+        HashSet::new()
+    })
 }
 
 /// The startup path (called by `Roster::load`): `running` rows become `done` and each Single Mono
