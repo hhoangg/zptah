@@ -644,13 +644,15 @@ fn a_bound_call_may_not_set_what_the_owner_did_not_approve() {
         None
     );
     assert_eq!(
-        bound_call_refusal(&json!({"proposalId": "p_1", "project": "/p", "prompt": "x", "target": null, "model": ""})),
+        bound_call_refusal(
+            &json!({"proposalId": "p_1", "project": "/p", "prompt": "x", "target": null, "model": ""})
+        ),
         None
     );
     // A cloud target is refused whatever the Cloud level, so Observe can never be passed.
     let cloud = json!({"proposalId": "p_1", "project": "/p", "prompt": "x", "target": {"kind": "sandbox", "instance": "new"}});
     assert!(bound_call_refusal(&cloud).unwrap().contains("`target`"));
-    for field in ["runtimeMode", "account", "harness", "model"] {
+    for field in ["runtimeMode", "account", "model"] {
         let mut input = json!({"proposalId": "p_1", "sessionId": 3, "prompt": "x"});
         input[field] = json!("other");
         assert!(

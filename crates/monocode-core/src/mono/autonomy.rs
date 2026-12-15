@@ -801,9 +801,9 @@ fn touches_cloud(action: &str, input: &Value) -> bool {
 
 /// The settings a `sessions.send` or `sessions.start` that carries a `proposalId` may not set.
 /// The owner approved a prompt on the Chief's card, not where or how it runs, so a cloud target,
-/// runtime mode, account, harness or model beside it was never shown to them (`goal` is refused by the
+/// runtime mode, account or model beside it was never shown to them (`goal` is refused by the
 /// start itself).
-pub const UNBOUND_FIELDS: [&str; 5] = ["target", "runtimeMode", "account", "harness", "model"];
+pub const UNBOUND_FIELDS: [&str; 4] = ["target", "runtimeMode", "account", "model"];
 
 /// Why a call that carries a `proposalId` is refused before it reaches the app's proposal check:
 /// it sets a field the owner's card did not bind ([`UNBOUND_FIELDS`]). Such a call skips the
