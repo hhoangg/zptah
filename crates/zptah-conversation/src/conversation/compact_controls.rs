@@ -125,6 +125,9 @@ impl Conversation {
     /// Starts a new session that carries a brief of this one (the same path as the Handoff of a
     /// response), on the same model.
     pub(super) fn new_session_with_summary(&mut self, cx: &mut Context<Self>) {
+        if self.settings.mono.is_some() {
+            return;
+        }
         let rows = self.transcript.read(cx).history_rows().to_vec();
         if rows.is_empty() {
             return;
@@ -178,7 +181,7 @@ impl Conversation {
         (headline, meter.map(Meter::detail))
     }
     /// The meter of the composer toolbar: a ring that opens the popover on click and shows the
-    /// same facts as a tooltip on hover. `handoff` adds "New session with summary".
+    /// same facts as a tooltip on hover. `handoff` adds "New session with summary" (never for a Mono's chat).
     pub(super) fn context_meter_button(
         &self,
         id: &'static str,

@@ -53,6 +53,22 @@ describe("the trigger", () => {
   });
 });
 
+describe("a Mono conversation", () => {
+  it("offers Compact now and the window, but not New session with summary", async () => {
+    setup({ showHandoff: false });
+    const menu = await open(userEvent.setup());
+    expect(within(menu).getByTestId("context-compact")).toBeInTheDocument();
+    expect(within(menu).queryByTestId("context-handoff")).toBeNull();
+    expect(within(menu).queryByText("New session with summary")).toBeNull();
+  });
+
+  it("keeps New session with summary for a normal session", async () => {
+    setup();
+    const menu = await open(userEvent.setup());
+    expect(within(menu).getByTestId("context-handoff")).toBeInTheDocument();
+  });
+});
+
 describe("the menu", () => {
   it("draws the bar over the whole window with a tick at the compact point", async () => {
     setup();

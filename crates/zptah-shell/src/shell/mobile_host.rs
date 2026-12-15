@@ -3302,7 +3302,7 @@ impl Shell {
             let id = match self.mobile_target(&conversation, &request.device, cx)? {
                 Target::Session(id) => id,
                 Target::Mono(_) | Target::Chief => {
-                    return Err(policy::Code::UnsupportedTarget.failure());
+                    return Err(zptah_conversation::conversation::MONO_HANDOFF_REFUSAL.into());
                 }
             };
             // A cloud session's new chat would have to start on its instance: not from a device yet.
@@ -7904,6 +7904,34 @@ mod tests {
                     panic!("a running turn must refuse the handoff");
                 };
                 assert!(error.contains("Wait for the current turn"), "{error}");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_handoff_of_a_monos_session_is_refused_with_the_reason(cx: &mut gpui::TestAppContext) {
+        let (window, id, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&id].update(cx, |v, cx| {
+                    v.load(cx);
+                    v.settings.mono = Some(monocode_core::agent::MonoContext {
+                        mono: Default::default(),
+                        root: "/fixture".into(),
+                        executable: "/fixture/binary".into(),
+                        browser_database: None,
+                        role: Default::default(),
+                    });
+                });
+                let refused = shell.sessions[&id].read(cx).mobile_handoff(cx);
+                let Err(error) = refused else {
+                    panic!("a Mono's session must refuse the handoff");
+                };
+                assert_eq!(
+                    error,
+                    zptah_conversation::conversation::MONO_HANDOFF_REFUSAL
+                );
+                assert!(error.contains("Compact now"), "{error}");
             })
             .unwrap();
     }
