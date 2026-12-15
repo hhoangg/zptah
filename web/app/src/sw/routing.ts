@@ -1,6 +1,6 @@
 // What the service worker may cache and answer (architecture.md 3.5, security.md). Pure data and
 // predicates, no service worker globals, so a unit test can read it and check-dist can compare it with
-// the built sw.js. sw.ts is the only consumer that wires it into Workbox.
+// the built sw.js. sw.ts wires it into Workbox; vite.config.ts uses precacheShellUnderFallback for the precache manifest.
 
 /**
  * The URL the shell document is precached under, and that every navigation falls back to. Not `/index.html`: the
@@ -21,13 +21,21 @@ export function precacheShellUnderFallback<T extends { url: string }>(entries: T
 }
 
 /**
- * Workbox `cacheWillUpdate` for the precache: keep only a direct 200. A redirected answer is a different document than
- * the one the manifest names (the landing page, a login page of a proxy), and caching it would serve that document for
- * every navigation. Refusing it fails the install, so the worker that is already running keeps serving.
+ * Workbox plugin for the precache: an install-time fetch that was redirected fails the install. A redirected answer is
+ * a different document than the one the manifest names (the landing page, a proxy's login page), and caching it would
+ * serve that document for every navigation; failing the install keeps the running worker. It must be a
+ * `fetchDidSucceed` hook: by `cacheWillUpdate` Workbox's own copyRedirectedCacheableResponsesPlugin has already copied
+ * the response into one with `redirected === false`. Outside install (a precache miss falling back to the network)
+ * the response passes through unchanged.
  */
-export function precacheableResponse(response: Response): Response | null {
-  return response.ok && !response.redirected && response.type !== "opaqueredirect" ? response : null;
-}
+export const rejectRedirectedPrecache = {
+  fetchDidSucceed: async ({ event, response }: { event: { type: string }; response: Response }): Promise<Response> => {
+    if (event.type === "install" && response.redirected) {
+      throw new Error(`precache: ${response.url || "a request"} was redirected; refusing to cache it as another document`);
+    }
+    return response;
+  },
+};
 
 /**
  * Navigations that must reach the network and never get the shell: the API and the relay (a response of either is

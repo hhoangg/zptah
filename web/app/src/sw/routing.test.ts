@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { PrecacheStrategy } from "workbox-precaching/PrecacheStrategy.js";
 import { generateURLVariations } from "workbox-precaching/utils/generateURLVariations.js";
-import { NAVIGATION_DENYLIST, NAVIGATION_FALLBACK, RUNTIME_CACHE_ROUTES, isNeverCached, isShellNavigation, precacheShellUnderFallback, precacheableResponse } from "./routing";
+import { NAVIGATION_DENYLIST, NAVIGATION_FALLBACK, RUNTIME_CACHE_ROUTES, isNeverCached, isShellNavigation, precacheShellUnderFallback, rejectRedirectedPrecache } from "./routing";
 
 const swSource = readFileSync(path.resolve(import.meta.dirname, "../sw.ts"), "utf8");
 
@@ -27,13 +28,66 @@ describe("service worker routing config", () => {
     expect(() => precacheShellUnderFallback([{ url: "assets/app.js" }])).toThrow(/index\.html/);
   });
 
-  it("refuses to precache a redirected or failed response", () => {
-    const ok = new Response("<html>", { status: 200 });
-    expect(precacheableResponse(ok)).toBe(ok);
-    const redirected = new Response("<html>landing", { status: 200 });
-    Object.defineProperty(redirected, "redirected", { value: true });
-    expect(precacheableResponse(redirected)).toBeNull();
-    expect(precacheableResponse(new Response("", { status: 404 }))).toBeNull();
+  // Through Workbox's real plugin chain: PrecacheStrategy adds copyRedirectedCacheableResponsesPlugin, which hides
+  // `redirected` from any cacheWillUpdate hook, so the guard must act in fetchDidSucceed, on the original response.
+  describe("redirect guard in the Workbox precache strategy", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    function redirectedLanding(): Response {
+      const res = new Response("<html>landing", { status: 200, headers: { "content-type": "text/html" } });
+      Object.defineProperty(res, "redirected", { value: true });
+      return res;
+    }
+
+    // Service worker globals jsdom lacks: a Cache Storage with nothing cached yet (so PrecacheStrategy fetches and puts on
+    // install) and FetchEvent, which Workbox's StrategyHandler checks the event against.
+    function stubCaches(): ReturnType<typeof vi.fn> {
+      vi.stubGlobal("FetchEvent", class FetchEvent {});
+      vi.stubGlobal("ExtendableEvent", TestExtendableEvent);
+      const put = vi.fn(async () => undefined);
+      const cache = { match: async () => undefined, put, keys: async () => [] };
+      vi.stubGlobal("caches", { open: async () => cache, match: async () => undefined });
+      return put;
+    }
+
+    class TestExtendableEvent {
+      readonly type: string;
+      constructor(type: string) {
+        this.type = type;
+      }
+      waitUntil(): void {}
+    }
+
+    function precache(eventType: string): Promise<Response | undefined> {
+      const strategy = new PrecacheStrategy({ plugins: [rejectRedirectedPrecache] });
+      const event = new TestExtendableEvent(eventType) as unknown as ExtendableEvent;
+      return strategy.handle({ request: new Request("https://zptah.app/app?__WB_REVISION__=r1"), event });
+    }
+
+    it("is a fetchDidSucceed hook, not cacheWillUpdate", () => {
+      expect(Object.keys(rejectRedirectedPrecache)).toEqual(["fetchDidSucceed"]);
+      expect(swSource).toContain("addPlugins([rejectRedirectedPrecache])");
+    });
+
+    it("fails the install, and caches nothing, when the shell fetch was redirected", async () => {
+      const put = stubCaches();
+      vi.stubGlobal("fetch", vi.fn(async () => redirectedLanding()));
+      await expect(precache("install")).rejects.toThrow(/redirected/);
+      expect(put).not.toHaveBeenCalled();
+    });
+
+    it("caches a direct shell answer on install", async () => {
+      const put = stubCaches();
+      vi.stubGlobal("fetch", vi.fn(async () => new Response("<html>app", { status: 200 })));
+      expect((await precache("install"))?.status).toBe(200);
+      expect(put).toHaveBeenCalledTimes(1);
+    });
+
+    it("passes a redirected answer through outside install (precache miss falling back to the network)", async () => {
+      stubCaches();
+      vi.stubGlobal("fetch", vi.fn(async () => redirectedLanding()));
+      expect((await precache("fetch"))?.redirected).toBe(true);
+    });
   });
 
   it.each(["/api/me", "/api/desktops/abc", "/relay/room", "/relay/", "/", "/home", "/home/", "/landing", "/landing/", "/landing/landing.css", "/?utm_source=hn", "/home?ref=x", "/home/?ref=x", "/landing?x=1", "/privacy", "/privacy/", "/privacy?x=1"])("denies the shell for %s", (target) => {

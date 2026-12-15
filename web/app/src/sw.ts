@@ -14,15 +14,15 @@ import { idbPendingStore } from "./sw/pendingTarget";
 import { createPushHandlers } from "./sw/pushHandlers";
 import { resubscribe } from "./sw/resubscribe";
 import { createRootNavigationHandler } from "./sw/rootNavigation";
-import { isRootNavigation, NAVIGATION_DENYLIST, NAVIGATION_FALLBACK, precacheableResponse } from "./sw/routing";
+import { isRootNavigation, NAVIGATION_DENYLIST, NAVIGATION_FALLBACK, rejectRedirectedPrecache } from "./sw/routing";
 
 declare const self: ServiceWorkerGlobalScope & { __WB_MANIFEST: Array<string | { url: string; revision: string | null }> };
 
 // --- 1. Precache and navigation fallback ---
 
 cleanupOutdatedCaches();
-// Never precache a redirected answer: it is not the document the manifest names (sw/routing.ts, precacheableResponse).
-addPlugins([{ cacheWillUpdate: async ({ response }) => precacheableResponse(response) }]);
+// Never precache a redirected answer: it is not the document the manifest names (sw/routing.ts, rejectRedirectedPrecache).
+addPlugins([rejectRedirectedPrecache]);
 // An empty directoryIndex (falsy, and the types do not take null), or Workbox answers a navigation to `/` with the precached index.html before the denylist below
 // is consulted, and a signed-out visitor would get the shell instead of the landing page.
 precacheAndRoute(self.__WB_MANIFEST, { directoryIndex: "" });
