@@ -1,6 +1,6 @@
 // The Settings group of the command palette: `paletteItems` lists the settings hits (from `searchSettings`) after the
 // other groups, and never for an empty query.
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { searchSettings } from "@/features/settings/settingsIndex";
 import { paletteItems } from "./CommandPalette";
 
@@ -14,21 +14,7 @@ function settingsOf(query: string, admin = false) {
   return paletteItems({ ...catalog, settings: searchSettings(query, { admin }) }, query).filter((item) => item.kind === "setting");
 }
 
-afterEach(() => vi.unstubAllGlobals());
-
-function stubViewport(wide: boolean) {
-  vi.stubGlobal("matchMedia", (query: string) => ({ matches: wide && query.includes("min-width"), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
-}
-
 describe("paletteItems settings", () => {
-  it("lists the Layout setting only from 640px, where its picker exists", () => {
-    expect(settingsOf("layout").map((item) => item.id)).toContain("appearance.layout");
-    stubViewport(false);
-    expect(settingsOf("layout").map((item) => item.id)).not.toContain("appearance.layout");
-    stubViewport(true);
-    expect(settingsOf("layout").map((item) => item.id)).toContain("appearance.layout");
-  });
-
   it("lists no settings for an empty query", () => {
     expect(settingsOf("")).toEqual([]);
     expect(settingsOf("   ")).toEqual([]);

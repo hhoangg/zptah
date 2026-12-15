@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { FolderCard, SessionCard } from "@monoptah/protocol";
-import { FOLDER_COLLAPSE_KEY, canEditFolders, folderColor, isRemoteProject, folderOf, folderedIds, groupSessions, isCollapsed, matchesQuery, projectFolders } from "./folders";
+import { FOLDER_COLLAPSE_KEY, canEditFolders, folderColor, isRemoteProject, folderOf, folderedIds, groupSessions, isCollapsed, matchesQuery, scopeFolders, folderProjectParam } from "./folders";
 
 const session = (id: string, title = id): SessionCard => ({ id, projectId: "p", title, harness: "claude", model: "m", branch: "main", updatedAt: 1 });
-const folder = (id: string, sessionIds: string[], extra: Partial<FolderCard> = {}): FolderCard => ({ id, projectId: "p", name: id, sessionIds, ...extra });
+const folder = (id: string, sessionIds: string[], extra: Partial<FolderCard> = {}): FolderCard => ({ id, name: id, sessionIds, ...extra });
 
 beforeEach(() => localStorage.clear());
 
@@ -23,13 +23,39 @@ describe("folder grouping", () => {
     expect(groups.map((g) => [g.folder.id, g.sessions.map((s) => s.id)])).toEqual([["f1", ["a"]]]);
   });
 
-  it("finds a project's folders and the folder of a session", () => {
-    const all = [folder("f1", ["a"]), { ...folder("f2", ["b"]), projectId: "q" }];
-    expect(projectFolders(all, "p").map((f) => f.id)).toEqual(["f1"]);
-    expect(projectFolders(undefined, "p")).toEqual([]);
+  it("finds the folder of a session and the ids every folder holds", () => {
+    const all = [folder("f1", ["a"]), folder("f2", ["b"])];
     expect(folderOf(all, "b")?.id).toBe("f2");
     expect(folderOf(all, "zz")).toBeUndefined();
     expect([...folderedIds(all)].sort()).toEqual(["a", "b"]);
+  });
+
+  it("a global folder groups sessions of different projects, in the folder's order", () => {
+    const a = session("a");
+    const b = { ...session("b"), projectId: "q" };
+    const known = new Map([a, b].map((s) => [s.id, s] as const));
+    const groups = groupSessions([folder("f1", ["b", "a"])], known, () => true);
+    expect(groups.map((g) => g.sessions.map((s) => [s.id, s.projectId]))).toEqual([[["b", "q"], ["a", "p"]]]);
+    // Under a project filter only that project's sessions stay, and a folder with none left is dropped.
+    expect(groupSessions([folder("f1", ["b", "a"])], known, (s) => s.projectId === "q").map((g) => g.sessions.map((s) => s.id))).toEqual([["b"]]);
+    expect(groupSessions([folder("f1", ["b", "a"])], known, (s) => s.projectId === "z")).toEqual([]);
+  });
+
+  it("scopes folders: every folder of a current desktop, only the project's folders of an older one", () => {
+    const global = [folder("f1", ["a"]), folder("f2", ["b"])];
+    expect(scopeFolders(global, "p").map((f) => f.id)).toEqual(["f1", "f2"]);
+    expect(scopeFolders(global, null).map((f) => f.id)).toEqual(["f1", "f2"]);
+    const older = [folder("f1", ["a"], { projectId: "p" }), folder("f2", ["b"], { projectId: "q" })];
+    expect(scopeFolders(older, "p").map((f) => f.id)).toEqual(["f1"]);
+    expect(scopeFolders(older, null).map((f) => f.id)).toEqual(["f1", "f2"]);
+    expect(scopeFolders(undefined, "p")).toEqual([]);
+  });
+
+  it("sends the project to a folder method only for an older desktop, or when no folder tells which it is", () => {
+    expect(folderProjectParam([folder("f1", ["a"])], "p")).toEqual({});
+    expect(folderProjectParam([folder("f1", ["a"], { projectId: "p" })], "p")).toEqual({ projectId: "p" });
+    expect(folderProjectParam([], "p")).toEqual({ projectId: "p" });
+    expect(folderProjectParam(undefined, "p")).toEqual({ projectId: "p" });
   });
 
   it("matches a query on title, model and branch like sessions.list", () => {

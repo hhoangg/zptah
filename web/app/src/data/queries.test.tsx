@@ -18,6 +18,9 @@ afterEach(() => {
 describe("keys and defaults", () => {
   it("builds the keys of architecture.md 3.2", () => {
     expect(linkKey("dk1", "sessions.list", { projectId: "p" })).toEqual(["link", "dk1", "sessions.list", { projectId: "p" }]);
+    // No projectId: the sessions of every project, a key of its own.
+    expect(linkKey("dk1", "sessions.list", {})).toEqual(["link", "dk1", "sessions.list", {}]);
+    expect(linkKey("dk1", "sessions.list", {})).not.toEqual(linkKey("dk1", "sessions.list", { projectId: "p" }));
     expect(conversationKey("dk1", "c1")).toEqual(["link", "dk1", "conversation", "c1"]);
     expect(catalogKey("dk1")).toEqual(["link", "dk1", "workspace.list", {}]);
   });

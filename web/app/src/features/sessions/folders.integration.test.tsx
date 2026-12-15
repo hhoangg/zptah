@@ -1,4 +1,4 @@
-// Session folders in the project's session list at 390 (phone), 768 (tablet) and 1280 (desktop), against the real
+// Session folders in the session list at 390 (phone), 768 (tablet) and 1280 (desktop), against the real
 // router, the link and the mock desktop: grouping, folding, live updates, and the edits a control device gets.
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
@@ -154,13 +154,13 @@ describe.each([390, 768, 1280])("folders in the session list at %i px", (width) 
     const { link, queryClient } = mount(width);
     await folderSection();
     const refresh = () => act(async () => void (await queryClient.invalidateQueries({ queryKey: catalogKey(DESKTOP_ID) })));
-    link.desktop.world.createFolder("proj-alpha", ["sess-local-files"], "Reports");
+    link.desktop.world.createFolder(undefined, ["sess-local-files"], "Reports");
     await refresh();
     expect(await screen.findByRole("region", { name: "Folder Reports" })).toBeInTheDocument();
-    link.desktop.world.renameFolder("proj-alpha", link.desktop.world.folders[0]!.id, "Write-ups");
+    link.desktop.world.renameFolder(link.desktop.world.folders[0]!.id, "Write-ups");
     await refresh();
     expect(await screen.findByRole("region", { name: "Folder Write-ups" })).toBeInTheDocument();
-    link.desktop.world.deleteFolder("proj-alpha", "folder-parser");
+    link.desktop.world.deleteFolder("folder-parser");
     await refresh();
     await waitFor(() => expect(screen.queryByRole("region", { name: "Folder Parser work" })).toBeNull());
     // Its sessions are back in the loose list.
@@ -180,14 +180,14 @@ describe.each([390, 768, 1280])("folders in the session list at %i px", (width) 
     await user.click(await screen.findByRole("menuitem", { name: "Add to folder" }));
     const dialog = await screen.findByRole("dialog", { name: "Add to folder" });
     await user.click(within(dialog).getByRole("button", { name: /^Parser work/ }));
-    await waitFor(() => expect(calls.find((c) => c.method === "folder.move")?.params).toEqual({ projectId: "proj-alpha", conversationId: looseId, folderId: "folder-parser" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "folder.move")?.params).toEqual({ conversationId: looseId, folderId: "folder-parser" }));
     await waitFor(() => expect(cardIn(within(screen.getByRole("region", { name: "Folder Parser work" })).getByRole("list", { name: "Sessions in Parser work" }), looseId)).toBeDefined());
 
     // Take it out again from its card.
     const inFolder = cardIn(screen.getByRole("region", { name: "Folder Parser work" }), looseId)!;
     await user.click(within(inFolder).getByRole("button", { name: /Actions for/ }));
     await user.click(await screen.findByRole("menuitem", { name: "Remove from folder" }));
-    await waitFor(() => expect(calls.filter((c) => c.method === "folder.move").at(-1)?.params).toEqual({ projectId: "proj-alpha", conversationId: looseId, folderId: null }));
+    await waitFor(() => expect(calls.filter((c) => c.method === "folder.move").at(-1)?.params).toEqual({ conversationId: looseId, folderId: null }));
     await waitFor(() => expect(cardIn(screen.getByRole("list", { name: "Sessions" }), looseId)).toBeDefined());
 
     // A new folder from a session.
@@ -197,7 +197,7 @@ describe.each([390, 768, 1280])("folders in the session list at %i px", (width) 
     const create = await screen.findByRole("dialog", { name: "Add to folder" });
     await user.type(within(create).getByRole("textbox", { name: "New folder" }), "Fresh ideas");
     await user.click(within(create).getByRole("button", { name: "Create folder" }));
-    await waitFor(() => expect(calls.find((c) => c.method === "folder.create")?.params).toEqual({ projectId: "proj-alpha", conversationIds: [looseId], name: "Fresh ideas" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "folder.create")?.params).toEqual({ conversationIds: [looseId], name: "Fresh ideas" }));
     expect(await screen.findByRole("region", { name: "Folder Fresh ideas" })).toBeInTheDocument();
 
     // Rename and ungroup from the folder's menu.
@@ -207,12 +207,12 @@ describe.each([390, 768, 1280])("folders in the session list at %i px", (width) 
     await user.clear(field);
     await user.type(field, "Parser");
     await user.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(calls.find((c) => c.method === "folder.rename")?.params).toEqual({ projectId: "proj-alpha", folderId: "folder-parser", name: "Parser" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "folder.rename")?.params).toEqual({ folderId: "folder-parser", name: "Parser" }));
     const renamed = await screen.findByRole("region", { name: "Folder Parser" });
     await user.click(within(renamed).getByRole("button", { name: "Actions for folder Parser" }));
     await user.click(await screen.findByRole("menuitem", { name: "Ungroup" }));
     await user.click(await screen.findByRole("button", { name: "Ungroup" }));
-    await waitFor(() => expect(calls.find((c) => c.method === "folder.delete")?.params).toEqual({ projectId: "proj-alpha", folderId: "folder-parser" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "folder.delete")?.params).toEqual({ folderId: "folder-parser" }));
     await waitFor(() => expect(screen.queryByRole("region", { name: "Folder Parser" })).toBeNull());
   });
 
@@ -278,10 +278,43 @@ describe("folder edits are offered only where the desktop can do them", () => {
     await user.click(within(section).getByRole("button", { name: /^Parser work/ }));
     const key = `${FOLDER_COLLAPSE_KEY}.${DESKTOP_ID}`;
     expect(Object.keys(JSON.parse(localStorage.getItem(key) ?? "{}"))).toEqual(["folder-parser"]);
-    link.desktop.world.deleteFolder("proj-alpha", "folder-parser");
+    link.desktop.world.deleteFolder("folder-parser");
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: catalogKey(DESKTOP_ID) });
     });
     await waitFor(() => expect(JSON.parse(localStorage.getItem(key) ?? "{}")).toEqual({}));
+  });
+
+  it("sends the project to an older desktop, whose folders still carry one, and lists only that project's folders for a session", async () => {
+    const user = userEvent.setup();
+    mount(390);
+    await folderSection();
+    const connection = getLinkConnection(DESKTOP_ID);
+    const original = connection.request.bind(connection) as unknown as (method: string, params: unknown, ...rest: unknown[]) => Promise<Record<string, unknown>>;
+    const calls: Call[] = [];
+    connection.request = (async (method: string, params: Record<string, unknown>, ...rest: unknown[]) => {
+      calls.push({ method, params });
+      const result = await original(method, params, ...rest);
+      if (method !== "workspace.list") return result;
+      const folders = (result.folders as Record<string, unknown>[]).map((folder) => ({ ...folder, projectId: "proj-alpha" }));
+      return { ...result, folders: [...folders, { id: "folder-other", projectId: "proj-beta", name: "Other project", sessionIds: ["sess-sandbox-stopped"] }] };
+    }) as unknown as typeof connection.request;
+    cleanup();
+    const queryClient = createQueryClient();
+    const router = createAppRouter({ history: createMemoryHistory({ initialEntries: [`/d/${DESKTOP_ID}/p/proj-alpha`] }), queryClient });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    const loose = await screen.findByRole("list", { name: "Sessions" });
+    const card = within(loose).getAllByTestId("session-card")[0]!;
+    await user.click(within(card).getByRole("button", { name: /Actions for/ }));
+    await user.click(await screen.findByRole("menuitem", { name: "Add to folder" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add to folder" });
+    // Another project's folder is not offered; this project's is.
+    expect(within(dialog).queryByRole("button", { name: /^Other project/ })).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: /^Parser work/ }));
+    await waitFor(() => expect(calls.find((c) => c.method === "folder.move")?.params).toEqual({ projectId: "proj-alpha", conversationId: card.dataset.sessionId, folderId: "folder-parser" }));
   });
 });

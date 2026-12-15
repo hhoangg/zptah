@@ -193,13 +193,15 @@ export const FOLDER_NAME_MAX = 100;
 export const FOLDER_CREATE_MAX = 50;
 
 /**
- * A session folder of one project, as the desktop's sidebar keeps it (web devices only; a phone's catalog has
- * none). `sessionIds` are the sessions this device sees, in the desktop's order; a folder with none is not sent.
- * `collapsed` is the desktop's own state: the web starts from it and keeps its own toggle.
+ * A session folder, as the desktop's sidebar keeps it (web devices only; a phone's catalog has none). Folders are
+ * global: one may hold sessions of any project. `sessionIds` are the sessions this device sees, in the desktop's
+ * order; a folder with none is not sent. `collapsed` is the desktop's own state: the web starts from it and keeps its
+ * own toggle.
  */
 export const FolderCardSchema = z.looseObject({
   id: z.string(),
-  projectId: z.string(),
+  /** Only an older desktop, whose folders belong to one project, sends it; a current desktop omits it. */
+  projectId: z.string().optional(),
   name: z.string(),
   sessionIds: z.array(z.string()),
   collapsed: z.boolean().optional(),
@@ -214,7 +216,7 @@ export const WorkspaceListResultSchema = z.looseObject({
   projects: z.array(ProjectCardSchema),
   monos: z.array(MonoCardSchema),
   sessions: z.array(SessionCardSchema),
-  /** Session folders, in the desktop's order, per project (absent on older desktops). */
+  /** Session folders, in the desktop's order (absent on older desktops; those send them per project). */
   folders: z.array(FolderCardSchema).optional(),
   /** Capability flags the catalog has always carried (absent on older desktops). */
   monoTools: z.boolean().optional(),
@@ -225,7 +227,8 @@ export const WorkspaceListResultSchema = z.looseObject({
 });
 
 export const SessionsListParamsSchema = z.object({
-  projectId: ProjectId,
+  /** Omitted: the sessions of every project this device may see (its project selection is applied before paging). */
+  projectId: ProjectId.optional(),
   query: z.string().optional(),
   offset: z.number().int().min(0).optional(),
   /** The desktop clamps to 1..100, default 30. */
@@ -906,12 +909,13 @@ export const METHODS = {
    */
   "sessions.handoff": method({ class: "control", transport: "app", params: z.object({ conversationId: ConversationId }), result: z.looseObject({ sessionId: z.string() }) }),
 
-  // Session folders (control): the sidebar's own folder edits, for sessions of one shared project.
+  // Session folders (control): the sidebar's own folder edits. Folders are global; an older desktop still keys them
+  // by project, so `projectId` is sent only to it (the web sends none once the catalog's folders carry none).
   "folder.create": method({
     class: "control",
     transport: "app",
     params: z.object({
-      projectId: ProjectId,
+      projectId: ProjectId.optional(),
       /** The sessions to put in the new folder; they leave their old folders. */
       conversationIds: z.array(ConversationId).min(1).max(FOLDER_CREATE_MAX),
       name: z.string().trim().min(1).max(FOLDER_NAME_MAX).optional(),
@@ -921,21 +925,21 @@ export const METHODS = {
   "folder.rename": method({
     class: "control",
     transport: "app",
-    params: z.object({ projectId: ProjectId, folderId: z.string().min(1).max(256), name: z.string().trim().min(1).max(FOLDER_NAME_MAX) }),
+    params: z.object({ projectId: ProjectId.optional(), folderId: z.string().min(1).max(256), name: z.string().trim().min(1).max(FOLDER_NAME_MAX) }),
     result: z.looseObject({ folderId: z.string() }),
   }),
   "folder.move": method({
     class: "control",
     transport: "app",
     /** `folderId: null` takes the session out of its folder. */
-    params: z.object({ projectId: ProjectId, conversationId: ConversationId, folderId: z.string().min(1).max(256).nullable() }),
+    params: z.object({ projectId: ProjectId.optional(), conversationId: ConversationId, folderId: z.string().min(1).max(256).nullable() }),
     result: z.looseObject({ folderId: z.string().nullable() }),
   }),
   "folder.delete": method({
     class: "control",
     transport: "app",
     /** Ungroups: the folder goes and its sessions return to the list. */
-    params: z.object({ projectId: ProjectId, folderId: z.string().min(1).max(256) }),
+    params: z.object({ projectId: ProjectId.optional(), folderId: z.string().min(1).max(256) }),
     result: z.looseObject({ folderId: z.string() }),
   }),
 

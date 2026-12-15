@@ -1,28 +1,29 @@
-// F-21: the project's sessions, newest first, paged in as the list nears its end, virtualized. The sessions
-// are read by `useProjectSessions` (the screen needs them for the filter menu), narrowed by the worktree
-// (F-22) and the filter (F-23), and shown here. The desktop's session folders come first, as in its sidebar, each with its
-// sessions (a folder folds on this device); the sessions in no folder follow, virtualized.
+// F-21: the sessions of one project, or of every project (no scope), newest first, paged in as the list nears its end,
+// virtualized. The sessions are read by `useProjectSessions` (the screen needs them for the filter menu), narrowed by the
+// worktree (F-22) and the filter (F-23), and shown here. The desktop's session folders come first, as in its sidebar,
+// each with its sessions (a folder folds on this device); the sessions in no folder follow, virtualized. Folders are
+// global: a folder shows the loaded sessions that match the scope, and none while it has no matching one.
 import { useEffect } from "react";
 import { useCatalog } from "@/data";
 import { Notice } from "@/ui/Notice";
 import { FolderHeader } from "./FolderHeader";
-import { folderedIds, groupSessions, matchesQuery, projectFolders, useFolderCollapse } from "./folders";
+import { folderedIds, groupSessions, matchesQuery, scopeFolders, useFolderCollapse } from "./folders";
 import { SESSION_ROW_HEIGHT, SessionCard } from "./SessionCard";
 import { applySessionFilter, inWorktree, isFilterOn, type SessionListFilter, type Worktree } from "./sessionListFilter";
 import { useSessionPages, visibleSessions } from "./useSessionPages";
 import { useWindowedList } from "./useWindowedList";
 
-/** The project's sessions for a search, scoped to a worktree; the filter is applied by the list. */
-export function useProjectSessions(projectId: string, query: string, worktree: Worktree | null) {
+/** The sessions of `projectId` (every project when null) for a search, scoped to a worktree; the filter is applied by the list. */
+export function useProjectSessions(projectId: string | null, query: string, worktree: Worktree | null) {
   const needle = query.trim();
   const catalog = useCatalog();
   const pages = useSessionPages(projectId, needle);
-  const recent = (catalog.data?.sessions ?? []).filter((session) => session.projectId === projectId);
+  const recent = (catalog.data?.sessions ?? []).filter((session) => projectId === null || session.projectId === projectId);
   const sessions = visibleSessions(pages.paged, recent, needle).filter((session) => inWorktree(session, worktree));
-  const folders = projectFolders(catalog.data?.folders, projectId);
+  const folders = scopeFolders(catalog.data?.folders, projectId);
   // Every session the client has, the catalog's copy first: a folder's members may be older than the loaded pages.
   const known = new Map([...(pages.paged ?? []), ...recent].map((session) => [session.id, session] as const));
-  return { needle, catalog, pages, sessions, folders, known };
+  return { projectId, needle, catalog, pages, sessions, folders, known };
 }
 
 export type ProjectSessions = ReturnType<typeof useProjectSessions>;
@@ -42,7 +43,11 @@ export function SessionsList({ desktopId, data, filter, worktree, readOnly }: Se
   const groups = groupSessions(
     data.folders,
     data.known,
-    (session) => matchesQuery(session, needle) && inWorktree(session, worktree) && applySessionFilter([session], filter).length > 0,
+    (session) =>
+      (data.projectId === null || session.projectId === data.projectId) &&
+      matchesQuery(session, needle) &&
+      inWorktree(session, worktree) &&
+      applySessionFilter([session], filter).length > 0,
   );
   const sessions = applySessionFilter(
     data.sessions.filter((session) => !inFolder.has(session.id)),

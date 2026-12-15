@@ -622,24 +622,40 @@ describe("param validation", () => {
     expect(create.safeParse({ projectId: "p", conversationIds: Array.from({ length: 51 }, (_, i) => `s${i}`) }).success).toBe(false);
     expect(create.safeParse({ projectId: "p", conversationIds: ["s"], name: "  " }).success).toBe(false);
     expect(create.safeParse({ projectId: "p", conversationIds: ["s"], name: "x".repeat(101) }).success).toBe(false);
-    expect(create.safeParse({ conversationIds: ["s"] }).success).toBe(false);
+    // Folders are global: a current desktop takes no projectId (an older one still does, above).
+    expect(create.safeParse({ conversationIds: ["s"] }).success).toBe(true);
+    expect(create.safeParse({ conversationIds: [] }).success).toBe(false);
     const rename = METHODS["folder.rename"].params;
     expect(rename.safeParse({ projectId: "p", folderId: "f", name: "A" }).success).toBe(true);
+    expect(rename.safeParse({ folderId: "f", name: "A" }).success).toBe(true);
     expect(rename.safeParse({ projectId: "p", folderId: "f", name: "" }).success).toBe(false);
     const move = METHODS["folder.move"].params;
     expect(move.safeParse({ projectId: "p", conversationId: "s", folderId: null }).success).toBe(true);
     expect(move.safeParse({ projectId: "p", conversationId: "s", folderId: "f" }).success).toBe(true);
+    expect(move.safeParse({ conversationId: "s", folderId: "f" }).success).toBe(true);
     expect(move.safeParse({ projectId: "p", conversationId: "s" }).success).toBe(false);
     expect(METHODS["folder.delete"].params.safeParse({ projectId: "p", folderId: "" }).success).toBe(false);
+    expect(METHODS["folder.delete"].params.safeParse({ folderId: "f" }).success).toBe(true);
   });
   it("a folder card needs a hex custom color and keeps unknown fields", () => {
     const card = { id: "f", projectId: "p", name: "N", sessionIds: ["s"] };
     expect(FolderCardSchema.safeParse(card).success).toBe(true);
     expect(FolderCardSchema.safeParse({ ...card, customColor: "red" }).success).toBe(false);
     expect(FolderCardSchema.parse({ ...card, future: 1 })).toMatchObject({ future: 1 });
+    // Folders are global on a current desktop: no projectId on the card. An older one still sends it (above).
+    const global = { id: "f", name: "N", sessionIds: ["s", "t"] };
+    expect(FolderCardSchema.safeParse(global).success).toBe(true);
+    expect(FolderCardSchema.parse(global).projectId).toBeUndefined();
     // A catalog from an older desktop has no folders.
     const { folders: _folders, ...older } = fixtures["workspace.list"].result as Record<string, unknown>;
     expect(METHODS["workspace.list"].result.safeParse(older).success).toBe(true);
+  });
+  it("sessions.list takes no projectId (every project the device may see) or one project", () => {
+    const list = METHODS["sessions.list"].params;
+    expect(list.safeParse({ offset: 0, limit: 30 }).success).toBe(true);
+    expect(list.safeParse({}).success).toBe(true);
+    expect(list.safeParse({ projectId: "p1", query: "fix" }).success).toBe(true);
+    expect(list.safeParse({ projectId: "" }).success).toBe(false);
   });
   it("cloud.stop takes a session or an instance", () => {
     const stop = METHODS["cloud.stop"].params;

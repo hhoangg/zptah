@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { fingerprint } from "../src/index.ts";
 import { setup } from "./harness.ts";
 
-type Folders = { id: string; projectId: string; name: string; sessionIds: string[]; collapsed?: boolean }[];
+type Folders = { id: string; projectId?: string; name: string; sessionIds: string[]; collapsed?: boolean }[];
 
 async function folders(client: Awaited<ReturnType<typeof setup>>["client"]): Promise<Folders> {
   return ((await client.call("workspace.list")) as { folders?: Folders }).folders ?? [];
@@ -12,7 +12,7 @@ describe("session folders", () => {
   it("the catalog lists the desktop's folders with their sessions", async () => {
     const { client } = await setup();
     expect(await folders(client)).toEqual([
-      { id: "folder-parser", projectId: "proj-alpha", name: "Parser work", sessionIds: ["sess-local-1", "sess-local-approval"], collapsed: false },
+      { id: "folder-parser", name: "Parser work", sessionIds: ["sess-local-1", "sess-local-approval"], collapsed: false },
     ]);
   });
 
@@ -71,5 +71,29 @@ describe("session folders", () => {
     desktop.setDevice(fingerprint(deviceKey.publicKey), { selection: { projects: ["proj-beta"], monos: null } });
     expect(await folders(client)).toEqual([]);
     expect(await client.request("folder.delete", { projectId: "proj-alpha", folderId: "folder-parser" })).toMatchObject({ ok: false, code: "not_selected" });
+  });
+
+  it("folders are global: one holds sessions of two projects, and a project-less create and move work", async () => {
+    const { client } = await setup();
+    const created = await client.call("folder.create", { conversationIds: ["sess-local-files", "sess-sandbox-stopped"], name: "Across" });
+    const across = (await folders(client)).find((f) => f.id === created.folderId);
+    expect(across).toMatchObject({ name: "Across", sessionIds: ["sess-local-files", "sess-sandbox-stopped"] });
+    // The card names no project.
+    expect(across?.projectId).toBeUndefined();
+    await client.call("folder.move", { conversationId: "sess-codespace-1", folderId: created.folderId });
+    expect((await folders(client)).find((f) => f.id === created.folderId)?.sessionIds).toContain("sess-codespace-1");
+    await client.call("folder.rename", { folderId: created.folderId, name: "Everywhere" });
+    expect((await folders(client)).find((f) => f.id === created.folderId)?.name).toBe("Everywhere");
+    await client.call("folder.delete", { folderId: created.folderId });
+    expect((await folders(client)).map((f) => f.id)).toEqual(["folder-parser"]);
+  });
+
+  it("a device that shares one project gets a global folder narrowed to the sessions it may see, and only when one is left", async () => {
+    const { client, desktop, deviceKey } = await setup();
+    const created = await client.call("folder.create", { conversationIds: ["sess-local-files", "sess-sandbox-stopped"], name: "Across" });
+    desktop.setDevice(fingerprint(deviceKey.publicKey), { selection: { projects: ["proj-beta"], monos: null } });
+    expect(await folders(client)).toEqual([expect.objectContaining({ id: created.folderId, sessionIds: ["sess-sandbox-stopped"] })]);
+    // The Parser folder holds alpha sessions only: not sent, and not editable by id alone.
+    expect(await client.request("folder.delete", { folderId: "folder-parser" })).toMatchObject({ ok: false, code: "not_selected" });
   });
 });

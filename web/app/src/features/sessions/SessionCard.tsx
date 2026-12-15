@@ -22,7 +22,7 @@ import { HarnessIcon } from "@/ui/HarnessIcon";
 import { Icon } from "@/ui/Icon";
 import { sessionCan } from "@/ui/hooks";
 import { TerminalSpinner } from "@/features/transcript/TerminalSpinner";
-import { canEditFolders, folderOf, projectFolders } from "./folders";
+import { canEditFolders, folderOf, folderProjectParam, scopeFolders } from "./folders";
 import { relativeTime } from "./relativeTime";
 import { ArchiveSessionDialog, RenameSessionDialog, useRefreshSessions } from "./SessionActionDialogs";
 import { AddToFolderDialog, FolderErrorDialog } from "./SessionFolderDialogs";
@@ -243,6 +243,7 @@ function SessionCardMenu({ desktopId, session, actions, touch, open, onOpenChang
   // Kept here, not in the menu items, which unmount when the menu closes.
   const unfile = useLinkMutation("folder.move");
   const refresh = useRefreshSessions(desktopId);
+  const catalogFolders = useCatalog().data?.folders;
   const params = { desktopId, projectId: session.projectId };
 
   return (
@@ -311,7 +312,7 @@ function SessionCardMenu({ desktopId, session, actions, touch, open, onOpenChang
               <FolderMenuItems
                 session={session}
                 onAdd={() => setFiling(true)}
-                onRemove={() => unfile.mutate({ projectId: session.projectId, conversationId: session.id, folderId: null }, { onSuccess: refresh })}
+                onRemove={() => unfile.mutate({ ...folderProjectParam(catalogFolders, session.projectId), conversationId: session.id, folderId: null }, { onSuccess: refresh })}
               />
               <DropdownMenuItem onSelect={() => setArchiving(true)}>
                 <Icon name="archive" size={18} />
@@ -368,7 +369,7 @@ function FolderMenuItems({ session, onAdd, onRemove }: { session: SessionCardDat
   const catalog = useCatalog();
   // An older desktop sends no folders, and a remote-machine project's are refused: no folder items for those.
   if (!canEditFolders(catalog.data?.folders, session.projectId)) return null;
-  const current = folderOf(projectFolders(catalog.data?.folders, session.projectId), session.id);
+  const current = folderOf(scopeFolders(catalog.data?.folders, session.projectId), session.id);
   return (
     <>
       <DropdownMenuItem onSelect={onAdd}>

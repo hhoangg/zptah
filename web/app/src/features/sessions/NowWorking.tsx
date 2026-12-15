@@ -70,7 +70,7 @@ function Artwork({ session, compact = false }: { session: SessionCard; compact?:
   );
 }
 
-export function NowWorking({ desktopId, projectId, readOnly }: { desktopId: string; projectId: string; readOnly: boolean }) {
+export function NowWorking({ desktopId, projectId, readOnly }: { desktopId: string; projectId: string | null; readOnly: boolean }) {
   const { working: live, finished, arrivals } = useSessionActivity(projectId);
   const [active, setActive] = useState(0);
   const [open, setOpen] = useState(false);

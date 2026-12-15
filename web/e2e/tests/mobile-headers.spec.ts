@@ -189,8 +189,9 @@ test.describe("headers and bottom bars on an iPhone", () => {
     for (const viewport of [{ width: 768, height: 1024 }, { width: 1280, height: 800 }]) {
       await page.setViewportSize(viewport);
       await page.goto(`${base}${PROJECT}`);
-      // Below 1024px the project page has the New session pill; from 1024px the session list pane does.
-      await expect(viewport.width < 1024 ? page.getByRole("link", { name: "New session" }).first() : page.getByTestId("session-list-pane")).toBeVisible({ timeout: 60_000 });
+      // One layout at every width: the project page carries the New session pill.
+      await expect(page.getByRole("link", { name: "New session" }).first()).toBeVisible({ timeout: 60_000 });
+      await expect(page.getByTestId("session-list-pane")).toHaveCount(0);
       const [scroll, client] = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]);
       expect(scroll).toBeLessThanOrEqual(client!);
     }

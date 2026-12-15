@@ -74,7 +74,6 @@ export const SETTINGS_INDEX: readonly SettingsIndexEntry[] = [
   // This browser > Appearance
   { id: "appearance", label: "Appearance", keywords: ["look", "feel"], group: "browser", page: "Appearance", route: "/settings/appearance" },
   { id: "appearance.colour-scheme", label: "Colour scheme", keywords: ["color scheme", "dark mode", "light mode", "system"], group: "browser", page: "Appearance", route: "/settings/appearance", anchor: "colour-scheme" },
-  { id: "appearance.layout", label: "Layout", keywords: ["classic", "focused", "session list", "column"], group: "browser", page: "Appearance", route: "/settings/appearance", anchor: "layout", minWidth: 640 },
   { id: "appearance.theme", label: "Theme", keywords: ["accent", "tint", "color", "colour"], group: "browser", page: "Appearance", route: "/settings/appearance", anchor: "theme" },
   { id: "appearance.backgrounds", label: "Backgrounds", keywords: ["wallpaper", "background image", "photo"], group: "browser", page: "Appearance", route: "/settings/appearance", anchor: "backgrounds" },
   { id: "appearance.monos-only", label: "Monos only", keywords: ["mono", "home screen", "hide projects"], group: "browser", page: "Appearance", route: "/settings/appearance", anchor: "monos-only" },

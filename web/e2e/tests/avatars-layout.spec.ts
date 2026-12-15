@@ -1,4 +1,4 @@
-// The layout switch (Classic or Focused, per browser), the desktop avatar (an emoji or an uploaded picture, saved on the
+// The single layout (the retired Classic or Focused key is removed), the desktop avatar (an emoji or an uploaded picture, saved on the
 // account and shown in the activity rail) and the Mono avatar (the pixel mascot and color the desktop sends in the
 // catalog). One account and one paired headless desktop that publishes a Mono (WEB_LINK_HEADLESS_MONO=1), serial.
 import { mkdtempSync, rmSync } from "node:fs";
@@ -22,7 +22,7 @@ const LAYOUT_KEY = "monoptah.layout.mode";
 const PNG_2X2 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4zwAE/xkgFAAb8gP91pbyKwAAAABJRU5ErkJggg==", "base64");
 const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><script>window.__pwned = 1</script></svg>');
 
-test.describe("layout switch, desktop avatar and Mono avatar", () => {
+test.describe("single layout, desktop avatar and Mono avatar", () => {
   test.describe.configure({ mode: "serial" });
   const probe = probePair();
   if (!probe.run) console.log(`skip reason: ${probe.reason}`);
@@ -99,36 +99,27 @@ test.describe("layout switch, desktop avatar and Mono avatar", () => {
     await expect(pendingScreen).toHaveCount(0, { timeout: 30_000 });
   });
 
-  test("layout: Classic by default; Focused leaves out the session list and survives a reload", async () => {
+  test("layout: one layout; the retired layout key is removed on load and no picker is offered", async () => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto(`/d/${desktopId}/p/${E2E_CATALOG.projectId}`);
-    await expect(page.getByTestId("session-list-pane")).toBeVisible({ timeout: 30_000 });
-
-    await page.goto("/settings/appearance");
-    const group = page.getByRole("radiogroup", { name: "Layout" });
-    await expect(group.getByRole("radio", { name: "Classic" })).toBeChecked();
-    await group.getByRole("radio", { name: "Focused" }).click();
-    expect(await page.evaluate((key) => window.localStorage.getItem(key), LAYOUT_KEY)).toBe("focused");
-
+    await page.goto(`/d/${desktopId}`);
+    await page.evaluate((key) => window.localStorage.setItem(key, "classic"), LAYOUT_KEY);
     await page.goto(`/d/${desktopId}/p/${E2E_CATALOG.projectId}`);
     await expect(page.getByTestId("app-shell")).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId("workspace-frame")).toBeVisible();
     await expect(page.getByTestId("session-list-pane")).toHaveCount(0);
+    expect(await page.evaluate((key) => window.localStorage.getItem(key), LAYOUT_KEY)).toBeNull();
 
     await page.goto("/settings/appearance");
-    await expect(page.getByRole("radiogroup", { name: "Layout" }).getByRole("radio", { name: "Focused" })).toBeChecked();
-    await page.getByRole("radiogroup", { name: "Layout" }).getByRole("radio", { name: "Classic" }).click();
-    await page.goto(`/d/${desktopId}/p/${E2E_CATALOG.projectId}`);
-    await expect(page.getByTestId("session-list-pane")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("radiogroup", { name: "Colour scheme" })).toBeVisible();
+    await expect(page.getByRole("radiogroup", { name: "Layout" })).toHaveCount(0);
   });
 
-  test("layout: the picker is disabled on a tablet and absent on a phone", async () => {
-    await page.goto("/settings/appearance");
-    await page.setViewportSize({ width: 820, height: 1180 });
-    await expect(page.getByRole("radiogroup", { name: "Layout" }).getByRole("radio", { name: "Focused" })).toBeDisabled();
-    await page.setViewportSize({ width: 390, height: 844 });
-    await expect(page.getByRole("radiogroup", { name: "Layout" })).toHaveCount(0);
-    await expect(page.getByRole("radiogroup", { name: "Colour scheme" })).toBeVisible();
+  test("session list: every project's sessions on the workspace home, with a Project section in the filter", async () => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`/d/${desktopId}`);
+    await expect(page.getByRole("region", { name: "Sessions" })).toBeVisible({ timeout: 30_000 });
+    await page.getByRole("button", { name: /^Filter sessions/ }).click();
+    await expect(page.getByRole("menuitemradio", { name: "All projects" })).toHaveAttribute("aria-checked", "true");
   });
 
   test("desktop avatar: an emoji shows in the rail, on reload, and goes back to initials", async () => {

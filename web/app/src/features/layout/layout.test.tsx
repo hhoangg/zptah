@@ -24,7 +24,7 @@ import { clearSlots, registerSlot } from "@/ui/slots";
 import { DesktopSwitcher } from "@/features/desktops/DesktopSwitcher";
 import { AppShell } from "./AppShell";
 import { AppearanceSection } from "@/features/settings/AppearanceSection";
-import { LAYOUT_MODE_KEY, PANEL_WIDTH_KEY, SESSION_LIST_WIDTH, SESSION_LIST_WIDTH_KEY, SIDEBAR_COLLAPSED_KEY, SIDEBAR_WIDTH_KEY, dockedPanelMax, reloadLayoutPrefs, useLayoutPrefs } from "./layoutPrefs";
+import { LEGACY_LAYOUT_MODE_KEY, PANEL_WIDTH_KEY, SIDEBAR_COLLAPSED_KEY, SIDEBAR_WIDTH_KEY, dockedPanelMax, reloadLayoutPrefs, useLayoutPrefs } from "./layoutPrefs";
 import { closeCommandPalette, isCommandPaletteOpen, openCommandPalette } from "./palette";
 import { clearPanels, closePanel, openPanel, registerPanel, usePanels } from "./panels";
 import { clearCreateMonoRequest } from "@/features/monos/createRequest";
@@ -269,174 +269,89 @@ describe("sidebar", () => {
   });
 });
 
-describe("classic layout: session list sidebar and chat pane (>= 1024)", () => {
-  it("shows the project's session list between the sidebar and the chat pane on a project screen", async () => {
+describe("Monos in the sidebar: global, with a project filter", () => {
+  it("lists every Mono (All) and filters them by project from the icon beside New Mono, Chief aside", async () => {
+    const user = userEvent.setup();
+    mount(1280);
+    const monos = await screen.findByRole("region", { name: "Monos" });
+    expect(await within(monos).findByText("Example Mono")).toBeInTheDocument();
+    expect(within(monos).getByText("Research Mono")).toBeInTheDocument();
+    // The filter sits beside the + (New Mono), and is off by default.
+    const filter = within(monos).getByRole("button", { name: "Filter Monos" });
+    expect(filter.nextElementSibling).toBe(within(monos).getByRole("button", { name: "New Mono" }));
+    await user.click(filter);
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getByRole("menuitemradio", { name: "All projects" })).toHaveAttribute("aria-checked", "true");
+    await user.click(within(menu).getByRole("menuitemradio", { name: "Example Beta" }));
+    expect(within(monos).queryByText("Example Mono")).toBeNull();
+    expect(within(monos).getByText("Research Mono")).toBeInTheDocument();
+    expect(within(monos).getByRole("button", { name: "Filter Monos, on" })).toBeInTheDocument();
+    // A project none of the Monos works on leaves a hint, and All brings every Mono back.
+    await user.click(within(monos).getByRole("button", { name: "Filter Monos, on" }));
+    await user.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: "Gamma Service" }));
+    expect(within(monos).getByText("No Monos in this project.")).toBeInTheDocument();
+    await user.click(within(monos).getByRole("button", { name: "Filter Monos, on" }));
+    await user.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: "All projects" }));
+    expect(within(monos).getByText("Example Mono")).toBeInTheDocument();
+    expect(within(monos).getByText("Research Mono")).toBeInTheDocument();
+  });
+});
+
+describe("one layout: the focused layout at every width", () => {
+  it("has no session-list column beside the sidebar: a project's screen is its own page in the chat pane", async () => {
     mount(1280, ALPHA);
-    const list = await screen.findByTestId("session-list-pane");
-    const shell = screen.getByTestId("app-shell");
+    const shell = await screen.findByTestId("app-shell");
     expect(shell).toHaveAttribute("data-layout", "desktop");
-    // Left sidebar, then the session list, then the chat pane, in that order.
-    const order = [screen.getByTestId("app-sidebar"), list, screen.getByTestId("chat-pane")];
-    expect(order.map((node) => node.parentElement)).toEqual([shell, shell, shell]);
-    expect(order[0]!.compareDocumentPosition(order[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(order[1]!.compareDocumentPosition(order[2]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(list).toHaveStyle({ width: "320px" });
-    expect(await within(list).findByRole("heading", { level: 1, name: "Example Alpha" })).toBeInTheDocument();
-    expect(within(list).getByRole("searchbox", { name: "Search sessions" })).toBeInTheDocument();
-    expect(await within(list).findByTestId("sessions-list")).toBeInTheDocument();
-    // The chat already shows the New session page: no button that points at the page already open.
-    expect(within(list).queryByRole("link", { name: "New session" })).toBeNull();
-    // No project route heading twice: the chat pane (the New session page) has no title of its own.
-    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    await screen.findByTestId("app-sidebar");
+    expect(await screen.findByTestId("workspace-frame")).toBeInTheDocument();
+    expect(screen.queryByTestId("session-list-pane")).toBeNull();
+    expect(screen.queryByRole("separator", { name: "Resize session list" })).toBeNull();
+    // The sidebar, then the chat pane: nothing between them.
+    expect(screen.getByTestId("app-sidebar").nextElementSibling?.nextElementSibling).toBe(screen.getByTestId("chat-pane"));
   });
 
-  it("shows the project's avatar, decorative, before the title in the session list header", async () => {
-    mount(1280, ALPHA);
-    const list = await screen.findByTestId("session-list-pane");
-    const title = await within(list).findByRole("heading", { level: 1, name: "Example Alpha" });
-    const avatar = await within(list).findByTestId("project-avatar");
-    expect(avatar).toHaveAttribute("aria-hidden", "true");
-    expect(avatar.querySelector("svg")).not.toBeNull();
-    expect(avatar.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(list).queryByRole("button", { name: /^Workspace:/ })).toBeNull();
-  });
-
-  it("feeds the activity tracker from the session list, so the now-working pill shows where no workspace frame is mounted", async () => {
-    mount(1280, "/s/sess-local-1");
-    const list = await screen.findByTestId("session-list-pane");
-    expect(await within(list).findByTestId("now-working")).toBeInTheDocument();
-    expect(screen.queryByTestId("workspace-frame")).toBeNull();
-  });
-
-  it("shows no New session button on /new either: that page is already open", async () => {
-    mount(1280, `${ALPHA}/new`);
-    const list = await screen.findByTestId("session-list-pane");
-    await within(list).findByRole("heading", { level: 1, name: "Example Alpha" });
-    expect(within(list).queryByRole("link", { name: "New session" })).toBeNull();
-  });
-
-  it("fills the chat pane edge to edge with the New session page, with no card", async () => {
-    mount(1700, ALPHA);
+  it("keeps the New session page as a page of its own, with its header and a way back", async () => {
+    mount(1700, `${ALPHA}/new`);
     const pane = await screen.findByTestId("chat-pane");
-    const screenEl = await within(pane).findByTestId("new-session-screen");
-    expect(screenEl).toHaveAttribute("data-embedded", "true");
-    for (const node of [pane, screenEl]) {
-      expect(node.className).not.toMatch(/rounded|border|max-w-/);
-    }
-    // The composer's own column keeps a readable width, centered.
-    expect(within(pane).getByRole("textbox", { name: "Message" })).toBeInTheDocument();
+    const page = await within(pane).findByTestId("new-session-screen");
+    expect(within(page).getByRole("heading", { level: 1, name: "New session" })).toBeInTheDocument();
+    expect(within(page).getByRole("link", { name: "Back" })).toBeInTheDocument();
+    expect(screen.queryByTestId("chat-new-session")).toBeNull();
   });
 
-  it("keeps the session list on a session screen, for that session's project, with the chat beside it", async () => {
+  it("shows the same shell on a session screen at 1280 and below 1024, with no session list either way", async () => {
     mount(1280, "/s/sess-local-1");
-    const list = await screen.findByTestId("session-list-pane");
-    expect(await within(list).findByRole("heading", { level: 2, name: "Example Alpha" })).toBeInTheDocument();
-    // On a session the New session page is not open, so the list offers it.
-    expect(within(list).getByRole("link", { name: "New session" })).toHaveAttribute("href", expect.stringContaining("/p/proj-alpha/new"));
-    const pane = screen.getByTestId("chat-pane");
-    expect(await within(pane).findByRole("heading", { level: 1 })).toBeInTheDocument();
-    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
-    // The session list already is the way back.
-    expect(within(pane).getByRole("link", { name: "Back" }).className).toContain("lg:hidden");
-  });
-
-  it("has no session list on screens without a project, at tablet width and on a phone", async () => {
-    mount(1280, "/cloud");
     await screen.findByTestId("app-sidebar");
     expect(screen.queryByTestId("session-list-pane")).toBeNull();
     resizeViewport(768);
     await waitFor(() => expect(screen.getByTestId("app-shell")).toHaveAttribute("data-layout", "tablet"));
     expect(screen.queryByTestId("session-list-pane")).toBeNull();
-  });
-
-  it("shows no session list below 1024 even on a project screen", async () => {
-    mount(768, ALPHA);
-    await screen.findByTestId("app-sidebar");
-    expect(screen.queryByTestId("session-list-pane")).toBeNull();
-    resizeViewport(390);
-    await waitFor(() => expect(screen.getByTestId("app-shell")).toHaveAttribute("data-layout", "mobile"));
-    expect(screen.queryByTestId("session-list-pane")).toBeNull();
     resizeViewport(1280);
-    expect(await screen.findByTestId("session-list-pane")).toBeInTheDocument();
-  });
-
-  it("is resizable: the splitter clamps to 240-560 and remembers the width", async () => {
-    const user = userEvent.setup();
-    mount(1700, ALPHA);
-    await screen.findByTestId("session-list-pane");
-    const splitter = screen.getByRole("separator", { name: "Resize session list" });
-    expect(splitter).toHaveAttribute("aria-valuemin", "240");
-    expect(splitter).toHaveAttribute("aria-valuemax", "560");
-    splitter.focus();
-    await user.keyboard("{ArrowRight}");
-    expect(screen.getByTestId("session-list-pane")).toHaveStyle({ width: "336px" });
-    expect(localStorage.getItem(SESSION_LIST_WIDTH_KEY)).toBe("336");
-    await user.keyboard("{Home}");
-    expect(screen.getByTestId("session-list-pane")).toHaveStyle({ width: "240px" });
-    await user.keyboard("{End}");
-    expect(screen.getByTestId("session-list-pane")).toHaveStyle({ width: "560px" });
-  });
-
-  it("restores a stored width, clamped, and keeps 320px for the chat", async () => {
-    localStorage.setItem(SESSION_LIST_WIDTH_KEY, "900");
-    reloadLayoutPrefs();
-    expect(useLayoutPrefs.getState().sessionListWidth).toBe(560);
-    mount(1100, ALPHA);
-    // 1100 - 320 (sidebar) - 320 (chat) = 460.
-    expect(await screen.findByTestId("session-list-pane")).toHaveStyle({ width: "460px" });
-  });
-});
-
-describe("layout mode: Classic and Focused", () => {
-  it("is Classic by default and keeps the session list", async () => {
-    mount(1280, ALPHA);
-    expect(await screen.findByTestId("session-list-pane")).toBeInTheDocument();
-    expect(useLayoutPrefs.getState().layoutMode).toBe("classic");
-  });
-
-  it("Focused leaves the session list column out and shows the project page in the chat pane", async () => {
-    localStorage.setItem(LAYOUT_MODE_KEY, "focused");
-    reloadLayoutPrefs();
-    mount(1280, ALPHA);
-    await screen.findByTestId("app-sidebar");
-    expect(await screen.findByTestId("workspace-frame")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("app-shell")).toHaveAttribute("data-layout", "desktop"));
     expect(screen.queryByTestId("session-list-pane")).toBeNull();
-    expect(screen.queryByTestId("chat-new-session")).toBeNull();
   });
 
-  it("an unknown stored value is Classic", () => {
-    localStorage.setItem(LAYOUT_MODE_KEY, "sideways");
-    reloadLayoutPrefs();
-    expect(useLayoutPrefs.getState().layoutMode).toBe("classic");
+  it("removes the retired layout mode key on load, whatever it held, and keeps the other layout keys", () => {
+    for (const stored of ["classic", "focused", "sideways", ""]) {
+      localStorage.setItem(LEGACY_LAYOUT_MODE_KEY, stored);
+      localStorage.setItem(SIDEBAR_WIDTH_KEY, "340");
+      reloadLayoutPrefs();
+      expect(localStorage.getItem(LEGACY_LAYOUT_MODE_KEY), stored).toBeNull();
+      expect(useLayoutPrefs.getState().sidebarWidth).toBe(340);
+      expect("layoutMode" in useLayoutPrefs.getState()).toBe(false);
+    }
   });
 
-  it("switches at once from Settings > Appearance and remembers the choice in this browser", async () => {
-    const user = userEvent.setup();
-    const { router } = mount(1280, ALPHA);
-    expect(await screen.findByTestId("session-list-pane")).toBeInTheDocument();
-    // The picker is the one of the Appearance card; it works on the live shell.
-    const picker = render(<AppearanceSection />);
-    const group = within(picker.container).getByRole("radiogroup", { name: "Layout" });
-    expect(within(group).getByRole("radio", { name: "Classic" })).toBeChecked();
-    await user.click(within(group).getByRole("radio", { name: "Focused" }));
-    expect(localStorage.getItem(LAYOUT_MODE_KEY)).toBe("focused");
-    await waitFor(() => expect(screen.queryByTestId("session-list-pane")).toBeNull());
-    await user.click(within(group).getByRole("radio", { name: "Classic" }));
-    expect(localStorage.getItem(LAYOUT_MODE_KEY)).toBe("classic");
-    expect(await screen.findByTestId("session-list-pane")).toBeInTheDocument();
-    expect(router).toBeDefined();
-  });
-
-  it("disables the picker on a tablet (no session-list column there) and hides it on a phone", () => {
-    stubViewport(768);
-    const tablet = render(<AppearanceSection />);
-    expect(within(tablet.container).getByRole("radio", { name: "Focused" })).toBeDisabled();
-    expect(within(tablet.container).getByRole("radiogroup", { name: "Layout" })).toHaveAttribute("aria-disabled", "true");
-    tablet.unmount();
-    stubViewport(390);
-    const phone = render(<AppearanceSection />);
-    expect(within(phone.container).queryByRole("radiogroup", { name: "Layout" })).toBeNull();
-    expect(within(phone.container).getByRole("radiogroup", { name: "Colour scheme" })).toBeInTheDocument();
+  it("the Appearance card has the colour scheme and no layout picker, at any width", () => {
+    for (const width of [1280, 768, 390]) {
+      stubViewport(width);
+      const card = render(<AppearanceSection />);
+      expect(within(card.container).getByRole("radiogroup", { name: "Colour scheme" })).toBeInTheDocument();
+      expect(within(card.container).queryByRole("radiogroup", { name: "Layout" })).toBeNull();
+      expect(within(card.container).queryByRole("radio", { name: "Classic" })).toBeNull();
+      expect(within(card.container).queryByRole("radio", { name: "Focused" })).toBeNull();
+      card.unmount();
+    }
   });
 });
 
@@ -559,35 +474,29 @@ describe("right panel host, per project", () => {
     expect(usePanels.getState().open?.kind).toBe("files");
   });
 
-  it("keeps 320px for the chat pane: narrows the docked panel, falls back to the overlay when 380 does not fit", async () => {
+  it("keeps 320px for the chat pane: narrows the docked panel, falls back to the overlay when 380 does not fit (below)", async () => {
     expect(dockedPanelMax(1024, 320)).toBe(384);
     expect(dockedPanelMax(1024, 360)).toBeNull();
     expect(dockedPanelMax(1100, 320)).toBe(460);
     expect(dockedPanelMax(1280, 320)).toBe(480);
     expect(dockedPanelMax(1280, 360)).toBe(480);
-    // A project's screen also has the session list (240 at its narrowest): 320 + 240 + 380 + 320 = 1260.
-    expect(dockedPanelMax(1259, 320 + SESSION_LIST_WIDTH.min)).toBeNull();
-    expect(dockedPanelMax(1280, 320 + SESSION_LIST_WIDTH.min)).toBe(400);
+    // 320 (sidebar) + 380 (panel) + 320 (chat) = 1020.
+    expect(dockedPanelMax(1019, 320)).toBeNull();
+    expect(dockedPanelMax(1020, 320)).toBe(380);
 
     mount(1100, ALPHA);
     await screen.findByTestId("app-shell");
     act(() => void openPanel("files", target, local));
-    expect(await screen.findByTestId("panel-overlay")).toBeInTheDocument();
-    expect(screen.queryByTestId("panel-docked")).toBeNull();
+    expect(await screen.findByTestId("panel-docked")).toHaveStyle({ width: "420px" });
+    expect(screen.queryByTestId("panel-overlay")).toBeNull();
   });
 
-  it("docks the panel at 1280 on a project screen by shrinking the session list to its minimum", async () => {
+  it("docks the panel at 1280 on a project screen at its stored width, beside the chat pane", async () => {
     mount(1280, ALPHA);
     await screen.findByTestId("app-shell");
-    expect(screen.getByTestId("session-list-pane")).toHaveStyle({ width: "320px" });
     act(() => void openPanel("files", target, local));
-    expect(await screen.findByTestId("panel-docked")).toHaveStyle({ width: "400px" });
-    expect(screen.getByTestId("session-list-pane")).toHaveStyle({ width: "240px" });
-    expect(screen.getByRole("separator", { name: "Resize panel" })).toHaveAttribute("aria-valuemax", "400");
-    // The stored preference is untouched: the list comes back when the panel closes.
-    expect(useLayoutPrefs.getState().sessionListWidth).toBe(320);
-    act(() => closePanel());
-    await waitFor(() => expect(screen.getByTestId("session-list-pane")).toHaveStyle({ width: "320px" }));
+    expect(await screen.findByTestId("panel-docked")).toHaveStyle({ width: "420px" });
+    expect(screen.getByRole("separator", { name: "Resize panel" })).toHaveAttribute("aria-valuemax", "480");
   });
 
   it("opens as the overlay at 1024 when a 360px sidebar leaves too little room", async () => {
@@ -639,13 +548,11 @@ describe("persisted layout", () => {
     for (const bad of ["abc", "", "-5", "NaN", "1e3", "Infinity"]) {
       localStorage.setItem(SIDEBAR_WIDTH_KEY, bad);
       localStorage.setItem(PANEL_WIDTH_KEY, bad);
-      localStorage.setItem(SESSION_LIST_WIDTH_KEY, bad);
       localStorage.setItem(SIDEBAR_COLLAPSED_KEY, bad);
       reloadLayoutPrefs();
       const state = useLayoutPrefs.getState();
       expect(state.sidebarWidth, bad).toBe(320);
       expect(state.panelWidth, bad).toBe(420);
-      expect(state.sessionListWidth, bad).toBe(320);
       expect(state.sidebarCollapsed, bad).toBe(false);
     }
   });
@@ -653,9 +560,7 @@ describe("persisted layout", () => {
   it("clamps out-of-range numbers", () => {
     localStorage.setItem(SIDEBAR_WIDTH_KEY, "10");
     localStorage.setItem(PANEL_WIDTH_KEY, "9000");
-    localStorage.setItem(SESSION_LIST_WIDTH_KEY, "10");
     reloadLayoutPrefs();
-    expect(useLayoutPrefs.getState().sessionListWidth).toBe(240);
     expect(useLayoutPrefs.getState().sidebarWidth).toBe(320);
     expect(useLayoutPrefs.getState().panelWidth).toBe(480);
   });

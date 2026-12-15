@@ -1,5 +1,6 @@
-// Session folders in a project's list: the desktop's folders (`workspace.list` `folders`) grouped over the sessions
-// the list has loaded, and the collapse state. Pure functions here; `useFolderCollapse` keeps the toggle on this device.
+// Session folders in the session list: the desktop's folders (`workspace.list` `folders`) grouped over the sessions
+// the list has loaded, and the collapse state. Folders are global (a folder may hold sessions of any project); only an
+// older desktop still sends a `projectId` on each, and then its folders stay with that project. Pure functions here; `useFolderCollapse` keeps the toggle on this device.
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { FolderCard, SessionCard } from "@monoptah/protocol";
 
@@ -8,9 +9,22 @@ export interface SessionGroup {
   sessions: SessionCard[];
 }
 
-/** A project's folders, in the desktop's order. */
-export function projectFolders(folders: readonly FolderCard[] | undefined, projectId: string): FolderCard[] {
-  return (folders ?? []).filter((folder) => folder.projectId === projectId);
+/**
+ * The folders a list scoped to `projectId` (null: every project) may use, in the desktop's order. A current desktop's
+ * folders are global, so every one counts; an older desktop's carry a `projectId`, and only that project's count.
+ */
+export function scopeFolders(folders: readonly FolderCard[] | undefined, projectId: string | null): FolderCard[] {
+  return (folders ?? []).filter((folder) => projectId === null || !folder.projectId || folder.projectId === projectId);
+}
+
+/**
+ * The `projectId` a folder method takes: only an older desktop (whose folders carry one) needs it, a current desktop's
+ * folders are global and it is left out. With no folder to tell by (none exist yet) the project is sent, because an
+ * older desktop refuses a folder method without it and a current one ignores it.
+ */
+export function folderProjectParam(folders: readonly FolderCard[] | undefined, projectId: string): { projectId?: string } {
+  if (!folders || folders.length === 0 || folders.some((folder) => folder.projectId)) return { projectId };
+  return {};
 }
 
 /** The ids of every session some folder holds. */

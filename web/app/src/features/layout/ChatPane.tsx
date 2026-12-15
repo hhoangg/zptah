@@ -1,4 +1,4 @@
-// The chat pane of the classic layout: everything right of the sidebars (and left of a docked right panel), edge to
+// The chat pane of the app shell: everything right of the sidebars (and left of a docked right panel), edge to
 // edge, with no card, border or centering of its own. A route screen (a session, a Mono chat, the New session page, a
 // project tool) fills it; the screens keep a readable column for their own text.
 //

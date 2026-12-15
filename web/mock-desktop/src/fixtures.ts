@@ -102,10 +102,9 @@ interface SessionRecord {
   script: (() => void)[];
 }
 
-/** A session folder as the desktop keeps it: `sessionIds` in order, newest folder first in `MockWorld.folders`. */
+/** A session folder as the desktop keeps it (global: its sessions may be of any project): `sessionIds` in order, newest folder first in `MockWorld.folders`. */
 export interface FolderRecord {
   id: string;
-  projectId: string;
   name: string;
   sessionIds: string[];
   collapsed: boolean;
@@ -294,7 +293,7 @@ export class MockWorld {
   /** What `desktop.updateStatus` reports as `lastFailure`; cleared when the next install request starts. */
   lastUpdateFailure: string | undefined;
   readonly updatesStarted: { from: string; to: string }[] = [];
-  /** Session folders of every project, in the desktop's order. */
+  /** Global session folders, in the desktop's order. */
   folders: FolderRecord[] = [];
   #nextFolder = 1;
   readonly chief: ChiefState;
@@ -385,7 +384,7 @@ export class MockWorld {
     this.#addSession({ id: "sess-sandbox-stopped", projectId: "proj-beta", title: "Stopped sandbox work", target: { kind: "sandbox", instance: "fake-sandbox-one" }, cloudState: "stopped" });
     const starting = this.#addSession({ id: "sess-codespace-starting", projectId: "proj-beta", title: "Starting codespace work", target: { kind: "codespace", instance: "fake-codespace-two" }, cloudState: "starting" });
     this.#beginStartup(starting, 1);
-    this.folders.push({ id: "folder-parser", projectId: "proj-alpha", name: "Parser work", sessionIds: ["sess-local-1", "sess-local-approval"], collapsed: false });
+    this.folders.push({ id: "folder-parser", name: "Parser work", sessionIds: ["sess-local-1", "sess-local-approval"], collapsed: false });
     // A Mono conversation (`mono:<id>`): the desktop strips `:emo[...]` tokens from `text` and sends the picks with UTF-16 offsets.
     const monoChat = this.#addSession({ id: `mono:${MONO_EMOJI_FIXTURE_MONO_ID}`, projectId: "proj-alpha", title: "Example Mono", target: { kind: "local" } });
     // The large pick sits alone on the empty line, as native draws a token that is alone on its line.
@@ -594,13 +593,14 @@ export class MockWorld {
 
   // --- Folders (the desktop's Groups: a new folder goes first; a folder left empty goes) ---
 
-  folderCard(folder: FolderRecord, visible: (session: SessionRecord) => boolean): { id: string; projectId: string; name: string; sessionIds: string[]; collapsed: boolean; colorIndex?: number } | null {
+  /** The folder as a device sees it: only the sessions `visible` accepts; null when none is left. A global folder carries no projectId. */
+  folderCard(folder: FolderRecord, visible: (session: SessionRecord) => boolean): { id: string; name: string; sessionIds: string[]; collapsed: boolean; colorIndex?: number } | null {
     const sessionIds = folder.sessionIds.filter((id) => {
       const s = this.sessions.get(id);
-      return !!s && s.projectId === folder.projectId && this.visibleSessions().includes(s) && visible(s);
+      return !!s && this.visibleSessions().includes(s) && visible(s);
     });
     if (sessionIds.length === 0) return null;
-    return { id: folder.id, projectId: folder.projectId, name: folder.name, sessionIds, collapsed: folder.collapsed, ...(folder.colorIndex ? { colorIndex: folder.colorIndex } : {}) };
+    return { id: folder.id, name: folder.name, sessionIds, collapsed: folder.collapsed, ...(folder.colorIndex ? { colorIndex: folder.colorIndex } : {}) };
   }
 
   #leaveFolders(sessionIds: string[]): void {
@@ -608,47 +608,48 @@ export class MockWorld {
     this.folders = this.folders.filter((f) => f.sessionIds.length > 0);
   }
 
-  #folder(projectId: string, folderId: string): FolderRecord {
-    const folder = this.folders.find((f) => f.id === folderId && f.projectId === projectId);
+  #folder(folderId: string): FolderRecord {
+    const folder = this.folders.find((f) => f.id === folderId);
     if (!folder) throw new FixtureError("Folder not found");
     return folder;
   }
 
-  #folderSession(projectId: string, conversationId: string): SessionRecord {
+  /** A session may be filed when it exists and, if the caller names a project (an older client), is of it. */
+  #folderSession(projectId: string | undefined, conversationId: string): SessionRecord {
     const s = this.session(conversationId);
-    if (s.projectId !== projectId) throw new FixtureError("Session is not in this project");
+    if (projectId !== undefined && s.projectId !== projectId) throw new FixtureError("Session is not in this project");
     return s;
   }
 
-  createFolder(projectId: string, conversationIds: string[], name: string | undefined): string {
+  createFolder(projectId: string | undefined, conversationIds: string[], name: string | undefined): string {
     const ids = [...new Set(conversationIds)];
     for (const id of ids) this.#folderSession(projectId, id);
     this.#leaveFolders(ids);
     const id = `folder-new-${this.#nextFolder++}`;
-    // Like the desktop's Groups: an unnamed folder is "New folder", then "New folder 2" and so on within the project.
-    const taken = (candidate: string) => this.folders.some((f) => f.projectId === projectId && f.name === candidate);
+    // Like the desktop's Groups: an unnamed folder is "New folder", then "New folder 2" and so on (folders are global).
+    const taken = (candidate: string) => this.folders.some((f) => f.name === candidate);
     let fallback = "New folder";
     for (let n = 2; taken(fallback); n++) fallback = `New folder ${n}`;
-    this.folders.unshift({ id, projectId, name: name ?? fallback, sessionIds: ids, collapsed: false });
+    this.folders.unshift({ id, name: name ?? fallback, sessionIds: ids, collapsed: false });
     return id;
   }
 
-  renameFolder(projectId: string, folderId: string, name: string): void {
-    this.#folder(projectId, folderId).name = name;
+  renameFolder(folderId: string, name: string): void {
+    this.#folder(folderId).name = name;
   }
 
-  moveToFolder(projectId: string, conversationId: string, folderId: string | null): void {
+  moveToFolder(projectId: string | undefined, conversationId: string, folderId: string | null): void {
     this.#folderSession(projectId, conversationId);
     if (folderId === null) return this.#leaveFolders([conversationId]);
-    const folder = this.#folder(projectId, folderId);
+    const folder = this.#folder(folderId);
     for (const f of this.folders) f.sessionIds = f.sessionIds.filter((id) => id !== conversationId);
     folder.sessionIds.push(conversationId);
     folder.collapsed = false;
     this.folders = this.folders.filter((f) => f.sessionIds.length > 0);
   }
 
-  deleteFolder(projectId: string, folderId: string): void {
-    this.#folder(projectId, folderId);
+  deleteFolder(folderId: string): void {
+    this.#folder(folderId);
     this.folders = this.folders.filter((f) => f.id !== folderId);
   }
 
@@ -1237,6 +1238,18 @@ function folderProject(ctx: HandlerContext, projectId: string): void {
   if (!selected(ctx, projectId)) throw new FixtureError("This project is not shared with this device", "not_selected");
 }
 
+/** A folder method over sessions: the named project (an older client sends one) and every session's project must be shared with the device. */
+function folderSessions(ctx: HandlerContext, projectId: string | undefined, conversationIds: string[]): void {
+  if (projectId !== undefined) folderProject(ctx, projectId);
+  for (const id of conversationIds) folderProject(ctx, ctx.world.session(id).projectId);
+}
+
+/** A global folder is the device's to edit only while it holds a session the device may see (the catalog sends it no other). */
+function folderVisible(ctx: HandlerContext, folderId: string): void {
+  const folder = ctx.world.folders.find((f) => f.id === folderId);
+  if (folder && !ctx.world.folderCard(folder, (s) => selected(ctx, s.projectId))) throw new FixtureError("This folder is not shared with this device", "not_selected");
+}
+
 /** An opaque, id-free handle for one catalog item (FNV-1a, 2 rounds), like the real desktop's keyed hash. Mock only. */
 export function selectionRef(kind: "project" | "mono", id: string): string {
   let out = "";
@@ -1405,22 +1418,25 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
   "sessions.handoff": (p, { world }) => world.handoff(p.conversationId),
 
   "folder.create": (p, ctx) => {
-    folderProject(ctx, p.projectId);
+    folderSessions(ctx, p.projectId, p.conversationIds);
     return { folderId: ctx.world.createFolder(p.projectId, p.conversationIds, p.name) };
   },
   "folder.rename": (p, ctx) => {
-    folderProject(ctx, p.projectId);
-    ctx.world.renameFolder(p.projectId, p.folderId, p.name);
+    if (p.projectId !== undefined) folderProject(ctx, p.projectId);
+    folderVisible(ctx, p.folderId);
+    ctx.world.renameFolder(p.folderId, p.name);
     return { folderId: p.folderId };
   },
   "folder.move": (p, ctx) => {
-    folderProject(ctx, p.projectId);
+    folderSessions(ctx, p.projectId, [p.conversationId]);
+    if (p.folderId !== null) folderVisible(ctx, p.folderId);
     ctx.world.moveToFolder(p.projectId, p.conversationId, p.folderId);
     return { folderId: p.folderId };
   },
   "folder.delete": (p, ctx) => {
-    folderProject(ctx, p.projectId);
-    ctx.world.deleteFolder(p.projectId, p.folderId);
+    if (p.projectId !== undefined) folderProject(ctx, p.projectId);
+    folderVisible(ctx, p.folderId);
+    ctx.world.deleteFolder(p.folderId);
     return { folderId: p.folderId };
   },
 
@@ -1567,7 +1583,8 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
       projects: world.projects().filter((p) => visible(p.id)).map((p) => ({ ...p })),
       monos: world.monos().filter((m) => ctx.device.selection.monos === null || ctx.device.selection.monos.includes(m.id)).map((m) => ({ ...m, projectIds: [...m.projectIds] })),
       sessions: world.visibleSessions().filter((s) => !isMonoConversation(s.id) && visible(s.projectId)).map((s) => world.card(s)),
-      folders: world.folders.flatMap((f) => (visible(f.projectId) ? [world.folderCard(f, () => true)] : [])).filter((f) => f !== null),
+      // Global folders: a device with a project selection gets the folders with at least one session it may see, narrowed to those.
+      folders: world.folders.map((f) => world.folderCard(f, (s) => visible(s.projectId))).filter((f) => f !== null),
       monoTools: true,
       monoFiles: true,
       push: true,
@@ -1579,7 +1596,7 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
     const { world } = ctx;
     const all = world
       .visibleSessions()
-      .filter((s) => !isMonoConversation(s.id) && s.projectId === p.projectId && selected(ctx, s.projectId))
+      .filter((s) => !isMonoConversation(s.id) && (p.projectId === undefined || s.projectId === p.projectId) && selected(ctx, s.projectId))
       .filter((s) => !p.query || s.title.toLowerCase().includes(p.query.toLowerCase()))
       .filter((s) => p.since === undefined || s.updatedAt >= p.since);
     const offset = p.offset ?? 0;
