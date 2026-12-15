@@ -412,6 +412,13 @@ pub fn health_of(command: &str) -> Option<Health> {
         .cloned()
 }
 
+/// Forgets every recorded result, as a fresh app start does. The record is process-wide, so a
+/// test that asserts on it starts from this state instead of what an earlier test left.
+#[cfg(any(test, feature = "test-support"))]
+pub fn clear_health() {
+    HEALTH.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
 /// Runs the check of `command` on its public channel and records the result: the same steps as
 /// `site_check`, without a Mono. An adapter with no public channel cannot be checked here, because
 /// it reads a page in a Mono's own browser tab.

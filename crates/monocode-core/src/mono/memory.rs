@@ -3,7 +3,11 @@ use super::files;
 use chrono::{Local, NaiveDate};
 use regex::Regex;
 use serde::Serialize;
+use serde_json::{json, Value};
 use std::{path::Path, sync::LazyLock};
+
+pub mod facts;
+use facts::Confidence;
 pub const MAX_LINES: usize = 200;
 pub const MAX_BYTES: usize = 24 * 1024;
 fn compile(patterns: &[&str]) -> Vec<Regex> {
@@ -133,22 +137,9 @@ fn dated(line: &str) -> bool {
         .is_some_and(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok())
         && line.get(10..).is_some_and(|s| s.starts_with(" · "))
 }
+/// The fact text of a line, without its date, mark, fields or strike.
 pub fn fact(line: &str) -> String {
-    let line = line.trim_start_matches("- ").trim_start_matches("~~");
-    let line = if dated(&format!("- {line}")) {
-        line.split_once(" · ").map(|(_, rest)| rest).unwrap_or(line)
-    } else {
-        line
-    };
-    line.split(" · until ")
-        .next()
-        .unwrap_or(line)
-        .split(" · superseded ")
-        .next()
-        .unwrap_or(line)
-        .replace("~~", "")
-        .trim()
-        .into()
+    facts::parse(line).text
 }
 pub fn edit_line(text: &str, original: &str, replacement: Option<&str>) -> Result<String, String> {
     let mut rows = lines(text);
@@ -162,7 +153,7 @@ pub fn edit_line(text: &str, original: &str, replacement: Option<&str>) -> Resul
         return Err("Memory changed; reload before editing this fact".into());
     };
     if let Some(replacement) = replacement {
-        rows[*index] = entry(replacement, &date(), None)?;
+        rows[*index] = facts::user_edit(original, replacement, &date())?;
     } else {
         rows.remove(*index);
     }
@@ -184,29 +175,24 @@ fn join(lines: &[String]) -> String {
 }
 pub fn add(text: &str, entry: &str) -> String {
     let mut rows = lines(text);
-    let wanted = fact(entry);
-    if !rows
-        .iter()
-        .any(|line| !line.contains("~~") && fact(line) == wanted)
-    {
+    if !is_duplicate(text, entry) {
         rows.push(entry.into());
     }
     join(&rows)
+}
+/// `true` when `text` already holds this fact, ignoring case, spacing, its mark and its fields.
+pub fn is_duplicate(text: &str, entry: &str) -> bool {
+    let wanted = facts::key(entry);
+    lines(text)
+        .iter()
+        .any(|line| !line.contains("~~") && facts::key(line) == wanted)
 }
 pub fn replace(text: &str, find: &str, entry: Option<&str>, day: &str) -> Result<String, String> {
     if find.trim().is_empty() {
         return Err("find must not be empty".into());
     }
     let mut rows = lines(text);
-    let found: Vec<_> = rows
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| line.contains(find.trim()) && !line.contains("~~"))
-        .map(|(i, _)| i)
-        .collect();
-    let [index] = found.as_slice() else {
-        return Err("Read memory and quote text matching exactly one live entry".into());
-    };
+    let index = &live_index(&rows, find)?;
     if let Some(entry) = entry {
         let old = rows[*index].trim_start_matches("- ");
         rows.splice(
@@ -217,6 +203,18 @@ pub fn replace(text: &str, find: &str, entry: Option<&str>, day: &str) -> Result
         rows.remove(*index);
     }
     Ok(join(&rows))
+}
+fn live_index(rows: &[String], find: &str) -> Result<usize, String> {
+    let found: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.contains(find.trim()) && !line.contains("~~"))
+        .map(|(i, _)| i)
+        .collect();
+    match found.as_slice() {
+        [index] => Ok(*index),
+        _ => Err("Read memory and quote text matching exactly one live entry".into()),
+    }
 }
 pub fn fit(text: &str, keep: Option<&str>, day: &str) -> (String, Vec<String>) {
     let mut rows = lines(text);
@@ -306,6 +304,9 @@ pub struct Hit {
     pub file: String,
     pub line: String,
     pub date: Option<String>,
+    pub confidence: Option<Confidence>,
+    /// Recalls of this fact, this one included.
+    pub uses: u32,
 }
 pub fn search(root: &Path, id: &str, query: &str, since: Option<&str>) -> Result<Vec<Hit>, String> {
     let words:Vec<_>=query.to_lowercase().split(|c:char|!c.is_alphanumeric()&&!"_.-".contains(c)).filter(|w|w.len()>=3&&!"the and for are was were with that this what when where which who how why did does have has had you your our not but can will from into about there their them then than just any all its".split_whitespace().any(|stop|stop==*w)).map(str::to_owned).collect();
@@ -364,11 +365,168 @@ pub fn search(root: &Path, id: &str, query: &str, since: Option<&str>) -> Result
                 file: file.clone(),
                 line: line.into(),
                 date: at,
+                confidence: facts::parse(line).confidence,
+                uses: 0,
             });
-            if hits.len() == 50 {
-                return Ok(hits);
-            }
+        }
+    }
+    // Confirmed facts first, disputed last, the newest first within each.
+    hits.sort_by(|a, b| {
+        Confidence::rank(a.confidence)
+            .cmp(&Confidence::rank(b.confidence))
+            .then(b.date.cmp(&a.date))
+    });
+    hits.truncate(50);
+    if !hits.is_empty() {
+        let lines: Vec<&str> = hits.iter().map(|hit| hit.line.as_str()).collect();
+        // A failed count must not fail the search.
+        let uses = facts::count_uses(root, id, &lines, &date())
+            .unwrap_or_else(|_| facts::load_uses(root, id));
+        for hit in &mut hits {
+            hit.uses = facts::uses_of(&uses, &hit.line);
         }
     }
     Ok(hits)
 }
+fn memory_path(topic_name: Option<&str>) -> Result<String, String> {
+    Ok(topic_name
+        .map(|t| topic(t).map(|t| format!("memory/{t}.md")))
+        .transpose()?
+        .unwrap_or_else(|| "MEMORY.md".into()))
+}
+/// Moves one line to `memory/archive.md`, stamped with why and when. The archive keeps
+/// it: nothing a Mono or a cleanup does deletes a fact.
+pub fn archive(
+    root: &Path,
+    id: &str,
+    topic_name: Option<&str>,
+    line: &str,
+    stamp: &str,
+) -> Result<String, String> {
+    let current = files::read(root, id, None, &memory_path(topic_name)?)?;
+    if !current
+        .text
+        .as_deref()
+        .unwrap_or_default()
+        .lines()
+        .any(|row| row == line)
+    {
+        return Err("Memory changed; reload before editing this fact".into());
+    }
+    let day = date();
+    let mut saved = false;
+    for _ in 0..5 {
+        let file = files::read(root, id, None, "memory/archive.md")?;
+        let mut rows = lines(file.text.as_deref().unwrap_or("# Archive\n"));
+        // A topic note's line says which note it came from; MEMORY.md lines need no mark.
+        match topic_name {
+            Some(topic) => rows.push(format!("{line} · {stamp} {day} · from topic {topic}")),
+            None => rows.push(format!("{line} · {stamp} {day}")),
+        }
+        match files::save(
+            root,
+            id,
+            None,
+            "memory/archive.md",
+            &join(&rows),
+            Some(&file.hash),
+        ) {
+            Ok(_) => {
+                saved = true;
+                break;
+            }
+            Err(e) if e == files::CONFLICT => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    if !saved {
+        return Err("Memory kept changing; try again".into());
+    }
+    edit(root, id, topic_name, |text| {
+        let mut rows = lines(text);
+        if let Some(index) = rows.iter().position(|row| row == line) {
+            rows.remove(index);
+        }
+        Ok(join(&rows))
+    })
+}
+/// Lines of MEMORY.md and the topic notes to propose for cleanup, oldest reasons first.
+pub fn review(root: &Path, id: &str) -> Result<Vec<facts::Candidate>, String> {
+    let loaded = files::load(root, id, None)?;
+    let today = date();
+    let uses = facts::track(root, id, &today);
+    let mut paths = vec!["MEMORY.md".to_string()];
+    paths.extend(loaded.topics.iter().map(|t| format!("memory/{t}.md")));
+    let mut found = Vec::new();
+    for file in paths {
+        let text = files::read(root, id, None, &file)?.text.unwrap_or_default();
+        found.extend(facts::candidates(&file, &text, &uses, &today));
+    }
+    found.sort_by_key(|c| c.reason as u8);
+    found.truncate(50);
+    Ok(found)
+}
+fn required(input: &Value, key: &str, max: usize) -> Result<String, String> {
+    input
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.chars().count() <= max)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("Provide {key} (at most {max} characters)"))
+}
+/// The memory.* app actions of a Mono or the Chief, on the agent folder `id`.
+pub fn call(root: &Path, id: &str, action: &str, input: &Value) -> Result<Value, String> {
+    let topic_name = input.get("topic").and_then(Value::as_str);
+    let day = date();
+    Ok(match action {
+        "memory.read" => json!(read(root, id, topic_name)?),
+        "memory.search" => json!(search(
+            root,
+            id,
+            &required(input, "query", 4000)?,
+            input.get("since").and_then(Value::as_str)
+        )?),
+        "memory.add" => {
+            let entry = facts::from_input(input, &day)?;
+            let duplicate = std::cell::Cell::new(false);
+            let hash = edit(root, id, topic_name, |old| {
+                duplicate.set(is_duplicate(old, &entry));
+                Ok(add(old, &entry))
+            })?;
+            if duplicate.get() {
+                json!({
+                    "hash": hash,
+                    "entry": entry,
+                    "duplicate": true,
+                    "note": "The memory already holds this fact, so nothing was written and its why and source are unchanged. Use memory.replace to change them.",
+                })
+            } else {
+                json!({"hash": hash, "entry": entry})
+            }
+        }
+        "memory.replace" => {
+            let entry = facts::from_input(input, &day)?;
+            let find = required(input, "find", 4000)?;
+            let hash = edit(root, id, topic_name, |old| {
+                replace(old, &find, Some(&entry), &day)
+            })?;
+            json!({"hash": hash, "entry": entry})
+        }
+        "memory.remove" => {
+            let find = required(input, "find", 4000)?;
+            let file = read(root, id, topic_name)?;
+            let rows = lines(file.text.as_deref().unwrap_or_default());
+            let line = rows[live_index(&rows, &find)?].clone();
+            let hash = archive(root, id, topic_name, &line, "removed")?;
+            json!({"hash": hash, "archived": line})
+        }
+        "memory.review" => json!({
+            "candidates": review(root, id)?,
+            "note": "Propose these to the user with your reason; they archive what they agree with in the Memory page. Never remove a fact only because it is old or unused.",
+        }),
+        _ => return Err(format!("{action} is not a memory action")),
+    })
+}
+#[cfg(test)]
+mod tests;

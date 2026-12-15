@@ -14,6 +14,16 @@ pub(crate) struct Setup {
     pub(crate) store: Database,
 }
 
+/// Hides every provider CLI for as long as the test's app lives, so a turn the test starts (the
+/// Mono's own chat, a peer reply, a compaction checkpoint) fails at once instead of running the
+/// CLI installed on the machine, whose turn never ends and hangs the test thread. It belongs to
+/// the app, not to `Setup`: `gpui::test` runs the work still queued after the test function
+/// returns (and `Setup` is gone), and a turn queued last starts only then.
+struct NoClisWhileTheAppLives {
+    _clis: monocode_core::test_support::NoClis,
+}
+impl gpui::Global for NoClisWhileTheAppLives {}
+
 /// A look at the global workflows now, as the clock or the waker makes it.
 pub(crate) fn check_workflows<C: gpui::AppContext>(s: &Setup, cx: &mut C) {
     let workflows = s
@@ -355,6 +365,13 @@ pub(crate) fn setup_prepared(
     shared: bool,
     prepare: impl FnOnce(&std::path::Path),
 ) -> Setup {
+    cx.update(|cx| {
+        if !cx.has_global::<NoClisWhileTheAppLives>() {
+            cx.set_global(NoClisWhileTheAppLives {
+                _clis: monocode_core::test_support::NoClis::new(),
+            });
+        }
+    });
     let dir = std::env::temp_dir().join(format!("native-monos-{}", mono::new_id()));
     std::fs::create_dir_all(&dir).unwrap();
     prepare(&dir);
@@ -552,6 +569,82 @@ fn settings_color_popover_follows_its_mascot_when_the_window_resizes(cx: &mut Te
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();
     visual.update(|_, cx| assert!(s.manager.read(cx).settings.is_none()));
+}
+
+#[gpui::test]
+fn the_memory_page_shows_marks_and_uses_and_the_user_decides_the_cleanup(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let old = "- 2020-01-02 · ? Never recalled";
+    let fresh = format!("- {} · ? Fresh fact · why it is new", mono::memory::date());
+    let text = format!("{old}\n{fresh}\n");
+    mono::files::save(&s.root, &s.id, None, "MEMORY.md", &text, None).unwrap();
+    // Opening the Mono already recorded today as the day counting began; move it far back, as
+    // for a Mono whose memory has been counted for months, so the old fact has gone unrecalled.
+    mono::memory::facts::count_uses(&s.root, &s.id, &[fresh.as_str()], "2026-12-01").unwrap();
+    let mut uses = mono::memory::facts::load_uses(&s.root, &s.id);
+    uses.get_mut(mono::memory::facts::TRACKING_SINCE)
+        .unwrap()
+        .last = "2020-06-01".into();
+    let hash = mono::files::read(&s.root, &s.id, None, mono::memory::facts::USES_FILE)
+        .unwrap()
+        .hash;
+    mono::files::save(
+        &s.root,
+        &s.id,
+        None,
+        mono::memory::facts::USES_FILE,
+        &serde_json::to_string(&uses).unwrap(),
+        Some(&hash),
+    )
+    .unwrap();
+    let id = s.id.clone();
+    s.window
+        .update(cx, |_, _, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.settings = Some(SettingsSection::Memory);
+                m.reload_files(&id, cx);
+            })
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    // Both facts carry the unverified mark; the old unrecalled one is proposed, not removed.
+    assert!(visual.debug_bounds("mono-memory-mark-0").is_some());
+    assert!(visual.debug_bounds("mono-memory-mark-1").is_some());
+    assert!(visual.debug_bounds("mono-memory-cleanup-0").is_some());
+    assert!(visual.debug_bounds("mono-memory-cleanup-1").is_none());
+    visual.update(|_, cx| {
+        assert_eq!(
+            mono::memory::facts::uses_of(&s.manager.read(cx).memory_uses, &fresh),
+            1
+        );
+    });
+    let read = |root: &std::path::Path, path: &str| {
+        mono::files::read(root, &s.id, None, path)
+            .unwrap()
+            .text
+            .unwrap_or_default()
+    };
+    assert_eq!(read(&s.root, "MEMORY.md"), text);
+
+    // The user archives the proposal: it leaves memory for the archive, nothing is deleted.
+    let archive = visual.debug_bounds("mono-memory-archive-0").unwrap();
+    visual.simulate_click(archive.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert_eq!(read(&s.root, "MEMORY.md"), format!("{fresh}\n"));
+    assert!(read(&s.root, "memory/archive.md").contains("Never recalled · archived "));
+    assert!(visual.debug_bounds("mono-memory-cleanup").is_none());
+
+    // Confirming marks the fact ✔ and keeps its date and reason.
+    let confirm = visual.debug_bounds("mono-memory-confirm-0").unwrap();
+    visual.simulate_click(confirm.center(), Default::default());
+    visual.run_until_parked();
+    assert_eq!(
+        read(&s.root, "MEMORY.md"),
+        format!("{}\n", fresh.replace("· ? Fresh", "· ✔ Fresh"))
+    );
 }
 
 #[gpui::test]

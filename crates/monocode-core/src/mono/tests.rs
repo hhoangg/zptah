@@ -1174,6 +1174,32 @@ fn recall_search_is_an_app_action_for_monos_only() {
     assert!(rules.contains("recall.search"), "{rules}");
 }
 
+#[test]
+fn memory_actions_take_the_fact_fields_and_review_takes_nothing() {
+    use super::api::validate;
+    assert!(validate(
+        "memory.add",
+        &serde_json::json!({"fact": "x", "why": "y", "how": "z", "type": "gotcha", "source": "PR 1", "confidence": "disputed", "until": "2027-01-01", "topic": "ops"})
+    )
+    .is_ok());
+    assert!(validate(
+        "memory.replace",
+        &serde_json::json!({"find": "x", "fact": "y", "why": "z"})
+    )
+    .is_ok());
+    assert!(validate("memory.review", &serde_json::json!({})).is_ok());
+    assert!(validate("memory.review", &serde_json::json!({"all": true})).is_err());
+    assert!(validate(
+        "memory.remove",
+        &serde_json::json!({"find": "x", "why": "y"})
+    )
+    .is_err());
+    // The help names the format, the marks and the cleanup rule.
+    for needle in ["memory.review {}", "✔", "why …", "never remove a fact"] {
+        assert!(super::bridge::HELP.contains(needle), "{needle}");
+    }
+}
+
 fn launched(session_id: i64) -> Launch {
     serde_json::from_value(serde_json::json!({
         "sessionId": session_id,

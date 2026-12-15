@@ -32,6 +32,8 @@ const INDEX_FILE: &str = "index.json";
 const SOUL_FILE: &str = "SOUL.md";
 const MEMORY_FILE: &str = "MEMORY.md";
 pub const CHECKPOINT_FILE: &str = "CHECKPOINT.md";
+/// How often each memory fact was recalled (`memory::facts`), kept out of the memory text.
+pub const MEMORY_USES_FILE: &str = "memory-uses.json";
 const MEMORY_DIR: &str = "memory";
 const HABITS_FILE: &str = "habits.json";
 pub const WORKFLOWS_FILE: &str = "workflows.json";
@@ -110,7 +112,7 @@ pub fn is_workflow_id(id: &str) -> bool {
 }
 
 /// The files the app reads and writes for an agent, relative to its folder:
-/// SOUL.md, MEMORY.md, habits.json, heartbeat.json, workflows.json, one
+/// SOUL.md, MEMORY.md, memory-uses.json, habits.json, heartbeat.json, workflows.json, one
 /// `workflow-runs/<workflow id>.json`, or one `memory/<name>.md`. Nothing nested, nothing
 /// hidden, so a path from the agent's CLI can never leave the folder.
 fn resolve_file(dir: &Path, relative: &str) -> Result<PathBuf, String> {
@@ -118,6 +120,7 @@ fn resolve_file(dir: &Path, relative: &str) -> Result<PathBuf, String> {
         SOUL_FILE,
         MEMORY_FILE,
         CHECKPOINT_FILE,
+        MEMORY_USES_FILE,
         HABITS_FILE,
         HEARTBEAT_FILE,
         WORKFLOWS_FILE,
