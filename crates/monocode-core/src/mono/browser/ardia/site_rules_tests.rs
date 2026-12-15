@@ -382,21 +382,20 @@ fn private_lists_need_only_one_item_to_pass_their_check() {
 #[test]
 fn no_owner_only_read_checks_a_fixed_account() {
     let reg = Registry::bundled();
-    for command in [
-        "linkedin.connections",
-        "instagram.saved",
-        "reddit.saved",
-        "reddit.upvoted",
-        "twitter.bookmarks",
-    ] {
-        let adapter = reg
-            .get(command)
-            .unwrap_or_else(|| panic!("{command} is bundled"));
-        assert!(
-            adapter.check.as_ref().is_none_or(|c| c.args.is_empty()),
-            "{command}: an owner-only read must not check a fixed account"
-        );
+    // Derived from `read_warning`, so the next private list cannot slip past: every read marked
+    // "Private:" is owner-only.
+    let mut owner_only = 0;
+    for adapter in reg.all() {
+        let command = adapter.command.as_str();
+        if rules::read_warning(command).is_some_and(|w| w.starts_with("Private:")) {
+            owner_only += 1;
+            assert!(
+                adapter.check.as_ref().is_none_or(|c| c.args.is_empty()),
+                "{command}: an owner-only read must not check a fixed account"
+            );
+        }
     }
+    assert!(owner_only >= 8, "the private lists are found: {owner_only}");
     // Reads of one post, job or thread by id have no known long-lived public id either. Derived,
     // so the next id-based browser read cannot slip past: a browser-only read whose `[check]`
     // sets `id` or `thread` has no `[check]`. `youtube.playlist` is the one real id (the uploads
