@@ -218,7 +218,7 @@ const mockMonoActionLog = () => {
       },
     ],
     more: false,
-    classes: [choice("sessions", "Coding sessions"), choice("terminals", "Terminals"), choice("habits", "Habits"), choice("own", "Its own notes")],
+    classes: [choice("sessions", "Coding sessions"), choice("terminals", "Terminals"), choice("habits", "Habits"), choice("own", "Its own notes"), choice("vault", "Vault")],
     outcomes: [choice("done", "Done"), choice("failed", "Failed"), choice("refused", "Refused"), choice("waiting", "Waiting for you"), choice("declined", "Declined"), choice("expired", "No answer")],
   };
 };
@@ -236,19 +236,8 @@ const mockMonoBoard = () => {
   };
 };
 
-/** The two rules the desktop's browser always enforces (`mono::hard_rules`), in the desktop's order. */
-const MOCK_HARD_RULES = [
-  {
-    id: "payments-ask",
-    title: "Payments always ask.",
-    enforced: "In the browser a payment, a card number, an act on a banking or payment site, or sending a payment page again always asks you first, at every browser level.",
-  },
-  {
-    id: "no-credentials",
-    title: "Never type passwords, one-time codes or recovery codes.",
-    enforced: "In the browser typing into a password, one-time code or recovery code field is refused at every browser level; you do that step yourself.",
-  },
-];
+/** The one rule the desktop's browser always enforces (`mono::hard_rules`). */
+const MOCK_HARD_RULES = [{ id: "payments-ask", title: "Payments always ask.", enforced: "The browser stops and asks you before any payment, at every trust level." }];
 
 const mockBrowserSettings = (monoId: string) => ({
   monoId,
@@ -258,6 +247,67 @@ const mockBrowserSettings = (monoId: string) => ({
   levels: [],
   fullAutoWarning: "Text on a web page can trick a Mono into acting (prompt injection).",
 });
+
+type VaultEntry = ResultOf<"vault.list">["entries"][number];
+/** The example entry every mock vault starts with, and its obviously fake value. */
+export const MOCK_VAULT_ENTRY_NAME = "Example login";
+export const MOCK_VAULT_VALUE = "fake-vault-value-123";
+
+/** The mock's vault: entries by id, values kept apart so no listing can carry one. */
+export class MockVault {
+  readonly #entries = new Map<string, VaultEntry>();
+  readonly #values = new Map<string, string>();
+  #next = 1;
+
+  constructor() {
+    this.add({ name: MOCK_VAULT_ENTRY_NAME, value: MOCK_VAULT_VALUE, origin: "https://example.com", username: "example-user" });
+  }
+
+  list(): VaultEntry[] {
+    return [...this.#entries.values()].sort((a, b) => a.name.localeCompare(b.name)).map((entry) => ({ ...entry }));
+  }
+  #find(name: string): VaultEntry {
+    const entry = this.#entries.get(name) ?? [...this.#entries.values()].find((candidate) => candidate.name === name);
+    if (!entry) throw new FixtureError("No such vault entry", "not_found");
+    return entry;
+  }
+  #taken(name: string, except: string): boolean {
+    return [...this.#entries.values()].some((entry) => entry.name === name && entry.id !== except);
+  }
+  add(input: { name: string; value: string; origin?: string; username?: string; note?: string }): VaultEntry {
+    if (this.#taken(input.name, "")) throw new FixtureError("A vault entry with that name exists", "forbidden");
+    if (this.#entries.size >= 500) throw new FixtureError("The vault is full", "too_large");
+    const id = `v${String(this.#next++).padStart(4, "0")}`;
+    const entry: VaultEntry = { id, name: input.name, updatedAt: 1_783_684_800_000 + this.#next, ...(input.origin ? { origin: input.origin } : {}), ...(input.username ? { username: input.username } : {}), ...(input.note ? { note: input.note } : {}) };
+    this.#entries.set(id, entry);
+    this.#values.set(id, input.value);
+    return { ...entry };
+  }
+  update(input: { name: string; newName?: string; value?: string; origin?: string; username?: string; note?: string }): VaultEntry {
+    const entry = this.#find(input.name);
+    if (input.newName !== undefined && this.#taken(input.newName, entry.id)) throw new FixtureError("A vault entry with that name exists", "forbidden");
+    const next: VaultEntry = { ...entry, updatedAt: entry.updatedAt + 1 };
+    if (input.newName !== undefined) next.name = input.newName;
+    for (const key of ["origin", "username", "note"] as const) {
+      const value = input[key];
+      if (value === undefined) continue;
+      if (value === "") delete next[key];
+      else next[key] = value;
+    }
+    this.#entries.set(entry.id, next);
+    if (input.value !== undefined) this.#values.set(entry.id, input.value);
+    return { ...next };
+  }
+  remove(name: string): VaultEntry {
+    const entry = this.#find(name);
+    this.#entries.delete(entry.id);
+    this.#values.delete(entry.id);
+    return { ...entry };
+  }
+  value(name: string): string {
+    return this.#values.get(this.#find(name).id) ?? "";
+  }
+}
 
 export const isMonoConversation = (id: string): boolean => id.startsWith("mono:") || id === CHIEF_CONVERSATION;
 
@@ -289,6 +339,8 @@ const MONOS = [{ id: "mono-example", name: "Example Mono", mascot: "frog", color
 
 export class MockWorld {
   readonly now: () => number;
+  /** The desktop's shared vault (`vault.*`): one example entry (`MOCK_VAULT_ENTRY_NAME`). */
+  readonly vault = new MockVault();
   capabilities: WorldCapabilities;
   readonly sessions = new Map<string, SessionRecord>();
   /** The interactive visual of `sess-visual-controls` (`visual.dispatch`). */
@@ -1263,6 +1315,11 @@ export function selectionRef(kind: "project" | "mono", id: string): string {
 }
 
 /** A device narrowed to some projects or Monos never reaches the Chief. */
+/** A read-only device never changes or reveals the vault (the transport refuses it first; this keeps the handler honest). */
+function vaultGuard(ctx: HandlerContext): void {
+  if (ctx.device.permission !== "control") throw new FixtureError("Read-only device", "read_only");
+}
+
 function chiefVisible(ctx: HandlerContext): boolean {
   return ctx.device.selection.projects === null && ctx.device.selection.monos === null;
 }
@@ -1572,6 +1629,27 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
     if (raises && (p.ticket === undefined || p.ticket === "")) throw new FixtureError("Confirm with your passkey again", "fresh_required");
     if (p.trust === "full-auto" && p.confirmFullAuto !== true) throw new FixtureError("Confirm the Full auto warning first", "forbidden");
     return mockBrowserSettings(p.monoId);
+  },
+
+  // The shared vault, in memory on the world. Values never leave `vault.reveal`, and reveal needs a ticket: the mock
+  // cannot check it with the Worker, so any non-empty ticket passes (like `mono.reset`).
+  "vault.list": (_p, ctx) => ({ entries: ctx.world.vault.list() }),
+  "vault.add": (p, ctx) => {
+    vaultGuard(ctx);
+    return { added: ctx.world.vault.add(p) };
+  },
+  "vault.update": (p, ctx) => {
+    vaultGuard(ctx);
+    return { updated: ctx.world.vault.update(p) };
+  },
+  "vault.remove": (p, ctx) => {
+    vaultGuard(ctx);
+    return { removed: ctx.world.vault.remove(p.name) };
+  },
+  "vault.reveal": (p, ctx) => {
+    vaultGuard(ctx);
+    if (p.ticket === undefined || p.ticket === "") throw new FixtureError("Confirm with your passkey to reveal a value", "fresh_required");
+    return { value: ctx.world.vault.value(p.name) };
   },
 
   "workspace.list": (_p, ctx) => {

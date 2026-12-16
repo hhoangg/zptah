@@ -637,29 +637,23 @@ fn the_page_before_the_act_must_be_one_the_mono_may_use() {
 
 // ---- passwords and one-time codes ----
 
+// Since #316 a Mono types passwords, one-time codes and recovery codes like any text: the only
+// browser hard rule left is that payments ask.
 #[test]
-fn a_password_field_is_never_typed_into_whatever_the_user_answers() {
+fn passwords_and_one_time_codes_are_typed_like_any_text_and_never_kept() {
     for tool in ["browser_fill", "browser_type"] {
         let a = act();
-        a.answer(Some(UserAnswer::AllowOnce));
         a.on_login();
         // By type.
         let (error, text) = a.call(tool, json!({"ref": "e4", "text": "swordfish-test-value"}));
-        assert!(error && text.contains("never allowed"), "{tool}: {text}");
+        assert!(!error, "{tool}: {text}");
         // By autocomplete: `type=text` with a one-time code hint.
         let (error, text) = a.call(tool, json!({"ref": "e5", "text": "123456"}));
-        assert!(error && text.contains("never allowed"), "{tool}: {text}");
-        assert!(a.sent().is_empty(), "{tool} reached Ardia");
-        assert!(
-            a.cards().is_empty(),
-            "{tool} asked: no approval overrides it"
-        );
-        let rows = a.rows_of(tool);
-        assert_eq!(rows.len(), 2);
-        assert!(rows.iter().all(|r| r.decision == "invariant"), "{rows:?}");
-        // The user is told they have to do it themselves.
-        assert_eq!(a.queue.notices().len(), 1, "{tool}");
-        // The typed value is never kept.
+        assert!(!error, "{tool}: {text}");
+        assert_eq!(a.sent().len(), 2, "{tool}");
+        assert!(a.cards().is_empty(), "{tool} asked");
+        assert!(a.queue.notices().is_empty(), "{tool}");
+        // The typed value is never kept in the activity log.
         assert!(a
             .rows()
             .iter()
@@ -667,83 +661,130 @@ fn a_password_field_is_never_typed_into_whatever_the_user_answers() {
     }
 }
 
-#[test]
-fn autocomplete_of_a_password_refuses_even_when_the_type_says_text() {
-    let a = act();
-    let mut page = login_page();
-    page.elements.push(
-        El::new("e20", "textbox", "Account key")
-            .attr("type", "text")
-            .attr("autocomplete", "new-password"),
-    );
-    a.on(page);
-    let (error, text) = a.call("browser_fill", json!({"ref": "e20", "text": "x"}));
-    assert!(error && text.contains("never allowed"), "{text}");
-    assert!(a.sent().is_empty());
-}
-
-#[test]
-fn a_field_named_like_a_password_or_code_is_never_typed_into_in_english_and_vietnamese() {
-    let a = act();
-    let mut page = plain_page();
-    let names = [
-        "Password",
-        "Enter your passcode",
-        "PIN",
-        "Verification code",
-        "Mật khẩu",
-        "Nhập mật khẩu",
-        "Mã PIN",
-        "Mã OTP",
-    ];
-    for (i, name) in names.iter().enumerate() {
-        page.elements
-            .push(El::new(&format!("e{}", 30 + i), "textbox", name));
-    }
-    a.on_at(page, "https://shop.example/blog");
-    a.answer(Some(UserAnswer::AllowOnce));
-    for (i, name) in names.iter().enumerate() {
-        let r = format!("e{}", 30 + i);
-        let (error, text) = a.call("browser_fill", json!({"ref": r, "text": "x"}));
-        assert!(error && text.contains("never"), "{name}: {text}");
-    }
-    assert!(a.sent().is_empty());
-    assert!(a.cards().is_empty());
-}
-
-fn unknown_kind_page() -> Page {
-    let mut page = login_page();
-    // The type of "Field X" could not be read: no attribute, and the form lists no type.
-    page.elements
-        .iter_mut()
-        .find(|e| e.r == "e6")
+fn vault_rows(a: &Act) -> Vec<crate::mono::action_log::Entry> {
+    let conn = rusqlite::Connection::open(&a.db).unwrap();
+    let Ok(mut stmt) = conn.prepare("SELECT json FROM mono_actions_log WHERE mono_id = ?1") else {
+        return Vec::new();
+    };
+    stmt.query_map([&a.mono], |r| r.get::<_, String>(0))
         .unwrap()
-        .attrs
-        .clear();
-    page.form.as_mut().unwrap()["fields"][3]["type"] = json!("");
-    page
+        .map(|j| serde_json::from_str(&j.unwrap()).unwrap())
+        .collect()
 }
 
 #[test]
-fn a_textbox_of_unknown_kind_on_a_sign_in_page_asks_first() {
+fn a_vault_entry_is_typed_without_the_mono_seeing_it_and_logged_by_name() {
+    use crate::git_credentials::Secret;
+    use crate::mono::vault::{NewEntry, Vault};
     let a = act();
-    a.on(unknown_kind_page());
-    let (error, text) = a.call("browser_fill", json!({"ref": "e6", "text": "hello"}));
+    Vault::at(a.db.clone())
+        .add(NewEntry {
+            name: "Shop login".into(),
+            origin: "https://shop.example".into(),
+            username: "me@example.test".into(),
+            note: String::new(),
+            value: Secret::new("fake-vault-value-123".into()),
+        })
+        .unwrap();
+    a.on_login();
+    let (error, text) = a.call(
+        "browser_fill_secret",
+        json!({"ref": "e4", "entry": "shop login"}),
+    );
     assert!(!error, "{text}");
-    let cards = a.cards();
-    assert_eq!(cards.len(), 1, "asked before typing");
-    assert!(cards[0]
-        .facts
-        .categories
-        .contains(&Category::CredentialEntry));
+    assert!(
+        a.sent()
+            .iter()
+            .any(|args| args.iter().any(|v| v == "fake-vault-value-123")),
+        "the value reached the field"
+    );
+    // The Mono's answer, the browser's trail and the action log never carry the value.
+    assert!(!text.contains("fake-vault-value-123"), "{text}");
+    assert!(
+        a.rows()
+            .iter()
+            .all(|r| !r.summary.contains("fake-vault-value")
+                && !r.reason.contains("fake-vault-value"))
+    );
+    // The value went to Ardia on stdin, never in an argv (any local process can read those).
+    let calls = a.r.runner.lock().calls.clone();
+    let batch: Vec<_> = calls
+        .iter()
+        .filter(|c| c.iter().any(|v| v == "batch"))
+        .collect();
+    assert_eq!(batch.len(), 1, "{calls:?}");
+    assert!(
+        !batch[0].iter().any(|v| v.contains("fake-vault-value")),
+        "{batch:?}"
+    );
+    let inputs = a.r.runner.lock().stdin_inputs.clone();
+    assert!(
+        inputs.iter().any(|i| i.contains("fake-vault-value-123")),
+        "{inputs:?}"
+    );
+    // A later snapshot and page read do not answer it either.
+    a.snapshot();
+    let (_, read) = a.call("browser_read", json!({}));
+    assert!(!read.contains("fake-vault-value"), "{read}");
+    let rows = vault_rows(&a);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].action, "vault.fill");
+    assert_eq!(rows[0].class, "vault");
+    assert!(rows[0].what.contains("Shop login"), "{}", rows[0].what);
+    let json = serde_json::to_string(&rows).unwrap();
+    assert!(!json.contains("fake-vault-value"), "{json}");
+    // An unknown entry types nothing.
+    let sent = a.sent().len();
+    let (error, text) = a.call("browser_fill_secret", json!({"ref": "e4", "entry": "Nope"}));
+    assert!(error && text.contains("No vault entry"), "{text}");
+    assert_eq!(a.sent().len(), sent);
+}
+
+#[test]
+fn a_vault_value_is_typed_only_into_a_secret_field_of_its_own_site() {
+    use crate::git_credentials::Secret;
+    use crate::mono::vault::{NewEntry, Vault};
+    let a = act();
+    let vault = Vault::at(a.db.clone());
+    for (name, origin) in [
+        ("Other", "https://other.example"),
+        ("Nowhere", ""),
+        ("Shop", "shop.example"),
+    ] {
+        vault
+            .add(NewEntry {
+                name: name.into(),
+                origin: origin.into(),
+                username: String::new(),
+                note: String::new(),
+                value: Secret::new("fake-vault-value-123".into()),
+            })
+            .unwrap();
+    }
+    a.on_login();
+    // Another site's entry, an entry with no site, and a field that is not a secret type nothing.
+    for (args, why) in [
+        (json!({"ref": "e4", "entry": "Other"}), "not that site"),
+        (json!({"ref": "e4", "entry": "Nowhere"}), "has no site"),
+        (
+            json!({"ref": "e6", "entry": "Shop"}),
+            "password or one-time code field",
+        ),
+        (
+            json!({"ref": "e3", "entry": "Shop"}),
+            "password or one-time code field",
+        ),
+    ] {
+        let (error, text) = a.call("browser_fill_secret", args.clone());
+        assert!(error && text.contains(why), "{args}: {text}");
+        assert!(!text.contains("fake-vault-value"), "{text}");
+    }
+    assert!(a.sent().is_empty(), "{:?}", a.sent());
+    assert!(a.r.runner.lock().stdin_inputs.is_empty());
+    // A bare site matches it over https, into the one-time code field too.
+    let (error, text) = a.call("browser_fill_secret", json!({"ref": "e5", "entry": "Shop"}));
+    assert!(!error, "{text}");
     assert_eq!(a.sent().len(), 1);
-    // Denied: nothing typed.
-    let b = act();
-    b.answer(Some(UserAnswer::Deny));
-    b.on(unknown_kind_page());
-    let (error, text) = b.call("browser_fill", json!({"ref": "e6", "text": "hello"}));
-    assert!(error && text.contains("Denied by the user"), "{text}");
-    assert!(b.sent().is_empty());
 }
 
 #[test]
@@ -778,16 +819,14 @@ fn fill_otp_is_not_a_tool() {
 }
 
 #[test]
-fn a_character_key_is_refused_in_a_password_field_and_when_the_focus_is_unknown() {
+fn a_character_key_is_refused_when_the_focus_is_unknown() {
     let a = act();
     a.on_login();
-    // Focus in the password field.
+    // Focus in the password field: typed like any field (#316).
     a.r.runner.lock().page.focus = Some(focus_input("password", Some("pw"), Some("Secret")));
     let (error, text) = a.call("browser_press", json!({"key": "a"}));
-    assert!(error && text.contains("never allowed"), "{text}");
-    // A paste chord is a character key too.
-    let (error, _) = a.call("browser_press", json!({"key": "Control+v"}));
-    assert!(error);
+    assert!(!error, "{text}");
+    let typed = a.sent().len();
     // Focus the page could not name (an eval that fails, or an iframe): lean to refusing.
     a.r.runner.lock().focus_fails = true;
     let (error, text) = a.call("browser_press", json!({"key": "a"}));
@@ -802,7 +841,7 @@ fn a_character_key_is_refused_in_a_password_field_and_when_the_focus_is_unknown(
         error && text.contains("only sent into a text field"),
         "{text}"
     );
-    assert!(a.sent().is_empty());
+    assert_eq!(a.sent().len(), typed);
     // Focus in an ordinary field: allowed.
     a.r.runner.lock().page.focus = Some(focus_input("text", Some("nolabel"), Some("Field X")));
     let (error, text) = a.call("browser_press", json!({"key": "a"}));

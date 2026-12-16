@@ -1,28 +1,57 @@
-# Mono hard rules
+# Mono hard rule and the zptah Vault
 
 What a Mono may do on its own (P2 of
 [`docs/design/long-context-memory.md`](../design/long-context-memory.md)). The code is
-`crates/monocode-core/src/mono/autonomy.rs` (the rules and the app-action classes, pure data), the gate in
-`crates/zptah-monos/src/monos/host.rs` (`app_call_gated`) and the browser gate
-(`crates/monocode-core/src/mono/browser/ardia/upstream/judge.rs`).
+`crates/monocode-core/src/mono/autonomy.rs` (the rule and the app-action classes, pure data), the gate in
+`crates/zptah-monos/src/monos/host.rs` (`app_call_gated`), the browser gate
+(`crates/monocode-core/src/mono/browser/ardia/upstream/judge.rs`) and the vault
+(`crates/monocode-core/src/mono/vault.rs`).
 
 Every Mono acts on its own and reports. #316 removed the autonomy levels (Observe, Propose, Act), the per-class levels
 and the task categories of #290, and every hard rule of the app's actions: merging a pull request, force-pushing,
 deleting sessions, cloud workspaces, habits, workflows or Today notes, adding a project, and `sessions.answer`
-approving such a prompt no longer ask the owner, and a habit run or heartbeat is no longer refused for them. Two
-rules remain, both enforced by the browser.
+approving such a prompt no longer ask the owner, and a habit run or heartbeat is no longer refused for them. It also
+removed the rule against typing passwords, one-time codes and recovery codes. One rule remains, enforced by the
+browser. A user who wants a Mono to hold back (for example "never merge" or "never sign in to my bank") writes it in
+the Mono's memory or soul; the app adds no built-in per-Mono limits.
 
-## The two hard rules
+## The hard rule
 
-They hold for every Mono at every browser level, and no setting relaxes them.
-Both are in the Mono's context (`<autonomy>`) and shown read only on the desktop (Mono settings > Browser > Hard rules)
-and the PWA (`mono.profile` `hardRules`).
+**Payments always ask.** In the browser a payment, a card number, an act on a banking or payment site, or sending a
+payment page again (reload, back or forward onto the answer of an order, checkout or payment form) opens an approval
+card, at every browser level, Full auto included. It is in the Mono's context (`<autonomy>`) and shown read only on
+the desktop (Mono settings > Browser > Hard rule) and the PWA (`mono.profile` `hardRules`).
 
-1. **Payments always ask.** In the browser a payment, a card number, an act on a banking or payment site, or sending a
-   payment page again (reload, back or forward onto the answer of an order, checkout or payment form) opens an
-   approval card, even at Full auto.
-2. **Never type passwords, one-time codes or recovery codes.** Typing into a password, one-time code or recovery code
-   field is refused at every browser level, and the user is told to do it themselves.
+Passwords, one-time codes and recovery codes are typed like any text. Saved flows are the exception: a flow never
+takes a password or code as a parameter and never replays a step that types one (the Mono runs those steps itself).
+
+## The zptah Vault
+
+One vault for the whole app; every Mono can use every entry.
+
+- **An entry** has a name (unique, case-insensitive), an optional site and username, a note, and a secret value (a
+  password, a one-time code seed or any other secret). The value is sealed with AES-256-GCM under the key every stored
+  credential of the native store uses (`credentials.key` next to the database, `accounts::sealed`), bound to the entry
+  id; nothing is macOS-only. Table `vault_entries` in the native store database.
+- **Monos use values without seeing them.** `app vault.list` answers names, sites, usernames, notes and times only.
+  The browser tool `browser_fill_secret {ref, entry}` reads the value inside the app and types it into the field like
+  `browser_fill` (same gate, same payment rule); the value is taken out of the answer, the browser trail keeps only a
+  summary with the entry name, and an error that quotes it is scrubbed. It is typed only on the entry's own site (a
+  full origin matches exactly; a bare site matches it and its subdomains over https; an entry with no site is typed
+  nowhere) and only into a password or one-time code field whose kind zptah could read. The value goes to Ardia on
+  stdin (`ardia browse ... batch --bail`, one JSON line), never as a command-line argument.
+- **Monos change the vault.** `app vault.add {name, value, origin?, username?, note?}`, `vault.update {name, newName?,
+  value?, origin?, username?, note?}` and `vault.remove {name}` (`name` is the entry name or id). A value goes straight
+  into storage and is never answered back. The value is in the Mono's own tool call, as is any password the user types
+  in the chat: the Mono may use such a password directly or save it.
+- **The user** manages the vault in Settings > Vault on the desktop and on the PWA's Vault page: values hidden, add,
+  edit, delete. Revealing a value needs the desktop's confirm, or on the PWA a fresh passkey ticket (`vault.reveal`,
+  refused for a phone and without a ticket).
+- **The action log** records every `vault.add`, `vault.update`, `vault.remove` (class Vault) and every
+  `browser_fill_secret` (`vault.fill`, class Vault) with the entry's name, site and username, never the value or the
+  note.
+- Limits: 500 entries, name 120 characters, site and username 512, note 2000, value 8192 bytes.
+- Known limits: the Mono's own call to `vault.add` holds the value it saves.
 
 ## What else holds
 
@@ -36,7 +65,7 @@ and the PWA (`mono.profile` `hardRules`).
   ([`mono-playbook.md`](mono-playbook.md)).
 - **Undeclared actions.** Every app action is declared in `autonomy::ACTIONS` as a read, an own change or a change of
   one class (Coding sessions, Terminals, Cloud workspaces, Projects and folders, Today, Habits, Workflows, Other Monos,
-  App updates, Browser). A test fails for an action the app accepts that is not declared, and the gate refuses an
+  App updates, Browser, Vault). A test fails for an action the app accepts that is not declared, and the gate refuses an
   undeclared one. The classes are data for the action log.
 - A call the app refuses anyway (for example `projects.add` with a path that cannot be added) is refused with its
   reason and logged.
@@ -57,7 +86,7 @@ and kept in the log, so a Mono that learned it is not refused.
 
 Every app action of a Mono that changes something writes rows to the Mono's action log
 (`crates/monocode-core/src/mono/action_log.rs`, table `mono_actions_log`). Reads are not logged; the Mono's own state
-(memory, board, checkpoint) is, under "Its own notes".
+(memory, board, checkpoint) is, under "Its own notes". So is every vault change and every vault fill (above).
 
 - A row says what was done (the action in words and its target), why and based on what (the call's `intent`), the
   autonomy level it ran at (always Act since #316; older rows keep theirs, and the log shows a level only when it is

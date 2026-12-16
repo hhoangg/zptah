@@ -261,10 +261,13 @@ fn the_focus_is_read_again_for_every_character_key() {
     a.r.runner.lock().page.focus = Some(focus_input("text", Some("note"), Some("Note")));
     let (error, text) = a.call("browser_press", json!({"key": "a"}));
     assert!(!error, "{text}");
-    // The page moved the focus into a password field between the two keys.
-    a.r.runner.lock().page.focus = Some(focus_input("password", Some("pw"), Some("Secret")));
+    // The page moved the focus out of the field, into a frame, between the two keys.
+    a.r.runner.lock().page.focus = Some(json!({"tag": "IFRAME"}));
     let (error, text) = a.call("browser_press", json!({"key": "b"}));
-    assert!(error && text.contains("never allowed"), "{text}");
+    assert!(
+        error && text.contains("only sent into a text field"),
+        "{text}"
+    );
     assert_eq!(a.r.runner.lock().evals.len(), 2);
 }
 
@@ -345,7 +348,8 @@ fn a_newline_classifies_the_forms_submit_buttons_too() {
 // ---- 4: secret fields and field roles ----
 
 #[test]
-fn a_one_time_code_is_found_by_the_name_the_form_command_reports() {
+/// Since #316 a one-time code is typed like any text, whatever the form calls it.
+fn a_one_time_code_field_is_typed_like_any_field() {
     let a = act();
     let mut page = login_page();
     // The accessible name says nothing; the form says the field is called `otp_code`.
@@ -355,7 +359,7 @@ fn a_one_time_code_is_found_by_the_name_the_form_command_reports() {
     ));
     a.on(page);
     let (error, text) = a.call("browser_type", json!({"ref": "e6", "text": "123456"}));
-    assert!(error && text.contains("one-time code"), "{text}");
+    assert!(!error, "{text}");
     // Or by its label.
     let b = act();
     let mut page = login_page();
@@ -365,8 +369,8 @@ fn a_one_time_code_is_found_by_the_name_the_form_command_reports() {
     ));
     b.on(page);
     let (error, text) = b.call("browser_fill", json!({"ref": "e6", "text": "123456"}));
-    assert!(error && text.contains("one-time code"), "{text}");
-    assert!(a.sent().is_empty() && b.sent().is_empty());
+    assert!(!error, "{text}");
+    assert_eq!((a.sent().len(), b.sent().len()), (1, 1));
 }
 
 #[test]
@@ -576,23 +580,16 @@ fn a_bare_confirm_with_no_readable_context_asks_as_unclear() {
 // ---- 7: refused reads ----
 
 #[test]
-fn a_refused_type_or_autocomplete_read_refuses_type_and_fill() {
+fn a_refused_type_or_autocomplete_read_no_longer_stops_typing() {
+    // The refusal only guarded against a password field (#316 lets a Mono type one).
     let a = act();
     a.on_login();
     a.r.runner.lock().attr_fail = vec!["type".into()];
     let (error, text) = a.call("browser_fill", json!({"ref": "e6", "text": "x"}));
-    assert!(
-        error && text.contains("could not read what kind of field"),
-        "{text}"
-    );
+    assert!(!error, "{text}");
     a.r.runner.lock().attr_fail = vec!["autocomplete".into()];
     let (error, text) = a.call("browser_type", json!({"ref": "e6", "text": "x"}));
-    assert!(
-        error && text.contains("could not read what kind of field"),
-        "{text}"
-    );
-    assert!(a.sent().is_empty());
-    // An attribute that is simply absent is a fact, not a refusal.
+    assert!(!error, "{text}");
     a.r.runner.lock().attr_fail.clear();
     let (error, text) = a.call("browser_fill", json!({"ref": "e14", "text": "blue"}));
     assert!(!error, "{text}");

@@ -784,8 +784,8 @@ fn full_auto_still_asks_for_a_step_that_carries_data_read_on_another_site() {
     a.on_at(page, "https://notes.example/orders");
     let (error, text) = a.call("browser_read", json!({}));
     assert!(!error, "{text}");
-    // The task names the sign-in page too; its field of unknown kind is a risky step (it could
-    // be a credential), and the value is what was read on another site.
+    // The task names the sign-in page too; the step is declared risky, and the value is what was
+    // read on another site.
     a.up.note_user_domain(0, LOGIN_URL);
     let mut unknown = login_page();
     unknown
@@ -802,7 +802,7 @@ fn full_auto_still_asks_for_a_step_that_carries_data_read_on_another_site() {
     a.snapshot();
     let (error, text) = a.call(
         "browser_fill",
-        json!({"ref": "e6", "text": "orderreference1234567890"}),
+        json!({"ref": "e6", "text": "orderreference1234567890", "declared_risk": ["destructive"]}),
     );
     assert!(!error, "{text}");
     let cards = a.cards();

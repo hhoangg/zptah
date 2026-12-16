@@ -69,6 +69,8 @@ pub(super) struct State {
     /// Tabs Ardia has open (ids of `tabs open`).
     pub tabs: Vec<String>,
     pub calls: Vec<Vec<String>>,
+    /// What each call with input got on stdin (a vault fill), in order.
+    pub stdin_inputs: Vec<String>,
     /// The timeout each of `calls` was given (the same order).
     pub timeouts: Vec<Duration>,
     /// Runs on every command that reaches the fake, before it is answered.
@@ -632,6 +634,37 @@ impl Runner for FakeRunner {
             return Err(RunFailure::TimedOut);
         }
         self.run(args, timeout)
+    }
+    fn run_with_input(
+        &self,
+        args: &[String],
+        input: &[u8],
+        timeout: Duration,
+        cancel: &CancelToken,
+    ) -> Result<Output, RunFailure> {
+        // Like `ardia browse --session S --json batch --bail`: one JSON array per stdin line, the
+        // replies in `data.results`.
+        assert_eq!(args.get(4).map(String::as_str), Some("batch"), "{args:?}");
+        let text = String::from_utf8(input.to_vec()).expect("utf-8 input");
+        {
+            let mut st = self.lock();
+            st.calls.push(args.to_vec());
+            st.stdin_inputs.push(text.clone());
+        }
+        let mut results = Vec::new();
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            let words: Vec<String> = serde_json::from_str(line).expect("a JSON array line");
+            let mut call = args[..4].to_vec();
+            call.extend(words);
+            let out = self.run_cancellable(&call, timeout, cancel)?;
+            let reply: Value = serde_json::from_str(out.stdout.trim()).unwrap_or(Value::Null);
+            let failed = reply["success"] != true;
+            results.push(reply);
+            if failed {
+                break;
+            }
+        }
+        ok(json!({"success": true, "data": {"results": results}, "error": null}).to_string())
     }
     fn watch(&self, _args: &[String]) -> Result<Box<dyn LineStream>, RunFailure> {
         let mut st = self.lock();

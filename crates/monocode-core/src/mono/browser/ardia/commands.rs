@@ -340,6 +340,7 @@ pub const ROWS: &[ToolRow] = &[
     ),
     act_row("browser_type", &["type"], "browser_type", true),
     act_row("browser_fill", &["fill"], "browser_type", true),
+    act_row("browser_fill_secret", &[], "browser_type", true),
     act_row(
         "browser_press",
         &["press", "key"],

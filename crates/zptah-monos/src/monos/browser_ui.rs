@@ -821,8 +821,8 @@ impl Monos {
     }
 }
 
-/// The hard rules every Mono keeps (`mono::autonomy::HARD_RULES`), as text: no setting changes
-/// them.
+/// The hard rule every Mono keeps (`mono::autonomy::HARD_RULES`), as text: no setting changes it.
+/// Saved passwords and codes are in Settings > Vault.
 fn hard_rules_card() -> AnyElement {
     let rules = monocode_core::mono::autonomy::HARD_RULES
         .iter()
@@ -855,8 +855,8 @@ fn hard_rules_card() -> AnyElement {
         .flex_col()
         .gap_2()
         .child(heading(
-            "Hard rules",
-            Some("Every Mono keeps these, at every browser level."),
+            "Hard rule",
+            Some("Every Mono keeps this at every browser level. Passwords and codes it may type; saved ones are in Settings > Vault."),
         ))
         .child(card().py_1().children(rules))
         .into_any_element()

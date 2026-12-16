@@ -186,10 +186,12 @@ fn decision_table() {
         }
         other => panic!("{other:?}"),
     }
-    // Typing into a password field is a hard stop at every level.
-    let mut password = Action::new("browser_type", &args, page);
-    password.kind = Some(ActionKind::Type(FieldKind::Password));
-    assert!(matches!(ok(&password, &act()), Decision::Deny(_)));
+    // Typing a password or a one-time code is like any typing (#316).
+    for kind in [FieldKind::Password, FieldKind::Otp] {
+        let mut secret = Action::new("browser_type", &args, page);
+        secret.kind = Some(ActionKind::Type(kind));
+        assert_eq!(ok(&secret, &act()), Decision::Allow, "{kind:?}");
+    }
     // The file upload tool always asks.
     let upload = Action::new("browser_file_upload", &args, page);
     assert!(matches!(ok(&upload, &act()), Decision::Ask(c) if c.contains(&Category::Upload)));
