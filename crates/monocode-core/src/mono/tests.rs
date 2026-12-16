@@ -1247,3 +1247,14 @@ fn a_mono_sees_only_peers_launches_as_not_its_own() {
     assert!(for_b.contains(&1) && !for_b.contains(&3) && !for_b.contains(&2));
     assert!(roster.others_launches("missing").len() == 3);
 }
+
+#[test]
+fn new_mono_has_heartbeat_off_and_saved_choices_are_kept() {
+    assert_eq!(Mono::default().heartbeat_minutes, 0);
+    let saved: Mono = serde_json::from_str(r#"{"id":"a","heartbeatMinutes":60}"#).unwrap();
+    assert_eq!(saved.heartbeat_minutes, 60);
+    let off: Mono = serde_json::from_str(r#"{"id":"a","heartbeatMinutes":0}"#).unwrap();
+    assert_eq!(off.heartbeat_minutes, 0);
+    let legacy: Mono = serde_json::from_str(r#"{"id":"a"}"#).unwrap();
+    assert_eq!(legacy.heartbeat_minutes, heartbeat::DEFAULT_MINUTES);
+}

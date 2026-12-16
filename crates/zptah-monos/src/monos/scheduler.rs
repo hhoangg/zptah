@@ -1967,6 +1967,7 @@ mod tests {
             mono: Mono {
                 session_id: Some(chat),
                 projects: vec![project.clone()],
+                heartbeat_minutes: heartbeat::DEFAULT_MINUTES,
                 ..Default::default()
             },
             skip: HashSet::from([chat]),

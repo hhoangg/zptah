@@ -511,16 +511,14 @@ impl SettingsView {
                 .collect();
             let enabled_count = categories
                 .iter()
-                .filter(|(cat, _)| {
-                    !self.prefs.project_notifications[&id]["disabled"]
-                        .as_array()
-                        .is_some_and(|values| values.iter().any(|v| v.as_str() == Some(cat)))
-                })
+                .filter(|(cat, _)| self.prefs.notification_category_enabled(&id, cat))
                 .count();
             let status = if muted {
                 "All notifications paused".into()
             } else if enabled_count == categories.len() {
                 "All categories enabled".into()
+            } else if enabled_count == 0 {
+                "Off".into()
             } else {
                 format!("{enabled_count} of {} enabled", categories.len())
             };
@@ -531,9 +529,7 @@ impl SettingsView {
             for (cat, label) in categories {
                 let category = (*cat).to_owned();
                 let project_id = id.clone();
-                let enabled = !self.prefs.project_notifications[&id]["disabled"]
-                    .as_array()
-                    .is_some_and(|values| values.iter().any(|v| v.as_str() == Some(cat)));
+                let enabled = self.prefs.notification_category_enabled(&id, cat);
                 category_rows.push(
                     div()
                         .flex()
@@ -717,7 +713,7 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        self.group(Some("project-notifications"),false,"Project notifications",Some("Choose sounds, banners and sidebar indicators by category. Mute pauses them without changing your choices. Unread items stay marked in Inbox.".into()),
+        self.group(Some("project-notifications"),false,"Project notifications",Some("Choose sounds, banners and sidebar indicators by category. Projects start with every category off until you turn one on. Mute pauses them without changing your choices. Unread items stay marked in Inbox.".into()),
             Some(secondary_button("notification-select-projects",if selecting {"Done"} else {"Select projects"},false,projects.is_empty()).child(if selecting {"Done"} else {"Select projects"})
                 .on_click(cx.listener(|this,_,_,cx| {this.notification_state.selecting = !this.notification_state.selecting;this.notification_state.selected.clear();cx.notify();})).into_any_element()),rows)
     }

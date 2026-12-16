@@ -51,6 +51,9 @@ pub const COLORS_MONO: [u32; 9] = [
 ];
 pub const DEFAULT_SOUL: &str =
     "# Soul\n\n## Standing instructions\n- (Add anything it should always keep in mind.)\n";
+fn legacy_heartbeat_minutes() -> u32 {
+    heartbeat::DEFAULT_MINUTES
+}
 pub fn new_id() -> String {
     format!("{:032x}", rand::random::<u128>())
 }
@@ -97,6 +100,8 @@ pub struct Mono {
     /// has an unseen failure still gets a temporary dock seat until it is handled.
     pub hidden: bool,
     /// Minutes of inactivity before a heartbeat; zero turns heartbeats off.
+    /// A saved Mono without the field predates the switch and keeps heartbeats on.
+    #[serde(default = "legacy_heartbeat_minutes")]
     pub heartbeat_minutes: u32,
     /// The model and effort for sessions it starts without naming any.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -269,7 +274,7 @@ impl Default for Mono {
             habit_sessions: Vec::new(),
             seen_rows: 0,
             hidden: false,
-            heartbeat_minutes: heartbeat::DEFAULT_MINUTES,
+            heartbeat_minutes: heartbeat::NEW_MONO_MINUTES,
             subsessions: None,
             emoji: emoji::MonoEmoji::default(),
             badge_emoji: None,

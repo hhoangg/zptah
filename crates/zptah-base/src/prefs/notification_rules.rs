@@ -62,6 +62,14 @@ impl ProjectRule {
     /// Invalid fields are ignored, as in loadNotificationPreferences.
     pub fn from_preferences(preferences: &Value, project: &str, category: &str) -> Self {
         let preference = &preferences[project];
+        // A project with no saved choice has every category off; saving any choice creates the
+        // entry (see `saved_entry`), so a saved project keeps exactly what it chose.
+        if !preference.is_object() {
+            return Self {
+                enabled: false,
+                after: 0,
+            };
+        }
         let disabled = preference["disabled"]
             .as_array()
             .is_some_and(|values| values.iter().any(|value| value.as_str() == Some(category)));
@@ -76,6 +84,12 @@ impl ProjectRule {
     pub fn allows(self, occurred_at: u64, now: u64) -> bool {
         self.enabled && now > self.after && occurred_at > self.after
     }
+}
+
+/// The first saved choice of a project: every category off, so a change to one category does not
+/// switch the others on.
+fn saved_entry() -> Value {
+    json!({"disabled": CATEGORIES.map(|(category, _)| category)})
 }
 
 fn timestamp(value: &Value) -> u64 {
@@ -162,6 +176,15 @@ impl Preferences {
             })
             .sum()
     }
+    /// Whether `category` is on for the project: off when nothing was saved for it, otherwise
+    /// every category not listed in its `disabled` array.
+    pub fn notification_category_enabled(&self, id: &str, category: &str) -> bool {
+        let p = &self.project_notifications[id];
+        p.is_object()
+            && !p["disabled"]
+                .as_array()
+                .is_some_and(|values| values.iter().any(|v| v.as_str() == Some(category)))
+    }
     pub fn project_muted(&self, id: &str, now: u64) -> bool {
         let p = &self.project_notifications[id];
         p.get("mutedUntil") == Some(&Value::Null)
@@ -174,7 +197,7 @@ impl Preferences {
         for id in ids {
             let p = &mut self.project_notifications[id];
             if !p.is_object() {
-                *p = json!({"disabled":[]});
+                *p = saved_entry();
             }
             if let Some(until) = &until {
                 p["mutedUntil"] = until.clone();
@@ -190,7 +213,7 @@ impl Preferences {
         }
         let p = &mut self.project_notifications[id];
         if !p.is_object() {
-            *p = json!({"disabled":[]});
+            *p = saved_entry();
         }
         let mut disabled: Vec<_> = p["disabled"]
             .as_array()
@@ -212,5 +235,55 @@ impl Preferences {
             p["enabledAfter"][category] = json!(now);
         }
         p["disabled"] = json!(disabled);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DIR: &str = "/work/app";
+
+    fn prefs(saved: Value) -> Preferences {
+        Preferences {
+            project_notifications: saved,
+            ..Preferences::default()
+        }
+    }
+
+    #[test]
+    fn project_without_saved_choice_has_every_category_off() {
+        let prefs = prefs(json!({}));
+        for (category, _) in CATEGORIES {
+            assert!(!prefs.allows_notification_project("p", category, None, 10));
+            assert!(!prefs.notification_category_enabled("p", category));
+        }
+        assert!(!prefs.allows_project_notification(DIR, "agentFinished", None, 10));
+    }
+
+    #[test]
+    fn saved_choices_are_kept() {
+        let prefs = prefs(json!({
+            "p": {"disabled": ["issues"]},
+            "all": {"disabled": []},
+            "muted": {"disabled": [], "mutedUntil": null}
+        }));
+        assert!(prefs.allows_notification_project("p", "agentFinished", None, 10));
+        assert!(!prefs.allows_notification_project("p", "issues", None, 10));
+        assert!(prefs.allows_notification_project("all", "issues", None, 10));
+        assert!(!prefs.allows_notification_project("muted", "issues", None, 10));
+        assert!(prefs.notification_category_enabled("p", "reminders"));
+        assert!(!prefs.notification_category_enabled("p", "issues"));
+    }
+
+    #[test]
+    fn first_saved_choice_turns_on_only_that_category() {
+        let mut prefs = prefs(json!({}));
+        prefs.set_category("p", "reminders", true, 5);
+        assert!(prefs.notification_category_enabled("p", "reminders"));
+        assert!(!prefs.notification_category_enabled("p", "agentFinished"));
+        let mut muted = self::prefs(json!({}));
+        muted.mute_projects(&["q".into()], Some(json!(null)), 5);
+        assert!(!muted.notification_category_enabled("q", "reminders"));
     }
 }
