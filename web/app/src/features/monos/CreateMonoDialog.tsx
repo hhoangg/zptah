@@ -39,10 +39,11 @@ function Form({ desktopId, onClose }: { desktopId: string; onClose: () => void }
   const [name, setName] = useState("");
   const [look, setLook] = useState(() => randomLook());
   const [error, setError] = useState<string | null>(null);
-  // A Mono without a project is invisible on the desktop's project sidebar and works from the home folder, so a project
-  // is required: the first one is preselected and Create stays off until at least one is ticked. Only local projects are
-  // offered: the desktop refuses to add a remote-machine project to a Mono from the web, and a project removed since
-  // the list loaded drops out of the choice, so a retry never resends one the desktop would refuse.
+  // A Mono may be made without a project: the desktop lists a projectless Mono under every project's rail, where its
+  // settings add one. A browser the desktop shows no project to (its selection is empty or has only remote projects) has
+  // nothing to tick, so Create must not wait for a project. The first project is still preselected as the common case.
+  // Only local projects are offered: the desktop refuses to add a remote-machine project to a Mono from the web, and a
+  // project removed since the list loaded drops out of the choice, so a retry never resends one the desktop would refuse.
   const catalogProjects = useCatalog().data?.projects;
   const projects = catalogProjects?.filter((project) => !isRemoteProject(project.id));
   const [picked, setPicked] = useState<readonly string[] | null>(null);
@@ -52,7 +53,7 @@ function Form({ desktopId, onClose }: { desktopId: string; onClose: () => void }
   // The projects of this Mono already added, so a retry does not add one twice.
   const added = useRef<Set<string>>(new Set());
   const busy = create.isPending || update.isPending;
-  const ready = name.trim().length > 0 && chosen.length > 0 && !busy;
+  const ready = name.trim().length > 0 && !busy;
   const browserAvailable = useMonoBrowserAvailable();
   const browserSetup = useCapability("monoBrowserSetup");
   const offerBrowser = browserAvailable && browserSetup;
@@ -156,7 +157,7 @@ function Form({ desktopId, onClose }: { desktopId: string; onClose: () => void }
       <fieldset className="flex flex-col gap-1" aria-label="Projects" data-testid="create-mono-projects">
         <legend className="px-1 text-meta text-muted-text">Projects it works in</legend>
         {projects && projects.length === 0 ? (
-          <p className="px-1 text-small text-muted-text">This device has no local projects. Add a project on the desktop first.</p>
+          <p className="px-1 text-small text-muted-text">This browser sees no projects, so the Mono starts without one. Share projects with this browser in Settings, or assign one on the desktop later.</p>
         ) : (
           (projects ?? []).map((project) => (
             <Checkbox
