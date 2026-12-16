@@ -118,7 +118,7 @@ impl Store {
 mod tests {
     use super::*;
     use crate::mono::action_log::Outcome;
-    use crate::mono::autonomy::{Intent, Level};
+    use crate::mono::autonomy::Intent;
     use serde_json::json;
 
     fn entry(mono: &str, at: u64) -> Entry {
@@ -128,7 +128,6 @@ mod tests {
             3,
             "habits.add",
             &json!({}),
-            Level::Act,
             &Intent::default(),
             None,
         )

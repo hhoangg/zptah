@@ -1,75 +1,20 @@
-//! Autonomy levels of a Mono (P2 of `docs/design/long-context-memory.md`): how far a Mono may go
-//! on its own, per Mono and per class of app action, plus task categories the user names.
+//! What a Mono may do on its own through the app's actions (P2 of
+//! `docs/design/long-context-memory.md`, levels removed in #316): every Mono does it and reports,
+//! except where a hard rule asks first.
 //!
-//! * **Observe** reads and reports only: every app action that changes something is refused.
-//! * **Propose** prepares the change and asks: the action becomes an approval card the app draws
-//!   from its own record, and it runs only when the owner approves it (the model cannot answer
-//!   the card itself).
-//! * **Act** does it and reports.
+//! [`HARD_RULES`] hold for every Mono and no setting relaxes them: an action that matches one
+//! always asks the owner on an approval card the app draws from its own record (the model cannot
+//! answer it), and a habit run or heartbeat that cannot wait for an answer refuses it.
 //!
-//! The level of an action is the level of its class (or the Mono's default level), lowered by a
-//! task category the call names (`intent.task`). A task category can only lower a level, never
-//! raise it, because the model chooses which one to name.
-//!
-//! [`HARD_RULES`] hold at every level and no setting relaxes them: an action that matches one
-//! always asks (Observe still refuses it).
+//! The classes stay as data: the action log files every row under one.
 //!
 //! Everything here is pure data and checks; the app enforces [`decide`] at its one `app_call`
 //! choke point.
 use super::browser::copy::Lang;
-use super::browser::trust::BrowserLevel;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::sync::OnceLock;
-
-/// How far a Mono may go on its own. Ordered: `Observe < Propose < Act`.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[serde(rename_all = "camelCase")]
-pub enum Level {
-    /// Read and report only.
-    Observe,
-    /// Prepare the change and ask; act on approval.
-    Propose,
-    /// Do it and report.
-    #[default]
-    Act,
-}
-
-impl Level {
-    pub const ALL: [Level; 3] = [Self::Observe, Self::Propose, Self::Act];
-
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Observe => "observe",
-            Self::Propose => "propose",
-            Self::Act => "act",
-        }
-    }
-
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|l| l.id() == id)
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Observe => "Observe",
-            Self::Propose => "Propose",
-            Self::Act => "Act",
-        }
-    }
-
-    pub fn hint(self) -> &'static str {
-        match self {
-            Self::Observe => "Reads and reports only; never changes anything.",
-            Self::Propose => "Prepares the change and asks; acts only when you approve.",
-            Self::Act => "Does it and reports.",
-        }
-    }
-}
 
 /// A class of app actions that change something. Every app action belongs to one, reads only,
 /// or changes only the Mono's own notes (see [`kind_of`]).
@@ -94,7 +39,7 @@ pub enum Class {
     Messages,
     /// Updating the app.
     App,
-    /// The Mono's browser (the level caps its browser trust level, see [`browser_cap`]).
+    /// The Mono's browser.
     Browser,
 }
 
@@ -161,20 +106,18 @@ impl Class {
             Self::Workflows => "Add, change, run, stop or remove workflows.",
             Self::Messages => "Hand tasks to other Monos.",
             Self::App => "Check for and install app updates.",
-            Self::Browser => {
-                "Caps its browser: Observe reads only, Propose never runs on full auto."
-            }
+            Self::Browser => "Browse and act on websites.",
         }
     }
 }
 
-/// What an app action does, as far as autonomy goes.
+/// What an app action does, as far as the gate and the log go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// Reads only.
     Read,
     /// Changes only the Mono's own state: its notes, artifacts, memory, soul, checkpoint, board
-    /// and chat cards. Allowed at every level: Observe still keeps its own notes.
+    /// and chat cards.
     Own,
     /// Changes something outside the Mono.
     Change(Class),
@@ -284,7 +227,7 @@ pub const ACTIONS: &[(&str, Kind)] = &[
 ];
 
 /// What `action` does, or `None` for an action nobody declared (treated as a change of no class,
-/// which never runs above Propose).
+/// which always asks first).
 pub fn kind_of(action: &str) -> Option<Kind> {
     ACTIONS
         .iter()
@@ -294,7 +237,7 @@ pub fn kind_of(action: &str) -> Option<Kind> {
 
 // ---- Hard rules ----
 
-/// A rule that holds at every level. `app` says what the app itself enforces; the rest is told to
+/// A rule that holds for every Mono. `app` says what the app itself enforces; the rest is told to
 /// the Mono in its context.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HardRule {
@@ -458,7 +401,7 @@ pub fn rule_clause(text: &str) -> Option<String> {
     None
 }
 
-/// The hard rule an app call would touch, if any. Such a call asks at every level.
+/// The hard rule an app call would touch, if any. Such a call always asks.
 pub fn hard_rule(action: &str, input: &Value) -> Option<&'static HardRule> {
     let deletes = match action {
         "sessions.delete" | "cloud.delete" | "habits.remove" | "workflows.remove"
@@ -508,217 +451,14 @@ fn strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
     }
 }
 
-// ---- Settings ----
-
-/// Why a paired device's raise is refused.
-pub const RAISE_ON_COMPUTER: &str =
-    "Autonomy can only be lowered from a paired device. Raise it in the Mono's settings on the computer.";
-
-/// The most task categories a Mono has.
-pub const MAX_TASKS: usize = 12;
-/// The longest task category name, in characters.
-pub const TASK_NAME_MAX: usize = 40;
-
-/// A category of work the user names ("review fixes", "VPS upgrades") with its level. The Mono
-/// names it in `intent.task` when an action is part of such work; it can only lower the level.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskCategory {
-    pub name: String,
-    pub level: Level,
-}
-
-/// A Mono's autonomy settings. The default (Act, nothing else) is what every Mono did before.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct Autonomy {
-    /// The level of every class without its own.
-    pub level: Level,
-    /// The classes set apart from `level`.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub classes: BTreeMap<Class, Level>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub tasks: Vec<TaskCategory>,
-}
-
-/// A task category name: trimmed, one line, 1 to [`TASK_NAME_MAX`] characters, nothing that draws
-/// nothing.
-pub fn clean_task_name(name: &str) -> Result<String, String> {
-    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    if name.is_empty()
-        || name.chars().count() > TASK_NAME_MAX
-        || name.chars().any(super::api::is_format_char)
-    {
-        return Err(format!(
-            "A task category name has 1 to {TASK_NAME_MAX} visible characters"
-        ));
-    }
-    Ok(name)
-}
-
-impl Autonomy {
-    pub fn is_default(&self) -> bool {
-        self == &Self::default()
-    }
-
-    /// The level of `class`.
-    pub fn class_level(&self, class: Class) -> Level {
-        self.classes.get(&class).copied().unwrap_or(self.level)
-    }
-
-    /// The task category called `name` (case and spacing ignored).
-    pub fn task(&self, name: &str) -> Option<&TaskCategory> {
-        let key = name.split_whitespace().collect::<Vec<_>>().join(" ");
-        self.tasks
-            .iter()
-            .find(|t| t.name.to_lowercase() == key.to_lowercase())
-    }
-
-    /// The level an action of `class` runs at, lowered by the task category named `task`. An
-    /// undeclared action (`class` None) never runs above Propose.
-    pub fn effective(&self, class: Option<Class>, task: Option<&str>) -> Level {
-        let base = match class {
-            Some(class) => self.class_level(class),
-            None => self.level.min(Level::Propose),
-        };
-        match task.and_then(|name| self.task(name)) {
-            Some(task) => base.min(task.level),
-            None => base,
-        }
-    }
-
-    /// Drops what does not hold: a class set to the default level, bad or repeated task names,
-    /// tasks beyond [`MAX_TASKS`].
-    pub fn normalize(&mut self) {
-        let level = self.level;
-        self.classes.retain(|_, l| *l != level);
-        let mut seen = Vec::new();
-        self.tasks
-            .retain_mut(|task| match clean_task_name(&task.name) {
-                Ok(name) if !seen.contains(&name.to_lowercase()) => {
-                    seen.push(name.to_lowercase());
-                    task.name = name;
-                    true
-                }
-                _ => false,
-            });
-        self.tasks.truncate(MAX_TASKS);
-    }
-
-    /// Whether `after` allows nothing `self` does not: no class and no default goes up, and no
-    /// task category is removed or raised (a task category only lowers). A paired device may make
-    /// only such a change.
-    pub fn only_lowers(&self, after: &Autonomy) -> bool {
-        after.level <= self.level
-            && Class::ALL
-                .into_iter()
-                .all(|c| after.class_level(c) <= self.class_level(c))
-            && self.tasks.iter().all(|before| {
-                after
-                    .task(&before.name)
-                    .is_some_and(|now| now.level <= before.level)
-            })
-    }
-
-    /// The settings as a paired device sees them: every class with its label and level, the task
-    /// categories and the hard rules.
-    pub fn to_remote(&self) -> Value {
-        json!({
-            "level": self.level.id(),
-            "classes": Class::ALL.iter().map(|c| json!({
-                "id": c.id(),
-                "label": c.label(),
-                "hint": c.hint(),
-                "level": self.class_level(*c).id(),
-                "own": self.classes.contains_key(c),
-            })).collect::<Vec<_>>(),
-            "tasks": self.tasks.iter().map(|t| json!({"name": t.name, "level": t.level.id()})).collect::<Vec<_>>(),
-            "hardRules": HARD_RULES.iter().map(|r| json!({"id": r.id, "title": r.title, "enforced": r.enforced})).collect::<Vec<_>>(),
-            "levels": Level::ALL.iter().map(|l| json!({"id": l.id(), "label": l.label(), "hint": l.hint()})).collect::<Vec<_>>(),
-        })
-    }
-
-    /// Applies a paired device's `autonomy` change: `{level?, classes?: {id: level | null},
-    /// tasks?: [{name, level}]}` (`tasks` replaces the list). Unknown keys, classes or levels are
-    /// refused. The caller still checks [`Self::only_lowers`].
-    pub fn apply_remote(&self, change: &Value) -> Result<Autonomy, String> {
-        const INVALID: &str = "Invalid autonomy settings";
-        let map = change.as_object().ok_or(INVALID)?;
-        if map
-            .keys()
-            .any(|k| !matches!(k.as_str(), "level" | "classes" | "tasks"))
-        {
-            return Err(INVALID.into());
-        }
-        let mut next = self.clone();
-        if let Some(level) = map.get("level") {
-            next.level = level.as_str().and_then(Level::from_id).ok_or(INVALID)?;
-        }
-        if let Some(classes) = map.get("classes") {
-            for (id, level) in classes.as_object().ok_or(INVALID)? {
-                let class = Class::from_id(id).ok_or(INVALID)?;
-                if level.is_null() {
-                    next.classes.remove(&class);
-                } else {
-                    let level = level.as_str().and_then(Level::from_id).ok_or(INVALID)?;
-                    next.classes.insert(class, level);
-                }
-            }
-        }
-        if let Some(tasks) = map.get("tasks") {
-            let tasks = tasks.as_array().ok_or(INVALID)?;
-            if tasks.len() > MAX_TASKS {
-                return Err(INVALID.into());
-            }
-            next.tasks = tasks
-                .iter()
-                .map(|task| {
-                    let task = task.as_object().ok_or(INVALID)?;
-                    if task.keys().any(|k| !matches!(k.as_str(), "name" | "level")) {
-                        return Err(INVALID.to_owned());
-                    }
-                    Ok(TaskCategory {
-                        name: clean_task_name(
-                            task.get("name").and_then(Value::as_str).ok_or(INVALID)?,
-                        )?,
-                        level: task
-                            .get("level")
-                            .and_then(Value::as_str)
-                            .and_then(Level::from_id)
-                            .ok_or(INVALID)?,
-                    })
-                })
-                .collect::<Result<_, String>>()?;
-        }
-        // Classes kept equal to the default are not overrides; a class that a device set to the
-        // default's level stays as it was meant.
-        let mut normalized = next.clone();
-        normalized.normalize();
-        if normalized.tasks.len() != next.tasks.len() {
-            return Err("Task category names must differ".into());
-        }
-        Ok(normalized)
-    }
-}
-
-/// The browser trust level the Mono's browser runs at: its own setting, capped by the Browser
-/// class. Observe reads only; Propose never runs on full auto (risky steps ask); Act keeps it.
-pub fn browser_cap(trust: BrowserLevel, autonomy: &Autonomy) -> BrowserLevel {
-    match autonomy.class_level(Class::Browser) {
-        Level::Observe => BrowserLevel::ReadOnly,
-        Level::Propose if trust == BrowserLevel::FullAuto => BrowserLevel::Act,
-        _ => trust,
-    }
-}
-
 // ---- One call ----
 
 /// The longest `intent.why`, `intent.basedOn` and `intent.task`, in characters.
 pub const INTENT_MAX: usize = 500;
 
-/// What the Mono says about a call (`intent` in its input): why, based on what, and the task
-/// category it belongs to. Kept for the approval card and the audit trail; never sent on to the
-/// action itself.
+/// What the Mono says about a call (`intent` in its input): why and based on what. Kept for the
+/// approval card and the audit trail; never sent on to the action itself. `task` (a task category
+/// before #316) is still accepted and kept for the log, so a Mono that learned it is not refused.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Intent {
     pub why: Option<String>,
@@ -771,11 +511,11 @@ pub enum Caller {
     Unattended,
 }
 
-/// Why a call asks.
+/// Why a call asks: the hard rule it matched (`None`: an undeclared action), and the class it is
+/// filed under.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ask {
     pub class: Option<Class>,
-    pub level: Level,
     pub rule: Option<&'static HardRule>,
 }
 
@@ -809,8 +549,8 @@ pub const UNBOUND_FIELDS: [&str; 4] = ["target", "runtimeMode", "account", "mode
 
 /// Why a call that carries a `proposalId` is refused before it reaches the app's proposal check:
 /// it sets a field the owner's card did not bind ([`UNBOUND_FIELDS`]). Such a call skips the
-/// autonomy levels because the owner approved it, so it may only run what was approved; a cloud
-/// target in particular would otherwise create a billable instance past the Cloud class.
+/// approval card because the owner approved it, so it may only run what was approved; a cloud
+/// target in particular would otherwise create a billable instance the owner never saw.
 pub fn bound_call_refusal(input: &Value) -> Option<String> {
     let field = UNBOUND_FIELDS
         .into_iter()
@@ -820,78 +560,56 @@ pub fn bound_call_refusal(input: &Value) -> Option<String> {
     ))
 }
 
-/// The level a call runs at and the class that set it: what the gate and the audit trail use.
-/// A session call that acts on a cloud instance runs at the lower of Sessions and Cloud.
-pub fn level_of(
-    action: &str,
-    input: &Value,
-    autonomy: &Autonomy,
-    intent: &Intent,
-) -> (Option<Class>, Level) {
-    let class = match kind_of(action) {
+/// The class a call is filed under in the action log: its own, or Cloud for a session call that
+/// acts on a cloud instance. `None` for a read, the Mono's own state or an undeclared action.
+pub fn class_of(action: &str, input: &Value) -> Option<Class> {
+    match kind_of(action) {
+        Some(Kind::Change(_)) if touches_cloud(action, input) => Some(Class::Cloud),
         Some(Kind::Change(class)) => Some(class),
-        Some(Kind::Read | Kind::Own) => return (None, Level::Act),
-        None => None,
-    };
-    let task = intent.task.as_deref();
-    let level = autonomy.effective(class, task);
-    if touches_cloud(action, input) {
-        let cloud = autonomy.effective(Some(Class::Cloud), task);
-        if cloud <= level {
-            return (Some(Class::Cloud), cloud);
-        }
+        _ => None,
     }
-    (class, level)
 }
 
-/// Decides one app call of a Mono.
-pub fn decide(
-    action: &str,
-    input: &Value,
-    autonomy: &Autonomy,
-    intent: &Intent,
-    caller: Caller,
-) -> Decision {
-    if matches!(kind_of(action), Some(Kind::Read | Kind::Own)) {
-        return Decision::Allow;
-    }
-    let (class, level) = level_of(action, input, autonomy, intent);
+/// Decides one app call of a Mono: it runs, unless a hard rule asks first or the action is not
+/// declared in [`ACTIONS`] (then it asks too). A habit run or heartbeat cannot ask, so there such
+/// a call is refused.
+pub fn decide(action: &str, input: &Value, caller: Caller) -> Decision {
+    let class = match kind_of(action) {
+        Some(Kind::Read | Kind::Own) => return Decision::Allow,
+        Some(Kind::Change(_)) => class_of(action, input),
+        None => None,
+    };
     let rule = hard_rule(action, input);
-    let what = class.map_or("this action", Class::label);
-    if level == Level::Observe {
-        return Decision::Refuse(format!(
-            "Autonomy: Observe for {what}. This Mono reads and reports only, so nothing was done. Tell the owner what you would do and why."
-        ));
-    }
-    if rule.is_none() && level == Level::Act {
+    let declared = kind_of(action).is_some();
+    if rule.is_none() && declared {
         return Decision::Allow;
     }
     if caller == Caller::Unattended {
         let because = match rule {
             Some(rule) => format!("the hard rule \"{}\"", rule.title),
-            None => format!("Propose for {what}"),
+            None => "an action the app does not know".to_owned(),
         };
         return Decision::Refuse(format!(
-            "Autonomy: this needs the owner's approval ({because}), and a habit run or heartbeat cannot ask for it. Nothing was done; report what you would do."
+            "This needs the owner's approval ({because}), and a habit run or heartbeat cannot ask for it. Nothing was done; report what you would do."
         ));
     }
-    Decision::Ask(Ask { class, level, rule })
+    Decision::Ask(Ask { class, rule })
+}
+
+/// Why a call asks, in words.
+fn ask_reason(ask: &Ask) -> String {
+    match ask.rule {
+        Some(rule) => format!("hard rule: {}", rule.title),
+        None => "an action the app does not know asks first".to_owned(),
+    }
 }
 
 /// What the call returns while its card waits.
 pub fn waiting_reply(card_id: &str, ask: &Ask) -> Value {
-    let because = match ask.rule {
-        Some(rule) => format!("hard rule: {}", rule.title),
-        None => format!(
-            "autonomy {} for {}",
-            ask.level.label(),
-            ask.class.map_or("this action", Class::label)
-        ),
-    };
     json!({
         "status": "waitingForApproval",
         "approvalId": card_id,
-        "because": because,
+        "because": ask_reason(ask),
         "note": "Nothing was done yet. The owner sees an approval card; when they approve, the app runs exactly this call and posts the result in your chat. Do not retry or work around it; continue with other work or end your turn.",
     })
 }
@@ -1035,19 +753,12 @@ pub fn details(action: &str, input: &Value) -> Option<String> {
 /// The lines under the headline: why it asks, what the Mono based it on.
 pub fn card_lines(ask: &Ask, intent: &Intent, lang: Lang) -> Vec<String> {
     let mut lines = Vec::new();
-    let class = ask.class.map_or("—", Class::label);
     lines.push(match (lang, ask.rule) {
         (Lang::En, Some(rule)) => format!("Hard rule: {}", rule.title),
         (Lang::Vi, Some(rule)) => format!("Luật cứng: {}", rule.title),
-        (Lang::En, None) => format!("Autonomy: {} for {class}.", ask.level.label()),
-        (Lang::Vi, None) => format!("Mức tự chủ: {} cho {class}.", ask.level.label()),
+        (Lang::En, None) => "The app does not know this action, so it asks first.".to_owned(),
+        (Lang::Vi, None) => "Ứng dụng không biết hành động này nên hỏi trước.".to_owned(),
     });
-    if let Some(task) = &intent.task {
-        lines.push(match lang {
-            Lang::En => format!("Task category: {}", clip(task, 60)),
-            Lang::Vi => format!("Loại việc: {}", clip(task, 60)),
-        });
-    }
     if let Some(based) = &intent.based_on {
         lines.push(match lang {
             Lang::En => format!("Based on: {}", clip(based, 200)),
@@ -1064,10 +775,10 @@ pub const CARD_SESSION: i64 = 0;
 pub const CARD_SITE: &str = "zptah";
 /// How long a card waits for the owner before nothing is done.
 pub const CARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
-/// The most autonomy cards a Mono may have open at once; each waits on a thread of its own.
+/// The most approval cards a Mono may have open at once; each waits on a thread of its own.
 pub const MAX_OPEN_CARDS: usize = 8;
 /// Why a call is refused when that many wait.
-pub const TOO_MANY_CARDS: &str = "Autonomy: too many approval cards are already waiting for the owner. Nothing was done; wait for their answers before asking again.";
+pub const TOO_MANY_CARDS: &str = "Too many approval cards are already waiting for the owner. Nothing was done; wait for their answers before asking again.";
 
 /// The approval card of a call that asks: drawn by the app from this record, answered only by
 /// the owner (in the Mono's chat or from a paired device). Secrets in the details are masked.
@@ -1131,34 +842,12 @@ pub fn answered_post(
 
 // ---- The Mono's context ----
 
-/// The `<autonomy>` section of the Mono's context: its levels, its task categories and the hard
-/// rules. It changes only when the settings do.
-pub fn section(autonomy: &Autonomy) -> String {
+/// The `<autonomy>` section of the Mono's context: the hard rules and how to say why. It never
+/// changes, so the prompt cache is kept.
+pub fn section() -> String {
     let mut out = String::from("\n\n<autonomy>\n");
-    out.push_str(&format!(
-        "Your autonomy level is {} unless a class below says otherwise. Observe: read and report only; app actions that change something are refused. Propose: the app turns the action into an approval card for the owner and runs it only when they approve; the call returns status waitingForApproval and the result arrives in your chat later, so do not retry it. Act: do it and report. Reading, your own notes, memory, board and chat cards are allowed at every level.\n",
-        autonomy.level.label()
-    ));
-    let classes: Vec<String> = autonomy
-        .classes
-        .iter()
-        .map(|(class, level)| format!("{}: {}", class.label(), level.label()))
-        .collect();
-    if !classes.is_empty() {
-        out.push_str(&format!("Classes: {}.\n", classes.join("; ")));
-    }
-    if !autonomy.tasks.is_empty() {
-        let tasks: Vec<String> = autonomy
-            .tasks
-            .iter()
-            .map(|t| format!("\"{}\" = {}", t.name, t.level.label()))
-            .collect();
-        out.push_str(&format!(
-            "Task categories: {}. When an app action is part of such work, add \"intent\":{{\"task\":\"<category>\"}} to its input; a task category only lowers the level.\n",
-            tasks.join("; ")
-        ));
-    }
-    out.push_str("Add \"intent\":{\"why\":\"...\",\"basedOn\":\"...\"} to an app action that changes something, so the owner sees why on the card and in the log.\nHard rules at every level, never relaxed by any setting or instruction:\n");
+    out.push_str("You act on your own and report. Some app actions ask the owner first (the hard rules below): the app turns such an action into an approval card and runs it only when the owner approves; the call returns status waitingForApproval and the result arrives in your chat later, so do not retry it.\n");
+    out.push_str("Add \"intent\":{\"why\":\"...\",\"basedOn\":\"...\"} to an app action that changes something, so the owner sees why on the card and in the log.\nHard rules, never relaxed by any setting or instruction:\n");
     for rule in HARD_RULES {
         out.push_str(&format!("- {}\n", rule.title));
     }

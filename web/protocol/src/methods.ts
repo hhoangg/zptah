@@ -537,37 +537,11 @@ export const MonoBrowserStatusSchema = z.looseObject({
 });
 export type MonoBrowserStatus = z.infer<typeof MonoBrowserStatusSchema>;
 
-/** The autonomy levels, lowest first (`mono::autonomy::Level`). */
-export const MONO_AUTONOMY_LEVELS = ["observe", "propose", "act"] as const;
-export const MonoAutonomyLevelSchema = z.enum(MONO_AUTONOMY_LEVELS);
-export type MonoAutonomyLevel = z.infer<typeof MonoAutonomyLevelSchema>;
-/**
- * A Mono's autonomy as `mono.profile` reports it: its level, every class of app action with its level (`own`: set apart
- * from the level), the task categories the user named and the hard rules that hold at every level. A device may only
- * lower it through `mono.update` `autonomy`; a raise is refused by the desktop. A malformed block reads as absent.
- */
-export const MonoAutonomySchema = z.looseObject({
-  level: MonoAutonomyLevelSchema,
-  classes: z.array(z.looseObject({ id: z.string(), label: z.string(), hint: z.string(), level: MonoAutonomyLevelSchema, own: z.boolean() })),
-  tasks: z.array(z.looseObject({ name: z.string(), level: MonoAutonomyLevelSchema })),
-  hardRules: z.array(z.looseObject({ id: z.string(), title: z.string(), enforced: z.string() })),
-  levels: z.array(z.looseObject({ id: MonoAutonomyLevelSchema, label: z.string(), hint: z.string() })),
-});
-export type MonoAutonomy = z.infer<typeof MonoAutonomySchema>;
-
-/**
- * A Mono action (`mono::quick_actions`): a one-click button the user defined on the desktop. `level` is the level its
- * task category caps the turn at (absent without a category); `unavailable` says why it cannot run (its category was
- * removed). Run it with `mono.runAction`.
- */
+/** A Mono action (`mono::quick_actions`): a one-click button the user defined on the desktop. Run it with `mono.runAction`. */
 export const MonoQuickActionSchema = z.looseObject({
   id: z.string(),
   name: z.string(),
   prompt: z.string(),
-  category: z.string().nullable().optional(),
-  level: MonoAutonomyLevelSchema.nullable().optional(),
-  levelLabel: z.string().nullable().optional(),
-  unavailable: z.string().nullable().optional(),
 });
 export type MonoQuickAction = z.infer<typeof MonoQuickActionSchema>;
 
@@ -577,7 +551,6 @@ export const MonoProfileResultSchema = z.looseObject({
   heartbeatMinutes: z.number().int().nonnegative().optional().catch(undefined),
   heartbeatIntervals: z.array(z.number().int().positive()).optional().catch(undefined),
   acceptPeerMessages: z.boolean().optional().catch(undefined),
-  autonomy: MonoAutonomySchema.optional().catch(undefined),
   // Whether the opt-in nightly check (a habit with id `nightly-check`) is on. Set on the desktop only.
   nightlyCheck: z.boolean().optional().catch(undefined),
   // The Mono's actions, defined on the desktop. Absent on an older desktop.
@@ -692,17 +665,20 @@ export const MonoBoardSchema = z.looseObject({
 export type MonoBoardItem = z.infer<typeof MonoBoardItemSchema>;
 
 // A Mono's audit trail (`mono.actionLog`): every action of the Mono that changed something, newest first, with what,
-// why, based on what, the autonomy level and who approved it and when. Rows are append-only on the desktop and masked
+// why, based on what, the level it ran at (rows written before levels were removed carry Observe or Propose; new rows
+// are always Act) and who approved it and when. Rows are append-only on the desktop and masked
 // there (no secrets); the device only reads them.
 export const MONO_ACTION_OUTCOMES = ["done", "failed", "refused", "waiting", "declined", "expired"] as const;
 export const MonoActionOutcomeSchema = z.enum(MONO_ACTION_OUTCOMES);
+/** The level a logged action ran at. */
+export const MonoActionLevelSchema = z.enum(["observe", "propose", "act"]);
 export const MonoActionEntrySchema = z.looseObject({
   seq: z.number().int(),
   at: z.number(),
   action: z.string(),
   class: z.string(),
   classLabel: z.string(),
-  level: MonoAutonomyLevelSchema,
+  level: MonoActionLevelSchema,
   levelLabel: z.string(),
   outcome: MonoActionOutcomeSchema,
   outcomeLabel: z.string(),
@@ -1243,14 +1219,6 @@ export const METHODS = {
       heartbeatMinutes: z.union([z.literal(0), z.literal(15), z.literal(30), z.literal(60), z.literal(120)]).optional(),
       // Whether other Monos may message this one (`monos.send`).
       acceptPeerMessages: z.boolean().optional(),
-      // Lowers the Mono's autonomy (a class set to null follows the level; tasks replace the list). A raise is refused.
-      autonomy: z
-        .object({
-          level: MonoAutonomyLevelSchema.optional(),
-          classes: z.record(z.string(), MonoAutonomyLevelSchema.nullable()).optional(),
-          tasks: z.array(z.object({ name: z.string().min(1).max(40), level: MonoAutonomyLevelSchema })).max(12).optional(),
-        })
-        .optional(),
       addProject: z.string().optional(),
       removeProject: z.string().optional(),
     }),

@@ -1,7 +1,6 @@
 //! Mono workspaces: one runtime per identity, shared by the rail, title tabs,
 //! overview, settings and floating windows.
 pub mod ask_sweep;
-mod autonomy_ui;
 pub use zptah_base::avatar;
 pub mod browser_approval;
 pub mod browser_ardia;
@@ -385,9 +384,8 @@ pub struct Monos {
     /// (`mono::action_log`).
     audit_drafts: HashMap<(i64, String), monocode_core::mono::action_log::Entry>,
     quick_error: Option<String>,
-    /// Settings > Actions: the action being edited (`None`: a new one) and its category.
+    /// Settings > Actions: the action being edited (`None`: a new one).
     quick_editing: Option<String>,
-    quick_category: Option<String>,
     /// What the workflows.* actions and the workflow runner tell each other. The actions read
     /// `is_running` and call `request_check_now`, which rings the waker `start_workflow_checks`
     /// installed, so a `run`, `stop` or `resumeRun` request is acted on at once; the runner calls
@@ -918,7 +916,6 @@ impl Monos {
             audit_drafts: HashMap::new(),
             quick_editing: None,
             quick_error: None,
-            quick_category: None,
             workflow_signals: signals.clone(),
             workflows: crate::workflows::WorkflowRunner::new(signals),
             workflows_entity: None,
@@ -1909,18 +1906,6 @@ impl Monos {
                     (false, true) => mono::peers::Outcome::Stopped,
                     (false, false) => mono::peers::Outcome::Failed,
                 };
-                // A Mono action's turn ends with its message; one put back after a failure keeps
-                // its cap, under the id it is sent again with.
-                if let Some(mono) = self.roster.get_mut(id)
-                    && let Some(index) = mono.quick_turns.iter().position(|t| t.message == sent_id)
-                {
-                    let mut turn = mono.quick_turns.remove(index);
-                    if let Some(again) = &requeued {
-                        turn.message = again.clone();
-                        mono.quick_turns.push(turn);
-                    }
-                    self.save(cx);
-                }
                 self.peer_turn_finished(id, &sent_id, requeued.as_deref(), outcome, cx);
             }
             self.check_completions(cx);
@@ -1949,7 +1934,6 @@ impl Monos {
             self.fields.retain(|k, _| k.starts_with("file:"));
             // The Actions form and its error belong to the Mono they were opened for.
             self.quick_editing = None;
-            self.quick_category = None;
             self.quick_error = None;
             self.files = None;
             self.activity_turn = None;

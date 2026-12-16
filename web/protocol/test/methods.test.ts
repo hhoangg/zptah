@@ -795,13 +795,7 @@ describe("mono.update heartbeat, peer messages and account", () => {
   });
   it("still has no key for the browser, access, paths, habits, workflows or the soul", () => {
     const keys = Object.keys(params.shape).sort();
-    // `autonomy` only lowers: the desktop refuses any raise.
-    expect(keys).toEqual(["acceptPeerMessages", "addProject", "autonomy", "color", "heartbeatMinutes", "mascot", "monoId", "name", "removeProject", "subsessions"]);
-  });
-  it("takes an autonomy change of known levels only", () => {
-    expect(params.safeParse({ monoId: "m1", autonomy: { level: "observe", classes: { terminals: "propose", sessions: null }, tasks: [{ name: "VPS", level: "observe" }] } }).success).toBe(true);
-    expect(params.safeParse({ monoId: "m1", autonomy: { level: "full" } }).success).toBe(false);
-    expect(params.safeParse({ monoId: "m1", autonomy: { tasks: [{ name: "", level: "act" }] } }).success).toBe(false);
+    expect(keys).toEqual(["acceptPeerMessages", "addProject", "color", "heartbeatMinutes", "mascot", "monoId", "name", "removeProject", "subsessions"]);
   });
 });
 
@@ -933,14 +927,14 @@ describe("mono actions", () => {
     expect(params.safeParse({ monoId: "m1", actionId: "x".repeat(65) }).success).toBe(false);
   });
 
-  it("lists the actions in the profile with their level, and ignores a malformed list", () => {
+  it("lists the actions in the profile, and ignores a malformed list", () => {
     const profile = MonoProfileResultSchema.parse({
       quickActions: [
-        { id: "qa1", name: "Review PRs", prompt: "Review", category: "Review fixes", level: "propose", levelLabel: "Propose", unavailable: null },
-        { id: "qa2", name: "Digest", prompt: "Summarize", category: null, level: null, levelLabel: null, unavailable: null },
+        { id: "qa1", name: "Review PRs", prompt: "Review" },
+        { id: "qa2", name: "Digest", prompt: "Summarize" },
       ],
     });
-    expect(profile.quickActions?.map((a) => a.level)).toEqual(["propose", null]);
+    expect(profile.quickActions?.map((a) => a.name)).toEqual(["Review PRs", "Digest"]);
     expect(MonoProfileResultSchema.parse({ quickActions: "nope" }).quickActions).toBeUndefined();
   });
 });

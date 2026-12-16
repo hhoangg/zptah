@@ -494,7 +494,7 @@ pub const METHODS: &[Entry] = &[
     app("mono.boardUpdate", Class::Control),
     app("mono.actionLog", Class::Read),
     // A Mono action (`mono::quick_actions`) sends its prompt to the Mono's chat as the user,
-    // like a message: Control. Its task category can only lower the Mono's levels.
+    // like a message: Control.
     app("mono.runAction", Class::Control),
     app("mono.emoji", Class::Read),
     app("mono.saveFile", Class::Denied),

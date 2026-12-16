@@ -53,85 +53,21 @@ fn every_declared_action_is_one_the_app_accepts() {
 }
 
 #[test]
-fn levels_are_ordered_and_round_trip() {
-    assert!(Level::Observe < Level::Propose && Level::Propose < Level::Act);
-    for level in Level::ALL {
-        assert_eq!(Level::from_id(level.id()), Some(level));
-    }
+fn classes_round_trip() {
     for class in Class::ALL {
         assert_eq!(Class::from_id(class.id()), Some(class));
     }
-    assert_eq!(Level::from_id("full"), None);
+    assert_eq!(Class::from_id("full"), None);
 }
 
 #[test]
-fn a_task_category_only_lowers_the_level_of_its_class() {
-    let mut autonomy = Autonomy {
-        level: Level::Propose,
-        ..Autonomy::default()
-    };
-    autonomy.classes.insert(Class::Sessions, Level::Act);
-    autonomy.tasks = vec![
-        TaskCategory {
-            name: "Review fixes".into(),
-            level: Level::Act,
-        },
-        TaskCategory {
-            name: "VPS upgrades".into(),
-            level: Level::Propose,
-        },
-        TaskCategory {
-            name: "Look only".into(),
-            level: Level::Observe,
-        },
-    ];
-    assert_eq!(autonomy.effective(Some(Class::Sessions), None), Level::Act);
-    assert_eq!(
-        autonomy.effective(Some(Class::Sessions), Some("review  FIXES")),
-        Level::Act
-    );
-    assert_eq!(
-        autonomy.effective(Some(Class::Sessions), Some("VPS upgrades")),
-        Level::Propose
-    );
-    // A task at Act does not raise a class at Propose.
-    assert_eq!(
-        autonomy.effective(Some(Class::Terminals), Some("Review fixes")),
-        Level::Propose
-    );
-    assert_eq!(
-        autonomy.effective(Some(Class::Terminals), Some("look only")),
-        Level::Observe
-    );
-    // An unknown task name changes nothing.
-    assert_eq!(
-        autonomy.effective(Some(Class::Sessions), Some("other")),
-        Level::Act
-    );
-    // An undeclared action never runs above Propose.
-    assert_eq!(Autonomy::default().effective(None, None), Level::Propose);
-}
-
-#[test]
-fn observe_refuses_changes_but_allows_reads_and_its_own_notes() {
-    let autonomy = Autonomy {
-        level: Level::Observe,
-        ..Autonomy::default()
-    };
-    let none = Intent::default();
+fn every_mono_acts_on_reads_its_own_notes_and_plain_changes() {
     for action in [
         "sessions.start",
         "terminals.send",
         "today.add",
         "workflows.run",
         "monos.send",
-    ] {
-        assert!(
-            matches!(decide(action, &json!({}), &autonomy, &none, Caller::Chat), Decision::Refuse(ref m) if m.contains("Observe")),
-            "{action}"
-        );
-    }
-    for action in [
         "sessions.list",
         "sessions.read",
         "memory.add",
@@ -141,7 +77,11 @@ fn observe_refuses_changes_but_allows_reads_and_its_own_notes() {
         "checkpoint.write",
     ] {
         assert_eq!(
-            decide(action, &json!({}), &autonomy, &none, Caller::Chat),
+            decide(
+                action,
+                &json!({"text": "ls", "prompt": "Fix the review comments"}),
+                Caller::Chat
+            ),
             Decision::Allow,
             "{action}"
         );
@@ -149,54 +89,32 @@ fn observe_refuses_changes_but_allows_reads_and_its_own_notes() {
 }
 
 #[test]
-fn propose_asks_and_act_runs() {
-    let mut autonomy = Autonomy::default();
-    autonomy.classes.insert(Class::Terminals, Level::Propose);
-    let none = Intent::default();
+fn an_undeclared_action_asks_and_an_unattended_run_refuses_what_asks() {
     assert_eq!(
-        decide(
-            "terminals.send",
-            &json!({"text": "ls"}),
-            &autonomy,
-            &none,
-            Caller::Chat
-        ),
+        decide("future.thing", &json!({}), Caller::Chat),
         Decision::Ask(Ask {
-            class: Some(Class::Terminals),
-            level: Level::Propose,
+            class: None,
             rule: None
         })
     );
-    assert_eq!(
-        decide(
-            "sessions.send",
-            &json!({"prompt": "Fix the review comments"}),
-            &autonomy,
-            &none,
-            Caller::Chat
-        ),
-        Decision::Allow
-    );
     // A habit run cannot wait for the owner: it is refused and told to report.
     assert!(matches!(
-        decide("terminals.send", &json!({"text": "ls"}), &autonomy, &none, Caller::Unattended),
+        decide("future.thing", &json!({}), Caller::Unattended),
         Decision::Refuse(m) if m.contains("report")
     ));
-    // An undeclared action asks even at Act.
     assert!(matches!(
-        decide("future.thing", &json!({}), &autonomy, &none, Caller::Chat),
-        Decision::Ask(Ask {
-            class: None,
-            level: Level::Propose,
-            ..
-        })
+        decide("sessions.delete", &json!({"sessionId": 4}), Caller::Unattended),
+        Decision::Refuse(m) if m.contains("report")
     ));
+    // A plain change still runs unattended.
+    assert_eq!(
+        decide("terminals.send", &json!({"text": "ls"}), Caller::Unattended),
+        Decision::Allow
+    );
 }
 
 #[test]
-fn hard_rules_ask_at_act_and_observe_still_refuses_them() {
-    let act = Autonomy::default();
-    let none = Intent::default();
+fn hard_rules_always_ask() {
     let cases = [
         ("sessions.delete", json!({"sessionId": 4}), NO_DELETION.id),
         ("cloud.delete", json!({"sessionId": 4}), NO_DELETION.id),
@@ -225,32 +143,16 @@ fn hard_rules_ask_at_act_and_observe_still_refuses_them() {
         ),
     ];
     for (action, input, rule) in cases {
-        match decide(action, &input, &act, &none, Caller::Chat) {
+        match decide(action, &input, Caller::Chat) {
             Decision::Ask(ask) => assert_eq!(ask.rule.map(|r| r.id), Some(rule), "{action}"),
             other => panic!("{action}: {other:?}"),
         }
     }
-    let observe = Autonomy {
-        level: Level::Observe,
-        ..Autonomy::default()
-    };
-    assert!(matches!(
-        decide(
-            "sessions.delete",
-            &json!({"sessionId": 4}),
-            &observe,
-            &none,
-            Caller::Chat
-        ),
-        Decision::Refuse(_)
-    ));
     // Archiving without deleting the workspace is no deletion.
     assert_eq!(
         decide(
             "sessions.archive",
             &json!({"sessionId": 4, "cloud": "stop"}),
-            &act,
-            &none,
             Caller::Chat
         ),
         Decision::Allow
@@ -363,151 +265,39 @@ fn intent_is_taken_out_of_the_input_and_checked() {
 }
 
 #[test]
-fn a_device_may_lower_but_never_raise() {
-    let mut before = Autonomy {
-        level: Level::Propose,
-        ..Autonomy::default()
-    };
-    before.classes.insert(Class::Sessions, Level::Act);
-    before.tasks.push(TaskCategory {
-        name: "VPS".into(),
-        level: Level::Propose,
-    });
-
-    let lower = before
-        .apply_remote(&json!({"classes": {"sessions": "propose", "terminals": "observe"}}))
-        .unwrap();
-    assert!(before.only_lowers(&lower));
-    assert_eq!(lower.class_level(Class::Terminals), Level::Observe);
-    // Back to the default level drops the override.
-    assert!(!lower.classes.contains_key(&Class::Sessions));
-
-    let add_task = before
-        .apply_remote(&json!({"tasks": [{"name": "VPS", "level": "observe"}, {"name": "Infra", "level": "act"}]}))
-        .unwrap();
+fn a_roster_saved_with_autonomy_settings_still_loads() {
+    let old: crate::mono::Mono = serde_json::from_str(
+        r#"{"id":"x","autonomy":{"level":"observe","classes":{"terminals":"propose"},"tasks":[{"name":"VPS upgrades","level":"propose"}]},"quickActions":[{"id":"qa1","name":"Upgrade","prompt":"Upgrade the VPS","category":"VPS upgrades"}],"quickTurns":[{"message":"m1","category":"VPS upgrades","level":"propose"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(old.id, "x");
+    assert_eq!(old.quick_actions.len(), 1);
+    assert_eq!(old.quick_actions[0].prompt, "Upgrade the VPS");
+    let saved = serde_json::to_value(&old).unwrap();
+    assert!(saved.get("autonomy").is_none(), "{saved}");
+    assert!(saved.get("quickTurns").is_none(), "{saved}");
     assert!(
-        before.only_lowers(&add_task),
-        "a new task category only lowers"
-    );
-
-    for raise in [
-        json!({"level": "act"}),
-        json!({"classes": {"terminals": "act"}}),
-        json!({"classes": {"sessions": null, "terminals": null}, "level": "act"}),
-        json!({"tasks": []}),
-        json!({"tasks": [{"name": "VPS", "level": "act"}]}),
-    ] {
-        let after = before.apply_remote(&raise).unwrap();
-        assert!(!before.only_lowers(&after), "{raise}");
-    }
-    for bad in [
-        json!({"level": "full"}),
-        json!({"classes": {"payments": "act"}}),
-        json!({"hardRules": []}),
-        json!({"tasks": [{"name": "", "level": "act"}]}),
-        json!({"tasks": [{"name": "a", "level": "act"}, {"name": "A", "level": "observe"}]}),
-        json!([]),
-    ] {
-        assert!(before.apply_remote(&bad).is_err(), "{bad}");
-    }
-}
-
-#[test]
-fn settings_are_saved_compactly_and_old_rosters_read_as_act() {
-    assert_eq!(
-        serde_json::to_value(Autonomy::default()).unwrap(),
-        json!({"level": "act"})
-    );
-    let old: crate::mono::Mono = serde_json::from_str(r#"{"id":"x"}"#).unwrap();
-    assert!(old.autonomy.is_default());
-    let mut autonomy = Autonomy::default();
-    autonomy.classes.insert(Class::Terminals, Level::Propose);
-    autonomy.tasks.push(TaskCategory {
-        name: "Review fixes".into(),
-        level: Level::Act,
-    });
-    let back: Autonomy = serde_json::from_value(serde_json::to_value(&autonomy).unwrap()).unwrap();
-    assert_eq!(back, autonomy);
-    let mut messy = Autonomy {
-        level: Level::Propose,
-        classes: [(Class::Today, Level::Propose)].into_iter().collect(),
-        tasks: vec![
-            TaskCategory {
-                name: "  a  b ".into(),
-                level: Level::Act,
-            },
-            TaskCategory {
-                name: "A B".into(),
-                level: Level::Observe,
-            },
-            TaskCategory {
-                name: "\u{200b}".into(),
-                level: Level::Act,
-            },
-        ],
-    };
-    messy.normalize();
-    assert!(messy.classes.is_empty());
-    assert_eq!(
-        messy.tasks,
-        vec![TaskCategory {
-            name: "a b".into(),
-            level: Level::Act
-        }]
+        saved["quickActions"][0].get("category").is_none(),
+        "{saved}"
     );
 }
 
 #[test]
-fn the_browser_class_caps_the_browser_trust_level() {
-    let mut autonomy = Autonomy::default();
-    assert_eq!(
-        browser_cap(BrowserLevel::FullAuto, &autonomy),
-        BrowserLevel::FullAuto
-    );
-    autonomy.classes.insert(Class::Browser, Level::Propose);
-    assert_eq!(
-        browser_cap(BrowserLevel::FullAuto, &autonomy),
-        BrowserLevel::Act
-    );
-    assert_eq!(
-        browser_cap(BrowserLevel::ReadOnly, &autonomy),
-        BrowserLevel::ReadOnly
-    );
-    autonomy.classes.insert(Class::Browser, Level::Observe);
-    assert_eq!(
-        browser_cap(BrowserLevel::Act, &autonomy),
-        BrowserLevel::ReadOnly
-    );
-}
-
-#[test]
-fn the_context_section_names_levels_tasks_and_every_hard_rule() {
-    let mut autonomy = Autonomy::default();
-    autonomy.classes.insert(Class::Terminals, Level::Propose);
-    autonomy.tasks.push(TaskCategory {
-        name: "VPS upgrades".into(),
-        level: Level::Propose,
-    });
-    let text = section(&autonomy);
+fn the_context_section_names_every_hard_rule() {
+    let text = section();
     assert!(text.starts_with("\n\n<autonomy>\n") && text.ends_with("</autonomy>"));
-    assert!(text.contains("Terminals: Propose"));
-    assert!(text.contains("\"VPS upgrades\" = Propose"));
+    assert!(!text.contains("Observe") && !text.contains("Propose"));
     for rule in HARD_RULES {
         assert!(text.contains(rule.title), "{}", rule.id);
     }
-    assert_eq!(
-        section(&autonomy),
-        section(&autonomy.clone()),
-        "stable for the context hash"
-    );
+    assert_eq!(section(), section(), "stable for the context hash");
 }
 
 #[test]
 fn the_card_says_what_why_and_based_on_what() {
     let ask = Ask {
         class: Some(Class::Terminals),
-        level: Level::Propose,
-        rule: None,
+        rule: Some(&NO_FORCE_PUSH),
     };
     let intent = Intent {
         why: Some("disk is full".into()),
@@ -515,8 +305,8 @@ fn the_card_says_what_why_and_based_on_what() {
         task: Some("VPS upgrades".into()),
     };
     let lines = card_lines(&ask, &intent, Lang::En);
-    assert_eq!(lines[0], "Autonomy: Propose for Terminals.");
-    assert!(lines.contains(&"Task category: VPS upgrades".to_owned()));
+    assert_eq!(lines[0], format!("Hard rule: {}", NO_FORCE_PUSH.title));
+    assert!(!lines.iter().any(|l| l.contains("VPS upgrades")));
     assert!(lines.contains(&"Based on: df -h output".to_owned()));
     assert_eq!(
         verb("sessions.send", &json!({"sessionId": 7}), Lang::En),
@@ -535,6 +325,10 @@ fn the_card_says_what_why_and_based_on_what() {
     let reply = waiting_reply("abc", &ask);
     assert_eq!(reply["status"], "waitingForApproval");
     assert_eq!(reply["approvalId"], "abc");
+    assert_eq!(
+        reply["because"],
+        format!("hard rule: {}", NO_FORCE_PUSH.title)
+    );
 }
 
 #[test]
@@ -547,93 +341,38 @@ fn a_secret_cut_at_the_edge_of_the_card_is_masked_first() {
 }
 
 #[test]
-fn a_session_call_on_a_cloud_instance_is_held_by_the_cloud_class_too() {
-    let mut autonomy = Autonomy::default();
-    autonomy.classes.insert(Class::Sessions, Level::Act);
-    autonomy.classes.insert(Class::Cloud, Level::Propose);
-    let none = Intent::default();
+fn a_session_call_on_a_cloud_instance_is_filed_under_cloud() {
     let cloud_start =
         json!({"project": "/p", "prompt": "x", "target": {"kind": "sandbox", "instance": "new"}});
+    assert_eq!(class_of("sessions.start", &cloud_start), Some(Class::Cloud));
     assert_eq!(
-        decide(
-            "sessions.start",
-            &cloud_start,
-            &autonomy,
-            &none,
-            Caller::Chat
-        ),
-        Decision::Ask(Ask {
-            class: Some(Class::Cloud),
-            level: Level::Propose,
-            rule: None
-        })
+        decide("sessions.start", &cloud_start, Caller::Chat),
+        Decision::Allow
     );
-    let cloud_stop = json!({"sessionId": 4, "cloud": "stop"});
-    assert!(matches!(
-        decide(
-            "sessions.archive",
-            &cloud_stop,
-            &autonomy,
-            &none,
-            Caller::Chat
-        ),
-        Decision::Ask(_)
-    ));
-    // A local start and a plain archive stay with Sessions.
-    for (action, input) in [
-        ("sessions.start", json!({"project": "/p", "prompt": "x"})),
-        ("sessions.archive", json!({"sessionId": 4})),
-    ] {
-        assert_eq!(
-            decide(action, &input, &autonomy, &none, Caller::Chat),
-            Decision::Allow,
-            "{action}"
-        );
-    }
-    autonomy.classes.insert(Class::Cloud, Level::Observe);
-    assert!(matches!(
-        decide(
-            "sessions.start",
-            &cloud_start,
-            &autonomy,
-            &none,
-            Caller::Chat
-        ),
-        Decision::Refuse(_)
-    ));
-    // A lower Sessions level still holds a cloud start.
-    autonomy.classes.insert(Class::Cloud, Level::Act);
-    autonomy.classes.insert(Class::Sessions, Level::Propose);
-    assert_eq!(
-        level_of("sessions.start", &cloud_start, &autonomy, &none),
-        (Some(Class::Sessions), Level::Propose)
-    );
-}
-
-#[test]
-fn a_cloud_delete_of_a_session_is_held_by_the_cloud_class() {
-    let mut autonomy = Autonomy::default();
-    autonomy.classes.insert(Class::Sessions, Level::Act);
-    autonomy.classes.insert(Class::Cloud, Level::Observe);
-    let none = Intent::default();
     for cloud in ["stop", "delete"] {
         let input = json!({"sessionId": 4, "cloud": cloud});
         assert_eq!(
-            level_of("sessions.delete", &input, &autonomy, &none),
-            (Some(Class::Cloud), Level::Observe),
+            class_of("sessions.delete", &input),
+            Some(Class::Cloud),
             "{cloud}"
         );
-        assert!(matches!(
-            decide("sessions.delete", &input, &autonomy, &none, Caller::Chat),
-            Decision::Refuse(_)
-        ));
+        assert_eq!(
+            class_of("sessions.archive", &input),
+            Some(Class::Cloud),
+            "{cloud}"
+        );
     }
-    // A local delete stays with Sessions (and still asks for the deletion rule).
-    let local = json!({"sessionId": 4});
+    // A local start, archive or delete stays with Sessions.
     assert_eq!(
-        level_of("sessions.delete", &local, &autonomy, &none).0,
+        class_of("sessions.start", &json!({"project": "/p", "prompt": "x"})),
         Some(Class::Sessions)
     );
+    assert_eq!(
+        class_of("sessions.delete", &json!({"sessionId": 4})),
+        Some(Class::Sessions)
+    );
+    assert_eq!(class_of("sessions.list", &json!({})), None);
+    assert_eq!(class_of("memory.add", &json!({})), None);
 }
 
 #[test]

@@ -17,7 +17,7 @@ use std::{
 pub const HELP: &str = r#"zptah app access
 Usage: monocode-gpui app ACTION --json '{...}' [--request-id ID]
 Pass --input FILE or --input - to read a JSON object instead.
-Every action also takes intent {why?,basedOn?,task?} (text up to 500 characters each): why you do it, what you based it on, and the task category it belongs to (see <autonomy>). The app keeps it for the owner's approval card and log and does not pass it on. Under your autonomy settings an action that changes something may be refused (Observe) or return {status:"waitingForApproval",approvalId,because,note} (Propose, or a hard rule at any level): nothing was done yet, the owner sees a card, and when they approve the app runs exactly that call and posts the result in your chat; do not retry it.
+Every action also takes intent {why?,basedOn?} (text up to 500 characters each): why you do it and what you based it on. The app keeps it for the owner's approval card and log and does not pass it on. An action that touches a hard rule (see <autonomy>) returns {status:"waitingForApproval",approvalId,because,note}: nothing was done yet, the owner sees a card, and when they approve the app runs exactly that call and posts the result in your chat; do not retry it.
 Actions:
 models.list {}
 accounts.list {provider?}: the provider accounts you can pass as account: [{provider,id,label,isDefault,authKind}] for claude, codex and devin (provider filters). isDefault marks the provider's default account for new sessions; authKind is "cli" (the provider CLI's own login), "setupToken" or "apiKey". It never returns tokens, emails or paths.

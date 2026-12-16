@@ -1,9 +1,9 @@
-//! The nightly check's habit view is launched with what `start_run` gives it: no browser, Observe
-//! autonomy and the MCP isolation, whatever the Mono's own settings.
+//! The nightly check's habit view is launched with what `start_run` gives it: no browser and
+//! the MCP isolation, whatever the Mono's own settings.
 use super::chief_tests::world_with;
 use super::*;
 use gpui::TestAppContext;
-use monocode_core::mono::{autonomy::Level, browser::MonoBrowser, playbook};
+use monocode_core::mono::{browser::MonoBrowser, playbook};
 
 fn now() -> u64 {
     std::time::SystemTime::now()
@@ -13,7 +13,7 @@ fn now() -> u64 {
 }
 
 #[gpui::test]
-fn the_nightly_run_starts_without_browser_autonomy_or_user_mcp(cx: &mut TestAppContext) {
+fn the_nightly_run_starts_without_browser_or_user_mcp(cx: &mut TestAppContext) {
     let _clis = monocode_core::test_support::NoClis::new();
     // The run ends at once without a provider: keep every chat view made, to read its settings.
     let made = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -31,7 +31,6 @@ fn the_nightly_run_starts_without_browser_autonomy_or_user_mcp(cx: &mut TestAppC
             ardia_profile: "default".into(),
             ..Default::default()
         });
-        mono.autonomy.level = Level::Act;
     });
     let root = cx.update(|cx| w.manager.read(cx).root.clone());
     playbook::set_nightly(&root, &w.mono, true, now()).unwrap();
@@ -55,7 +54,6 @@ fn the_nightly_run_starts_without_browser_autonomy_or_user_mcp(cx: &mut TestAppC
         let settings = &run.read(cx).settings;
         let context = settings.mono.as_ref().expect("the run is the Mono's");
         assert!(context.mono.browser.is_none());
-        assert_eq!(context.mono.autonomy.level, Level::Observe);
         assert!(settings.isolate_mcp);
         assert_eq!(settings.access, monocode_core::agent::AccessMode::ReadOnly);
     });

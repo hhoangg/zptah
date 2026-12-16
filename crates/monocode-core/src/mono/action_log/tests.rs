@@ -20,16 +20,7 @@ fn an_entry_says_what_why_based_on_what_and_masks_secrets() {
     let token = concat!("ghp_", "FAKE", "000000000000000000000000000000");
     let input =
         json!({"sessionId": 7, "prompt": format!("Fix the lint and push with GH_TOKEN={token}")});
-    let entry = Entry::new(
-        5,
-        "m1",
-        3,
-        "sessions.send",
-        &input,
-        Level::Act,
-        &intent(),
-        None,
-    );
+    let entry = Entry::new(5, "m1", 3, "sessions.send", &input, &intent(), None);
     assert!(
         entry.what.starts_with("send a message to session 7: "),
         "{}",
@@ -68,7 +59,6 @@ fn the_store_appends_reads_newest_first_and_filters() {
         3,
         "habits.add",
         &json!({"name": "Digest"}),
-        Level::Propose,
         &Intent::default(),
         None,
     );
@@ -87,7 +77,6 @@ fn the_store_appends_reads_newest_first_and_filters() {
                 3,
                 "terminals.send",
                 &json!({"text": "ls"}),
-                Level::Observe,
                 &Intent::default(),
                 None,
             )
@@ -102,7 +91,6 @@ fn the_store_appends_reads_newest_first_and_filters() {
                 9,
                 "habits.add",
                 &json!({}),
-                Level::Act,
                 &Intent::default(),
                 None,
             )
@@ -189,17 +177,19 @@ fn a_page_names_its_rows_and_the_filters() {
         3,
         "habits.add",
         &json!({}),
-        Level::Propose,
         &Intent::default(),
         Some("no-deletion"),
     )
     .with(1, Outcome::Declined);
     entry.card = Some("abc".into());
+    // A row written before #316 keeps the level it ran at.
+    entry.level = Level::Propose;
     let page = page_json(&[entry], 50);
     let row = &page["entries"][0];
     assert_eq!(row["outcome"], "declined");
     assert_eq!(row["outcomeLabel"], "Declined");
     assert_eq!(row["level"], "propose");
+    assert_eq!(row["levelLabel"], "Propose");
     assert_eq!(row["classLabel"], "Habits");
     assert_eq!(row["rule"], "no-deletion");
     assert!(row["ruleTitle"].as_str().is_some_and(|t| !t.is_empty()));
@@ -225,7 +215,6 @@ fn what_is_typed_into_a_terminal_is_never_copied() {
         3,
         "terminals.send",
         &json!({"text": typed}),
-        Level::Act,
         &Intent::default(),
         None,
     );
@@ -242,7 +231,6 @@ fn a_refusal_is_masked_and_clipped_like_any_text() {
         3,
         "habits.add",
         &json!({}),
-        Level::Observe,
         &Intent::default(),
         None,
     )
@@ -262,7 +250,6 @@ fn row(seq: i64) -> Entry {
         3,
         "habits.add",
         &json!({}),
-        Level::Act,
         &Intent::default(),
         None,
     );
@@ -293,18 +280,11 @@ fn rereading_the_newest_page_keeps_the_older_pages_already_shown() {
 }
 
 #[test]
-fn a_session_call_held_by_cloud_is_logged_under_cloud() {
-    let mut levels = autonomy::Autonomy::default();
-    levels.classes.insert(autonomy::Class::Sessions, Level::Act);
-    levels
-        .classes
-        .insert(autonomy::Class::Cloud, Level::Propose);
+fn a_session_call_on_a_cloud_instance_is_logged_under_cloud_at_act() {
     let input =
         json!({"project": "/p", "prompt": "x", "target": {"kind": "sandbox", "instance": "new"}});
-    let (class, level) = autonomy::level_of("sessions.start", &input, &levels, &intent());
-    assert_eq!(level, Level::Propose);
-    let entry =
-        Entry::new(5, "m1", 3, "sessions.start", &input, level, &intent(), None).held_by(class);
+    let class = autonomy::class_of("sessions.start", &input);
+    let entry = Entry::new(5, "m1", 3, "sessions.start", &input, &intent(), None).held_by(class);
     assert_eq!(entry.class, autonomy::Class::Cloud.id());
-    assert_eq!(entry.level, Level::Propose);
+    assert_eq!(entry.level, Level::Act);
 }

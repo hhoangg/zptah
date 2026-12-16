@@ -1,5 +1,5 @@
 //! The Mono's playbook (written by the user, read by the Mono) and the opt-in nightly check
-//! (a habit held at Observe), with the Settings > Playbook page and `usage.recent`.
+//! (a habit whose app actions are reads only), with the Settings > Playbook page and `usage.recent`.
 use super::tests::{call, fake_run, launches_of, setup};
 use super::workflows_ui::tests::click;
 use gpui::{TestAppContext, VisualTestContext};
@@ -107,7 +107,7 @@ fn a_nightly_check_run_reads_and_reports_but_changes_nothing(cx: &mut TestAppCon
             .unwrap_err();
         assert_eq!(error, playbook::NIGHTLY_REFUSED, "{action}");
     }
-    // Another habit run of the same Mono is not held at Observe.
+    // Another habit run of the same Mono is not held to reads.
     let other = fake_run(&s, cx);
     let reply = super::tests::call_from(&s, other, "other-start", "sessions.start", draft, cx)
         .try_recv()

@@ -1004,7 +1004,7 @@ impl Monos {
         }
     }
     pub fn app_call(&mut self, mut call: Call, _window: &mut Window, cx: &mut Context<Self>) {
-        // What the Mono says about the call (why, based on what, its task category) is the
+        // What the Mono says about the call (why, based on what) is the
         // app's, never the action's: it is taken out before anything reads the input.
         let intent = match mono::autonomy::take_intent(&mut call.input) {
             Ok(intent) => intent,
@@ -1089,39 +1089,25 @@ impl Monos {
         })
         .detach();
     }
-    /// The autonomy gate (`mono::autonomy`): every app call of a Mono passes here once, after
-    /// its receipt was looked up and before anything runs. Observe refuses a change, Propose and
-    /// the hard rules turn it into an approval card, Act runs it.
+    /// The gate (`mono::autonomy`): every app call of a Mono passes here once, after its receipt
+    /// was looked up and before anything runs. A hard rule (or an undeclared action) turns it
+    /// into an approval card; everything else runs.
     fn app_call_gated(
         &mut self,
         call: Call,
         mono: Mono,
-        mut intent: mono::autonomy::Intent,
+        intent: mono::autonomy::Intent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         use mono::action_log::{self, Approver, Entry};
         use mono::autonomy::{self, Caller, Decision};
-        // A nightly check reads and reports: its run is held at Observe whatever the Mono allows.
+        // A nightly check reads and reports: it writes nothing (refused below).
         let nightly = self
             .running
             .get(&call.session)
             .is_some_and(|run| run.habit == mono::playbook::NIGHTLY_ID);
-        // A Mono action's turn runs at most at its task category's level; the call belongs to
-        // that category unless the Mono names one itself (which can only lower it further).
-        let quick = self.quick_turn_for(&mono, call.session);
-        let autonomy_now = if nightly {
-            mono::playbook::nightly_autonomy()
-        } else if let Some(turn) = &quick {
-            if intent.task.is_none() {
-                intent.task = Some(turn.category.clone());
-            }
-            mono::quick_actions::capped(&mono.autonomy, turn.level)
-        } else {
-            mono.autonomy.clone()
-        };
-        let (held_by, level) =
-            autonomy::level_of(&call.action, &call.input, &autonomy_now, &intent);
+        let held_by = autonomy::class_of(&call.action, &call.input);
         let draft = |rule: Option<&str>| {
             Entry::new(
                 now_ms(),
@@ -1129,7 +1115,6 @@ impl Monos {
                 call.session,
                 &call.action,
                 &call.input,
-                level,
                 &intent,
                 rule,
             )
@@ -1184,7 +1169,7 @@ impl Monos {
             Caller::Chat
         };
         let gate_input = self.gate_input(&call, cx);
-        match autonomy::decide(&call.action, &gate_input, &autonomy_now, &intent, caller) {
+        match autonomy::decide(&call.action, &gate_input, caller) {
             Decision::Allow => {
                 if logged {
                     let mut entry = draft(None);

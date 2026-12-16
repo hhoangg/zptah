@@ -514,8 +514,8 @@ fn not_selected() -> Failure {
 /// `addPath` and `removePaths` are the host's own fields, never the device's.
 /// `heartbeatMinutes` and `acceptPeerMessages` only tune how often a Mono
 /// wakes up by itself and whether other Monos may message it; neither widens
-/// what a Mono may do (`web/docs/security.md`, G4). `autonomy` may only lower
-/// the Mono's autonomy: the app refuses any raise (`Autonomy::only_lowers`).
+/// what a Mono may do (`web/docs/security.md`, G4). `autonomy` (the levels
+/// removed in #316) is still accepted from an older web app and ignored.
 const MONO_UPDATE_KEYS: [&str; 10] = [
     "monoId",
     "name",
@@ -576,12 +576,6 @@ fn check_mono_fields(method: &str, params: &Value) -> Result<(), Failure> {
         if map
             .get("acceptPeerMessages")
             .is_some_and(|on| !on.is_boolean())
-        {
-            return Err(invalid());
-        }
-        if map
-            .get("autonomy")
-            .is_some_and(|change| !change.is_object())
         {
             return Err(invalid());
         }
@@ -4137,15 +4131,6 @@ impl Shell {
         }
         if let Some(on) = params["acceptPeerMessages"].as_bool() {
             detail.push_str(&format!(" acceptPeerMessages={on}"));
-            changed = true;
-        }
-        // Which parts of the autonomy changed, never names of task categories.
-        if let Some(change) = params["autonomy"].as_object() {
-            let parts: Vec<&str> = ["level", "classes", "tasks"]
-                .into_iter()
-                .filter(|key| change.contains_key(*key))
-                .collect();
-            detail.push_str(&format!(" autonomy={}", parts.join("+")));
             changed = true;
         }
         if changed {
