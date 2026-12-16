@@ -346,6 +346,17 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
     params: { confirm: true },
     result: { status: "confirmation_required", runningSessions: [{ id: "s1", title: "Fix bug" }] },
   },
+  "vault.list": {
+    params: {},
+    result: { entries: [{ id: "v1", name: "Staging login", origin: "https://staging.example.com", username: "tester", updatedAt: 1_700_000_000_000 }] },
+  },
+  "vault.add": {
+    params: { name: "Staging login", value: "fake-vault-value-123", origin: "https://staging.example.com", username: "tester", note: "For the release Mono" },
+    result: { added: { id: "v1", name: "Staging login", updatedAt: 1 } },
+  },
+  "vault.update": { params: { name: "v1", newName: "Staging", value: "fake-vault-value-456" }, result: { updated: { id: "v1", name: "Staging", updatedAt: 2 } } },
+  "vault.remove": { params: { name: "Staging" }, result: { removed: { id: "v1", name: "Staging", updatedAt: 2 } } },
+  "vault.reveal": { params: { name: "Staging", ticket: "t1" }, result: { value: "fake-vault-value-456" } },
   "workflows.list": {
     params: {},
     result: {
@@ -831,36 +842,43 @@ describe("mono.profile settings and browser status", () => {
     const gated = ["mono.browserApprovals", "mono.browserSettings", "mono.browserUpdate"];
     expect(Object.keys(METHODS).filter((name) => /^mono\.(set)?[bB]rowser/.test(name) && !gated.includes(name))).toEqual([]);
   });
-  it("reads the hard rules and the browser's password sites, and an older desktop's absence of both", () => {
-    const hardRules = [
-      { id: "payments-ask", title: "Payments always ask.", enforced: "The browser asks before any payment." },
-      { id: "no-credentials", title: "Never type passwords, one-time codes or recovery codes.", enforced: "Except passwords on the development sites listed." },
-    ];
-    const parsed = result.parse({ id: "m1", hardRules, browser: { ...browser, devPasswordOrigins: ["http://localhost:*"] } });
-    expect(parsed.hardRules).toEqual(hardRules);
-    expect(parsed.browser?.devPasswordOrigins).toEqual(["http://localhost:*"]);
-    const old = result.parse({ id: "m1", browser });
-    expect(old.hardRules).toBeUndefined();
-    expect(old.browser?.devPasswordOrigins).toEqual([]);
+  it("reads the hard rules, and an older desktop's absence of them", () => {
+    const hardRules = [{ id: "payments-ask", title: "Payments always ask.", enforced: "The browser asks before any payment." }];
+    expect(result.parse({ id: "m1", hardRules, browser }).hardRules).toEqual(hardRules);
+    expect(result.parse({ id: "m1", browser }).hardRules).toBeUndefined();
     expect(result.parse({ id: "m1", hardRules: "none" }).hardRules).toBeUndefined();
   });
 });
 
-describe("mono.browserUpdate password sites", () => {
-  const params = METHODS["mono.browserUpdate"].params;
-  const settings = METHODS["mono.browserSettings"].result;
-  it("accepts adding and removing password sites within the list limits", () => {
-    expect(params.safeParse({ monoId: "m1", addDevPassword: ["http://localhost:*", "*.test"], ticket: "t1" }).success).toBe(true);
-    expect(params.safeParse({ monoId: "m1", removeDevPassword: ["https://staging.example.com"] }).success).toBe(true);
-    expect(params.safeParse({ monoId: "m1", addDevPassword: [""] }).success).toBe(false);
-    expect(params.safeParse({ monoId: "m1", addDevPassword: ["x".repeat(513)] }).success).toBe(false);
-    expect(params.safeParse({ monoId: "m1", removeDevPassword: Array.from({ length: 17 }, (_, i) => `site${i}.test`) }).success).toBe(false);
+describe("vault", () => {
+  it("is control only, answered by the app", () => {
+    for (const name of ["vault.list", "vault.add", "vault.update", "vault.remove", "vault.reveal"] as const) {
+      expect(METHODS[name]).toMatchObject({ class: "control", transport: "app" });
+      expect(classify(name, {})).toBe("control");
+    }
   });
-  it("reads the password sites of the settings, and none from an older desktop", () => {
-    const setting = { enabled: true, profileId: "default", profileName: "Personal", trust: "act", blockedOrigins: [], allowedOrigins: [] };
-    const base = { monoId: "m1", profiles: [], setupAllowed: true, levels: [], fullAutoWarning: "w" };
-    expect(settings.parse({ ...base, setting: { ...setting, devPasswordOrigins: ["*.test"] } }).setting.devPasswordOrigins).toEqual(["*.test"]);
-    expect(settings.parse({ ...base, setting }).setting.devPasswordOrigins).toEqual([]);
+  it("never carries a value in a listed entry's schema keys", () => {
+    const parsed = METHODS["vault.list"].result.parse({ entries: [{ id: "v1", name: "A", updatedAt: 1 }] });
+    expect(Object.keys(parsed.entries[0] ?? {})).not.toContain("value");
+  });
+  it("checks the name, field and value limits", () => {
+    const add = METHODS["vault.add"].params;
+    expect(add.safeParse({ name: "A", value: "fake-vault-value-123" }).success).toBe(true);
+    expect(add.safeParse({ name: "", value: "x" }).success).toBe(false);
+    expect(add.safeParse({ name: "x".repeat(121), value: "x" }).success).toBe(false);
+    expect(add.safeParse({ name: "A", value: "" }).success).toBe(false);
+    expect(add.safeParse({ name: "A", value: "x".repeat(8192) }).success).toBe(true);
+    expect(add.safeParse({ name: "A", value: "x".repeat(8193) }).success).toBe(false);
+    // 8192 bytes, not characters: 2731 three-byte characters are 8193 bytes.
+    expect(add.safeParse({ name: "A", value: "\u20ac".repeat(2731) }).success).toBe(false);
+    expect(add.safeParse({ name: "A", value: "x", origin: "o".repeat(513) }).success).toBe(false);
+    expect(add.safeParse({ name: "A", value: "x", username: "u".repeat(513) }).success).toBe(false);
+    expect(add.safeParse({ name: "A", value: "x", note: "n".repeat(2001) }).success).toBe(false);
+    expect(add.safeParse({ name: "A", value: "x", extra: true }).success).toBe(false);
+    expect(METHODS["vault.update"].params.safeParse({ name: "A", value: "" }).success).toBe(false);
+    expect(METHODS["vault.reveal"].params.safeParse({ name: "A" }).success).toBe(true);
+    const many = Array.from({ length: 501 }, (_, i) => ({ id: `v${i}`, name: `n${i}`, updatedAt: 1 }));
+    expect(METHODS["vault.list"].result.safeParse({ entries: many }).success).toBe(false);
   });
 });
 

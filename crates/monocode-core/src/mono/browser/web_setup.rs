@@ -5,11 +5,9 @@
 //! after the change, so the rule holds whatever the request is made of:
 //!
 //! * **Lowering** (turn the browser off, a lower trust level, a new blocked origin, a narrower
-//!   allowed list, a development site removed from the password list) needs only Control: it is
-//!   the remote kill-switch.
+//!   allowed list) needs only Control: it is the remote kill-switch.
 //! * **Raising** (turn it on, choose or change the Ardia profile, a higher trust level, remove a
-//!   blocked origin, add an allowed origin or empty the allowed list, add a development site
-//!   where the Mono may type a password, see `dev_passwords`) also needs a fresh passkey
+//!   blocked origin, add an allowed origin or empty the allowed list) also needs a fresh passkey
 //!   ticket the host has verified with the web server ([`TICKET_VERIFIED`]), so only a web device
 //!   can raise. No desktop opt-in is needed (the user's decision of 2026-12-12: a Mono is set up
 //!   from the phone alone). Full auto also needs the device to say the user confirmed
@@ -23,7 +21,7 @@ use super::{normalize_origin, valid_ardia_profile, MonoBrowser};
 use serde_json::{json, Value};
 
 /// The keys a device may send.
-pub const PARAM_KEYS: [&str; 12] = [
+pub const PARAM_KEYS: [&str; 10] = [
     "monoId",
     "enabled",
     "profileId",
@@ -32,8 +30,6 @@ pub const PARAM_KEYS: [&str; 12] = [
     "removeBlocked",
     "addAllowed",
     "removeAllowed",
-    "addDevPassword",
-    "removeDevPassword",
     "confirmFullAuto",
     "ticket",
 ];
@@ -64,9 +60,6 @@ pub struct Change {
     pub remove_blocked: Vec<String>,
     pub add_allowed: Vec<String>,
     pub remove_allowed: Vec<String>,
-    /// Development sites where the Mono may type a password (`dev_passwords`), normalized.
-    pub add_dev_password: Vec<String>,
-    pub remove_dev_password: Vec<String>,
     pub confirm_full_auto: bool,
 }
 
@@ -143,25 +136,6 @@ pub fn parse(params: &Value) -> Result<Change, Refusal> {
             })
             .collect()
     };
-    let dev_sites = |key: &str| -> Result<Vec<String>, Refusal> {
-        let Some(value) = map.get(key) else {
-            return Ok(Vec::new());
-        };
-        let list = value
-            .as_array()
-            .filter(|list| list.len() <= MAX_ORIGINS)
-            .ok_or(Refusal::Invalid("Invalid development site list"))?;
-        list.iter()
-            .map(|item| {
-                item.as_str()
-                    .filter(|text| text.len() <= 512)
-                    .and_then(|text| super::dev_passwords::normalize(text).ok())
-                    .ok_or(Refusal::Invalid(
-                        "Enter a development site such as http://localhost:*, *.test or https://staging.example.com",
-                    ))
-            })
-            .collect()
-    };
     let enabled = match map.get("enabled") {
         None => None,
         Some(value) => Some(
@@ -198,8 +172,6 @@ pub fn parse(params: &Value) -> Result<Change, Refusal> {
         remove_blocked: origins("removeBlocked")?,
         add_allowed: origins("addAllowed")?,
         remove_allowed: origins("removeAllowed")?,
-        add_dev_password: dev_sites("addDevPassword")?,
-        remove_dev_password: dev_sites("removeDevPassword")?,
         confirm_full_auto: map
             .get("confirmFullAuto")
             .and_then(Value::as_bool)
@@ -251,13 +223,6 @@ fn raises(before: &MonoBrowser, after: &MonoBrowser) -> Vec<&'static str> {
     if opened {
         raised.push("allowed a site");
     }
-    if after
-        .dev_password_origins
-        .iter()
-        .any(|site| !before.dev_password_origins.contains(site))
-    {
-        raised.push("allowed passwords on a development site");
-    }
     raised
 }
 
@@ -296,17 +261,6 @@ pub fn apply(
     after
         .allowed_origins
         .extend(change.add_allowed.iter().cloned());
-    after
-        .dev_password_origins
-        .retain(|site| !change.remove_dev_password.contains(site));
-    after
-        .dev_password_origins
-        .extend(change.add_dev_password.iter().cloned());
-    if after.dev_password_origins.len() > super::dev_passwords::MAX
-        && after.dev_password_origins.len() > before.dev_password_origins.len()
-    {
-        return Err(Refusal::Invalid("Too many development sites in the list"));
-    }
     after.normalize();
     for (now, was) in [
         (&after.blocked_origins, &before.blocked_origins),
@@ -346,9 +300,6 @@ pub fn describe(before: &MonoBrowser, after: &MonoBrowser) -> String {
     if before.allowed_origins != after.allowed_origins {
         parts.push("allowed sites".into());
     }
-    if before.dev_password_origins != after.dev_password_origins {
-        parts.push("development sites for passwords".into());
-    }
     if parts.is_empty() {
         "no change".into()
     } else {
@@ -370,7 +321,6 @@ pub fn view(setting: &MonoBrowser) -> Value {
         "trust": setting.trust.id(),
         "blockedOrigins": setting.blocked_origins,
         "allowedOrigins": setting.allowed_origins,
-        "devPasswordOrigins": setting.dev_password_origins,
     })
 }
 

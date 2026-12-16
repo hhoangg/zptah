@@ -871,7 +871,7 @@ fn the_rules_agree_with_the_tools() {
     );
     for text in [&read, &act] {
         assert!(!text.contains("Enter a password only when"), "{text}");
-        assert!(text.contains("or a password"), "{text}");
+        assert!(text.contains("browser_fill_secret"), "{text}");
     }
     // No private upload folder: the Mono is not told about uploads.
     assert!(act.contains("`browser_upload`"));
@@ -1037,7 +1037,6 @@ fn without_act_settings_a_page_is_neither_opened_nor_read() {
     a.up.configure(Config {
         profile: PROFILE.into(),
         origins: Origins::default(),
-        dev_password_origins: Vec::new(),
         output_dir: None,
         database: None,
         act: None,

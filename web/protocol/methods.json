@@ -432,6 +432,31 @@
       "transport": "host"
     },
     {
+      "name": "vault.add",
+      "class": "control",
+      "transport": "app"
+    },
+    {
+      "name": "vault.list",
+      "class": "control",
+      "transport": "app"
+    },
+    {
+      "name": "vault.remove",
+      "class": "control",
+      "transport": "app"
+    },
+    {
+      "name": "vault.reveal",
+      "class": "control",
+      "transport": "app"
+    },
+    {
+      "name": "vault.update",
+      "class": "control",
+      "transport": "app"
+    },
+    {
       "name": "visual.dispatch",
       "class": "read",
       "transport": "app"

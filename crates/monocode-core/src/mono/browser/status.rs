@@ -61,8 +61,6 @@ pub fn remote_status(browser: Option<&MonoBrowser>, rows: &[AuditEntry]) -> Valu
         "allowedOrigins": origins(&browser.allowed_origins),
         "blockedCount": browser.blocked_origins.len(),
         "allowedCount": browser.allowed_origins.len(),
-        // Normalized patterns (`dev_passwords`): no path, query or secret.
-        "devPasswordOrigins": browser.dev_password_origins.iter().take(MAX_ORIGINS).collect::<Vec<_>>(),
         "activity": rows
             .iter()
             .take(MAX_ACTIVITY)
@@ -100,7 +98,6 @@ mod tests {
             allowed_origins: vec!["https://a.example".into(), "https://b.example:8443".into()],
             trust: BrowserLevel::FullAuto,
             site: Default::default(),
-            dev_password_origins: vec![],
         }
     }
 

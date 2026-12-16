@@ -39,9 +39,11 @@ export function MonoRemoteSettings({ monoId, save }: RemoteSettingsProps) {
 
 /** The rules the browser always enforces for this Mono, as text: neither the Mono nor this device can change them. */
 export function HardRulesGroup({ rules }: { rules: readonly MonoHardRule[] }) {
+  // Today the desktop sends one rule ("Payments always ask."); the group renders whatever it sends.
+  const title = rules.length === 1 ? "Hard rule" : "Hard rules";
   return (
-    <Group title="Hard rules">
-      <ul data-testid="mono-hard-rules" aria-label="Hard rules" className="flex flex-col">
+    <Group title={title}>
+      <ul data-testid="mono-hard-rules" aria-label={title} className="flex flex-col">
         {rules.map((rule) => (
           <li key={rule.id} className="px-2 py-2">
             <span className="block text-row">{rule.title}</span>
@@ -121,7 +123,7 @@ function PeerMessagesGroup({ accepts, save }: { accepts: boolean; save: RemoteSe
 const TRUST_NOTE: Record<MonoBrowserStatus["trust"], string> = {
   "read-only": "Reads and navigates; never clicks, types or changes a page.",
   act: "Acts for you inside the task and asks before risky steps.",
-  "full-auto": "Acts and approves risky steps itself, except payments and a few sensitive ones, which still ask.",
+  "full-auto": "Acts and approves risky steps itself; payments, card numbers, banking sites, account-security changes and steps a page seems to steer still ask.",
 };
 
 /** What the Mono's browser is set to, as text. There is nothing to press: it is changed on the computer. */
@@ -148,7 +150,6 @@ export function BrowserStatusGroup({ browser }: { browser: MonoBrowserStatus }) 
               <div className="px-2 pb-1 text-meta text-muted-text">{TRUST_NOTE[browser.trust]}</div>
               <OriginRow label="Allowed sites" count={browser.allowedCount} origins={browser.allowedOrigins} empty="Any site" />
               <OriginRow label="Blocked sites" count={browser.blockedCount} origins={browser.blockedOrigins} empty="None" />
-              <OriginRow label="Passwords on development sites" count={browser.devPasswordOrigins?.length ?? 0} origins={browser.devPasswordOrigins ?? []} empty="Never" />
             </>
           ) : null}
         </dl>

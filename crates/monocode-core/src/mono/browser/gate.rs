@@ -195,8 +195,6 @@ pub struct Policy {
     /// What the user chose for the Mono's structured site reads (Settings > Browser > Site
     /// adapters).
     pub site: SiteRules,
-    /// Development sites where a password may be typed (`dev_passwords`).
-    pub dev_password_origins: Vec<String>,
 }
 impl Policy {
     /// The rules of a gate in front of Ardia.
@@ -207,13 +205,7 @@ impl Policy {
             allowed_origins: Vec::new(),
             uploads: true,
             site: SiteRules::default(),
-            dev_password_origins: Vec::new(),
         }
-    }
-    /// The same rules with the Mono's development sites for passwords.
-    pub fn with_dev_password_origins(mut self, list: Vec<String>) -> Self {
-        self.dev_password_origins = list;
-        self
     }
     /// The same rules with the Mono's site read choices.
     pub fn with_site(mut self, site: SiteRules) -> Self {

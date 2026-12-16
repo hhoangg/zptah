@@ -507,8 +507,6 @@ export const MonoBrowserSettingsResultSchema = z.looseObject({
     trust: BrowserTrustSchema.catch("read-only"),
     blockedOrigins: z.array(z.string()),
     allowedOrigins: z.array(z.string()),
-    /** Sites where the Mono may type a password into a password field (an older desktop sends none: never). */
-    devPasswordOrigins: z.array(z.string()).catch([]),
   }),
   profiles: z.array(z.object({ id: z.string(), name: z.string() })),
   /** Always true on current desktops (raising needs only a passkey ticket); false on older ones, which need their opt-in. */
@@ -535,7 +533,6 @@ export const MonoBrowserStatusSchema = z.looseObject({
   allowedOrigins: z.array(z.string()),
   blockedCount: z.number().int().nonnegative(),
   allowedCount: z.number().int().nonnegative(),
-  devPasswordOrigins: z.array(z.string()).catch([]),
   activity: z.array(z.looseObject({ at: z.number(), tool: z.string(), summary: z.string(), site: z.string() })),
 });
 export type MonoBrowserStatus = z.infer<typeof MonoBrowserStatusSchema>;
@@ -548,7 +545,7 @@ export const MonoQuickActionSchema = z.looseObject({
 });
 export type MonoQuickAction = z.infer<typeof MonoQuickActionSchema>;
 
-/** A rule the browser always enforces for every Mono (`payments-ask`, `no-credentials`). Read only. */
+/** A rule the browser always enforces for every Mono (today only `payments-ask`). Read only. */
 export const MonoHardRuleSchema = z.looseObject({ id: z.string(), title: z.string(), enforced: z.string() });
 export type MonoHardRule = z.infer<typeof MonoHardRuleSchema>;
 
@@ -710,6 +707,30 @@ export const MonoActionLogSchema = z.looseObject({
   outcomes: z.array(MonoActionChoiceSchema),
 });
 export type MonoActionEntry = z.infer<typeof MonoActionEntrySchema>;
+
+/**
+ * One entry of the desktop's shared vault (`vault.*`), for every Mono. Never carries the value: only `vault.reveal`
+ * returns one, behind a passkey ticket. The desktop keeps the values encrypted.
+ */
+export const VAULT_MAX_ENTRIES = 500;
+export const VAULT_MAX_VALUE_BYTES = 8192;
+export const VaultEntrySchema = z.looseObject({
+  id: z.string(),
+  name: z.string(),
+  origin: z.string().optional(),
+  username: z.string().optional(),
+  note: z.string().optional(),
+  updatedAt: z.number(),
+});
+export type VaultEntry = z.infer<typeof VaultEntrySchema>;
+const VaultName = z.string().min(1).max(120);
+const VaultValue = z
+  .string()
+  .min(1)
+  .refine((value) => new TextEncoder().encode(value).length <= VAULT_MAX_VALUE_BYTES, { message: `At most ${VAULT_MAX_VALUE_BYTES} bytes` });
+const VaultOrigin = z.string().max(512);
+const VaultUsername = z.string().max(512);
+const VaultNote = z.string().max(2000);
 
 export const METHODS = {
   // The `/` menu (capability `slashCommands`)
@@ -1141,7 +1162,7 @@ export const METHODS = {
     result: MonoBrowserSettingsResultSchema,
   }),
   // Lowering (off, a lower level, a blocked site, a narrower allowed list) needs Control only. Raising (on, a profile,
-  // a higher level, unblocking or allowing a site, adding a password site) also needs a single-use `ticket` minted after a passkey re-auth (no
+  // a higher level, unblocking or allowing a site) also needs a single-use `ticket` minted after a passkey re-auth (no
   // desktop opt-in); Full auto also needs `confirmFullAuto`. Any other key is refused.
   "mono.browserUpdate": method({
     class: "control",
@@ -1155,9 +1176,6 @@ export const METHODS = {
       removeBlocked: z.array(z.string().min(1).max(512)).max(16).optional(),
       addAllowed: z.array(z.string().min(1).max(512)).max(16).optional(),
       removeAllowed: z.array(z.string().min(1).max(512)).max(16).optional(),
-      // Adding a site where passwords may be typed is a raise (ticket); removing one is a lowering.
-      addDevPassword: z.array(z.string().min(1).max(512)).max(16).optional(),
-      removeDevPassword: z.array(z.string().min(1).max(512)).max(16).optional(),
       confirmFullAuto: z.boolean().optional(),
       ticket: z.string().min(1).max(4096).optional(),
     }),
@@ -1256,6 +1274,48 @@ export const METHODS = {
     result: Json,
   }),
   "mono.delete": method({ class: "denied", transport: "app", params: z.object({ monoId: z.string().min(1) }), result: Json }),
+
+  // The shared vault (one for the whole app, not per Mono). Monos type its values into pages without seeing them. Every
+  // call needs Control; the list never carries a value, and `vault.reveal` also needs a single-use passkey `ticket`
+  // (the same ticket flow as a raise of `mono.browserUpdate`).
+  "vault.list": method({
+    class: "control",
+    transport: "app",
+    params: Empty,
+    result: z.looseObject({ entries: z.array(VaultEntrySchema).max(VAULT_MAX_ENTRIES) }),
+  }),
+  "vault.add": method({
+    class: "control",
+    transport: "app",
+    params: z.strictObject({ name: VaultName, value: VaultValue, origin: VaultOrigin.optional(), username: VaultUsername.optional(), note: VaultNote.optional() }),
+    result: z.looseObject({ added: VaultEntrySchema }),
+  }),
+  "vault.update": method({
+    class: "control",
+    transport: "app",
+    params: z.strictObject({
+      /** The entry's name or id. */
+      name: VaultName,
+      newName: VaultName.optional(),
+      value: VaultValue.optional(),
+      origin: VaultOrigin.optional(),
+      username: VaultUsername.optional(),
+      note: VaultNote.optional(),
+    }),
+    result: z.looseObject({ updated: VaultEntrySchema }),
+  }),
+  "vault.remove": method({
+    class: "control",
+    transport: "app",
+    params: z.strictObject({ name: VaultName }),
+    result: z.looseObject({ removed: VaultEntrySchema }),
+  }),
+  "vault.reveal": method({
+    class: "control",
+    transport: "app",
+    params: z.strictObject({ name: VaultName, ticket: z.string().min(1).max(4096).optional() }),
+    result: z.looseObject({ value: z.string() }),
+  }),
 
   // The Chief (a special Mono that proposes commands). Send needs Control AND the desktop toggle "Allow Send from the web".
   "chief.profile": method({ class: "read", transport: "app", params: Empty, result: ChiefProfileResultSchema }),

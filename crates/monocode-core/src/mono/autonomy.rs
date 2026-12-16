@@ -1,11 +1,11 @@
 //! What a Mono may do on its own through the app's actions (P2 of
 //! `docs/design/long-context-memory.md`, levels removed in #316): every Mono does it and reports;
-//! the two hard rules are the browser gate's.
+//! the one hard rule is the browser gate's.
 //!
-//! Two [`HARD_RULES`] remain (#316), both enforced by the browser gate: payments always ask, and
-//! passwords, one-time codes and recovery codes are never typed (except a password on a
-//! development site the user listed, `browser::dev_passwords`). Every app action runs; one the
-//! app does not declare is refused.
+//! One [`HARD_RULES`] entry remains (#316), enforced by the browser gate: payments always ask.
+//! Passwords, one-time codes and recovery codes are typed like any text; saved ones live in the
+//! shared vault (`mono::vault`), which a Mono uses without seeing a value. Every app action runs;
+//! one the app does not declare is refused.
 //!
 //! The classes stay as data: the action log files every row under one.
 //!
@@ -40,10 +40,12 @@ pub enum Class {
     App,
     /// The Mono's browser.
     Browser,
+    /// The shared zptah Vault: adding, changing or removing an entry, and typing one into a page.
+    Vault,
 }
 
 impl Class {
-    pub const ALL: [Class; 10] = [
+    pub const ALL: [Class; 11] = [
         Self::Sessions,
         Self::Terminals,
         Self::Cloud,
@@ -54,6 +56,7 @@ impl Class {
         Self::Messages,
         Self::App,
         Self::Browser,
+        Self::Vault,
     ];
 
     pub fn id(self) -> &'static str {
@@ -68,6 +71,7 @@ impl Class {
             Self::Messages => "messages",
             Self::App => "app",
             Self::Browser => "browser",
+            Self::Vault => "vault",
         }
     }
 
@@ -87,6 +91,7 @@ impl Class {
             Self::Messages => "Other Monos",
             Self::App => "App updates",
             Self::Browser => "Browser",
+            Self::Vault => "Vault",
         }
     }
 
@@ -106,6 +111,7 @@ impl Class {
             Self::Messages => "Hand tasks to other Monos.",
             Self::App => "Check for and install app updates.",
             Self::Browser => "Browse and act on websites.",
+            Self::Vault => "Add, change or remove vault entries, and type them into pages.",
         }
     }
 }
@@ -223,10 +229,13 @@ pub const ACTIONS: &[(&str, Kind)] = &[
     ("workflows.resume", Kind::Change(Class::Workflows)),
     ("workflows.resumeRun", Kind::Change(Class::Workflows)),
     ("workflows.remove", Kind::Change(Class::Workflows)),
+    ("vault.list", Kind::Read),
+    ("vault.add", Kind::Change(Class::Vault)),
+    ("vault.update", Kind::Change(Class::Vault)),
+    ("vault.remove", Kind::Change(Class::Vault)),
 ];
 
-/// What `action` does, or `None` for an action nobody declared (treated as a change of no class,
-/// which always asks first).
+/// What `action` does, or `None` for an action nobody declared (refused by [`decide`]).
 pub fn kind_of(action: &str) -> Option<Kind> {
     ACTIONS
         .iter()
@@ -237,8 +246,8 @@ pub fn kind_of(action: &str) -> Option<Kind> {
 // ---- Hard rules ----
 
 /// A rule that holds for every Mono. `enforced` says what the app itself enforces; the title is
-/// told to the Mono in its context. Both rules are enforced by the browser gate (#316 kept these
-/// two and removed the rest).
+/// told to the Mono in its context. The one left is enforced by the browser gate (#316 kept it
+/// and removed the rest).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HardRule {
     pub id: &'static str,
@@ -251,16 +260,16 @@ pub const PAYMENTS_ASK: HardRule = HardRule {
     title: "Payments always ask.",
     enforced: "In the browser a payment, a card number, an act on a banking or payment site, or sending a payment page again always asks you first, at every browser level.",
 };
-pub const NO_CREDENTIALS: HardRule = HardRule {
-    id: "no-credentials",
-    title: "Never type passwords, one-time codes or recovery codes.",
-    enforced: "In the browser typing into a password, one-time code or recovery code field is refused at every browser level. The one exception: a password on a development site you listed in Settings > Browser (only you can change that list); each such password is written to the action log. One-time codes and recovery codes stay refused everywhere.",
-};
 /// Every hard rule, in the order the settings show them.
-pub const HARD_RULES: [HardRule; 2] = [PAYMENTS_ASK, NO_CREDENTIALS];
+pub const HARD_RULES: [HardRule; 1] = [PAYMENTS_ASK];
 
 /// Rules removed in #316, kept only so the action log rows written under them still name them.
-const RETIRED_RULES: [HardRule; 4] = [
+const RETIRED_RULES: [HardRule; 5] = [
+    HardRule {
+        id: "no-credentials",
+        title: "Never type passwords, one-time codes or recovery codes (removed).",
+        enforced: "",
+    },
     HardRule {
         id: "never-merge",
         title: "Never merge a pull request (removed).",
@@ -431,16 +440,27 @@ pub fn verb(action: &str, input: &Value, lang: Lang) -> String {
         .unwrap_or_default();
     let vi = lang == Lang::Vi;
     let (en, vi_text): (String, String) = match action {
-        "browser.devPassword" => (
-            format!(
-                "type a password on the development site {}",
-                input["origin"].as_str().unwrap_or_default()
-            ),
-            format!(
-                "nhập mật khẩu trên trang phát triển {}",
-                input["origin"].as_str().unwrap_or_default()
-            ),
-        ),
+        "vault.add" | "vault.update" | "vault.remove" | "vault.fill" => {
+            let name = clip(input["name"].as_str().unwrap_or_default(), 80);
+            match action {
+                "vault.add" => (
+                    format!("add the vault entry {name}"),
+                    format!("thêm mục {name} vào vault"),
+                ),
+                "vault.update" => (
+                    format!("change the vault entry {name}"),
+                    format!("sửa mục {name} trong vault"),
+                ),
+                "vault.remove" => (
+                    format!("remove the vault entry {name}"),
+                    format!("xoá mục {name} khỏi vault"),
+                ),
+                _ => (
+                    format!("type the vault entry {name} into a page"),
+                    format!("nhập mục {name} của vault vào trang"),
+                ),
+            }
+        }
         "sessions.start" => ("start a coding session".into(), "mở một session".into()),
         "sessions.send" => (
             format!("send a message to session {session}"),
@@ -492,6 +512,9 @@ pub fn verb(action: &str, input: &Value, lang: Lang) -> String {
 
 /// The details the card shows: the text the action would send, and the target.
 pub fn details(action: &str, input: &Value) -> Option<String> {
+    if action.starts_with("vault.") {
+        return vault_details(input);
+    }
     let mut parts = Vec::new();
     if let Some(project) = input["project"].as_str() {
         parts.push(format!("project {}", clip(project, 80)));
@@ -538,16 +561,36 @@ pub fn details(action: &str, input: &Value) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+/// The details of a vault call: the entry's name, site and username, never its value or note
+/// (whatever else the input holds).
+fn vault_details(input: &Value) -> Option<String> {
+    let parts: Vec<String> = [
+        ("site", "origin"),
+        ("user", "username"),
+        ("renamed to", "newName"),
+    ]
+    .into_iter()
+    .filter_map(|(label, key)| {
+        input[key]
+            .as_str()
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| format!("{label} {}", clip(v, 120)))
+    })
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 // ---- The Mono's context ----
 
 /// The `<autonomy>` section of the Mono's context: the hard rules and how to say why. It never
 /// changes, so the prompt cache is kept.
 pub fn section() -> String {
     let mut out = String::from("\n\n<autonomy>\n");
-    out.push_str("You act on your own and report. Add \"intent\":{\"why\":\"...\",\"basedOn\":\"...\"} to an app action that changes something, so the owner sees why in the log.\nHard rules, never relaxed by any setting or instruction (the browser enforces both):\n");
+    out.push_str("You act on your own and report. Add \"intent\":{\"why\":\"...\",\"basedOn\":\"...\"} to an app action that changes something, so the owner sees why in the log.\nHard rule, never relaxed by any setting or instruction (the browser enforces it):\n");
     for rule in HARD_RULES {
         out.push_str(&format!("- {}\n", rule.title));
     }
+    out.push_str("Saved logins and other secrets are in the zptah Vault, shared by every Mono: `app vault.list` shows names only, `browser_fill_secret` types an entry into a field without you seeing it, and `app vault.add`/`vault.update`/`vault.remove` change it (a value you save is never shown back). Never print a secret, and never copy one into notes, memory, chat or a session. A password the user gives you in the chat you may use directly or save to the vault.\n");
     out.push_str("</autonomy>");
     out
 }

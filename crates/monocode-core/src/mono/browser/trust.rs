@@ -25,7 +25,7 @@ use super::risk::decide::{
 };
 use super::risk::signals::{
     domains_in_text, element_classification, gate_categories, host_of, names_site_by_bare_name,
-    registrable_domain_of, ActionKind, ElementSignals, FieldKind, FormSignals, TaskContext,
+    registrable_domain_of, ActionKind, ElementSignals, FormSignals, TaskContext,
 };
 use super::risk::Category;
 use super::soul_rules::{ActionFacts, FactKind, Parsed};
@@ -110,8 +110,8 @@ impl BrowserLevel {
     pub fn explanation(self) -> &'static str {
         match self {
             Self::ReadOnly => "Looks only: opens pages, reads them, takes screenshots, reads the console and scrolls. It cannot click, drag, type or submit, including clicking at a point of the page.",
-            Self::Act => "Reads, clicks, types, fills forms on its own, and asks you first only before risky steps such as payments, deletions, sending, posting and account changes. It also clicks and drags at points of the page and clicks elements that have no role; when it cannot tell what is at a point, it asks. It never types passwords or one-time codes, and an upload always asks.",
-            Self::FullAuto => "Does everything Act for me does, and approves risky steps itself: sending, posting, uploading files, downloading, deleting and saving a new flow run without asking you, and so does sending a form again (reloading, or going back or forward onto the page a form answered) unless that page looks like an order, checkout, payment, booking or purchase, a banking or payment site, or an account-security page. An upload still sends only files from the Mono's project or output folder or a path you wrote in the conversation, never dotfiles, credentials or app data, and within the size limit. A saved flow still never keeps uploads, file paths or hidden secrets, and every save is logged. A payment, a card number, a banking or payment site, a change to a password, two-step verification or account recovery, taking over your own open browser tab, replacing a saved flow, sending a form again on an order, checkout, payment, booking, purchase, banking or account-security page, a click or drag at a point where zptah cannot tell what is there (a blind pointer), a browser rule you wrote to be asked, and any step a web page seems to be steering (a suspected prompt injection, or data taken from another site) still ask you, every time, and it still never types passwords or one-time codes. Every step it approves is written to the activity log.",
+            Self::Act => "Reads, clicks, types, fills forms on its own, and asks you first only before risky steps such as payments, deletions, sending, posting and account changes. It also clicks and drags at points of the page and clicks elements that have no role; when it cannot tell what is at a point, it asks, and an upload always asks.",
+            Self::FullAuto => "Does everything Act for me does, and approves risky steps itself: sending, posting, uploading files, downloading, deleting and saving a new flow run without asking you, and so does sending a form again (reloading, or going back or forward onto the page a form answered) unless that page looks like an order, checkout, payment, booking or purchase, a banking or payment site, or an account-security page. An upload still sends only files from the Mono's project or output folder or a path you wrote in the conversation, never dotfiles, credentials or app data, and within the size limit. A saved flow still never keeps uploads, file paths or hidden secrets, and every save is logged. A payment, a card number, a banking or payment site, a change to a password, two-step verification or account recovery, taking over your own open browser tab, replacing a saved flow, sending a form again on an order, checkout, payment, booking, purchase, banking or account-security page, a click or drag at a point where zptah cannot tell what is there (a blind pointer), a browser rule you wrote to be asked, and any step a web page seems to be steering (a suspected prompt injection, or data taken from another site) still ask you, every time. Every step it approves is written to the activity log.",
         }
     }
 
@@ -320,9 +320,6 @@ pub struct Action<'a> {
     pub declared: BTreeSet<Category>,
     /// Categories the extension found while preparing the action.
     pub ext: BTreeSet<Category>,
-    /// A password typed into a password field on a development site the user listed: the only
-    /// password the gate lets through (one-time and recovery codes are refused before this).
-    pub dev_password: bool,
 }
 
 impl<'a> Action<'a> {
@@ -341,7 +338,6 @@ impl<'a> Action<'a> {
             typed: None,
             declared: declared_risk(tool, args),
             ext: BTreeSet::new(),
-            dev_password: false,
         }
     }
 }
@@ -745,8 +741,7 @@ impl TrustState {
             };
             let outcome = gate_categories(action, &a.element, &a.form, &task);
             gate.extend(outcome.categories);
-            let dev_password = a.dev_password && action == ActionKind::Type(FieldKind::Password);
-            if let Some(reason) = outcome.blocked.filter(|_| !dev_password) {
+            if let Some(reason) = outcome.blocked {
                 blocked = Some(reason.to_owned());
             }
             if matches!(action, ActionKind::Click | ActionKind::Select) {

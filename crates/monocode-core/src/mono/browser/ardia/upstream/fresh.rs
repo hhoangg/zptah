@@ -5,7 +5,6 @@
 //! in as JSON and the classifier's `ElementSignals` and `FormSignals` come out. Fidelity is lower
 //! than the extension's live DOM facts, so an incomplete read is reported (`complete: false`)
 //! and the caller leans to asking.
-use crate::mono::browser::risk::normalize::normalize;
 use crate::mono::browser::risk::signals::{
     classify_field, extract_amounts, ElementSignals, FieldAttrs, FieldKind, FormField, FormSignals,
 };
@@ -199,12 +198,6 @@ impl FormRead {
             ..Default::default()
         })
     }
-    /// Whether any field is a password or a one-time code (by its type or its words).
-    pub fn has_secret_field(&self) -> bool {
-        self.fields
-            .iter()
-            .any(|f| matches!(Self::kind_of(f), FieldKind::Password | FieldKind::Otp))
-    }
     pub fn signals(&self) -> FormSignals {
         let recipients = self
             .fields
@@ -320,51 +313,6 @@ pub fn secret_field(name: &str, attrs: &Attrs) -> Option<&'static str> {
         .then_some("this field is named like a password or a one-time code, which is never typed")
 }
 
-/// Whether a field [`secret_field`] refuses is a password and only a password: the page says so
-/// (`type=password` or a password `autocomplete`), and nothing about it reads like a one-time code
-/// or a recovery code. Only such a field may be typed into on a development site the user allowed
-/// (`dev_passwords`); a code never is.
-pub fn dev_password_field(name: &str, attrs: &Attrs) -> bool {
-    let ty = attrs.input_type.as_deref().unwrap_or("").to_lowercase();
-    let ac = attrs.autocomplete.as_deref().unwrap_or("").to_lowercase();
-    let ac_has = |token: &str| ac.split_whitespace().any(|t| t == token);
-    let says_password = ty == "password" || ac_has("current-password") || ac_has("new-password");
-    if !says_password || ac_has("one-time-code") {
-        return false;
-    }
-    let sets = field_attr_sets(name, attrs);
-    let code_like = sets.iter().any(|set| {
-        classify_field(&FieldAttrs {
-            input_type: String::new(),
-            autocomplete: String::new(),
-            ..set.clone()
-        }) == FieldKind::Otp
-            || [&set.name, &set.id, &set.label, &set.placeholder]
-                .iter()
-                .any(|text| {
-                    let plain = normalize(text).joined(true);
-                    plain.split(' ').any(|word| {
-                        matches!(
-                            word,
-                            "code"
-                                | "codes"
-                                | "otp"
-                                | "totp"
-                                | "2fa"
-                                | "mfa"
-                                | "pin"
-                                | "recovery"
-                                | "backup"
-                                | "token"
-                                | "passcode"
-                                | "ma"
-                        )
-                    })
-                })
-    });
-    !code_like
-}
-
 /// The kind of a field for the classifier (card, ID, bank and the rest; a secret is refused before
 /// this is used).
 pub fn field_kind(name: &str, attrs: &Attrs) -> FieldKind {
@@ -373,49 +321,6 @@ pub fn field_kind(name: &str, attrs: &Attrs) -> FieldKind {
         .map(classify_field)
         .find(|k| *k != FieldKind::Other)
         .unwrap_or(FieldKind::Other)
-}
-
-const LOGIN_PHRASES: [&str; 12] = [
-    "login",
-    "log in",
-    "logon",
-    "sign in",
-    "signin",
-    "sso",
-    "dang nhap",
-    "dangnhap",
-    "authenticate",
-    "verify your identity",
-    "xac minh",
-    "xac thuc",
-];
-
-fn has_phrase(text: &str, phrase: &str) -> bool {
-    let plain = normalize(text).joined(true);
-    format!(" {plain} ").contains(&format!(" {phrase} "))
-}
-
-/// Whether the page looks like a sign-in page: the address, the title or the form says so, or the
-/// form has a password or one-time code field.
-pub fn login_like(url: &str, title: &str, form: &FormRead) -> bool {
-    let path_hit = url::Url::parse(url).is_ok_and(|u| {
-        u.path()
-            .to_lowercase()
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|seg| {
-                matches!(
-                    seg,
-                    "login" | "logon" | "signin" | "sso" | "auth" | "session" | "sessions"
-                )
-            })
-    });
-    path_hit
-        || LOGIN_PHRASES.iter().any(|p| has_phrase(title, p))
-        || form
-            .submits
-            .iter()
-            .any(|(_, label)| LOGIN_PHRASES.iter().any(|p| has_phrase(label, p)))
-        || form.has_secret_field()
 }
 
 /// The key of a chord: what follows the last `+` (`Control+Enter` is `Enter`, `Control++` and `+`
@@ -686,7 +591,6 @@ pub fn is_search_field_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn refs_are_read_in_every_written_form_and_nothing_else() {
@@ -825,31 +729,6 @@ mod tests {
         }
         assert!(secret_field("Email", &attrs(Some("email"), Some("username"))).is_none());
         assert!(secret_field("Field X", &attrs(Some("text"), None)).is_none());
-    }
-
-    #[test]
-    fn a_login_page_is_found_by_address_title_form_or_secret_field() {
-        let none = FormRead::default();
-        assert!(login_like(
-            "https://a.example/users/login",
-            "Welcome",
-            &none
-        ));
-        assert!(login_like("https://a.example/", "Sign in - Test", &none));
-        assert!(login_like(
-            "https://a.example/",
-            "Đăng nhập tài khoản",
-            &none
-        ));
-        assert!(!login_like(
-            "https://a.example/blog",
-            "Shipping notes",
-            &none
-        ));
-        let form = FormRead::parse(
-            &json!({"fields": [{"ref": "e4", "role": "textbox", "label": "Secret", "type": "password", "name": "pw", "value": ""}], "submits": []}),
-        );
-        assert!(login_like("https://a.example/", "Home", &form));
     }
 
     #[test]

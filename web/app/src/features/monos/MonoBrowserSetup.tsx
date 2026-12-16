@@ -1,8 +1,8 @@
 // A Mono's browser settings from the web (`mono.browserSettings`, `mono.browserUpdate`), security.md "Mono browser
 // setup". The desktop decides; this only offers what it would allow:
-// - Lowering (turn it off, a lower level, block a site, drop an allowed site or a password site) needs Control only: a
+// - Lowering (turn it off, a lower level, block a site, drop an allowed site) needs Control only: a
 //   remote kill-switch.
-// - Raising (turn it on, choose a profile, a higher level, unblock or allow a site, add a password site) needs a fresh passkey and no desktop
+// - Raising (turn it on, choose a profile, a higher level, unblock or allow a site) needs a fresh passkey and no desktop
 //   opt-in: each raise mints a single-use ticket at the Worker first. Full auto also shows the desktop's own warning,
 //   and the ticket is asked for only once the user confirmed it. An older desktop that still has "Allow browser setup
 //   from the web" says so (`setupAllowed: false` or no `monoBrowserSetup`): this then only lowers.
@@ -48,25 +48,12 @@ export function originOf(text: string): string | null {
   }
 }
 
-/**
- * A development site pattern for passwords as the user typed it (`http://localhost:*`, `*.test`, `staging.example.com`),
- * or null. A bare host gets `https://`; the desktop normalizes and checks it again.
- */
-export function devPasswordPatternOf(text: string): string | null {
-  const trimmed = text.trim().toLowerCase().replace(/\/+$/, "");
-  if (!trimmed || trimmed.length > 512 || /[\s;/]/.test(trimmed.replace(/^https?:\/\//, ""))) return null;
-  if (trimmed.startsWith("*.")) return trimmed.length > 2 ? trimmed : null;
-  const withScheme = trimmed.includes("://") ? trimmed : `https://${trimmed}`;
-  return /^https?:\/\/[a-z0-9.\-[\]:]+(:(\d+|\*))?$/.test(withScheme) ? withScheme : null;
-}
-
 /** Whether `change` raises `before`: the same rule as the desktop's (`web_setup::raises`), to know when a ticket is needed. */
 export function raises(before: Setting, change: BrowserChange): boolean {
   if (change.enabled === true && !before.enabled) return true;
   if (change.profileId !== undefined && change.profileId !== before.profileId) return true;
   if (change.trust !== undefined && RANK[change.trust] > RANK[before.trust]) return true;
   if ((change.removeBlocked ?? []).some((origin) => before.blockedOrigins.includes(origin))) return true;
-  if ((change.addDevPassword ?? []).some((origin) => !(before.devPasswordOrigins ?? []).includes(origin))) return true;
   // An empty allowed list allows every site: a first entry narrows it. Only a list that restricts can be widened or opened.
   if (before.allowedOrigins.length === 0) return false;
   const added = (change.addAllowed ?? []).some((origin) => !before.allowedOrigins.includes(origin));
@@ -132,7 +119,6 @@ function BrowserSettings({ desktopId, monoId, status }: { desktopId: string; mon
   const [warning, setWarning] = useState(false);
   const [blockText, setBlockText] = useState("");
   const [allowText, setAllowText] = useState("");
-  const [passwordText, setPasswordText] = useState("");
 
   if (!settings.data) {
     // The settings could not be read: the profile's status is the fallback for the current values.
@@ -180,17 +166,6 @@ function BrowserSettings({ desktopId, monoId, status }: { desktopId: string; mon
       void run({ addAllowed: [origin] });
     }
   };
-
-  const addPasswordSite = () => {
-    const pattern = devPasswordPatternOf(passwordText);
-    if (!pattern) {
-      setError("Enter a site such as http://localhost:*, *.test or https://staging.example.com");
-      return;
-    }
-    setPasswordText("");
-    void run({ addDevPassword: [pattern] });
-  };
-  const passwordSites = setting.devPasswordOrigins ?? [];
 
   return (
     <>
@@ -275,24 +250,6 @@ function BrowserSettings({ desktopId, monoId, status }: { desktopId: string; mon
             onAdd={() => addOrigin("allowed")}
             onRemove={(origin) => void run({ removeAllowed: [origin] })}
           />
-          <div className="flex flex-col gap-1">
-            <OriginList
-              title="Passwords on development sites"
-              origins={passwordSites}
-              removable
-              addable={canRaise}
-              busy={busy}
-              text={passwordText}
-              placeholder="http://localhost:*"
-              onText={setPasswordText}
-              onAdd={addPasswordSite}
-              onRemove={(origin) => void run({ removeDevPassword: [origin] })}
-            />
-            <p className="text-meta text-muted-text">
-              Only on these sites may the Mono type a password into a password field, and each fill is written to its action log. One-time codes and recovery codes are never typed. Empty means never. The Mono
-              cannot change this list; adding a site asks for your passkey.
-            </p>
-          </div>
           {error ? <Notice variant="error">{error}</Notice> : null}
         </div>
         {status?.enabled ? <RecentActivity activity={status.activity} /> : null}
