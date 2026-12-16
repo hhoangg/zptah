@@ -117,7 +117,7 @@ pub(super) struct Lines {
 impl Lines {
     /// A receiver that never yields, for a `Wire` being torn down.
     pub fn closed() -> Self {
-        let (_, rx) = mpsc::sync_channel(0);
+        let (_, rx) = mpsc::channel();
         Self {
             rx,
             intake: Arc::new(Intake {
@@ -157,7 +157,10 @@ pub(super) fn spawn(
     stdout: ChildStdout,
     #[cfg(test)] hold: Option<PathBuf>,
 ) -> (Lines, thread::JoinHandle<()>) {
-    let (tx, rx) = mpsc::sync_channel(16);
+    // Unbounded on purpose: the reader must keep draining the child while the run loop
+    // is busy (for example in a blocked stdin write), or a single-threaded child stops
+    // reading its stdin and the two pipes deadlock.
+    let (tx, rx) = mpsc::channel();
     let intake = Arc::new(Intake {
         counts: Mutex::new(Counts {
             source: source_of(&stdout),
@@ -195,7 +198,7 @@ fn source_of(stdout: &ChildStdout) -> Option<Source> {
 fn read_lines(
     mut stdout: ChildStdout,
     intake: &Intake,
-    tx: mpsc::SyncSender<Item>,
+    tx: mpsc::Sender<Item>,
     #[cfg(test)] hold: Option<PathBuf>,
 ) {
     // Declared after `stdout` (a parameter), so it runs first, also on a panic.
@@ -321,8 +324,8 @@ mod tests {
 
     #[test]
     fn written_covers_bytes_the_run_loop_has_not_received() {
-        // More lines than the channel holds: the reader ends up blocked in `send`
-        // with the rest of the output in its hands.
+        // Many lines the run loop has not received yet: the reader holds them in
+        // the channel, or they are still in the pipe.
         const LINES: usize = 40;
         let (mut child, stdout, stderr) = printer(LINES);
         let (lines, reader) = spawn(stdout, None);
