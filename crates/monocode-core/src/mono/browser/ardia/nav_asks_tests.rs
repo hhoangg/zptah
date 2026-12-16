@@ -922,8 +922,8 @@ fn full_auto_sent(form_url: &str, answer_url: &str, network: String) -> (Act, us
     let a = act_with(BrowserLevel::FullAuto, no_limits());
     a.on_at(
         Page {
-            title: "Payment".into(),
-            elements: vec![El::new("e1", "link", "Pay now")
+            title: "Form".into(),
+            elements: vec![El::new("e1", "link", "Send")
                 .attr("href", answer_url)
                 .attr("network", &network)],
             ..Page::default()
