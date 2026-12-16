@@ -33,7 +33,11 @@ import {
 import { bytesToHex, randomBytes } from "@noble/hashes/utils.js";
 import { HandshakeState, prologue, type KeyPair } from "./noise.ts";
 import { SecureChannel } from "./secure-channel.ts";
-import type { RelayConnection } from "./relay.ts";
+import { paceDelayMs, type RelayConnection } from "./relay.ts";
+
+/** The timeout copy of a request that needed pacing: it carried files, so say what to do about them. */
+export const LARGE_TIMEOUT_COPY =
+  "The desktop did not receive the message in time. Large attachments take longer on a slow connection: try again, or send fewer or smaller files.";
 
 /** Codes of `LinkRequestError` raised by the client itself; a desktop `code` (for example `read_only`) is passed through as it is. */
 export const LINK_ERROR_CODES = [
@@ -326,12 +330,14 @@ export class LinkSession {
           reject(new LinkRequestError("The request was aborted", "aborted"));
         }
       };
+      // A large request (attachments) is paced onto the relay first, so its time on the wire is added.
+      const upload = paceDelayMs(bytes.length);
       const timer = setTimeout(() => {
         if (this.#pending.delete(rid)) {
           cleanup();
-          reject(new LinkRequestError("The desktop did not answer in time", "timeout"));
+          reject(new LinkRequestError(upload > 0 ? LARGE_TIMEOUT_COPY : "The desktop did not answer in time", "timeout"));
         }
-      }, Math.max(this.#requestTimeoutMs, REQUEST_TIMEOUT_BY_METHOD[method] ?? 0));
+      }, Math.max(this.#requestTimeoutMs, REQUEST_TIMEOUT_BY_METHOD[method] ?? 0) + upload);
       const cleanup = (): void => {
         clearTimeout(timer);
         signal?.removeEventListener("abort", onAbort);

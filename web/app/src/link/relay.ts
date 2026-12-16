@@ -26,6 +26,50 @@ const MAX_BACKLOG = 16;
 export interface RelayConnectionOptions {
   /** Text `ping` period (default `PING_INTERVAL_MS`, 30 s). */
   pingIntervalMs?: number;
+  /** Clock for the send pacer (tests). */
+  now?: () => number;
+}
+
+/**
+ * The relay drops a device's binary frames over `ROOM_QUOTAS.deviceRate` without telling it, and closes the
+ * socket (4008) after three such drops in 10 s. A message with attachments is many frames sent at once, so the
+ * connection keeps its own buckets at 90 % of that quota and holds frames back until they fit.
+ */
+export const SEND_PACE = {
+  bytesPerSecond: Math.floor(ROOM_QUOTAS.deviceRate.bytesPerSecond * 0.9),
+  messagesPerSecond: Math.floor(ROOM_QUOTAS.deviceRate.messagesPerSecond * 0.9),
+  burst: Math.floor(ROOM_QUOTAS.deviceRate.burst * 0.9),
+} as const;
+
+/** How long the pacer needs to put `bytes` on the wire from empty buckets, in ms. */
+export function paceDelayMs(bytes: number): number {
+  return Math.ceil((Math.max(0, bytes - SEND_PACE.bytesPerSecond) / SEND_PACE.bytesPerSecond) * 1000);
+}
+
+/** A refilling budget, the client twin of the worker's `TokenBucket`. */
+class Budget {
+  #tokens: number;
+  #last: number;
+  readonly capacity: number;
+  readonly perSecond: number;
+  constructor(capacity: number, perSecond: number, now: number) {
+    this.capacity = capacity;
+    this.perSecond = perSecond;
+    this.#tokens = capacity;
+    this.#last = now;
+  }
+  #refill(now: number): void {
+    this.#tokens = Math.min(this.capacity, this.#tokens + (Math.max(0, now - this.#last) * this.perSecond) / 1000);
+    this.#last = now;
+  }
+  /** Ms until `cost` tokens are there (0 when they are). */
+  wait(cost: number, now: number): number {
+    this.#refill(now);
+    return this.#tokens >= cost ? 0 : Math.ceil(((cost - this.#tokens) / this.perSecond) * 1000);
+  }
+  take(cost: number): void {
+    this.#tokens -= cost;
+  }
 }
 
 export class RelayConnection {
@@ -61,9 +105,18 @@ export class RelayConnection {
   #closed = false;
   #timer: ReturnType<typeof setInterval> | null = null;
   readonly #probes = new Set<(alive: boolean) => void>();
+  readonly #now: () => number;
+  readonly #bytes: Budget;
+  readonly #messages: Budget;
+  readonly #queue: Uint8Array[] = [];
+  #drainTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(socket: RelaySocket, options: RelayConnectionOptions = {}) {
     this.#socket = socket;
+    this.#now = options.now ?? Date.now;
+    const start = this.#now();
+    this.#bytes = new Budget(SEND_PACE.bytesPerSecond, SEND_PACE.bytesPerSecond, start);
+    this.#messages = new Budget(SEND_PACE.burst, SEND_PACE.messagesPerSecond, start);
     socket.onmessage = (bytes) => this.#onBinary(bytes);
     // `pong` is the only text the relay sends. It carries no information, except that the socket is alive (`probe`).
     socket.ontext = (text) => {
@@ -82,10 +135,39 @@ export class RelayConnection {
     return this.#closed;
   }
 
-  /** Encodes and sends one frame. Ignored after close. */
+  /** Encodes and sends one frame, in order, held back while it would exceed `SEND_PACE`. Ignored after close. */
   send(frame: { type: Frame["type"]; channel: number; deviceId: string; body?: Uint8Array }): void {
     if (this.#closed) return;
-    this.#socket.send(encodeFrame(frame));
+    this.#queue.push(encodeFrame(frame));
+    if (this.#drainTimer === null) this.#drain();
+  }
+
+  /** Frames waiting for the pacer. */
+  get queuedFrames(): number {
+    return this.#queue.length;
+  }
+
+  #drain(): void {
+    this.#drainTimer = null;
+    while (this.#queue.length > 0 && !this.#closed) {
+      const bytes = this.#queue[0]!;
+      const now = this.#now();
+      const wait = Math.max(this.#bytes.wait(bytes.length, now), this.#messages.wait(1, now));
+      if (wait > 0) {
+        this.#drainTimer = setTimeout(() => this.#drain(), wait);
+        return;
+      }
+      this.#bytes.take(bytes.length);
+      this.#messages.take(1);
+      this.#queue.shift();
+      this.#socket.send(bytes);
+    }
+  }
+
+  #stopDrain(): void {
+    if (this.#drainTimer !== null) clearTimeout(this.#drainTimer);
+    this.#drainTimer = null;
+    this.#queue.length = 0;
   }
 
   /**
@@ -118,6 +200,7 @@ export class RelayConnection {
   /** Closes the socket and stops the keepalive. `onClose` is called once when the socket reports the close. */
   close(code = 1000): void {
     this.#stopTimer();
+    this.#stopDrain();
     if (this.#closed) return;
     this.#socket.close(code);
   }
@@ -166,6 +249,7 @@ export class RelayConnection {
     if (this.#closed) return;
     this.#closed = true;
     this.#stopTimer();
+    this.#stopDrain();
     this.#settleProbes(false);
     this.onClose?.(code, reason);
   }
