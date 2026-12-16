@@ -1723,6 +1723,7 @@ const CLAUDE_READ_ONLY_ALLOWED: &str = "Read,Glob,Grep,Bash(git status *),Bash(g
 ///   here, but `--out` covers them anyway.
 /// - `git --ext-diff` runs the configured external diff program, `--textconv` the configured
 ///   text conversion filters.
+///
 /// Codex needs no list: its ReadOnly runs use the `readOnly` sandbox, enforced by the OS.
 const CLAUDE_READ_ONLY_DENIED: &str =
     "Bash(rg *--pre*),Bash(git *--out*),Bash(git *--ext-diff*),Bash(git *--textconv*)";
