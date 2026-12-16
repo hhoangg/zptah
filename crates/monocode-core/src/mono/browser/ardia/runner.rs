@@ -566,6 +566,11 @@ impl Cli {
         let args = browse_args(session, &["batch", "--bail"], &[]);
         let line = secret_batch_line(cmd, values);
         let out = self.exec_input(args, line.as_bytes(), timeout, cancel)?;
+        // `batch --json` answers a bare list, one `{command,success,result|error,code}` per
+        // command, not the `{success,data}` envelope of the other commands.
+        if let Ok(list @ Value::Array(_)) = serde_json::from_str::<Value>(out.stdout.trim()) {
+            return first_batch_reply(list);
+        }
         let data = parse_browse(&out)?;
         first_batch_reply(data)
     }
@@ -655,7 +660,9 @@ fn first_batch_reply(data: Value) -> Result<Value, Failure> {
         return Ok(first);
     }
     if first["success"] == true {
-        return Ok(first["data"].clone());
+        // Ardia's batch puts a command's reply in `result`; an envelope puts it in `data`.
+        let reply = first.get("result").unwrap_or(&first["data"]);
+        return Ok(reply.clone());
     }
     Err(Failure::Refused {
         code: first["code"].as_str().map(str::to_owned),
@@ -852,6 +859,19 @@ mod secret_tests {
         let done = json!({"results": [{"success": true, "data": {"filled": true}}]});
         assert_eq!(first_batch_reply(done).unwrap(), json!({"filled": true}));
         let listed = json!([{"success": true, "data": 1}]);
+        // The shape the real `ardia browse --json batch` prints (checked against Ardia).
+        let real = json!([{"command": ["fill", "@e3", "--", "••••"], "success": true,
+            "result": {"filled": "@e3", "sensitive": true}}]);
+        assert_eq!(
+            first_batch_reply(real).unwrap(),
+            json!({"filled": "@e3", "sensitive": true})
+        );
+        let real_fail = json!([{"command": ["fill"], "success": false, "result": null,
+            "error": "Unknown ref: e99", "code": "unknown_ref"}]);
+        assert!(matches!(
+            first_batch_reply(real_fail),
+            Err(Failure::Refused { code: Some(c), .. }) if c == "unknown_ref"
+        ));
         assert_eq!(first_batch_reply(listed).unwrap(), json!(1));
         let bare = json!({"filled": true});
         assert_eq!(first_batch_reply(bare.clone()).unwrap(), bare);
