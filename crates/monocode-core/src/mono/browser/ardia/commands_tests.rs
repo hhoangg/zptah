@@ -33,11 +33,10 @@ const OLD_READ: [&str; 14] = [
     "flow_show",
 ];
 /// The old act group.
-const OLD_ACT: [&str; 11] = [
+const OLD_ACT: [&str; 10] = [
     "browser_click",
     "browser_type",
     "browser_fill",
-    "browser_fill_secret",
     "browser_press",
     "browser_select",
     "browser_check",
@@ -283,10 +282,10 @@ fn every_row_has_one_handler_and_every_handler_has_one_row() {
     }
     assert_eq!(
         ROWS.iter().filter(|r| r.handler == Handler::Act).count(),
-        9,
+        8,
         "the element actions"
     );
-    assert_eq!(ROWS.len(), all.len() + 9 + 2 + POINTER.len() + 1);
+    assert_eq!(ROWS.len(), all.len() + 8 + 2 + POINTER.len() + 1);
     // Every row is found by its own name, and aliases do not collide with names or each other.
     let mut seen: BTreeSet<&str> = names.clone();
     for r in ROWS {

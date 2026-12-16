@@ -99,16 +99,16 @@ fn an_undeclared_action_is_refused() {
 }
 
 #[test]
-fn only_the_payment_rule_remains_and_old_rows_still_name_theirs() {
-    assert_eq!(HARD_RULES.map(|r| r.id), [PAYMENTS_ASK.id]);
+fn only_the_two_browser_rules_remain_and_old_rows_still_name_theirs() {
+    assert_eq!(
+        HARD_RULES.map(|r| r.id),
+        [PAYMENTS_ASK.id, NO_CREDENTIALS.id]
+    );
+    assert!(NO_CREDENTIALS
+        .enforced
+        .contains("refused at every browser level"));
     assert_eq!(rule_by_id("payments-ask"), Some(&PAYMENTS_ASK));
-    for retired in [
-        "never-merge",
-        "no-force-push",
-        "no-deletion",
-        "no-widening",
-        "no-credentials",
-    ] {
+    for retired in ["never-merge", "no-force-push", "no-deletion", "no-widening"] {
         assert!(
             rule_by_id(retired).is_some_and(|r| r.title.contains("removed")),
             "{retired}"
@@ -153,20 +153,13 @@ fn a_roster_saved_with_autonomy_settings_still_loads() {
 }
 
 #[test]
-fn the_context_section_names_the_payment_rule_and_the_vault_only() {
+fn the_context_section_names_the_two_hard_rules_only() {
     let text = section();
     assert!(text.starts_with("\n\n<autonomy>\n") && text.ends_with("</autonomy>"));
     for rule in HARD_RULES {
         assert!(text.contains(rule.title), "{}", rule.id);
     }
-    assert!(text.contains("browser_fill_secret") && text.contains("vault.list"));
-    for gone in [
-        "merge",
-        "force-push",
-        "delete data",
-        "widen",
-        "Never type passwords",
-    ] {
+    for gone in ["merge", "force-push", "delete data", "widen"] {
         assert!(!text.contains(gone), "{gone}");
     }
     assert_eq!(section(), section(), "stable for the context hash");
@@ -181,14 +174,6 @@ fn an_action_is_described_in_words_with_its_details() {
     assert_eq!(
         verb("sessions.send", &json!({"sessionId": 7}), Lang::Vi),
         "gửi tin nhắn tới session 7"
-    );
-    assert_eq!(
-        verb("vault.fill", &json!({"name": "Shop login"}), Lang::En),
-        "type the vault entry Shop login into a page"
-    );
-    assert_eq!(
-        verb("vault.add", &json!({"name": "Shop login"}), Lang::En),
-        "add the vault entry Shop login"
     );
     let detail = details(
         "terminals.send",
@@ -274,32 +259,4 @@ fn the_details_show_the_goal_and_the_cloud_target() {
         shown.contains("runs in the cloud: codespace new"),
         "{shown}"
     );
-}
-
-#[test]
-fn a_vault_call_is_logged_by_name_and_never_with_its_value() {
-    let input = json!({
-        "name": "Shop login",
-        "origin": "https://shop.example",
-        "username": "me@example.test",
-        "value": "fake-vault-value-123",
-        "note": "fake-note-value"
-    });
-    for action in ["vault.add", "vault.update", "vault.remove", "vault.fill"] {
-        let row = crate::mono::action_log::Entry::new(
-            1,
-            "m1",
-            1,
-            action,
-            &input,
-            &Intent::default(),
-            None,
-        )
-        .held_by(Some(Class::Vault));
-        let text = serde_json::to_string(&row).unwrap();
-        assert!(text.contains("Shop login"), "{action}: {text}");
-        assert!(!text.contains("fake-vault-value-123"), "{action}: {text}");
-        assert!(!text.contains("fake-note-value"), "{action}: {text}");
-        assert_eq!(row.class, "vault", "{action}");
-    }
 }

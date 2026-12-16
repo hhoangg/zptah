@@ -1921,21 +1921,6 @@ impl Monos {
                     }
                 }
             }
-            // The shared vault: metadata in, metadata out; a value goes straight into storage.
-            "vault.list" | "vault.add" | "vault.update" | "vault.remove" => {
-                self.call_work(
-                    call,
-                    target.clone(),
-                    move |store| {
-                        let vault =
-                            monocode_core::mono::vault::Vault::for_store(&*locked(&store)?)?;
-                        let value = monocode_core::mono::vault::call(&vault, &action, &input)?;
-                        Ok((value, Effect::None))
-                    },
-                    cx,
-                );
-                return;
-            }
             "soul.read" | "soul.update" | "checkpoint.read" | "checkpoint.write"
             | "playbook.read" | "usage.recent" | "memory.read" | "memory.search" | "memory.add"
             | "memory.replace" | "memory.remove" | "memory.review" | "habits.list"

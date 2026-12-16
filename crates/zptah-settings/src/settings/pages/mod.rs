@@ -21,7 +21,6 @@ mod projects;
 mod providers;
 mod registered;
 mod skills;
-pub(super) mod vault;
 mod web_activity;
 pub(super) mod web_app;
 mod worktrees;
@@ -35,7 +34,6 @@ pub(super) use desktop_peers::PeersState;
 pub(super) use import::ImportState;
 pub use keybindings::command_shortcut;
 pub(super) use mobile::MobileState;
-pub(super) use vault::VaultState;
 pub(super) use web_app::WebAppState;
 
 use super::{Section, SettingsView};
@@ -64,7 +62,6 @@ impl SettingsView {
             Section::Providers => self.providers_page(cx),
             Section::Mcp => self.mcp_page(cx),
             Section::Skills => self.skills_page(cx),
-            Section::Vault => self.vault_page(cx),
             // These pages are drawn by zptah-monos and registered with `SettingsPages`. The Agent
             // Dock is a card of the Monos page, and Site adapters is the page of Browser.
             Section::Monos | Section::Chief | Section::SiteAdapters => self.registered_page(cx),

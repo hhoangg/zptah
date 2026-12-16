@@ -142,7 +142,6 @@ const CASES: ReadonlyArray<{ url: string; route: string; params: Record<string, 
   },
   { url: "/d/dk1/cloud", route: "/d/:desktopId/cloud", params: { desktopId: "dk1" }, fullPath: "/d/$desktopId/cloud/" },
   { url: "/d/dk1/workflows", route: "/d/:desktopId/workflows", params: { desktopId: "dk1" }, fullPath: "/d/$desktopId/workflows/" },
-  { url: "/d/dk1/vault", route: "/d/:desktopId/vault", params: { desktopId: "dk1" }, fullPath: "/d/$desktopId/vault/" },
   {
     url: "/d/dk1/workflows/w1",
     route: "/d/:desktopId/workflows/:workflowId",
@@ -226,8 +225,6 @@ const SCREENS: Record<string, string> = {
   "/d/:desktopId/report-bug": "Report a bug",
   // The read-only Workflows screens, each with its own h1.
   "/d/dk1/workflows": "Workflows",
-  "/d/dk1/vault": "Vault",
-  "/d/:desktopId/vault": "Vault",
   "/d/:desktopId/workflows": "Workflows",
   "/d/dk1/workflows/w1": "Workflow runs",
   "/d/:desktopId/workflows/:workflowId": "Workflow runs",

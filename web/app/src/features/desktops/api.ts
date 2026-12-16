@@ -368,21 +368,6 @@ export async function requestMonoBrowserTicket(desktopId: string, deviceId: stri
 }
 
 /**
- * The scope the vault's reveal ticket is bound to in place of a Mono id: the vault is one for the whole app. The desktop
- * checks a `vault.reveal` ticket at the Worker with this same scope.
- */
-export const VAULT_TICKET_SCOPE = "vault";
-
-/**
- * A single-use ticket (60 s) that proves a fresh passkey re-auth to the desktop before it reveals a vault value
- * (`vault.reveal`). The same flow and ticket kind as a raise of a Mono's browser (`requestMonoBrowserTicket`), bound to
- * `VAULT_TICKET_SCOPE`. Each reveal asks for a new one.
- */
-export async function requestVaultTicket(desktopId: string, deviceId: string): Promise<string> {
-  return requestMonoBrowserTicket(desktopId, deviceId, VAULT_TICKET_SCOPE);
-}
-
-/**
  * A single-use ticket (60 s) with which this browser's confirmed device (`deviceId`) confirms or denies the pending device
  * `targetDeviceId` of a desktop. `confirm` is a fresh route: the passkey prompt shows when the server asks for it (userVerification
  * required, a new challenge each time). `deny` needs only the session. The ticket is bound to this user, desktop, both devices

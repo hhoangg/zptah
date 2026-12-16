@@ -759,10 +759,11 @@ pub fn gate_categories(
     let on_checkout = is_checkout_path(&task.page_url);
     let sensitive = site_category(&task.page_url).is_some();
     match action {
+        ActionKind::Type(FieldKind::Password) => {
+            out.blocked = Some("typing into a password field is never allowed");
+        }
         ActionKind::Type(k) => {
-            // Passwords and one-time codes are typed like any text (#316); a card number or a
-            // national id still asks.
-            if k == FieldKind::NationalId || k.is_card() {
+            if matches!(k, FieldKind::Otp | FieldKind::NationalId) || k.is_card() {
                 cats.insert(Category::CredentialEntry);
             }
         }

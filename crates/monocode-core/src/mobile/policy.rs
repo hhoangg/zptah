@@ -509,16 +509,6 @@ pub const METHODS: &[Entry] = &[
     // ticket the host checks before the app sees the call. No desktop opt-in is needed.
     app("mono.browserSettings", Class::Control),
     app("mono.browserUpdate", Class::Control),
-    // The zptah Vault (`mono::vault`), one store of secrets for the whole app. Every call is
-    // Control: listing answers metadata only (names, sites, usernames, notes), never a value, but
-    // which accounts exist is still the user's. Adding, editing and removing are Control too. Revealing a value is Control AND, from a web device only, a fresh
-    // passkey ticket the host checks before the app sees the call (`TICKET_VERIFIED`); a phone
-    // never reveals.
-    app("vault.list", Class::Control),
-    app("vault.add", Class::Control),
-    app("vault.update", Class::Control),
-    app("vault.remove", Class::Control),
-    app("vault.reveal", Class::Control),
     // The Chief (a Mono that commands sessions). Reading its profile and proposals is a read. Edit and cancel are
     // Control. Send is Control AND the desktop's own "Allow Send from the web" setting of the Chief
     // (`chief_send_allowed`): the app checks that setting, so it can never be widened by the device.

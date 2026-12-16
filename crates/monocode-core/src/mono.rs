@@ -28,7 +28,6 @@ pub mod peers;
 pub mod playbook;
 pub mod provider_files;
 pub mod quick_actions;
-pub mod vault;
 pub mod work;
 pub mod workflows;
 pub(crate) use desktop::{codex_home, codex_login_check};

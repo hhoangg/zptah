@@ -34,6 +34,6 @@ starting its own, so a click while the Mono works is refused with "The Mono is b
 
 ## Approvals
 
-The turn runs like any other: the payment hard rule of the browser holds as always (see [`mono-autonomy.md`](mono-autonomy.md)). Actions
+The turn runs like any other: the two hard rules of the browser hold as always (see [`mono-autonomy.md`](mono-autonomy.md)). Actions
 could carry a task category that capped their turn's autonomy level; the levels and categories were removed in #316,
 and a `category` saved with an action is ignored.

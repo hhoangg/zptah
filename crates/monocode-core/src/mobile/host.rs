@@ -106,11 +106,6 @@ pub(super) const APP_METHODS: &[&str] = &[
     "mono.answerBrowserApproval",
     "mono.browserSettings",
     "mono.browserUpdate",
-    "vault.list",
-    "vault.add",
-    "vault.update",
-    "vault.remove",
-    "vault.reveal",
     "chief.profile",
     "chief.proposals",
     "chief.machines",
@@ -700,25 +695,11 @@ enum Locked {
     /// `device.confirm` or `device.deny` of a web device: answered by the host
     /// once the server has accepted the ticket (checked with no lock held).
     Approve(Box<Device>),
-    /// `mono.browserUpdate` (a raise), `session.configure` (Full access on a
-    /// Mono's chat) or `vault.reveal` of a web device that carries a passkey ticket:
+    /// `mono.browserUpdate` (a raise) or `session.configure` (Full access on a
+    /// Mono's chat) of a web device that carries a passkey ticket:
     /// forwarded once the server accepted it (checked with no lock held), with
     /// [`crate::mono::browser::web_setup::TICKET_VERIFIED`] set.
     MonoBrowser(Box<Device>),
-}
-
-/// What a `vault.reveal` ticket is bound to in place of a Mono id: the vault is the whole app's,
-/// not one Mono's.
-pub const VAULT_TICKET_SCOPE: &str = "vault";
-
-/// What a passkey ticket of `method` is spent on: [`VAULT_TICKET_SCOPE`] for `vault.reveal`,
-/// else the Mono of [`ticket_mono`].
-fn ticket_scope<'a>(method: &str, params: &'a Value) -> &'a str {
-    if method == "vault.reveal" {
-        VAULT_TICKET_SCOPE
-    } else {
-        ticket_mono(params)
-    }
 }
 
 /// The Mono a raise ticket is spent on: `monoId` of a browser update, or the
@@ -1424,12 +1405,9 @@ impl MobileHost {
             return Err("Invalid mobile parameters".into());
         }
         // Only the host says a passkey ticket was verified (a browser raise,
-        // Full access on a Mono's chat, revealing a vault value): a device's
-        // own copy of the flag is dropped before anything reads the call.
-        if matches!(
-            method,
-            "mono.browserUpdate" | "session.configure" | "vault.reveal"
-        ) {
+        // Full access on a Mono's chat): a device's own copy of the flag is
+        // dropped before anything reads the call.
+        if matches!(method, "mono.browserUpdate" | "session.configure") {
             if let Some(map) = params.as_object_mut() {
                 map.remove(crate::mono::browser::web_setup::TICKET_VERIFIED);
             }
@@ -1570,12 +1548,9 @@ impl MobileHost {
                     // with no lock held.
                     break 'locked Locked::MonoReset(Box::new(device));
                 }
-                "mono.browserUpdate" | "session.configure" | "vault.reveal"
-                    if params.get("ticket").is_some() =>
-                {
+                "mono.browserUpdate" | "session.configure" if params.get("ticket").is_some() => {
                     // A ticket is only ever spent by a web device: a raise of a
-                    // Mono's browser, Full access on a Mono's own chat, or
-                    // revealing a vault value.
+                    // Mono's browser, or Full access on a Mono's own chat.
                     let mono_full_access = method == "session.configure"
                         && policy::classify(method, &params)
                             == Some(policy::Access::MonoFullAccess);
@@ -2340,7 +2315,7 @@ impl MobileHost {
         method: &str,
         params: &Value,
     ) -> Result<DeviceContext, Failure> {
-        let named: String = ticket_scope(method, params).chars().take(64).collect();
+        let named: String = ticket_mono(params).chars().take(64).collect();
         let refuse = |detail: &str| {
             audit_device(
                 audit::Lifecycle::MonoBrowserTicketRefused,
@@ -2354,7 +2329,7 @@ impl MobileHost {
             .filter(|ticket| !ticket.is_empty() && ticket.len() <= 4096)
             .ok_or_else(|| refuse("no ticket"))?
             .to_owned();
-        let mono_id = ticket_scope(method, params).to_owned();
+        let mono_id = ticket_mono(params).to_owned();
         let server_id = device
             .server_device_id
             .clone()

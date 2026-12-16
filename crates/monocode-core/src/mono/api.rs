@@ -69,7 +69,6 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "memory.add"=>"fact topic until why how type source confidence","memory.replace"=>"find fact topic until why how type source confidence","memory.remove"=>"find topic","memory.review"=>"",
         "habits.add"=>"name instructions schedule","habits.update"=>"id name instructions schedule enabled","habits.run"|"habits.remove"|"habits.export"=>"id","habits.import"=>"yaml",
         "monos.list"=>"","monos.send"=>"mono message notifyOnReply",
-        action if action.starts_with("vault.") => super::vault::fields(action).ok_or("Unknown app action. Run app help")?,
         "chat.card"=>"type repo number note sessionId options name instructions schedule",
         _=>crate::today::actions::fields(action)
             .or_else(|| super::board::fields(action))

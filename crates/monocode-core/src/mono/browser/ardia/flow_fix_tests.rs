@@ -871,7 +871,7 @@ fn the_rules_agree_with_the_tools() {
     );
     for text in [&read, &act] {
         assert!(!text.contains("Enter a password only when"), "{text}");
-        assert!(text.contains("browser_fill_secret"), "{text}");
+        assert!(text.contains("or a password"), "{text}");
     }
     // No private upload folder: the Mono is not told about uploads.
     assert!(act.contains("`browser_upload`"));
