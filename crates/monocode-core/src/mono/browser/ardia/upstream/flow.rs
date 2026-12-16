@@ -33,12 +33,14 @@ use super::*;
 use crate::mono::browser::copy::{ActionDesc, CardFacts};
 use crate::mono::browser::gate::origins::ReadRefusal;
 use crate::mono::browser::risk::decide::{never_granted, Decision};
-use crate::mono::browser::risk::signals::{registrable_domain_of, site_category};
+use crate::mono::browser::risk::signals::{
+    is_resend_risk, registrable_domain_of, resend_risk, site_category,
+};
 use crate::mono::browser::risk::Category;
 use crate::mono::browser::soul_rules::FactKind;
 use crate::mono::browser::trust::audit::AuditDecision;
 use crate::mono::browser::trust::{Answer, Evaluation, HandAction, HandSignals, Tier};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The longest a flow may run.
 pub(crate) const FLOW_TIMEOUT: Duration = Duration::from_secs(300);
@@ -894,7 +896,9 @@ impl ArdiaUpstream {
                 // shows may be the answer of a POST. Only a flow with write evidence counts.
                 if !not_started && Self::flow_may_have_posted(cls) {
                     // Only the flag: no address is recorded, so a later GET visit never matches.
-                    self.conv(id, |c| c.on_post.insert(tab.clone()));
+                    // It keeps the flow's risk and that of the page it started on.
+                    let risk = Self::flow_resend_risk(cls, [before.as_str()]);
+                    self.conv(id, |c| c.on_post.insert(tab.clone(), risk));
                 }
                 let cleanup = self.watch_after(id, &tab, watch).lines();
                 let unreachable = matches!(other, Failure::Unreachable(_));
@@ -961,7 +965,7 @@ impl ArdiaUpstream {
         self.after_state(id, &tab, &after);
         // A reload (or a step back or forward) of a page a flow loaded with a POST may send the
         // form again.
-        self.note_flow_posts(id, &tab, &data, &after);
+        self.note_flow_posts(id, &tab, &data, (&before, &after), cls);
         let steps: Vec<&Value> = data["steps"].as_array().into_iter().flatten().collect();
         let failed = data["ok"] == false || steps.iter().any(|s| s["ok"] == false);
         let mut summary = format!(
@@ -1162,32 +1166,67 @@ impl ArdiaUpstream {
     /// the reply's requests, or in the requests of its steps that ended where the step did. A
     /// request that is not a main document (a beacon, an XHR) and one with no `type` never
     /// count; neither do the flow's own `writes` flag or the methods of its steps, which say
-    /// nothing about which page came from a POST. `after` is where the tab ended.
-    fn note_flow_posts(&self, id: i64, tab: &str, data: &Value, after: &str) {
+    /// nothing about which page came from a POST. The tab went from `before` to `after`. Each
+    /// page keeps the risk of the flow that sent the form (see [`Self::flow_resend_risk`]).
+    fn note_flow_posts(
+        &self,
+        id: i64,
+        tab: &str,
+        data: &Value,
+        (before, after): (&str, &str),
+        cls: &Classified,
+    ) {
         let mut posts: Vec<String> = Vec::new();
+        let mut through: Vec<String> = vec![before.to_owned()];
         for requests in [&data["requests"], &data["network"]] {
             posts.extend(fresh::committed_posts(requests, None));
+            through.extend(fresh::document_urls(requests));
         }
         for step in data["steps"].as_array().into_iter().flatten() {
             let at = step["url"].as_str().filter(|u| !u.is_empty());
             posts.extend(fresh::committed_posts(&step["requests"], at));
+            through.extend(fresh::document_urls(&step["requests"]));
+            through.extend(at.map(str::to_owned));
         }
+        let risk = if posts.is_empty() {
+            BTreeSet::new()
+        } else {
+            Self::flow_resend_risk(cls, through.iter().chain(&posts).map(String::as_str))
+        };
         self.conv(id, |c| {
             let landed = posts
                 .iter()
                 .any(|u| fresh::without_fragment(u) == fresh::without_fragment(after));
             if landed {
-                c.on_post.insert(tab.to_owned());
+                c.on_post.insert(tab.to_owned(), risk.clone());
             } else {
                 c.on_post.remove(tab);
             }
-            if !posts.is_empty() {
-                c.post_entries
-                    .entry(tab.to_owned())
+            let entries = c.post_entries.entry(tab.to_owned()).or_default();
+            for u in &posts {
+                entries
+                    .entry(fresh::without_fragment(u).to_owned())
                     .or_default()
-                    .extend(posts.iter().map(|u| fresh::without_fragment(u).to_owned()));
+                    .extend(risk.iter().copied());
             }
         });
+    }
+
+    /// The risk a resend of a page a flow loaded with a POST keeps: the payment, banking and
+    /// account-security categories of the flow's checked steps, and [`resend_risk`] of the
+    /// pages it went through (`urls`).
+    fn flow_resend_risk<'a>(
+        cls: &Classified,
+        urls: impl IntoIterator<Item = &'a str>,
+    ) -> BTreeSet<Category> {
+        let mut risk = resend_risk(urls);
+        risk.extend(
+            cls.categories
+                .iter()
+                .copied()
+                .filter(|c| is_resend_risk(*c)),
+        );
+        risk
     }
 
     /// The tab's address after a flow: read, and checked against the origin lists. A page that
