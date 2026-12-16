@@ -377,15 +377,14 @@ fn sessions_list_and_read_say_what_waits(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn approving_a_merge_prompt_asks_the_owner_first(cx: &mut TestAppContext) {
+fn approving_a_merge_prompt_answers_it_at_once(cx: &mut TestAppContext) {
+    // The merge rule was removed (#316): the Mono answers the session's prompt like any other.
     let s = setup(cx);
-    cx.executor().allow_parking();
     let (id, controls) = launched(&s, "start", cx);
     let mut merge = approval("merge");
     merge.title = "Run gh pr merge?".into();
     merge.detail = "gh pr merge 12 --squash".into();
     ask_permission(&s, id, merge, cx);
-    // The Mono acts on its own (Act), but approving the session's merge is merging: a card.
     let reply = answer(
         &s,
         "approve-merge",
@@ -393,80 +392,9 @@ fn approving_a_merge_prompt_asks_the_owner_first(cx: &mut TestAppContext) {
         cx,
     )
     .unwrap();
-    assert_eq!(reply["status"], "waitingForApproval", "{reply}");
-    assert!(controls.try_recv().is_err(), "nothing reached the session");
-    // Denying it needs no card.
-    let reply = answer(
-        &s,
-        "deny-merge",
-        json!({"sessionId":id,"approve":false}),
-        cx,
-    )
-    .unwrap();
-    assert_eq!(reply["result"], "denied");
-    assert!(matches!(
+    assert_ne!(reply["status"], "waitingForApproval", "{reply}");
+    assert!(!matches!(
         controls.try_recv().unwrap().decision,
         Decision::Deny
     ));
-}
-
-#[gpui::test]
-fn a_card_answers_only_the_request_the_owner_was_shown(cx: &mut TestAppContext) {
-    use super::autonomy_tests::{chat_saw, wait_for};
-    use monocode_core::mono::browser::trust::approval::{self, UserAnswer};
-    let s = setup(cx);
-    cx.executor().allow_parking();
-    let (id, controls) = launched(&s, "start", cx);
-    let mut first = approval("first");
-    first.title = "Run gh pr merge?".into();
-    first.detail = "gh pr merge 12 --squash".into();
-    ask_permission(&s, id, first, cx);
-    let reply = answer(&s, "bound-card", json!({"sessionId":id,"approve":true}), cx).unwrap();
-    assert_eq!(reply["status"], "waitingForApproval", "{reply}");
-    let card = reply["approvalId"].as_str().unwrap().to_owned();
-    let queue = approval::queue_for(&s.id);
-    wait_for(cx, |_| queue.pending().iter().any(|c| c.id == card));
-    // The card shows what the session asked, not just "answer session N".
-    let open = queue.pending().into_iter().find(|c| c.id == card).unwrap();
-    let shown = open.facts.agent_details.clone().unwrap_or_default();
-    assert!(shown.contains("gh pr merge 12"), "{shown}");
-    // Meanwhile the session moves on and asks something else.
-    let mut next = approval("second");
-    next.title = "Run git push --force?".into();
-    next.detail = "git push --force origin main".into();
-    ask_permission(&s, id, next, cx);
-    assert!(queue.answer(&card, UserAnswer::AllowOnce));
-    wait_for(cx, |cx| chat_saw(&s, cx, needs_input::REQUEST_CHANGED));
-    assert!(
-        controls.try_recv().is_err(),
-        "the new request was not approved"
-    );
-}
-
-#[gpui::test]
-fn a_card_refuses_a_new_request_that_reuses_the_shown_id(cx: &mut TestAppContext) {
-    use super::autonomy_tests::{chat_saw, wait_for};
-    use monocode_core::mono::browser::trust::approval::{self, UserAnswer};
-    let s = setup(cx);
-    cx.executor().allow_parking();
-    let (id, controls) = launched(&s, "start", cx);
-    let mut first = approval("0");
-    first.title = "Allow this command?".into();
-    first.detail = "gh pr merge 12 --squash".into();
-    ask_permission(&s, id, first, cx);
-    let reply = answer(&s, "reused-id", json!({"sessionId":id,"approve":true}), cx).unwrap();
-    let card = reply["approvalId"].as_str().unwrap().to_owned();
-    let queue = approval::queue_for(&s.id);
-    wait_for(cx, |_| queue.pending().iter().any(|c| c.id == card));
-    // A later turn of the provider numbers its first request "0" again, with other text.
-    let mut next = approval("0");
-    next.title = "Allow this command?".into();
-    next.detail = "git push --force origin main".into();
-    ask_permission(&s, id, next, cx);
-    assert!(queue.answer(&card, UserAnswer::AllowOnce));
-    wait_for(cx, |cx| chat_saw(&s, cx, needs_input::REQUEST_CHANGED));
-    assert!(
-        controls.try_recv().is_err(),
-        "the request with the same id but other text was not approved"
-    );
 }

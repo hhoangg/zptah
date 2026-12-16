@@ -115,6 +115,8 @@ pub struct Config {
     /// The Ardia profile id.
     pub profile: String,
     pub origins: Origins,
+    /// Development sites where a password may be typed (`dev_passwords`); empty: nowhere.
+    pub dev_password_origins: Vec<String>,
     /// Where screenshots go, and the folder uploads may come from.
     pub output_dir: Option<PathBuf>,
     /// The store database, for audit rows.
@@ -1640,10 +1642,9 @@ impl Upstream for ArdiaUpstream {
         *self.site_rules.lock().unwrap_or_else(|e| e.into_inner()) = policy.site.clone();
         // The Mono's blocked and allowed origins follow the setting mid-run: the next call is
         // checked against them.
-        self.config
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .origins = Origins::new(&policy.allowed_origins, &policy.blocked_origins);
+        let mut config = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        config.origins = Origins::new(&policy.allowed_origins, &policy.blocked_origins);
+        config.dev_password_origins = policy.dev_password_origins.clone();
     }
 }
 

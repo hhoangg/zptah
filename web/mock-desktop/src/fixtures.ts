@@ -236,9 +236,19 @@ const mockMonoBoard = () => {
   };
 };
 
+/** The two rules the desktop's browser always enforces (`mono::hard_rules`). */
+const MOCK_HARD_RULES = [
+  { id: "payments-ask", title: "Payments always ask.", enforced: "The browser stops and asks you before any payment, at every trust level." },
+  {
+    id: "no-credentials",
+    title: "Never type passwords, one-time codes or recovery codes.",
+    enforced: "The browser refuses to type them. Only passwords on the development sites you list for this Mono are typed, and each is logged.",
+  },
+];
+
 const mockBrowserSettings = (monoId: string) => ({
   monoId,
-  setting: { enabled: false, profileId: "", profileName: "", trust: "act" as const, blockedOrigins: [], allowedOrigins: [] },
+  setting: { enabled: false, profileId: "", profileName: "", trust: "act" as const, blockedOrigins: [], allowedOrigins: [], devPasswordOrigins: [] as string[] },
   profiles: [{ id: "default", name: "Personal" }],
   setupAllowed: false,
   levels: [],
@@ -1528,7 +1538,7 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
     return { proposal: ctx.world.cancelChiefProposal(p.proposalId) };
   },
   "mono.document": (p) => ({ id: p.documentId, title: "Example document", kind: "note" }),
-  "mono.profile": (p) => ({ id: p.monoId, name: "Example Mono", ...(p.monoId === MONO_EMOJI_FIXTURE_MONO_ID ? { resetFiles: { label: "Claude Code", supported: true } } : {}) }),
+  "mono.profile": (p) => ({ id: p.monoId, name: "Example Mono", hardRules: MOCK_HARD_RULES, ...(p.monoId === MONO_EMOJI_FIXTURE_MONO_ID ? { resetFiles: { label: "Claude Code", supported: true } } : {}) }),
   // The mock has no open browser card; an answer is acknowledged like the desktop's.
   "mono.browserApprovals": () => ({ cards: [], remoteApprovals: false }),
   "mono.answerBrowserApproval": () => ({ ok: true as const }),
@@ -1554,10 +1564,14 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
   // is refused like the desktop's (`fresh_required`).
   "mono.browserSettings": (p) => mockBrowserSettings(p.monoId),
   "mono.browserUpdate": (p) => {
-    const raises = p.enabled === true || p.profileId !== undefined || p.trust === "act" || p.trust === "full-auto" || (p.removeBlocked?.length ?? 0) > 0 || (p.addAllowed?.length ?? 0) > 0;
+    const raises = p.enabled === true || p.profileId !== undefined || p.trust === "act" || p.trust === "full-auto" || (p.removeBlocked?.length ?? 0) > 0 || (p.addAllowed?.length ?? 0) > 0 || (p.addDevPassword?.length ?? 0) > 0;
     if (raises && (p.ticket === undefined || p.ticket === "")) throw new FixtureError("Confirm with your passkey again", "fresh_required");
     if (p.trust === "full-auto" && p.confirmFullAuto !== true) throw new FixtureError("Confirm the Full auto warning first", "forbidden");
-    return mockBrowserSettings(p.monoId);
+    const answer = mockBrowserSettings(p.monoId);
+    // Echo the password sites of this one change (the mock keeps no setting): added ones minus removed ones.
+    const removed = new Set(p.removeDevPassword ?? []);
+    answer.setting.devPasswordOrigins = [...new Set(p.addDevPassword ?? [])].filter((origin) => !removed.has(origin));
+    return answer;
   },
 
   "workspace.list": (_p, ctx) => {

@@ -25,7 +25,7 @@ use super::risk::decide::{
 };
 use super::risk::signals::{
     domains_in_text, element_classification, gate_categories, host_of, names_site_by_bare_name,
-    registrable_domain_of, ActionKind, ElementSignals, FormSignals, TaskContext,
+    registrable_domain_of, ActionKind, ElementSignals, FieldKind, FormSignals, TaskContext,
 };
 use super::risk::Category;
 use super::soul_rules::{ActionFacts, FactKind, Parsed};
@@ -320,6 +320,9 @@ pub struct Action<'a> {
     pub declared: BTreeSet<Category>,
     /// Categories the extension found while preparing the action.
     pub ext: BTreeSet<Category>,
+    /// A password typed into a password field on a development site the user listed: the only
+    /// password the gate lets through (one-time and recovery codes are refused before this).
+    pub dev_password: bool,
 }
 
 impl<'a> Action<'a> {
@@ -338,6 +341,7 @@ impl<'a> Action<'a> {
             typed: None,
             declared: declared_risk(tool, args),
             ext: BTreeSet::new(),
+            dev_password: false,
         }
     }
 }
@@ -741,7 +745,8 @@ impl TrustState {
             };
             let outcome = gate_categories(action, &a.element, &a.form, &task);
             gate.extend(outcome.categories);
-            if let Some(reason) = outcome.blocked {
+            let dev_password = a.dev_password && action == ActionKind::Type(FieldKind::Password);
+            if let Some(reason) = outcome.blocked.filter(|_| !dev_password) {
                 blocked = Some(reason.to_owned());
             }
             if matches!(action, ActionKind::Click | ActionKind::Select) {

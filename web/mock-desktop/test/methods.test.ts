@@ -270,4 +270,20 @@ describe("Mono emoji and reset", () => {
     const response = await s.client.request("mono.profile", { monoId: MONO_EMOJI_FIXTURE_MONO_ID });
     expect(response).toMatchObject({ ok: true, result: { resetFiles: { label: "Claude Code", supported: true } } });
   });
+
+  it("mono.profile lists the hard rules", async () => {
+    const s = await setup();
+    const response = await s.client.request("mono.profile", { monoId: "mono-example" });
+    expect(response).toMatchObject({ ok: true, result: { hardRules: [{ id: "payments-ask" }, { id: "no-credentials" }] } });
+  });
+
+  it("mono.browserUpdate adds a password site only with a ticket and removes one without", async () => {
+    const s = await setup();
+    const refused = await s.client.request("mono.browserUpdate", { monoId: "mono-example", addDevPassword: ["http://localhost:*"] });
+    expect(refused).toMatchObject({ ok: false, code: "fresh_required" });
+    const added = await s.client.request("mono.browserUpdate", { monoId: "mono-example", addDevPassword: ["http://localhost:*"], ticket: "t1" });
+    expect(added).toMatchObject({ ok: true, result: { setting: { devPasswordOrigins: ["http://localhost:*"] } } });
+    const removed = await s.client.request("mono.browserUpdate", { monoId: "mono-example", removeDevPassword: ["http://localhost:*"] });
+    expect(removed).toMatchObject({ ok: true, result: { setting: { devPasswordOrigins: [] } } });
+  });
 });

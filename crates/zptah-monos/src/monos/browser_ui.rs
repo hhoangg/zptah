@@ -536,6 +536,118 @@ impl Monos {
         });
     }
 
+    /// Adds the development site in its field to the sites where the Mono may type a password
+    /// (`browser::dev_passwords`). Only the user does this; the Mono has no action for it.
+    pub fn browser_add_dev_password(&mut self, cx: &mut Context<Self>) {
+        let key = "browser-dev-password-add";
+        let text = self.value(key, cx);
+        if text.trim().is_empty() {
+            return;
+        }
+        match browser::dev_passwords::normalize(&text) {
+            Ok(site) => {
+                self.browser_edit(cx, |b| b.dev_password_origins.push(site));
+                if let Some(input) = self.fields.get(key).cloned() {
+                    input.update(cx, |f, cx| f.set_text(String::new(), cx));
+                }
+            }
+            Err(error) => {
+                self.browser_ui.error = Some(error);
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn browser_remove_dev_password(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.browser_edit(cx, |b| {
+            if index < b.dev_password_origins.len() {
+                b.dev_password_origins.remove(index);
+            }
+        });
+    }
+
+    /// The development sites where the Mono may type a password, with Add and Remove.
+    fn browser_dev_password_card(
+        &mut self,
+        sites: &[String],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = "browser-dev-password-add";
+        let input = self.field(
+            key,
+            "Add a development site, for example http://localhost:* or *.test",
+            String::new(),
+            false,
+            cx,
+        );
+        if self.field_blurs.insert(input.entity_id()) {
+            self.observations.push(
+                cx.subscribe(&input, move |this, _, _: &input::Submitted, cx| {
+                    this.browser_add_dev_password(cx)
+                }),
+            );
+        }
+        let rows = sites.iter().enumerate().map(|(ix, site)| {
+            let row = format!("mono-browser-dev-password-{ix}");
+            let remove = format!("mono-browser-dev-password-remove-{ix}");
+            div()
+                .id(SharedString::from(row.clone()))
+                .debug_selector(move || row.clone())
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .h(px(28.))
+                .text_size(px(12.))
+                .text_color(content(0.8))
+                .child(div().flex_1().min_w_0().truncate().child(site.clone()))
+                .child(
+                    crate::modal::ghost_button(SharedString::from(remove.clone()), "Remove")
+                        .debug_selector(move || remove.clone())
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.browser_remove_dev_password(ix, cx)
+                        })),
+                )
+        });
+        let footer = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .child(
+                div()
+                    .id("mono-browser-dev-password-input")
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(28.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(content(0.1))
+                    .child(input),
+            )
+            .child(
+                action("mono-browser-dev-password-add", "Add")
+                    .on_click(cx.listener(|this, _, _, cx| this.browser_add_dev_password(cx))),
+            );
+        card()
+            .child(
+                div()
+                    .px_3()
+                    .pt_2()
+                    .text_size(px(12.))
+                    .text_color(content(0.45))
+                    .child("Development sites for passwords. Only on these may the Mono type a password into a password field (each one is written to the action log). One-time codes and recovery codes are never typed. Empty: never."),
+            )
+            .children(rows)
+            .child(footer)
+            .into_any_element()
+    }
+
     fn browser_origin_card(
         &mut self,
         allowed: bool,
@@ -630,8 +742,10 @@ impl Monos {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let setting = mono.browser.clone().unwrap_or_default();
-        let mut sections: Vec<AnyElement> =
-            vec![note("mono-browser-subtitle", SUBTITLE, 0.55).into_any_element()];
+        let mut sections: Vec<AnyElement> = vec![
+            note("mono-browser-subtitle", SUBTITLE, 0.55).into_any_element(),
+            hard_rules_card(),
+        ];
         if let Some(error) = self.browser_ui.error.clone() {
             sections.push(alert("mono-browser-error", error).into_any_element());
         }
@@ -706,6 +820,7 @@ impl Monos {
             .collect();
         let blocked = self.browser_origin_card(false, &setting_.blocked_origins, window, cx);
         let allowed = self.browser_origin_card(true, &setting_.allowed_origins, window, cx);
+        let dev_passwords = self.browser_dev_password_card(&setting_.dev_password_origins, cx);
         div()
             .flex()
             .flex_col()
@@ -761,6 +876,11 @@ impl Monos {
             )
             .child(blocked)
             .child(allowed)
+            .child(heading(
+                "Passwords on development sites",
+                Some("For local and staging sites you sign in to while you develop."),
+            ))
+            .child(dev_passwords)
             .into_any_element()
     }
 
@@ -817,4 +937,45 @@ impl Monos {
             let _ = store.delete_mono(id);
         }
     }
+}
+
+/// The hard rules every Mono keeps (`mono::autonomy::HARD_RULES`), as text: no setting changes
+/// them, except the development sites for passwords below.
+fn hard_rules_card() -> AnyElement {
+    let rules = monocode_core::mono::autonomy::HARD_RULES
+        .iter()
+        .map(|rule| {
+            let id = rule.id;
+            div()
+                .debug_selector(move || format!("mono-hard-rule-{id}"))
+                .px_3()
+                .py_1()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(content(0.85))
+                        .child(rule.title),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(content(0.5))
+                        .child(rule.enforced),
+                )
+        });
+    div()
+        .id("mono-hard-rules")
+        .debug_selector(|| "mono-hard-rules".into())
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(heading(
+            "Hard rules",
+            Some("Every Mono keeps these, at every browser level."),
+        ))
+        .child(card().py_1().children(rules))
+        .into_any_element()
 }

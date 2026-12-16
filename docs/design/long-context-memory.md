@@ -56,7 +56,9 @@ Some of these ideas (event-sourced entries, confidence marks, recall output desi
 ## P2: autonomy, playbooks, actions, audit
 
 Autonomy levels and the audit trail were implemented; the levels, per-class levels and task categories were then
-removed (#316) and every Mono acts, with the hard rules, approval cards and audit trail kept. See
+removed (#316) and every Mono acts. Only two hard rules remain, both enforced by the browser (payments ask; no
+passwords, one-time or recovery codes, except passwords on development sites the user lists), with the audit trail
+kept. See
 [`docs/native/mono-autonomy.md`](../native/mono-autonomy.md). The design notes below on levels are history.
 Playbooks and the nightly check are implemented; see [`docs/native/mono-playbook.md`](../native/mono-playbook.md). One
 playbook per Mono (the process it owns) rather than one per habit, and the nightly check also reviews PRs, sessions and

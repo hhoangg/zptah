@@ -13,6 +13,7 @@ pub use cloud_rows::{AppendOutcome, RowAnchor};
 mod automation_cleanup;
 mod host_queue;
 mod mono_action_log;
+pub use mono_action_log::append_mono_action_at;
 mod mono_board;
 mod mono_usage;
 mod monocode_import;

@@ -125,6 +125,9 @@ pub enum Approver {
     Device,
     /// The owner, on a Chief command card.
     Chief,
+    /// The owner's list of development sites where the Mono may type a password
+    /// (`browser::dev_passwords`).
+    DevPasswords,
 }
 
 impl Approver {
@@ -134,6 +137,7 @@ impl Approver {
             Self::Computer => "You, on the computer",
             Self::Device => "You, on a paired device",
             Self::Chief => "You, on a Chief card",
+            Self::DevPasswords => "Your development sites list",
         }
     }
 }

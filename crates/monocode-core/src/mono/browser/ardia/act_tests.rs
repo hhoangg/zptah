@@ -111,9 +111,14 @@ pub(super) fn act() -> Act {
 
 impl Act {
     pub(super) fn configure(&self, project_dirs: Vec<PathBuf>) {
+        self.configure_with(project_dirs, Vec::new());
+    }
+    /// [`Self::configure`] with the development sites where a password may be typed.
+    pub(super) fn configure_with(&self, project_dirs: Vec<PathBuf>, dev_passwords: Vec<String>) {
         self.up.configure(Config {
             profile: PROFILE.into(),
             origins: self.origins.clone(),
+            dev_password_origins: dev_passwords,
             output_dir: Some(self.path("out")),
             database: Some(self.db.clone()),
             act: Some(self.cfg.clone()),
@@ -665,6 +670,89 @@ fn a_password_field_is_never_typed_into_whatever_the_user_answers() {
             .iter()
             .all(|r| !r.summary.contains("swordfish") && !r.reason.contains("swordfish")));
     }
+}
+
+#[test]
+fn a_password_is_typed_only_on_a_development_site_the_user_listed_and_logged() {
+    let dev_rows = |a: &Act| -> Vec<crate::mono::action_log::Entry> {
+        let conn = rusqlite::Connection::open(&a.db).unwrap();
+        let Ok(mut stmt) = conn.prepare("SELECT json FROM mono_actions_log WHERE mono_id = ?1")
+        else {
+            return Vec::new();
+        };
+        stmt.query_map([&a.mono], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|j| serde_json::from_str(&j.unwrap()).unwrap())
+            .collect()
+    };
+    // Another site on the list does not allow this one.
+    let a = act();
+    a.configure_with(vec![a.path("home/proj")], vec!["*.test".into()]);
+    a.on_login();
+    let (error, text) = a.call(
+        "browser_fill",
+        json!({"ref": "e4", "text": "swordfish-dev"}),
+    );
+    assert!(error && text.contains("never allowed"), "{text}");
+    assert!(dev_rows(&a).is_empty());
+
+    let a = act();
+    a.configure_with(
+        vec![a.path("home/proj")],
+        vec!["https://shop.example".into()],
+    );
+    a.on_login();
+    let (error, text) = a.call(
+        "browser_fill",
+        json!({"ref": "e4", "text": "swordfish-dev"}),
+    );
+    assert!(!error, "{text}");
+    assert!(
+        a.sent()
+            .iter()
+            .any(|args| args.iter().any(|v| v == "swordfish-dev")),
+        "the password reached the field"
+    );
+    // A one-time code stays refused on the same site.
+    let (error, text) = a.call("browser_fill", json!({"ref": "e5", "text": "123456"}));
+    assert!(error && text.contains("never allowed"), "{text}");
+    // The fill is in the Mono's action log, without the value.
+    let rows = dev_rows(&a);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].action, "browser.devPassword");
+    assert_eq!(rows[0].class, "browser");
+    assert_eq!(rows[0].rule.as_deref(), Some("no-credentials"));
+    assert!(
+        rows[0].what.contains("https://shop.example"),
+        "{}",
+        rows[0].what
+    );
+    let json = serde_json::to_string(&rows).unwrap();
+    assert!(!json.contains("swordfish"), "{json}");
+    // The browser's own trail never keeps it either.
+    assert!(a
+        .rows()
+        .iter()
+        .all(|r| !r.summary.contains("swordfish") && !r.reason.contains("swordfish")));
+}
+
+#[test]
+fn a_recovery_code_in_a_password_field_is_refused_even_on_a_development_site() {
+    let a = act();
+    a.configure_with(
+        vec![a.path("home/proj")],
+        vec!["https://shop.example".into()],
+    );
+    let mut page = login_page();
+    page.elements.push(
+        El::new("e21", "textbox", "Recovery code")
+            .attr("type", "password")
+            .attr("autocomplete", "current-password"),
+    );
+    a.on(page);
+    let (error, text) = a.call("browser_fill", json!({"ref": "e21", "text": "abcd-efgh"}));
+    assert!(error && text.contains("never allowed"), "{text}");
+    assert!(a.sent().is_empty());
 }
 
 #[test]

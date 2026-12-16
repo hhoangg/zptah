@@ -507,6 +507,8 @@ export const MonoBrowserSettingsResultSchema = z.looseObject({
     trust: BrowserTrustSchema.catch("read-only"),
     blockedOrigins: z.array(z.string()),
     allowedOrigins: z.array(z.string()),
+    /** Sites where the Mono may type a password into a password field (an older desktop sends none: never). */
+    devPasswordOrigins: z.array(z.string()).catch([]),
   }),
   profiles: z.array(z.object({ id: z.string(), name: z.string() })),
   /** Always true on current desktops (raising needs only a passkey ticket); false on older ones, which need their opt-in. */
@@ -533,6 +535,7 @@ export const MonoBrowserStatusSchema = z.looseObject({
   allowedOrigins: z.array(z.string()),
   blockedCount: z.number().int().nonnegative(),
   allowedCount: z.number().int().nonnegative(),
+  devPasswordOrigins: z.array(z.string()).catch([]),
   activity: z.array(z.looseObject({ at: z.number(), tool: z.string(), summary: z.string(), site: z.string() })),
 });
 export type MonoBrowserStatus = z.infer<typeof MonoBrowserStatusSchema>;
@@ -545,6 +548,10 @@ export const MonoQuickActionSchema = z.looseObject({
 });
 export type MonoQuickAction = z.infer<typeof MonoQuickActionSchema>;
 
+/** A rule the browser always enforces for every Mono (`payments-ask`, `no-credentials`). Read only. */
+export const MonoHardRuleSchema = z.looseObject({ id: z.string(), title: z.string(), enforced: z.string() });
+export type MonoHardRule = z.infer<typeof MonoHardRuleSchema>;
+
 export const MonoProfileResultSchema = z.looseObject({
   resetFiles: z.object({ label: z.string(), supported: z.boolean(), note: z.string().optional() }).optional().catch(undefined),
   // The heartbeat (0 = off) and the intervals the desktop offers, and whether other Monos may message this one.
@@ -556,6 +563,8 @@ export const MonoProfileResultSchema = z.looseObject({
   // The Mono's actions, defined on the desktop. Absent on an older desktop.
   quickActions: z.array(MonoQuickActionSchema).optional().catch(undefined),
   browser: MonoBrowserStatusSchema.optional().catch(undefined),
+  // The hard rules the browser enforces. Absent on an older desktop.
+  hardRules: z.array(MonoHardRuleSchema).optional().catch(undefined),
 });
 export type MonoProfileResult = z.infer<typeof MonoProfileResultSchema>;
 const MonoSubsessions = z.object({
@@ -1132,7 +1141,7 @@ export const METHODS = {
     result: MonoBrowserSettingsResultSchema,
   }),
   // Lowering (off, a lower level, a blocked site, a narrower allowed list) needs Control only. Raising (on, a profile,
-  // a higher level, unblocking or allowing a site) also needs a single-use `ticket` minted after a passkey re-auth (no
+  // a higher level, unblocking or allowing a site, adding a password site) also needs a single-use `ticket` minted after a passkey re-auth (no
   // desktop opt-in); Full auto also needs `confirmFullAuto`. Any other key is refused.
   "mono.browserUpdate": method({
     class: "control",
@@ -1146,6 +1155,9 @@ export const METHODS = {
       removeBlocked: z.array(z.string().min(1).max(512)).max(16).optional(),
       addAllowed: z.array(z.string().min(1).max(512)).max(16).optional(),
       removeAllowed: z.array(z.string().min(1).max(512)).max(16).optional(),
+      // Adding a site where passwords may be typed is a raise (ticket); removing one is a lowering.
+      addDevPassword: z.array(z.string().min(1).max(512)).max(16).optional(),
+      removeDevPassword: z.array(z.string().min(1).max(512)).max(16).optional(),
       confirmFullAuto: z.boolean().optional(),
       ticket: z.string().min(1).max(4096).optional(),
     }),

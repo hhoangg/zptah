@@ -6458,6 +6458,7 @@ mod tests {
                         allowed_origins: vec![],
                         trust: BrowserLevel::ReadOnly,
                         site: Default::default(),
+                        dev_password_origins: vec![],
                     });
                 });
             })

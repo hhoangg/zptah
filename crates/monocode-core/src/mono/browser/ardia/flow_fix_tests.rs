@@ -1037,6 +1037,7 @@ fn without_act_settings_a_page_is_neither_opened_nor_read() {
     a.up.configure(Config {
         profile: PROFILE.into(),
         origins: Origins::default(),
+        dev_password_origins: Vec::new(),
         output_dir: None,
         database: None,
         act: None,

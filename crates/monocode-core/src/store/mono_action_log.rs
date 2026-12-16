@@ -28,6 +28,31 @@ fn ensure_table(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+/// Appends one row to the action log of the database at `database` (the app's store, opened by
+/// the browser gate on its own thread): the same insert and retention as
+/// [`Store::mono_action_append`].
+pub fn append_mono_action_at(database: &std::path::Path, entry: &Entry) -> Result<i64, String> {
+    let conn = Connection::open(database).map_err(sql)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(sql)?;
+    ensure_table(&conn).map_err(sql)?;
+    let json = serde_json::to_string(entry).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO mono_actions_log (mono_id, at, class, outcome, json) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![entry.mono_id, entry.at as i64, entry.class, entry.outcome.id(), json],
+    )
+    .map_err(sql)?;
+    let seq = conn.last_insert_rowid();
+    let cutoff = entry.at.saturating_sub(MAX_AGE_MS) as i64;
+    conn.execute(
+        "DELETE FROM mono_actions_log WHERE mono_id = ?1 AND (at < ?2 OR seq <= COALESCE(
+           (SELECT seq FROM mono_actions_log WHERE mono_id = ?1 ORDER BY seq DESC LIMIT 1 OFFSET ?3), 0))",
+        params![entry.mono_id, cutoff, MAX_ROWS],
+    )
+    .map_err(sql)?;
+    Ok(seq)
+}
+
 impl Store {
     /// Appends one row and returns its sequence number.
     pub fn mono_action_append(&self, entry: &Entry) -> Result<i64, String> {

@@ -19,7 +19,7 @@ import { createQueryClient } from "@/lib/queryClient";
 import { createAppRouter } from "@/router";
 import { clearHooks } from "@/ui/hooks";
 import { clearSlots } from "@/ui/slots";
-import { originOf, raises, SETUP_OFF_NOTE } from "./MonoBrowserSetup";
+import { devPasswordPatternOf, originOf, raises, SETUP_OFF_NOTE } from "./MonoBrowserSetup";
 import { reloadMonoAccents } from "./monoAccent";
 import { reloadMonoPrefs } from "./monoPrefs";
 import type * as DesktopsApi from "@/features/desktops/api";
@@ -44,7 +44,7 @@ const handlers = FIXTURE_HANDLERS as unknown as Record<string, (p: never, c: nev
 let updates: Array<Record<string, unknown>>;
 let previous: PersistAdapter;
 
-type Setting = { enabled: boolean; profileId: string; profileName: string; trust: "read-only" | "act" | "full-auto"; blockedOrigins: string[]; allowedOrigins: string[] };
+type Setting = { enabled: boolean; profileId: string; profileName: string; trust: "read-only" | "act" | "full-auto"; blockedOrigins: string[]; allowedOrigins: string[]; devPasswordOrigins: string[] };
 let setting: Setting;
 let setupAllowed: boolean;
 const answer = () => ({ monoId: MONO, setting, profiles: [{ id: "p-mono", name: "Mono profile" }], setupAllowed, levels: [], fullAutoWarning: WARNING });
@@ -57,7 +57,7 @@ beforeEach(() => {
   resetMonoSeen();
   previous = registerPersistAdapter(new MemoryPersistAdapter());
   updates = [];
-  setting = { enabled: false, profileId: "", profileName: "", trust: "read-only", blockedOrigins: [], allowedOrigins: [] };
+  setting = { enabled: false, profileId: "", profileName: "", trust: "read-only", blockedOrigins: [], allowedOrigins: [], devPasswordOrigins: [] };
   setupAllowed = true;
   api.requestMonoBrowserTicket.mockReset().mockResolvedValue("ticket-1");
   handlers["mono.browserSettings"] = () => answer();
@@ -67,6 +67,8 @@ beforeEach(() => {
     if (p.trust !== undefined) setting = { ...setting, trust: p.trust as Setting["trust"] };
     if (p.profileId !== undefined) setting = { ...setting, profileId: p.profileId as string, profileName: "Mono profile" };
     if (Array.isArray(p.addBlocked)) setting = { ...setting, blockedOrigins: [...setting.blockedOrigins, ...(p.addBlocked as string[])] };
+    if (Array.isArray(p.addDevPassword)) setting = { ...setting, devPasswordOrigins: [...setting.devPasswordOrigins, ...(p.addDevPassword as string[])] };
+    if (Array.isArray(p.removeDevPassword)) setting = { ...setting, devPasswordOrigins: setting.devPasswordOrigins.filter((origin) => !(p.removeDevPassword as string[]).includes(origin)) };
     return answer();
   }) as never;
 });
@@ -94,7 +96,7 @@ function mount(options: MockLinkOptions = {}, path = `/monos/${MONO}/profile/edi
 }
 
 describe("raises", () => {
-  const off: Setting = { enabled: false, profileId: "", profileName: "", trust: "act", blockedOrigins: ["https://bank.example"], allowedOrigins: ["https://a.example"] };
+  const off: Setting = { enabled: false, profileId: "", profileName: "", trust: "act", blockedOrigins: ["https://bank.example"], allowedOrigins: ["https://a.example"], devPasswordOrigins: ["http://localhost:*"] };
   it("matches the desktop's rule", () => {
     expect(raises(off, { enabled: true })).toBe(true);
     expect(raises(off, { profileId: "p" })).toBe(true);
@@ -105,6 +107,10 @@ describe("raises", () => {
     expect(raises(off, { enabled: false })).toBe(false);
     expect(raises(off, { trust: "read-only" })).toBe(false);
     expect(raises(off, { addBlocked: ["https://x.example"] })).toBe(false);
+    // A new password site is a raise; one already listed, or removing one, is not.
+    expect(raises(off, { addDevPassword: ["*.test"] })).toBe(true);
+    expect(raises(off, { addDevPassword: ["http://localhost:*"] })).toBe(false);
+    expect(raises(off, { removeDevPassword: ["http://localhost:*"] })).toBe(false);
     // The first allowed site narrows an open list, so it is a lowering.
     expect(raises({ ...off, allowedOrigins: [] }, { addAllowed: ["https://a.example"] })).toBe(false);
     expect(raises({ ...off, allowedOrigins: [] }, { removeAllowed: ["https://a.example"] })).toBe(false);
@@ -113,6 +119,14 @@ describe("raises", () => {
     expect(originOf("example.com/path")).toBe("https://example.com");
     expect(originOf("*.example.com")).toBeNull();
     expect(originOf("ftp://example.com")).toBeNull();
+  });
+  it("reads password site patterns, wildcards included", () => {
+    expect(devPasswordPatternOf(" http://localhost:* ")).toBe("http://localhost:*");
+    expect(devPasswordPatternOf("*.test")).toBe("*.test");
+    expect(devPasswordPatternOf("Staging.Example.com")).toBe("https://staging.example.com");
+    expect(devPasswordPatternOf("https://staging.example.com/login")).toBeNull();
+    expect(devPasswordPatternOf("ftp://example.com")).toBeNull();
+    expect(devPasswordPatternOf("*.")).toBeNull();
   });
 });
 
@@ -177,6 +191,23 @@ describe("Browser in Edit Mono", () => {
     fireEvent.click(within(section).getByRole("switch", { name: "Use the browser" }));
     expect(await within(section).findByText(/Passkey confirmation was cancelled/)).toBeInTheDocument();
     expect(updates).toHaveLength(0);
+  });
+
+  it("adds a password site only after a passkey ticket and removes one without", async () => {
+    setting = { ...setting, enabled: true, profileId: "p-mono", trust: "act" };
+    mount();
+    const section = await screen.findByTestId("mono-browser-setup");
+    expect(within(section).getByText(/Only on these sites may the Mono type a password/)).toBeInTheDocument();
+    fireEvent.change(within(section).getByLabelText("Add to passwords on development sites"), { target: { value: "http://localhost:*" } });
+    fireEvent.click(within(within(section).getByLabelText("Add to passwords on development sites").closest("form") as HTMLElement).getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(updates).toHaveLength(1));
+    expect(api.requestMonoBrowserTicket).toHaveBeenCalledWith(DESKTOP_ID, "device-1", MONO);
+    expect(updates[0]).toEqual({ monoId: MONO, addDevPassword: ["http://localhost:*"], ticket: "ticket-1" });
+    api.requestMonoBrowserTicket.mockClear();
+    fireEvent.click(await within(section).findByRole("button", { name: "Remove http://localhost:*" }));
+    await waitFor(() => expect(updates).toHaveLength(2));
+    expect(updates[1]).toEqual({ monoId: MONO, removeDevPassword: ["http://localhost:*"] });
+    expect(api.requestMonoBrowserTicket).not.toHaveBeenCalled();
   });
 
   it("shows the desktop's refusal", async () => {

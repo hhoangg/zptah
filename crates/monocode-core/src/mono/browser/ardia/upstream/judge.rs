@@ -211,6 +211,8 @@ impl ArdiaUpstream {
                 "A character key is only sent into a text field zptah can see: here the focus is on nothing, on something that is not a text field, or on something zptah could not read, and a page can act on a key (shortcuts) or the key could land in a password field. Use browser_type or browser_fill with the ref of the field, or press it with the ref of the field.".into(),
             ));
         }
+        // A password field on a development site the user listed: the one place a password is typed.
+        let mut dev_password = false;
         if types {
             if read.attrs.type_unreadable || read.attrs.autocomplete_unreadable {
                 return Err(deny(
@@ -220,16 +222,28 @@ impl ArdiaUpstream {
                 ));
             }
             if let Some(why) = fresh::secret_field(&name, &read.attrs) {
-                if rows {
-                    self.post_password_notice(page);
+                let dev = self.config().dev_password_origins;
+                let allowed = fresh::dev_password_field(&name, &read.attrs)
+                    .then(|| crate::mono::browser::dev_passwords::allowing(&dev, page))
+                    .flatten()
+                    .map(str::to_owned);
+                if let Some(entry) = allowed {
+                    dev_password = true;
+                    if rows {
+                        self.log_dev_password(id, page, &entry);
+                    }
+                } else {
+                    if rows {
+                        self.post_password_notice(page);
+                    }
+                    return Err(deny(
+                        AuditDecision::Invariant,
+                        why,
+                        format!(
+                            "Not allowed: {why}. Ask the user to enter it themselves, then continue."
+                        ),
+                    ));
                 }
-                return Err(deny(
-                    AuditDecision::Invariant,
-                    why,
-                    format!(
-                        "Not allowed: {why}. Ask the user to enter it themselves, then continue."
-                    ),
-                ));
             }
         }
 
@@ -554,6 +568,7 @@ impl ArdiaUpstream {
                 action.page_heading = &heading;
                 action.page_vi = vi;
                 action.typed = plan.typed.as_deref();
+                action.dev_password = dev_password;
                 action.declared.extend(declared.iter().copied());
                 action.ext = if plan.op == Op::Hover {
                     BTreeSet::new()
@@ -651,5 +666,32 @@ impl ArdiaUpstream {
             categories: ev.categories.clone(),
         };
         Ok(Judged { ev, sig })
+    }
+}
+
+impl ArdiaUpstream {
+    /// Writes the Mono's action log row for a password it may type on a development site the
+    /// user allowed (`dev_passwords`). The value is never written, only where and which entry
+    /// allowed it. A row that cannot be written is dropped; the log never blocks the browser.
+    fn log_dev_password(&self, id: i64, page: &str, entry: &str) {
+        use crate::mono::action_log::{Approver, Entry, Outcome};
+        let Some(database) = self.config().database else {
+            return;
+        };
+        let origin = crate::mono::browser::gate::origins::origin_of(page).unwrap_or_default();
+        let now = crate::time::now_ms();
+        let mut row = Entry::new(
+            now,
+            &self.mono_id,
+            id,
+            "browser.devPassword",
+            &json!({"origin": origin, "allowedBy": entry}),
+            &crate::mono::autonomy::Intent::default(),
+            Some(crate::mono::autonomy::NO_CREDENTIALS.id),
+        )
+        .with(now, Outcome::Done);
+        row.class = crate::mono::autonomy::Class::Browser.id().to_owned();
+        row.approver = Some(Approver::DevPasswords);
+        let _ = crate::store::append_mono_action_at(&database, &row);
     }
 }

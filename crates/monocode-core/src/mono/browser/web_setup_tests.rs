@@ -16,6 +16,7 @@ fn on() -> MonoBrowser {
         allowed_origins: vec!["https://a.example".into(), "https://b.example".into()],
         trust: BrowserLevel::FullAuto,
         site: Default::default(),
+        dev_password_origins: vec![],
     }
 }
 
@@ -305,4 +306,31 @@ fn origins_are_checked_for_count_length_scheme_and_wildcards() {
     // A path, a query and credentials are dropped: only the origin is kept.
     let c = parse(&json!({"addBlocked": ["https://user:pw@a.example/x?y=1#z"]})).unwrap();
     assert_eq!(c.add_blocked, vec!["https://a.example".to_owned()]);
+}
+
+#[test]
+fn a_development_site_for_passwords_needs_a_ticket_and_removing_one_does_not() {
+    let before = on();
+    let add = change(json!({"addDevPassword": ["http://localhost:*", "*.TEST"]}));
+    assert_eq!(
+        apply(&before, &add, &known(), NOTHING),
+        Err(Refusal::TicketRequired)
+    );
+    let after = apply(&before, &add, &known(), TICKET).unwrap();
+    assert_eq!(
+        after.dev_password_origins,
+        vec!["http://localhost:*", "*.test"]
+    );
+    assert!(describe(&before, &after).contains("development sites for passwords"));
+    assert_eq!(
+        view(&after)["devPasswordOrigins"],
+        json!(["http://localhost:*", "*.test"])
+    );
+    // Removing one only lowers: Control is enough.
+    let remove = change(json!({"removeDevPassword": ["*.test"]}));
+    let lowered = apply(&after, &remove, &known(), NOTHING).unwrap();
+    assert_eq!(lowered.dev_password_origins, vec!["http://localhost:*"]);
+    // A bad entry is refused.
+    assert!(parse(&json!({"addDevPassword": ["https://a.test/login"]})).is_err());
+    assert!(parse(&json!({"addDevPassword": "localhost"})).is_err());
 }

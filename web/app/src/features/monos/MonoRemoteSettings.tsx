@@ -3,7 +3,7 @@
 // level and its origin rules are changed on the computer and never over this link (H-03, G4). A desktop that does not
 // send these fields (an older one) shows none of the groups.
 import { useState } from "react";
-import { MONO_HEARTBEAT_MINUTES, type MonoBrowserStatus } from "@monoptah/protocol";
+import { MONO_HEARTBEAT_MINUTES, type MonoBrowserStatus, type MonoHardRule } from "@monoptah/protocol";
 import { useLinkQuery } from "@/data";
 import { cn } from "@/lib/utils";
 import { Notice } from "@/ui/Notice";
@@ -32,7 +32,24 @@ export function MonoRemoteSettings({ monoId, save }: RemoteSettingsProps) {
     <>
       {typeof data.heartbeatMinutes === "number" ? <HeartbeatGroup minutes={data.heartbeatMinutes} offered={data.heartbeatIntervals} save={save} /> : null}
       {typeof data.acceptPeerMessages === "boolean" ? <PeerMessagesGroup accepts={data.acceptPeerMessages} save={save} /> : null}
+      {data.hardRules && data.hardRules.length > 0 ? <HardRulesGroup rules={data.hardRules} /> : null}
     </>
+  );
+}
+
+/** The rules the browser always enforces for this Mono, as text: neither the Mono nor this device can change them. */
+export function HardRulesGroup({ rules }: { rules: readonly MonoHardRule[] }) {
+  return (
+    <Group title="Hard rules">
+      <ul data-testid="mono-hard-rules" aria-label="Hard rules" className="flex flex-col">
+        {rules.map((rule) => (
+          <li key={rule.id} className="px-2 py-2">
+            <span className="block text-row">{rule.title}</span>
+            {rule.enforced ? <span className="block text-meta text-muted-text">{rule.enforced}</span> : null}
+          </li>
+        ))}
+      </ul>
+    </Group>
   );
 }
 
@@ -131,6 +148,7 @@ export function BrowserStatusGroup({ browser }: { browser: MonoBrowserStatus }) 
               <div className="px-2 pb-1 text-meta text-muted-text">{TRUST_NOTE[browser.trust]}</div>
               <OriginRow label="Allowed sites" count={browser.allowedCount} origins={browser.allowedOrigins} empty="Any site" />
               <OriginRow label="Blocked sites" count={browser.blockedCount} origins={browser.blockedOrigins} empty="None" />
+              <OriginRow label="Passwords on development sites" count={browser.devPasswordOrigins?.length ?? 0} origins={browser.devPasswordOrigins ?? []} empty="Never" />
             </>
           ) : null}
         </dl>

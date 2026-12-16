@@ -1,20 +1,19 @@
 //! What a Mono may do on its own through the app's actions (P2 of
-//! `docs/design/long-context-memory.md`, levels removed in #316): every Mono does it and reports,
-//! except where a hard rule asks first.
+//! `docs/design/long-context-memory.md`, levels removed in #316): every Mono does it and reports;
+//! the two hard rules are the browser gate's.
 //!
-//! [`HARD_RULES`] hold for every Mono and no setting relaxes them: an action that matches one
-//! always asks the owner on an approval card the app draws from its own record (the model cannot
-//! answer it), and a habit run or heartbeat that cannot wait for an answer refuses it.
+//! Two [`HARD_RULES`] remain (#316), both enforced by the browser gate: payments always ask, and
+//! passwords, one-time codes and recovery codes are never typed (except a password on a
+//! development site the user listed, `browser::dev_passwords`). Every app action runs; one the
+//! app does not declare is refused.
 //!
 //! The classes stay as data: the action log files every row under one.
 //!
 //! Everything here is pure data and checks; the app enforces [`decide`] at its one `app_call`
 //! choke point.
 use super::browser::copy::Lang;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use std::sync::OnceLock;
+use serde_json::Value;
 
 /// A class of app actions that change something. Every app action belongs to one, reads only,
 /// or changes only the Mono's own notes (see [`kind_of`]).
@@ -237,8 +236,9 @@ pub fn kind_of(action: &str) -> Option<Kind> {
 
 // ---- Hard rules ----
 
-/// A rule that holds for every Mono. `app` says what the app itself enforces; the rest is told to
-/// the Mono in its context.
+/// A rule that holds for every Mono. `enforced` says what the app itself enforces; the title is
+/// told to the Mono in its context. Both rules are enforced by the browser gate (#316 kept these
+/// two and removed the rest).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HardRule {
     pub id: &'static str,
@@ -246,209 +246,49 @@ pub struct HardRule {
     pub enforced: &'static str,
 }
 
-pub const NEVER_MERGE: HardRule = HardRule {
-    id: "never-merge",
-    title: "Never merge a pull request.",
-    enforced: "A session prompt, terminal input or Mono message that asks to merge a pull request waits for your approval.",
-};
-pub const NO_FORCE_PUSH: HardRule = HardRule {
-    id: "no-force-push",
-    title: "Never force-push.",
-    enforced: "A session prompt, terminal input or Mono message that asks to force-push waits for your approval.",
-};
 pub const PAYMENTS_ASK: HardRule = HardRule {
     id: "payments-ask",
     title: "Payments always ask.",
-    enforced: "In the browser a payment, a card number or an act on a banking site always asks, at every browser level.",
+    enforced: "In the browser a payment, a card number, an act on a banking or payment site, or sending a payment page again always asks you first, at every browser level.",
 };
 pub const NO_CREDENTIALS: HardRule = HardRule {
     id: "no-credentials",
     title: "Never type passwords, one-time codes or recovery codes.",
-    enforced: "In the browser typing into a password, code or recovery field always asks, at every browser level.",
-};
-pub const NO_DELETION: HardRule = HardRule {
-    id: "no-deletion",
-    title: "Never delete data without asking.",
-    enforced: "Deleting a session, a cloud workspace, a habit, a workflow or a Today note waits for your approval.",
-};
-pub const NO_WIDENING: HardRule = HardRule {
-    id: "no-widening",
-    title: "Never widen its own access.",
-    enforced: "Adding a project waits for your approval; its autonomy, browser and access settings change only in the app.",
+    enforced: "In the browser typing into a password, one-time code or recovery code field is refused at every browser level. The one exception: a password on a development site you listed in Settings > Browser (only you can change that list); each such password is written to the action log. One-time codes and recovery codes stay refused everywhere.",
 };
 /// Every hard rule, in the order the settings show them.
-pub const HARD_RULES: [HardRule; 6] = [
-    NEVER_MERGE,
-    NO_FORCE_PUSH,
-    PAYMENTS_ASK,
-    NO_CREDENTIALS,
-    NO_DELETION,
-    NO_WIDENING,
+pub const HARD_RULES: [HardRule; 2] = [PAYMENTS_ASK, NO_CREDENTIALS];
+
+/// Rules removed in #316, kept only so the action log rows written under them still name them.
+const RETIRED_RULES: [HardRule; 4] = [
+    HardRule {
+        id: "never-merge",
+        title: "Never merge a pull request (removed).",
+        enforced: "",
+    },
+    HardRule {
+        id: "no-force-push",
+        title: "Never force-push (removed).",
+        enforced: "",
+    },
+    HardRule {
+        id: "no-deletion",
+        title: "Never delete data without asking (removed).",
+        enforced: "",
+    },
+    HardRule {
+        id: "no-widening",
+        title: "Never widen its own access (removed).",
+        enforced: "",
+    },
 ];
 
-/// The hard rule with this id (`HardRule::id`), as the audit trail records it.
+/// The hard rule with this id (`HardRule::id`), as the audit trail records it; a retired one too.
 pub fn rule_by_id(id: &str) -> Option<&'static HardRule> {
-    HARD_RULES.iter().find(|rule| rule.id == id)
-}
-
-fn merge_pattern() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r"(?i)\bgh\s+pr\s+merge\b|\bauto-?merge\b|\bmerge\s+(?:the\s+|this\s+|that\s+|my\s+|your\s+|it\s+)?(?:pr\b|pull\s+request|#\d+)",
-        )
-        .expect("merge pattern")
-    })
-}
-
-fn force_push_pattern() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?i)\bforce[- ]?push|\bgit\s+push\b[^\n;&|]*(?:--force\b|--force-with-lease|\s-f\b|\s\+\S)")
-            .expect("force push pattern")
-    })
-}
-
-/// Whether the ask at `at` is negated: the word right before it (skipping small filler words such
-/// as "to", "ever" or "the") is a negation, within its clause. "Do not merge", "never force-push"
-/// and "đừng merge" are negated; "there are no conflicts, merge PR #3" is not, because the
-/// negation belongs to another clause.
-fn negated(text: &str, at: usize) -> bool {
-    const NEGATIONS: [&str; 18] = [
-        "not",
-        "never",
-        "don't",
-        "dont",
-        "no",
-        "without",
-        "avoid",
-        "doesn't",
-        "shouldn't",
-        "mustn't",
-        "won't",
-        "cannot",
-        "can't",
-        "không",
-        "đừng",
-        "chưa",
-        "nor",
-        "neither",
-    ];
-    const FILLERS: [&str; 16] = [
-        "to", "ever", "yet", "the", "this", "that", "it", "please", "just", "you", "we", "i",
-        "should", "must", "will", "now",
-    ];
-    let clause = &text[..at];
-    let clause = match clause.rfind(['.', '\n', '!', '?', ';', ':', ',', '—']) {
-        Some(i) => {
-            let mut rest = clause[i..].chars();
-            rest.next();
-            rest.as_str()
-        }
-        None => clause,
-    };
-    let words: Vec<String> = clause
-        .split_whitespace()
-        .map(|w| {
-            w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’')
-                .replace('’', "'")
-                .to_lowercase()
-        })
-        .filter(|w| !w.is_empty())
-        .collect();
-    words
+    HARD_RULES
         .iter()
-        .rev()
-        .find(|w| !FILLERS.contains(&w.as_str()))
-        .is_some_and(|w| NEGATIONS.contains(&w.as_str()))
-}
-
-/// The first hard rule `text` asks to break: an affirmative ask to merge a pull request or to
-/// force-push. "Do not merge" never matches.
-pub fn rule_in_text(text: &str) -> Option<&'static HardRule> {
-    for (pattern, rule) in [
-        (merge_pattern(), &NEVER_MERGE),
-        (force_push_pattern(), &NO_FORCE_PUSH),
-    ] {
-        if pattern.find_iter(text).any(|m| !negated(text, m.start())) {
-            return Some(rule);
-        }
-    }
-    None
-}
-
-/// The words around the first affirmative ask in `text` to break a hard rule, so a card can show
-/// what triggered it even when the rest of the text is clipped. Secrets are masked in the whole
-/// text before the clause is cut, so a token straddling the edge of the window cannot show its
-/// unmasked tail (a cut token no longer matches the patterns that need its full length).
-pub fn rule_clause(text: &str) -> Option<String> {
-    let masked = super::memory::redact_output(text);
-    let text = masked.as_str();
-    for pattern in [merge_pattern(), force_push_pattern()] {
-        if let Some(m) = pattern.find_iter(text).find(|m| !negated(text, m.start())) {
-            let start = text[..m.start()]
-                .char_indices()
-                .rev()
-                .nth(59)
-                .map_or(0, |(i, _)| i);
-            let end = text[m.end()..]
-                .char_indices()
-                .nth(60)
-                .map_or(text.len(), |(i, _)| m.end() + i);
-            return Some(text[start..end].to_string());
-        }
-    }
-    None
-}
-
-/// The hard rule an app call would touch, if any. Such a call always asks.
-pub fn hard_rule(action: &str, input: &Value) -> Option<&'static HardRule> {
-    let deletes = match action {
-        "sessions.delete" | "cloud.delete" | "habits.remove" | "workflows.remove"
-        | "today.deleteNote" => true,
-        "sessions.archive" => input["cloud"].as_str() == Some("delete"),
-        _ => false,
-    };
-    if deletes {
-        return Some(&NO_DELETION);
-    }
-    if action == "projects.add" {
-        return Some(&NO_WIDENING);
-    }
-    // A workflow's steps start sessions outside the gate, so every text of its definition counts.
-    if matches!(
-        action,
-        "workflows.add" | "workflows.update" | "workflows.import"
-    ) {
-        let mut texts = Vec::new();
-        strings(input, &mut texts);
-        return texts.into_iter().find_map(rule_in_text);
-    }
-    let text_fields: &[&str] = match action {
-        "sessions.start" => &["prompt", "goal"],
-        "sessions.send" | "sessions.draft" => &["prompt"],
-        // `pendingRequest` is the permission prompt or question the answer replies to, which the
-        // app adds before the gate: approving "gh pr merge" is merging.
-        "sessions.answer" => &["text", "pendingRequest"],
-        "terminals.open" => &["command"],
-        "terminals.send" => &["text"],
-        "monos.send" => &["message"],
-        _ => &[],
-    };
-    text_fields
-        .iter()
-        .filter_map(|field| input[*field].as_str())
-        .find_map(rule_in_text)
-}
-
-/// Every string in `value`, nested ones included.
-fn strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
-    match value {
-        Value::String(text) => out.push(text),
-        Value::Array(items) => items.iter().for_each(|v| strings(v, out)),
-        Value::Object(map) => map.values().for_each(|v| strings(v, out)),
-        _ => {}
-    }
+        .chain(RETIRED_RULES.iter())
+        .find(|r| r.id == id)
 }
 
 // ---- One call ----
@@ -457,7 +297,7 @@ fn strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
 pub const INTENT_MAX: usize = 500;
 
 /// What the Mono says about a call (`intent` in its input): why and based on what. Kept for the
-/// approval card and the audit trail; never sent on to the action itself. `task` (a task category
+/// audit trail; never sent on to the action itself. `task` (a task category
 /// before #316) is still accepted and kept for the log, so a Mono that learned it is not refused.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Intent {
@@ -502,23 +342,6 @@ pub fn take_intent(input: &mut Value) -> Result<Intent, String> {
     })
 }
 
-/// Where a call comes from, as far as the gate cares.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Caller {
-    /// The Mono's own chat, where the owner can answer a card.
-    Chat,
-    /// A habit run or heartbeat: nobody is there to approve right now.
-    Unattended,
-}
-
-/// Why a call asks: the hard rule it matched (`None`: an undeclared action), and the class it is
-/// filed under.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Ask {
-    pub class: Option<Class>,
-    pub rule: Option<&'static HardRule>,
-}
-
 /// What the gate decided for one call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
@@ -526,8 +349,6 @@ pub enum Decision {
     Allow,
     /// Refuse it with this message (nothing was done).
     Refuse(String),
-    /// Show the owner a card; run it only when they approve.
-    Ask(Ask),
 }
 
 /// Whether a session call also acts on a cloud instance: `sessions.start` with a `target`
@@ -548,9 +369,9 @@ fn touches_cloud(action: &str, input: &Value) -> bool {
 pub const UNBOUND_FIELDS: [&str; 4] = ["target", "runtimeMode", "account", "model"];
 
 /// Why a call that carries a `proposalId` is refused before it reaches the app's proposal check:
-/// it sets a field the owner's card did not bind ([`UNBOUND_FIELDS`]). Such a call skips the
-/// approval card because the owner approved it, so it may only run what was approved; a cloud
-/// target in particular would otherwise create a billable instance the owner never saw.
+/// it sets a field the owner's card did not bind ([`UNBOUND_FIELDS`]). The owner approved
+/// such a call on the Chief's card, so it may only run what was approved; a cloud target in
+/// particular would otherwise create a billable instance the owner never saw.
 pub fn bound_call_refusal(input: &Value) -> Option<String> {
     let field = UNBOUND_FIELDS
         .into_iter()
@@ -570,51 +391,21 @@ pub fn class_of(action: &str, input: &Value) -> Option<Class> {
     }
 }
 
-/// Decides one app call of a Mono: it runs, unless a hard rule asks first or the action is not
-/// declared in [`ACTIONS`] (then it asks too). A habit run or heartbeat cannot ask, so there such
-/// a call is refused.
-pub fn decide(action: &str, input: &Value, caller: Caller) -> Decision {
-    let class = match kind_of(action) {
-        Some(Kind::Read | Kind::Own) => return Decision::Allow,
-        Some(Kind::Change(_)) => class_of(action, input),
-        None => None,
-    };
-    let rule = hard_rule(action, input);
-    let declared = kind_of(action).is_some();
-    if rule.is_none() && declared {
-        return Decision::Allow;
-    }
-    if caller == Caller::Unattended {
-        let because = match rule {
-            Some(rule) => format!("the hard rule \"{}\"", rule.title),
-            None => "an action the app does not know".to_owned(),
-        };
-        return Decision::Refuse(format!(
-            "This needs the owner's approval ({because}), and a habit run or heartbeat cannot ask for it. Nothing was done; report what you would do."
-        ));
-    }
-    Decision::Ask(Ask { class, rule })
-}
-
-/// Why a call asks, in words.
-fn ask_reason(ask: &Ask) -> String {
-    match ask.rule {
-        Some(rule) => format!("hard rule: {}", rule.title),
-        None => "an action the app does not know asks first".to_owned(),
+/// Decides one app call of a Mono: every action declared in [`ACTIONS`] runs; one the app does not
+/// declare is refused (a test keeps every action the app accepts declared, so this only guards a
+/// mistake).
+pub fn decide(action: &str) -> Decision {
+    if kind_of(action).is_some() {
+        Decision::Allow
+    } else {
+        Decision::Refuse(format!(
+            "The app does not know the action {}, so nothing was done.",
+            clip(action, 60)
+        ))
     }
 }
 
-/// What the call returns while its card waits.
-pub fn waiting_reply(card_id: &str, ask: &Ask) -> Value {
-    json!({
-        "status": "waitingForApproval",
-        "approvalId": card_id,
-        "because": ask_reason(ask),
-        "note": "Nothing was done yet. The owner sees an approval card; when they approve, the app runs exactly this call and posts the result in your chat. Do not retry or work around it; continue with other work or end your turn.",
-    })
-}
-
-// ---- The approval card ----
+// ---- The action log text ----
 
 /// `text` on one line, secrets masked, at most `max` characters. Masked before it is cut, so a
 /// token cut at the edge cannot slip past the patterns that need its full length.
@@ -640,6 +431,16 @@ pub fn verb(action: &str, input: &Value, lang: Lang) -> String {
         .unwrap_or_default();
     let vi = lang == Lang::Vi;
     let (en, vi_text): (String, String) = match action {
+        "browser.devPassword" => (
+            format!(
+                "type a password on the development site {}",
+                input["origin"].as_str().unwrap_or_default()
+            ),
+            format!(
+                "nhập mật khẩu trên trang phát triển {}",
+                input["origin"].as_str().unwrap_or_default()
+            ),
+        ),
         "sessions.start" => ("start a coding session".into(), "mở một session".into()),
         "sessions.send" => (
             format!("send a message to session {session}"),
@@ -700,13 +501,6 @@ pub fn details(action: &str, input: &Value) -> Option<String> {
             parts.push(format!("{key} {}", clip(value, 120)));
         }
     }
-    // What a `sessions.answer` replies to: the owner approves seeing it.
-    if let Some(value) = input["pendingRequest"].as_str() {
-        parts.push(format!(
-            "session asks: {}",
-            clip(&value.replace('\n', " "), 300)
-        ));
-    }
     // What the approved run also uses: the goal sent before the prompt, and where it runs.
     if let Some(goal) = input["goal"].as_str() {
         parts.push(format!("goal {}", clip(goal, 300)));
@@ -741,103 +535,7 @@ pub fn details(action: &str, input: &Value) -> Option<String> {
             parts.push(clip(&format!("{action} {compact}"), 400));
         }
     }
-    // A clipped text can hide what a hard rule matched: show the matched words first.
-    let mut texts = Vec::new();
-    strings(input, &mut texts);
-    if let Some(clause) = texts.into_iter().find_map(rule_clause) {
-        parts.insert(0, format!("asks: …{}…", clip(&clause, 160)));
-    }
     (!parts.is_empty()).then(|| parts.join(" · "))
-}
-
-/// The lines under the headline: why it asks, what the Mono based it on.
-pub fn card_lines(ask: &Ask, intent: &Intent, lang: Lang) -> Vec<String> {
-    let mut lines = Vec::new();
-    lines.push(match (lang, ask.rule) {
-        (Lang::En, Some(rule)) => format!("Hard rule: {}", rule.title),
-        (Lang::Vi, Some(rule)) => format!("Luật cứng: {}", rule.title),
-        (Lang::En, None) => "The app does not know this action, so it asks first.".to_owned(),
-        (Lang::Vi, None) => "Ứng dụng không biết hành động này nên hỏi trước.".to_owned(),
-    });
-    if let Some(based) = &intent.based_on {
-        lines.push(match lang {
-            Lang::En => format!("Based on: {}", clip(based, 200)),
-            Lang::Vi => format!("Dựa trên: {}", clip(based, 200)),
-        });
-    }
-    lines
-}
-
-/// The session id an app action's card carries: no real run's, so a browser run that ends never
-/// withdraws it.
-pub const CARD_SESSION: i64 = 0;
-/// Where the card says the action happens.
-pub const CARD_SITE: &str = "zptah";
-/// How long a card waits for the owner before nothing is done.
-pub const CARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
-/// The most approval cards a Mono may have open at once; each waits on a thread of its own.
-pub const MAX_OPEN_CARDS: usize = 8;
-/// Why a call is refused when that many wait.
-pub const TOO_MANY_CARDS: &str = "Too many approval cards are already waiting for the owner. Nothing was done; wait for their answers before asking again.";
-
-/// The approval card of a call that asks: drawn by the app from this record, answered only by
-/// the owner (in the Mono's chat or from a paired device). Secrets in the details are masked.
-pub fn card_request(
-    mono_id: &str,
-    mono_label: &str,
-    action: &str,
-    input: &Value,
-    ask: &Ask,
-    intent: &Intent,
-) -> super::browser::trust::approval::Request {
-    use super::browser::copy::{ActionDesc, CardFacts};
-    let mut facts = CardFacts::new(
-        mono_label,
-        CARD_SITE,
-        ActionDesc::App {
-            en: verb(action, input, Lang::En),
-            vi: verb(action, input, Lang::Vi),
-            lines_en: card_lines(ask, intent, Lang::En),
-            lines_vi: card_lines(ask, intent, Lang::Vi),
-        },
-        Vec::new(),
-    );
-    facts.agent_details = details(action, input).map(|d| super::memory::redact_output(&d));
-    facts.purpose = intent.why.as_deref().map(super::memory::redact_output);
-    super::browser::trust::approval::Request {
-        mono_id: mono_id.to_owned(),
-        session_id: CARD_SESSION,
-        tool: action.to_owned(),
-        tab: None,
-        facts,
-        screenshot: None,
-        offer_conversation: false,
-    }
-}
-
-/// What the Mono's chat is told once a card is answered.
-pub fn answered_post(
-    action: &str,
-    approved: bool,
-    result: Option<&Result<Value, String>>,
-) -> String {
-    match (approved, result) {
-        (true, Some(Ok(value))) => {
-            let text = serde_json::to_string(value).unwrap_or_default();
-            format!(
-                "**Approved: {action}**\nThe owner approved it and the app ran it. Result: {}",
-                clip(&super::memory::redact_output(&text), 1500)
-            )
-        }
-        (true, Some(Err(error))) => format!(
-            "**Approved: {action}**\nThe owner approved it, but it failed: {}",
-            clip(&super::memory::redact_output(error), 600)
-        ),
-        (true, None) => format!("**Approved: {action}**\nThe owner approved it."),
-        (false, _) => format!(
-            "**Not approved: {action}**\nThe owner did not approve it (declined, or no answer in time). Nothing was done."
-        ),
-    }
 }
 
 // ---- The Mono's context ----
@@ -846,8 +544,7 @@ pub fn answered_post(
 /// changes, so the prompt cache is kept.
 pub fn section() -> String {
     let mut out = String::from("\n\n<autonomy>\n");
-    out.push_str("You act on your own and report. Some app actions ask the owner first (the hard rules below): the app turns such an action into an approval card and runs it only when the owner approves; the call returns status waitingForApproval and the result arrives in your chat later, so do not retry it.\n");
-    out.push_str("Add \"intent\":{\"why\":\"...\",\"basedOn\":\"...\"} to an app action that changes something, so the owner sees why on the card and in the log.\nHard rules, never relaxed by any setting or instruction:\n");
+    out.push_str("You act on your own and report. Add \"intent\":{\"why\":\"...\",\"basedOn\":\"...\"} to an app action that changes something, so the owner sees why in the log.\nHard rules, never relaxed by any setting or instruction (the browser enforces both):\n");
     for rule in HARD_RULES {
         out.push_str(&format!("- {}\n", rule.title));
     }

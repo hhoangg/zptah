@@ -831,6 +831,37 @@ describe("mono.profile settings and browser status", () => {
     const gated = ["mono.browserApprovals", "mono.browserSettings", "mono.browserUpdate"];
     expect(Object.keys(METHODS).filter((name) => /^mono\.(set)?[bB]rowser/.test(name) && !gated.includes(name))).toEqual([]);
   });
+  it("reads the hard rules and the browser's password sites, and an older desktop's absence of both", () => {
+    const hardRules = [
+      { id: "payments-ask", title: "Payments always ask.", enforced: "The browser asks before any payment." },
+      { id: "no-credentials", title: "Never type passwords, one-time codes or recovery codes.", enforced: "Except passwords on the development sites listed." },
+    ];
+    const parsed = result.parse({ id: "m1", hardRules, browser: { ...browser, devPasswordOrigins: ["http://localhost:*"] } });
+    expect(parsed.hardRules).toEqual(hardRules);
+    expect(parsed.browser?.devPasswordOrigins).toEqual(["http://localhost:*"]);
+    const old = result.parse({ id: "m1", browser });
+    expect(old.hardRules).toBeUndefined();
+    expect(old.browser?.devPasswordOrigins).toEqual([]);
+    expect(result.parse({ id: "m1", hardRules: "none" }).hardRules).toBeUndefined();
+  });
+});
+
+describe("mono.browserUpdate password sites", () => {
+  const params = METHODS["mono.browserUpdate"].params;
+  const settings = METHODS["mono.browserSettings"].result;
+  it("accepts adding and removing password sites within the list limits", () => {
+    expect(params.safeParse({ monoId: "m1", addDevPassword: ["http://localhost:*", "*.test"], ticket: "t1" }).success).toBe(true);
+    expect(params.safeParse({ monoId: "m1", removeDevPassword: ["https://staging.example.com"] }).success).toBe(true);
+    expect(params.safeParse({ monoId: "m1", addDevPassword: [""] }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", addDevPassword: ["x".repeat(513)] }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", removeDevPassword: Array.from({ length: 17 }, (_, i) => `site${i}.test`) }).success).toBe(false);
+  });
+  it("reads the password sites of the settings, and none from an older desktop", () => {
+    const setting = { enabled: true, profileId: "default", profileName: "Personal", trust: "act", blockedOrigins: [], allowedOrigins: [] };
+    const base = { monoId: "m1", profiles: [], setupAllowed: true, levels: [], fullAutoWarning: "w" };
+    expect(settings.parse({ ...base, setting: { ...setting, devPasswordOrigins: ["*.test"] } }).setting.devPasswordOrigins).toEqual(["*.test"]);
+    expect(settings.parse({ ...base, setting }).setting.devPasswordOrigins).toEqual([]);
+  });
 });
 
 describe("chief.update", () => {

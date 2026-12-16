@@ -320,6 +320,51 @@ pub fn secret_field(name: &str, attrs: &Attrs) -> Option<&'static str> {
         .then_some("this field is named like a password or a one-time code, which is never typed")
 }
 
+/// Whether a field [`secret_field`] refuses is a password and only a password: the page says so
+/// (`type=password` or a password `autocomplete`), and nothing about it reads like a one-time code
+/// or a recovery code. Only such a field may be typed into on a development site the user allowed
+/// (`dev_passwords`); a code never is.
+pub fn dev_password_field(name: &str, attrs: &Attrs) -> bool {
+    let ty = attrs.input_type.as_deref().unwrap_or("").to_lowercase();
+    let ac = attrs.autocomplete.as_deref().unwrap_or("").to_lowercase();
+    let ac_has = |token: &str| ac.split_whitespace().any(|t| t == token);
+    let says_password = ty == "password" || ac_has("current-password") || ac_has("new-password");
+    if !says_password || ac_has("one-time-code") {
+        return false;
+    }
+    let sets = field_attr_sets(name, attrs);
+    let code_like = sets.iter().any(|set| {
+        classify_field(&FieldAttrs {
+            input_type: String::new(),
+            autocomplete: String::new(),
+            ..set.clone()
+        }) == FieldKind::Otp
+            || [&set.name, &set.id, &set.label, &set.placeholder]
+                .iter()
+                .any(|text| {
+                    let plain = normalize(text).joined(true);
+                    plain.split(' ').any(|word| {
+                        matches!(
+                            word,
+                            "code"
+                                | "codes"
+                                | "otp"
+                                | "totp"
+                                | "2fa"
+                                | "mfa"
+                                | "pin"
+                                | "recovery"
+                                | "backup"
+                                | "token"
+                                | "passcode"
+                                | "ma"
+                        )
+                    })
+                })
+    });
+    !code_like
+}
+
 /// The kind of a field for the classifier (card, ID, bank and the rest; a secret is refused before
 /// this is used).
 pub fn field_kind(name: &str, attrs: &Attrs) -> FieldKind {
