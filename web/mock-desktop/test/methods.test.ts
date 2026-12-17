@@ -271,11 +271,22 @@ describe("Mono emoji and reset", () => {
     expect(response).toMatchObject({ ok: true, result: { resetFiles: { label: "Claude Code", supported: true } } });
   });
 
-  it("mono.profile lists the one hard rule", async () => {
+  it("mono.profile lists the hard rules", async () => {
     const s = await setup();
     const response = await s.client.request("mono.profile", { monoId: "mono-example" });
-    expect(response).toMatchObject({ ok: true, result: { hardRules: [{ id: "payments-ask", title: "Payments always ask." }] } });
-    expect((response as { result: { hardRules: unknown[] } }).result.hardRules).toHaveLength(1);
+    expect(response).toMatchObject({
+      ok: true,
+      result: {
+        hardRules: [
+          { id: "never-merge", title: "Never merge a pull request." },
+          { id: "no-force-push", title: "Never force-push." },
+          { id: "payments-ask", title: "Payments always ask." },
+          { id: "no-credentials", title: "Never type passwords, one-time codes or recovery codes." },
+          { id: "no-deletion", title: "Never delete data without asking." },
+        ],
+      },
+    });
+    expect((response as { result: { hardRules: unknown[] } }).result.hardRules).toHaveLength(5);
   });
 
   it("the vault lists entries without values and reveals a value only with a ticket", async () => {

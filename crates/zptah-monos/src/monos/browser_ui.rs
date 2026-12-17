@@ -855,8 +855,8 @@ fn hard_rules_card() -> AnyElement {
         .flex_col()
         .gap_2()
         .child(heading(
-            "Hard rule",
-            Some("Every Mono keeps this at every browser level. Passwords and codes it may type; saved ones are in Settings > Vault."),
+            "Hard rules",
+            Some("Every Mono keeps these; no setting changes them."),
         ))
         .child(card().py_1().children(rules))
         .into_any_element()

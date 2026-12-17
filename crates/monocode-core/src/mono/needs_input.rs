@@ -33,6 +33,8 @@ pub const LABEL: &str = "[Session needs input]";
 
 pub const NOTHING_PENDING: &str =
     "Nothing in this session is waiting for an answer (it may have been answered already)";
+/// Why an approved card answers nothing when its session asks something else by then.
+pub const REQUEST_CHANGED: &str = "The session's request changed after the owner approved this card, so nothing was answered. Ask again for the request it shows now";
 pub const NOT_OWNED: &str = "sessions.answer only answers sessions this Mono started";
 pub const UNATTENDED: &str =
     "A habit run or heartbeat cannot answer a session's question; the Mono's chat does";
@@ -51,6 +53,26 @@ impl Pending {
             Pending::Question(q) => &q.id,
             Pending::Approval(a) => &a.id,
         }
+    }
+    /// What the owner saw, as one string: the kind, the provider id and the text. A provider id
+    /// alone is not enough, since Codex and ACP number their requests per connection and so reuse
+    /// them from one turn to the next; a card bound to this refuses a different request that
+    /// happens to carry the same id.
+    pub fn fingerprint(&self) -> String {
+        let mut out = format!("{}\u{1f}{}", self.kind(), self.id());
+        match self {
+            Pending::Question(q) => {
+                out.push_str(&format!("\u{1f}{}", q.title));
+                for item in &q.items {
+                    out.push_str(&format!("\u{1f}{}\u{1f}{}", item.id, item.prompt));
+                    for option in &item.options {
+                        out.push_str(&format!("\u{1f}{}\u{1f}{}", option.id, option.label));
+                    }
+                }
+            }
+            Pending::Approval(a) => out.push_str(&format!("\u{1f}{}\u{1f}{}", a.title, a.detail)),
+        }
+        out
     }
     pub fn kind(&self) -> &'static str {
         match self {

@@ -37,9 +37,10 @@ export function MonoRemoteSettings({ monoId, save }: RemoteSettingsProps) {
   );
 }
 
-/** The rules the browser always enforces for this Mono, as text: neither the Mono nor this device can change them. */
+/** The hard rules every Mono keeps, as text: neither the Mono nor this device can change them. */
 export function HardRulesGroup({ rules }: { rules: readonly MonoHardRule[] }) {
-  // Today the desktop sends one rule ("Payments always ask."); the group renders whatever it sends.
+  // Today the desktop sends five rules (never merge, never force-push, payments always ask, never type
+  // credentials, never delete without asking); the group renders whatever it sends.
   const title = rules.length === 1 ? "Hard rule" : "Hard rules";
   return (
     <Group title={title}>
