@@ -5,9 +5,31 @@ use std::sync::{atomic::AtomicUsize, OnceLock};
 type WriteRequest = (Vec<u8>, mpsc::Sender<std::io::Result<()>>);
 pub(super) struct Input {
     sender: Option<mpsc::Sender<WriteRequest>>,
+    /// Set when a write failed or timed out. The writer thread may still be stuck
+    /// in that write, so later frames would queue behind it (and a partial frame
+    /// may already be in the pipe): the pipe is not usable any more.
+    broken: Arc<AtomicBool>,
+    timeout: Duration,
+}
+impl Input {
+    /// A write failed or timed out earlier; stdin cannot be trusted again.
+    pub fn is_broken(&self) -> bool {
+        self.broken.load(Ordering::Acquire)
+    }
+    /// Test only: shortens the write deadline.
+    #[cfg(all(test, unix))]
+    fn set_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout;
+    }
 }
 impl Write for Input {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.is_broken() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "Provider stdin is unusable after an earlier write failed or timed out",
+            ));
+        }
         let (reply, result) = mpsc::channel();
         self.sender
             .as_ref()
@@ -19,8 +41,9 @@ impl Write for Input {
                 std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Provider input closed")
             })?;
         result
-            .recv_timeout(Duration::from_secs(15))
+            .recv_timeout(self.timeout)
             .map_err(|error| {
+                self.broken.store(true, Ordering::Release);
                 std::io::Error::new(
                     if error == mpsc::RecvTimeoutError::Timeout {
                         std::io::ErrorKind::TimedOut
@@ -29,7 +52,8 @@ impl Write for Input {
                     },
                     "Provider stdin write failed or timed out",
                 )
-            })??;
+            })?
+            .inspect_err(|_| self.broken.store(true, Ordering::Release))?;
         Ok(bytes.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -125,6 +149,8 @@ impl Wire {
             child,
             stdin: Input {
                 sender: Some(writes),
+                broken: Arc::new(AtomicBool::new(false)),
+                timeout: Duration::from_secs(15),
             },
             rx,
             tail,
@@ -144,7 +170,7 @@ impl Drop for Wire {
     #[cfg(unix)]
     fn drop(&mut self) {
         self.stdin.sender.take();
-        // Disconnect before joining so a bounded stdout sender cannot deadlock.
+        // Disconnect the receiver before joining so the reader sees a closed channel and stops.
         drop(std::mem::replace(
             &mut self.rx,
             super::intake::Lines::closed(),
@@ -172,7 +198,7 @@ impl Drop for Wire {
         if let Some(writer) = self.writer.take() {
             let _ = writer.join();
         }
-        // Disconnect before joining so a bounded stdout sender cannot deadlock.
+        // Disconnect the receiver before joining so the reader sees a closed channel and stops.
         drop(std::mem::replace(
             &mut self.rx,
             super::intake::Lines::closed(),
@@ -352,6 +378,8 @@ pub(super) fn take(key: &str) -> Option<Parked> {
 pub(super) fn put(wire: Wire, mut protocol: Protocol) {
     // A prompt still queued in the CLI would answer into the next turn.
     if LIMIT.load(Ordering::Relaxed) == 0
+        // A stuck write may leave half a frame in stdin.
+        || wire.stdin.is_broken()
         || protocol.request.provider_id.is_none()
         || !protocol.claude_unstarted_steers.is_empty()
         // A run the turn limit stopped leaves the CLI mid-goal.
@@ -414,6 +442,7 @@ pub(super) fn put(wire: Wire, mut protocol: Protocol) {
 /// that frame could complete a new user prompt on the same process.
 pub(super) fn settle_cancelled(mut wire: Wire, mut protocol: Protocol) {
     if LIMIT.load(Ordering::Relaxed) == 0
+        || wire.stdin.is_broken()
         || (protocol.request.kind == Kind::Codex && protocol.active_turn.is_none())
         || (protocol.request.kind == Kind::Claude && !protocol.claude_prompt_sent)
         // The CLI runs a queued prompt after an interrupt, so end the process.
@@ -1135,5 +1164,50 @@ for line in sys.stdin:
         );
         assert!(!gone(new_agent), "the new turn's process was killed");
         configure(0);
+    }
+
+    #[test]
+    fn a_stdin_write_that_timed_out_breaks_the_input_and_the_wire_is_not_parked() {
+        const NAME: &str = "provider::parked::tests::a_stdin_write_that_timed_out_breaks_the_input_and_the_wire_is_not_parked";
+        if !in_child(NAME, "MONOCODE_PARKED_BROKEN_STDIN_TEST_CHILD") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("provider");
+        // Never reads stdin, so a frame bigger than the pipe buffer blocks the writer.
+        std::fs::write(
+            &binary,
+            "#!/usr/bin/env python3\nimport time\nwhile True: time.sleep(1)\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        configure(1);
+        let mut request = request(binary.clone(), dir.path());
+        request.provider_id = Some("thread".into());
+        let mut command = Command::new(&binary);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut wire = Wire::spawn(&mut command, &request).unwrap();
+        wire.stdin.set_timeout(Duration::from_millis(300));
+        assert!(!wire.stdin.is_broken());
+        let error = wire.stdin.write(&vec![b'x'; 8 * 1024 * 1024]).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(wire.stdin.is_broken());
+        let started = Instant::now();
+        let error = wire.stdin.write(b"{}\n").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+        assert!(error.to_string().contains("unusable"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let key = key(&request);
+        put(wire, Protocol::new(request));
+        thread::sleep(Duration::from_millis(200));
+        assert!(
+            take(&key).is_none(),
+            "a wire with a stuck stdin must not be parked"
+        );
+        configure(0);
+        idle_pool().lock().unwrap().clear();
     }
 }
