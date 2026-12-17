@@ -96,21 +96,24 @@ describe('targets', () => {
   it('has OG and Twitter meta with an image that exists', () => {
     const html = page('prod');
     for (const name of ['og:title', 'og:description', 'og:image', 'og:url', 'twitter:card', 'twitter:image']) assert.ok(html.includes(`"${name}"`), name);
-    assert.ok(existsSync(path.join(out.prod, 'landing', 'og.png')));
+    assert.ok(existsSync(path.join(out.prod, 'landing', 'og.jpg')));
   });
 });
 
 describe('zptah OS page', () => {
-  it('has the menu bar, desktop icons and a window per route, with the route open', () => {
+  it('has the menu bar, desktop icons, a dock and a window per route, with the route open', () => {
     const html = page('prod');
-    for (const label of ['zptah OS', 'Product', 'Docs', 'Download', 'Changelog']) assert.match(html, new RegExp(`>${label}</`));
-    for (const id of ['projects', 'terminal', 'docs', 'changelog', 'download', 'trash']) assert.match(html, new RegExp(`class="dicon" href="/${id}/" data-open="${id}"`));
+    for (const label of ['Product', 'Docs', 'Pricing', 'Changelog', 'More']) assert.match(html, new RegExp(`>${label}</`));
+    for (const [id, p] of [['product', '/product/'], ['docs', '/docs/'], ['pricing', '/download/'], ['changelog', '/changelog/'], ['terminal', '/terminal/'], ['trash', '/trash/']]) assert.match(html, new RegExp(`class="dicon" href="${p}" data-open="${id}"`));
+    assert.match(html, /<nav class="dock" aria-label="Dock">/);
     for (const route of ROUTES) assert.match(html, new RegExp(`data-path="${route.replace(/\//g, '\\/')}"`));
-    assert.match(html, /id="win-workshop"[^>]*role="dialog"[^>]*>/);
-    assert.doesNotMatch(html.match(/<section class="win" id="win-workshop"[^>]*>/)[0], /hidden/);
-    assert.match(html.match(/<section class="win" id="win-terminal"[^>]*>/)[0], /hidden/);
+    assert.match(html, /id="win-home"[^>]*role="dialog"[^>]*>/);
+    assert.doesNotMatch(html.match(/<section class="win" id="win-home"[^>]*>/)[0], / hidden/);
+    assert.match(html.match(/<section class="win dark" id="win-terminal"[^>]*>/)[0], / hidden/);
     const term = renderPage('prod', 'https://zptah.app', '/terminal/');
-    assert.doesNotMatch(term.match(/<section class="win" id="win-terminal"[^>]*>/)[0], / hidden/);
+    assert.doesNotMatch(term.match(/<section class="win dark" id="win-terminal"[^>]*>/)[0], / hidden/);
+    assert.match(term, /<title>Terminal - zptah<\/title>/);
+    assert.match(term, /<link rel="canonical" href="https:\/\/zptah\.app\/terminal\/">/);
     assert.match(html, /Download for Mac/);
   });
   it('beta and preview write a page per route; only preview frames the demo', () => {
@@ -118,15 +121,17 @@ describe('zptah OS page', () => {
     assert.match(page('beta'), /data-demo="0"/);
     assert.match(renderPage('preview'), /data-demo="1"/);
   });
-  it('ships the pixel assets and crisp scaling', () => {
-    for (const f of ['mono.png', 'crew.png', 'icons.png', 'floor.png', 'dots.png', 'pixelify-700.woff2', 'vt323.woff2']) assert.ok(existsSync(path.join(out.prod, 'landing', 'os', f)), f);
+  it('ships every image it references, as WebP, with sizes and lazy loading below the fold', () => {
+    const html = page('prod');
+    for (const m of html.matchAll(/src="\/landing\/(v3\/[^"]+)"/g)) assert.ok(existsSync(path.join(out.prod, 'landing', m[1])), m[1]);
+    for (const m of html.matchAll(/<img [^>]*>/g)) assert.match(m[0], /width="\d+" height="\d+"/, m[0]);
+    assert.ok((html.match(/loading="lazy"/g) ?? []).length > 20);
     const css = readFileSync(path.join(out.prod, 'landing', 'os.css'), 'utf8');
-    assert.match(css, /image-rendering:pixelated/);
-    assert.match(css, /@media \(prefers-reduced-motion:reduce\)/);
-    assert.match(css, /@media \(max-width:759px\)/);
+    assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
+    assert.match(css, /@media \(max-width: 759px\)/);
   });
-  it('every Mono is a button with a name', () => {
-    const monos = page('prod').match(/<button class="mono[^>]*>/g) ?? [];
+  it('every Mono on the desktop is a button with a name', () => {
+    const monos = page('prod').match(/<button class="mono (hero|crew)[^>]*>/g) ?? [];
     assert.equal(monos.length, 6);
     for (const m of monos) assert.match(m, /aria-label="[^"]+"/);
   });

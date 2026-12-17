@@ -14,7 +14,7 @@ import "@/styles/index.css";
 import { fingerprint } from "@monoptah/mock-desktop";
 import { base64UrlEncode } from "@/link/base64url.ts";
 import { DESKTOP_ID, DEVICE_ID, connectMockDesktop } from "../sessions/dev/mockLink";
-import { DEMO_MONO, DEMO_PROJECT, dressHandlers, scriptReplies, seedDemo } from "./demoWorld";
+import { DEMO_MONO, DEMO_PROJECT, crewMonoId, dressHandlers, scriptReplies, seedDemo } from "./demoWorld";
 
 // The demo must never talk to a server: only same-origin static files (lazy chunks) may load.
 const realFetch = window.fetch.bind(window);
@@ -94,13 +94,19 @@ async function start() {
     import("@/features/settings/register"),
   ]);
   const [{ createAppRouter }, { queryClient }, { Toaster }] = await Promise.all([import("@/router"), import("@/lib/queryClient"), import("@/ui/sonner")]);
-  const history = createMemoryHistory({ initialEntries: [START[params.get("to") ?? ""] ?? START["project"]!] });
+  // `?mono=tess` (or `{zptahDemo: "mono", mono: "tess"}`) opens the chat of that crew Mono instead of Scout.
+  const target = (to: string, mono: unknown) => {
+    const crew = typeof mono === "string" ? crewMonoId(mono) : null;
+    return to === "mono" && crew ? `/d/${DESKTOP_ID}/monos/${crew}` : START[to];
+  };
+  const history = createMemoryHistory({ initialEntries: [target(params.get("to") ?? "", params.get("mono")) ?? START["project"]!] });
   const router = createAppRouter({ history });
   // The landing page's buttons ("Open a Mono", "Approve a card") navigate the demo through postMessage.
   window.addEventListener("message", (event) => {
     if (event.origin !== window.location.origin || typeof event.data !== "object" || event.data === null) return;
-    const to = (event.data as { zptahDemo?: unknown }).zptahDemo;
-    if (typeof to === "string" && START[to]) void router.navigate({ to: START[to] });
+    const { zptahDemo: to, mono } = event.data as { zptahDemo?: unknown; mono?: unknown };
+    const path = typeof to === "string" ? target(to, mono) : undefined;
+    if (path) void router.navigate({ to: path });
   });
   // Tell the landing page the demo listens now, so a scene picked while it was loading is not lost.
   if (window.parent !== window) window.parent.postMessage({ zptahDemoReady: true }, window.location.origin);

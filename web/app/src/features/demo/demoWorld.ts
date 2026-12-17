@@ -14,6 +14,20 @@ type Item = Record<string, unknown> & { type: string; id: string };
 export const DEMO_PROJECT = "proj-alpha";
 export const DEMO_MONO = MONO_EMOJI_FIXTURE_MONO_ID;
 
+/** The felt crew of the landing page, as Monos of the demo desktop (id suffix, name, color, job, first words). */
+export const CREW = [
+  { id: "tess", name: "Tess", color: "#2bb3a3", job: "Triaging new issues", hello: "Hi, I'm Tess! I triage issues every weekday at 9. Three new ones today: two bugs and a question about pricing. Want me to start a session on the empty-body bug?" },
+  { id: "vio", name: "Vio", color: "#8a5cf2", job: "Reviewing PR #212", hello: "Hey, Vio here. I'm halfway through PR #212: the retry logic looks right, but one test sleeps for 5 seconds. Shall I suggest a fake timer?" },
+  { id: "sunny", name: "Sunny", color: "#f5b82e", job: "Fixing the build", hello: "Sunny reporting! The build on main went red after a Node bump. I reproduced it in a sandbox and have a one-line fix ready. Open a PR?" },
+  { id: "blu", name: "Blu", color: "#4f8cff", job: "Keeping the task board", hello: "Blu here. Today: 4 tasks done, 2 waiting on you, 1 blocked by CI. Want the summary as a checklist?" },
+  { id: "moss", name: "Moss", color: "#39c363", job: "Watching long sessions", hello: "Moss here, with coffee. Two sessions ran overnight; both finished and their diffs are ready for review. Nothing needs you right now." },
+] as const;
+/** The demo Mono id of a crew name (`tess` -> `mono-tess`), or `hero` -> the main demo Mono; null if unknown. */
+export function crewMonoId(name: string): string | null {
+  if (name === "hero") return DEMO_MONO;
+  return CREW.some((c) => c.id === name) ? `mono-${name}` : null;
+}
+
 /** The agents of the demo: harness id -> its model (id and name). */
 export const MODELS: Record<string, { id: string; name: string; label: string }> = {
   claude: { id: "claude-opus-5", name: "Claude Opus 5", label: "Claude Code" },
@@ -34,7 +48,7 @@ const DRESS: Array<[string, string]> = [
   ["Example Model Two", "GPT-5.5 Codex"],
   ["Example Alpha", "zptah-web"],
   ["Example Beta", "api-gateway"],
-  ["Example Mono", "Scout"],
+  ["Example Mono", "Hero Mono"],
   ["Example Desktop", "MacBook Pro"],
   ["Example account", "Claude Max"],
   ["Example window", "5-hour limit"],
@@ -135,7 +149,8 @@ export function seedDemo(desktop: MockDesktop): void {
   Object.assign(projects[1]!, { name: "api-gateway", path: "~/code/api-gateway", machine: "MacBook Pro", color: "#e0894a", defaultModel: MODELS["claude"]!.id });
   projects.push({ id: "proj-gamma", name: "mobile-app", path: "~/code/mobile-app", machine: "build-box (SSH)", branch: "main", color: "#2bb673", busy: true, defaultHarness: "codex", defaultModel: MODELS["codex"]!.id });
   const monos = world.monos() as unknown as Array<Record<string, unknown>>;
-  Object.assign(monos[0]!, { name: "Scout", mascot: "frog", color: "#39c363", unread: 1, status: "idle", lastActiveAt: at - 4 * 60_000, lastMessage: "Triaged 6 new issues. 2 need you." });
+  Object.assign(monos[0]!, { name: "Hero Mono", mascot: "robot", color: "#e2447a", unread: 1, status: "idle", lastActiveAt: at - 4 * 60_000, lastMessage: "Triaged 6 new issues. 2 need you." });
+  for (const c of CREW) monos.push({ id: `mono-${c.id}`, name: c.name, mascot: "robot", color: c.color, projectIds: ["proj-alpha"], unread: 0, status: "idle", lastActiveAt: at - 10 * 60_000, lastMessage: c.hello.split(". ")[0] });
   monos.push({ id: "mono-reviewer", name: "Reviewer", mascot: "robot", color: "#4f8cff", projectIds: ["proj-alpha", "proj-beta"], unread: 0, status: "working", lastActiveAt: at - 60_000, lastMessage: "Reviewing PR #212" });
 
   // Fixtures for other screens the demo does not need.
@@ -265,7 +280,7 @@ export function seedDemo(desktop: MockDesktop): void {
   // The Mono chat: a short history with a delegated session.
   const mono = world.sessions.get(`mono:${DEMO_MONO}`);
   if (mono) {
-    mono.title = "Scout";
+    mono.title = "Hero Mono";
     mono.turns = [
       { id: "mono-t1", stampAt: at - 30 * 60_000, items: [{ type: "user", id: "mono-u1", text: "Morning! Anything new in the tracker?", at: at - 30 * 60_000 }] },
       {
@@ -280,10 +295,22 @@ export function seedDemo(desktop: MockDesktop): void {
       } as unknown as MockTurn,
     ];
   }
+  // Each crew Mono has a chat of its own (a copy of the main Mono chat record with its own greeting).
+  if (mono) {
+    for (const c of CREW) {
+      const id = `mono:mono-${c.id}`;
+      world.sessions.set(id, {
+        ...mono,
+        id,
+        title: c.name,
+        turns: [{ id: `${c.id}-t1`, stampAt: at - 9 * 60_000, completedAt: at - 9 * 60_000, durationMs: 4_000, items: [{ type: "text", id: `${c.id}-a1`, text: c.hello }] } as unknown as MockTurn],
+      } as SessionRecord);
+    }
+  }
   const chief = world.sessions.get(CHIEF_CONVERSATION);
   if (chief) chief.turns = [];
   for (const p of world.chief.proposals) Object.assign(p, dress({ project: p.project, sessionTitle: p.sessionTitle, instruction: p.instruction, branch: p.branch }));
-  for (const p of world.chief.proposals) if (p.route.type === "viaMono") Object.assign(p.route, { monoName: "Scout" });
+  for (const p of world.chief.proposals) if (p.route.type === "viaMono") Object.assign(p.route, { monoName: "Hero Mono" });
 
   // The card's model name follows the session's model (the fixture card always says "Example Model One").
   const card = world.card.bind(world);

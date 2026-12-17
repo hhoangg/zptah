@@ -91,8 +91,10 @@ export async function build({ target = 'prod', out, site = 'https://zptah.app', 
     .map((f) => readFileSync(path.join(src, 'os', f), 'utf8').trimEnd())
     .join('\n');
   writeFileSync(path.join(landing, 'os.css'), osCss + '\n');
-  mkdirSync(path.join(landing, 'os'), { recursive: true });
-  for (const f of readdirSync(path.join(src, 'assets', 'os'))) copyFileSync(path.join(src, 'assets', 'os', f), path.join(landing, 'os', f));
+  // The felt art of the OS page (WebP, sized by hand from .local/mascot/felt); og.jpg is the social card.
+  mkdirSync(path.join(landing, 'v3'), { recursive: true });
+  for (const f of readdirSync(path.join(src, 'assets', 'v3'))) copyFileSync(path.join(src, 'assets', 'v3', f), path.join(landing, 'v3', f));
+  copyFileSync(path.join(src, 'assets', 'v3', 'og.jpg'), path.join(landing, 'og.jpg'));
 
   for (const f of readdirSync(path.join(src, 'js')).filter((f) => f.endsWith('.js'))) {
     copyFileSync(path.join(src, 'js', f), path.join(landing, 'js', f));

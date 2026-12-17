@@ -1,51 +1,71 @@
-// The Monos on the desktop floor. The Hero Mono idles, waves when pointed at, walks, falls asleep when nobody does
-// anything for a while, works on its laptop while the terminal builds and celebrates events. The crew strolls about.
-// Clicking any Mono opens the chat window. With reduced motion nobody walks or hops; poses still change.
+// The felt Monos on the desktop. The Hero Mono idles above the dock, waves when pointed at, works on its laptop while
+// the terminal builds, celebrates events and falls asleep when nobody does anything for a while. The crew strolls along
+// the bottom and now and then climbs onto the top window's title bar to peek in. Clicking any Mono opens its chat.
+// With reduced motion nobody walks or climbs; poses still change.
 import { $$, el } from './dom.js';
 
-const SLEEP_AFTER = 30_000;
+const IMG = '/landing/v3';
+const SLEEP_AFTER = 45_000;
+const POSE = { idle: 'hero-idle', wave: 'hero-wave', yay: 'hero-celebrate', sleep: 'hero-sleeping', work: 'hero-working-laptop', think: 'hero-thinking' };
+const LINES = ['Psst. Try ⌘K.', 'Nice window!', 'Is CI green yet?', 'I tidied your branches.', 'Need a worktree?', 'Just peeking!'];
 
-export function initMonos({ reduced, phone, onChat }) {
+export function initMonos({ reduced, phone, onChat, wins }) {
   const floor = document.querySelector('.floor');
   const all = $$('.mono', floor).map((node, i) => ({
     node,
     hero: node.classList.contains('hero'),
-    name: node.dataset.mono,
+    id: node.dataset.mono,
+    name: node.dataset.name,
     x: 0,
     target: null,
-    speed: node.classList.contains('hero') ? 70 : 38 + i * 7,
-    wait: 1500 + i * 900,
+    speed: node.classList.contains('hero') ? 60 : 34 + i * 6,
     busy: 0,
   }));
   const hero = all.find((m) => m.hero);
+  const crew = all.filter((m) => !m.hero);
+  const heroImg = hero.node.querySelector('img');
   let last = performance.now();
   let lastInput = Date.now();
   let asleep = false;
   let working = false;
   let raf = 0;
 
+  // Preload the poses after the page is idle, so a pose change never flashes.
+  setTimeout(() => Object.values(POSE).forEach((p) => (new Image().src = `${IMG}/${p}.webp`)), 2500);
+
   const width = () => floor.clientWidth;
-  const size = (m) => m.node.offsetWidth || 96;
-  const pose = (m, p) => m.hero && (m.node.dataset.pose = p);
+  const size = (m) => m.node.offsetWidth || 80;
   const put = (m) => m.node.style.setProperty('--mx', `${Math.round(m.x)}px`);
+  function pose(p) {
+    if (hero.node.dataset.pose === p) return;
+    hero.node.dataset.pose = p;
+    heroImg.src = `${IMG}/${POSE[p]}.webp`;
+    hero.node.querySelector('.zz')?.remove();
+    if (p === 'sleep') hero.node.append(Object.assign(el('span', 'zz', 'z'), { ariaHidden: 'true' }));
+  }
 
   function layout() {
     const w = width();
-    all.forEach((m, i) => {
-      // The hero starts at the right (in front of the Workshop like the poster); the crew spreads over the rest.
-      m.x = m.hero ? w * (phone.matches ? 0.55 : 0.7) : Math.max(8, (w - 120) * (0.08 + 0.19 * (i - 1)));
+    hero.x = phone.matches ? w - 110 : w * 0.5 + 330;
+    hero.x = Math.min(hero.x, w - 150);
+    put(hero);
+    // The crew spreads over both sides of the dock (which sits in the middle), never on top of each other.
+    const slots = [0.1, 0.19, 0.28, 0.85, 0.93];
+    crew.forEach((m, i) => {
+      m.x = Math.max(120, Math.min(w - 200, w * slots[i]));
       m.target = null;
       put(m);
     });
   }
 
-  function say(m, text, ms = 2200) {
+  function say(m, text, ms = 2400) {
     m.node.querySelector('.say')?.remove();
     const b = el('span', 'say', text);
     b.setAttribute('aria-hidden', 'true');
     m.node.append(b);
+    m.node.classList.add('front');
     clearTimeout(m.sayT);
-    m.sayT = setTimeout(() => b.remove(), ms);
+    m.sayT = setTimeout(() => (b.remove(), m.node.classList.remove('front')), ms);
   }
 
   function frame(now) {
@@ -58,13 +78,11 @@ export function initMonos({ reduced, phone, onChat }) {
       if (Math.abs(d) < 2) {
         m.target = null;
         m.node.classList.remove('walking');
-        if (m.hero && !working) pose(m, 'idle');
         continue;
       }
       moving = true;
       m.x += Math.sign(d) * Math.min(Math.abs(d), m.speed * dt);
       m.node.classList.toggle('left', d < 0);
-      if (m.hero) pose(m, Math.floor(now / 200) % 2 ? 'step' : 'stride');
       put(m);
     }
     raf = moving ? requestAnimationFrame(frame) : 0;
@@ -77,101 +95,122 @@ export function initMonos({ reduced, phone, onChat }) {
   };
 
   function stroll(m) {
-    if (reduced.matches || asleep || m.busy > Date.now() || (m.hero && working) || m.target !== null) return;
+    if (reduced.matches || phone.matches || asleep || m.busy > Date.now() || m.perched || (m.hero && working) || m.target !== null) return;
     const w = width();
-    const lo = phone.matches ? 8 : 130;
-    const span = Math.max(80, w - size(m) - lo - 8);
-    const step = (Math.random() * 0.4 + 0.1) * span * (Math.random() < 0.5 ? -1 : 1);
-    m.target = Math.max(lo, Math.min(lo + span, m.x + step));
+    const lo = 120;
+    const hi = w - size(m) - 130;
+    const step = (Math.random() * 0.25 + 0.08) * (hi - lo) * (Math.random() < 0.5 ? -1 : 1);
+    m.target = Math.max(lo, Math.min(hi, m.x + step));
     m.node.classList.add('walking');
     loop();
   }
-
   function stop(m) {
     m.target = null;
     m.node.classList.remove('walking');
   }
 
-  // A slow heartbeat: each Mono decides now and then whether to walk; the hero falls asleep when nobody is around.
+  // A crew Mono climbs onto the title bar of the top window, says something and climbs back down.
+  function perch() {
+    if (reduced.matches || phone.matches || asleep) return;
+    const top = wins()[0];
+    const m = crew.filter((c) => !c.perched && c.busy < Date.now())[Math.floor(Math.random() * crew.length)];
+    if (!top || !m) return;
+    const r = top.getBoundingClientRect();
+    const f = floor.getBoundingClientRect();
+    if (r.top < 120) return;
+    stop(m);
+    m.perched = true;
+    const x = r.right - 150 - Math.random() * Math.max(0, r.width - 300);
+    m.node.classList.add('peek');
+    m.node.style.setProperty('--mx', `${Math.round(x - f.left)}px`);
+    m.node.style.bottom = `${Math.round(f.bottom - r.top - 6)}px`;
+    setTimeout(() => say(m, LINES[Math.floor(Math.random() * LINES.length)]), 700);
+    setTimeout(() => {
+      m.node.style.bottom = '';
+      put(m);
+      setTimeout(() => (m.node.classList.remove('peek'), (m.perched = false)), 700);
+    }, 6000);
+  }
+
   setInterval(() => {
     if (!asleep && Date.now() - lastInput > SLEEP_AFTER && !working) {
       asleep = true;
       all.forEach(stop);
-      pose(hero, 'sleep');
+      pose('sleep');
       hero.node.setAttribute('aria-label', 'Hero Mono, asleep: wake it and chat');
       return;
     }
-    for (const m of all) if (Math.random() < (m.hero ? 0.25 : 0.35)) stroll(m);
-  }, 2500);
+    for (const m of all) if (Math.random() < (m.hero ? 0.12 : 0.3)) stroll(m);
+    if (Math.random() < 0.12) perch();
+  }, 2600);
 
   function wake(greet = false) {
     lastInput = Date.now();
     if (!asleep) return;
     asleep = false;
     hero.node.setAttribute('aria-label', 'Hero Mono: say hi and chat');
-    pose(hero, 'wave');
+    pose('wave');
     if (greet) say(hero, "I'm up! I'm up!");
     hero.busy = Date.now() + 1500;
-    setTimeout(() => hero.node.dataset.pose === 'wave' && pose(hero, 'idle'), 1500);
+    setTimeout(() => hero.node.dataset.pose === 'wave' && pose('idle'), 1600);
   }
-  for (const ev of ['pointermove', 'keydown', 'pointerdown', 'scroll', 'wheel']) addEventListener(ev, () => wake(), { passive: true });
+  for (const ev of ['pointermove', 'keydown', 'pointerdown', 'wheel']) addEventListener(ev, () => wake(), { passive: true });
 
   for (const m of all) {
     const hi = () => {
+      const wasAsleep = asleep;
       wake();
+      stop(m);
       if (m.hero) {
-        stop(m);
-        if (!working) pose(m, 'wave');
-        say(m, 'Hi! Click to chat.');
-      } else {
-        stop(m);
-        say(m, `Hi, I'm ${m.name}!`);
-      }
+        if (!working && !wasAsleep) pose('wave');
+        say(m, wasAsleep ? 'Mmh? Oh, hi!' : 'Hi! Click to chat.');
+      } else say(m, `Hi, I'm ${m.name}!`);
       m.busy = Date.now() + 2500;
     };
-    const bye = () => m.hero && m.node.dataset.pose === 'wave' && pose(m, 'idle');
+    const bye = () => m.hero && hero.node.dataset.pose === 'wave' && setTimeout(() => hero.node.dataset.pose === 'wave' && pose('idle'), 600);
     m.node.addEventListener('pointerenter', hi);
     m.node.addEventListener('focus', hi);
     m.node.addEventListener('pointerleave', bye);
     m.node.addEventListener('blur', bye);
-    m.node.addEventListener('click', () => onChat(m.name));
+    m.node.addEventListener('click', () => onChat(m.id));
   }
 
   layout();
-  addEventListener('resize', () => all.forEach((m) => (m.x = Math.min(m.x, width() - size(m) - 8), put(m))));
+  addEventListener('resize', () => all.forEach((m) => ((m.x = Math.min(m.x, width() - size(m) - 8)), put(m))));
   phone.addEventListener('change', layout);
 
   return {
+    say: (text) => say(hero, text),
     celebrate(text) {
       wake();
       stop(hero);
-      pose(hero, 'yay');
-      say(hero, text, 2400);
-      hero.busy = Date.now() + 2600;
-      all.forEach((m) => !m.hero && m.node.classList.add('yay'));
+      pose('yay');
+      say(hero, text, 2600);
+      hero.busy = Date.now() + 2800;
+      all.forEach((m) => m.node.classList.add('yay'));
       setTimeout(() => {
-        if (hero.node.dataset.pose === 'yay') pose(hero, working ? 'work' : 'idle');
+        if (hero.node.dataset.pose === 'yay') pose(working ? 'work' : 'idle');
         all.forEach((m) => m.node.classList.remove('yay'));
-      }, 2400);
+      }, 2600);
     },
     cheer() {
-      all.forEach((m) => !m.hero && m.node.classList.add('yay'));
-      setTimeout(() => all.forEach((m) => m.node.classList.remove('yay')), 1300);
+      crew.forEach((m) => m.node.classList.add('yay'));
+      setTimeout(() => crew.forEach((m) => m.node.classList.remove('yay')), 1400);
     },
     work(on) {
       working = on;
       wake();
       if (on) {
         stop(hero);
-        pose(hero, 'work');
-        say(hero, 'Building...', 1800);
-      } else if (hero.node.dataset.pose === 'work') pose(hero, 'idle');
+        pose('work');
+        say(hero, 'Building…', 1800);
+      } else if (hero.node.dataset.pose === 'work') pose('idle');
     },
     wake() {
       lastInput = 0;
       asleep = true;
       wake(true);
-      all.forEach((m) => !m.hero && say(m, 'Morning!', 1600));
+      crew.forEach((m) => say(m, 'Morning!', 1600));
     },
   };
 }
