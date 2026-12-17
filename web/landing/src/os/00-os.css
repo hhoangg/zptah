@@ -1,7 +1,10 @@
+/* Nunito (SIL OFL 1.1, src/assets/fonts/OFL.txt): Latin subset, weights 400 to 800, made by tools/font-subset.sh. */
+@font-face { font-family: "Nunito"; src: url("/landing/fonts/nunito-latin.woff2") format("woff2"); font-weight: 400 800; font-style: normal; font-display: swap; }
 /* zptah OS v3: a realistic light desktop. The chrome is crisp system UI; the only felt is the plush Monos, the
    illustrations and the softened wallpaper. */
 :root {
-  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --sys: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font: "Nunito", var(--sys);
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
   --ink: #1d1b17;
   --ink2: #4a463d;
@@ -76,6 +79,7 @@ img { max-width: 100%; }
 .dropdown hr, .ctx hr { border: 0; border-top: 1px solid rgba(60, 40, 10, 0.12); margin: 5px 8px; }
 .status { display: flex; align-items: center; gap: 2px; }
 .st-gh { font-weight: 500; }
+.st-n { font-weight: 700; font-variant-numeric: tabular-nums; }
 .st-gh .ic { color: var(--yellow-d); }
 .st-ic { display: inline-flex; padding: 0 6px; }
 .bat { display: inline-block; width: 24px; height: 11px; border: 1.3px solid currentColor; border-radius: 3.5px; position: relative; margin: 0 8px 0 4px; opacity: 0.85; }

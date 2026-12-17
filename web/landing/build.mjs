@@ -47,11 +47,35 @@ function pathToFileUrl(p) {
   return new URL(`file://${p}`).href;
 }
 
+/** The sitemap of the production site: the Workshop, every window page and the privacy policy. */
+export function sitemap(site, routes) {
+  const urls = [...routes, '/privacy'].map((r) => `  <url>\n    <loc>${site}${r}</loc>\n  </url>`).join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`;
+}
+
 export const PREVIEW_HOST = 'zptah-preview.hypercoding.dev';
 
 export const BETA_ROBOTS = 'User-agent: *\nDisallow: /\n';
 
-export async function build({ target = 'prod', out, site = 'https://zptah.app' }) {
+/**
+ * The GitHub star count of the repository, read once at build time (the page never calls GitHub). Any failure (offline,
+ * rate limit, a slow answer) gives null and the menu bar shows "Star on GitHub" without a number.
+ */
+export async function githubStars(repo = 'hhoangg/zptah') {
+  try {
+    const res = await fetch(`https://api.github.com/repos/${repo}`, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'zptah-landing-build' }, signal: AbortSignal.timeout(5000) });
+    if (!res.ok) return null;
+    const n = (await res.json()).stargazers_count;
+    return Number.isInteger(n) && n >= 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `stars`: a number to show, null for none, undefined to fetch it from GitHub (githubStars). */
+export async function build({ target = 'prod', out, site = 'https://zptah.app', stars }) {
+  if (stars === undefined) stars = await githubStars();
+  const opts = { stars };
   if (target !== 'prod' && target !== 'beta' && target !== 'preview') throw new Error(`unknown target ${target}`);
   const { renderPage, ROUTES } = await import('./src/html/page.mjs');
   const { renderPrivacy } = await import('./src/html/privacy.mjs');
@@ -59,7 +83,7 @@ export async function build({ target = 'prod', out, site = 'https://zptah.app' }
   rmSync(landing, { recursive: true, force: true });
   mkdirSync(path.join(landing, 'js'), { recursive: true });
 
-  const page = renderPage(target, site);
+  const page = renderPage(target, site, '/', opts);
   writeFileSync(path.join(landing, 'index.html'), page);
   const privacy = renderPrivacy(target, site);
   mkdirSync(path.join(landing, 'privacy'), { recursive: true });
@@ -82,6 +106,9 @@ export async function build({ target = 'prod', out, site = 'https://zptah.app' }
   mkdirSync(path.join(landing, 'v3'), { recursive: true });
   for (const f of readdirSync(path.join(src, 'assets', 'v3'))) copyFileSync(path.join(src, 'assets', 'v3', f), path.join(landing, 'v3', f));
   copyFileSync(path.join(src, 'assets', 'v3', 'og.jpg'), path.join(landing, 'og.jpg'));
+  // The web font and its licence (SIL OFL 1.1 asks that the licence travels with the font).
+  mkdirSync(path.join(landing, 'fonts'), { recursive: true });
+  for (const f of readdirSync(path.join(src, 'assets', 'fonts'))) copyFileSync(path.join(src, 'assets', 'fonts', f), path.join(landing, 'fonts', f));
 
   for (const f of readdirSync(path.join(src, 'js')).filter((f) => f.endsWith('.js'))) {
     copyFileSync(path.join(src, 'js', f), path.join(landing, 'js', f));
@@ -91,16 +118,21 @@ export async function build({ target = 'prod', out, site = 'https://zptah.app' }
   else console.warn('landing: src/assets/og.png is missing, og:image will 404');
 
   if (target === 'prod') {
+    // One page per window under landing/<route>/: the Worker serves /product/, /docs/, ... from there (src/landing.ts).
+    for (const route of ROUTES.filter((r) => r !== '/')) {
+      mkdirSync(path.join(landing, route), { recursive: true });
+      writeFileSync(path.join(landing, route, 'index.html'), renderPage(target, site, route, opts));
+    }
     // Served from the site root next to the app's own files (the Worker's assets directory).
     writeFileSync(path.join(out, 'robots.txt'), readFileSync(path.join(src, 'robots.txt'), 'utf8').replaceAll('__SITE__', site));
-    writeFileSync(path.join(out, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url>\n    <loc>${site}/</loc>\n  </url>\n  <url>\n    <loc>${site}/privacy</loc>\n  </url>\n</urlset>\n`);
+    writeFileSync(path.join(out, 'sitemap.xml'), sitemap(site, ROUTES));
   }
   if (target === 'beta' || target === 'preview') {
     writeFileSync(path.join(out, 'index.html'), page);
     // A copy per window path (/terminal/, /docs/, ...) with that window open, so deep links work on a static host.
     for (const route of ROUTES.filter((r) => r !== '/')) {
       mkdirSync(path.join(out, route), { recursive: true });
-      writeFileSync(path.join(out, route, 'index.html'), renderPage(target, site, route));
+      writeFileSync(path.join(out, route, 'index.html'), renderPage(target, site, route, opts));
     }
     mkdirSync(path.join(out, 'privacy'), { recursive: true });
     writeFileSync(path.join(out, 'privacy', 'index.html'), privacy);
@@ -108,11 +140,11 @@ export async function build({ target = 'prod', out, site = 'https://zptah.app' }
     writeFileSync(path.join(out, '_headers'), await betaHeaders(target));
     for (const f of FAVICONS) copyFileSync(path.join(here, '..', 'app', 'public', f), path.join(out, f));
   }
-  return { landing, bytes: page.length };
+  return { landing, bytes: page.length, stars };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { values } = parseArgs({ options: { target: { type: 'string', default: 'prod' }, out: { type: 'string', default: path.join(here, 'dist') } } });
   const res = await build({ target: values.target, out: path.resolve(values.out) });
-  console.log(`landing (${values.target}): wrote ${res.landing} (index.html ${res.bytes} bytes)`);
+  console.log(`landing (${values.target}): wrote ${res.landing} (index.html ${res.bytes} bytes, ${res.stars ?? 'no'} GitHub stars)`);
 }

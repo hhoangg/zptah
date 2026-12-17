@@ -18,6 +18,13 @@ const LANDING_PLACEHOLDER_MARKER = "zptah landing placeholder";
 
 const SPA_PLACEHOLDER_MARKER = "Monoptah web placeholder";
 
+/** LANDING_WINDOW_ROUTES of src/landing.ts (read from the source: this script runs before any TypeScript build). */
+function windowRoutes() {
+  const src = readFileSync(join(here, "..", "src", "landing.ts"), "utf8");
+  const list = src.match(/LANDING_WINDOW_ROUTES = \[([^\]]*)\]/);
+  return list ? [...list[1].matchAll(/"([a-z-]+)"/g)].map((m) => m[1]) : [];
+}
+
 export function ensureAssets() {
   let created = false;
   const hadIndex = existsSync(index);
@@ -39,6 +46,19 @@ export function ensureAssets() {
       `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="zptah-page" content="landing"><title>zptah</title></head>\n<body>${LANDING_PLACEHOLDER_MARKER}: the app build replaces it.</body></html>\n`,
     );
     created = true;
+  }
+  // The window pages (/product/, /docs/, ...) of the landing, also only in a placeholder dist.
+  if (placeholderDist) {
+    for (const route of windowRoutes()) {
+      const page = join(dist, "landing", route, "index.html");
+      if (existsSync(page)) continue;
+      mkdirSync(dirname(page), { recursive: true });
+      writeFileSync(
+        page,
+        `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="zptah-page" content="landing"><meta name="zptah-window" content="${route}"><title>zptah</title></head>\n<body>${LANDING_PLACEHOLDER_MARKER}: the app build replaces it.</body></html>\n`,
+      );
+      created = true;
+    }
   }
   return created;
 }

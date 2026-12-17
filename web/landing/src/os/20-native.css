@@ -1,4 +1,6 @@
 /* The zptah desktop app (GPUI), light theme: tokens from crates/zptah-base (palettes.rs, theme.rs). */
+/* The app replicas keep the system font, like the real apps; the web font is for the landing itself. */
+.win.app, .win.phone, .ios { --font: var(--sys); font-family: var(--sys); }
 .win.app { --zi: 46, 46, 46; --zink: rgb(var(--zi)); --zshell: #f7f7f7; --zacc: #4da3f5; background: var(--zshell); }
 .win.app .za-tb { height: 38px; gap: 2px; padding: 0 8px 0 0; background: var(--zshell); border-bottom: 1px solid rgba(var(--zi), 0.07); }
 /* The left part of the title bar spans the sidebar, as in the app: window controls, sidebar toggle, back and forward. */

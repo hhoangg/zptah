@@ -48,6 +48,8 @@ const label = (id) => LABEL[id] || byId[id].title;
 
 // ---- Small pieces ----
 
+/** 987 -> 987, 1234 -> 1.2k, 12345 -> 12k: the GitHub star count of the menu bar. */
+export const fmtStars = (n) => (n < 1000 ? String(n) : n < 10000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : `${Math.round(n / 1000)}k`);
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const PATHS = {
   back: 'M15 18l-6-6 6-6',
@@ -296,6 +298,7 @@ function head(target, site, w) {
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">',
     '<meta name="zptah-page" content="landing">',
+    `<meta name="zptah-window" content="${w.path.replaceAll('/', '') || 'home'}">`,
     `<title>${esc(title)}</title>`,
     `<meta name="description" content="${esc(w.desc)}">`,
     '<meta name="theme-color" content="#F4EFE6">',
@@ -322,6 +325,8 @@ function head(target, site, w) {
     `<meta name="twitter:description" content="${esc(OG_DESCRIPTION)}">`,
     `<meta name="twitter:image" content="${origin}/landing/og.jpg">`,
     `<link rel="preload" href="${IMG}/wallpaper.webp" as="image" type="image/webp" media="(min-width: 760px)">`,
+    // The one web font (Nunito, SIL OFL 1.1, Latin subset, src/assets/fonts): preloaded so text does not reflow late.
+    '<link rel="preload" href="/landing/fonts/nunito-latin.woff2" as="font" type="font/woff2" crossorigin>',
     '<link rel="stylesheet" href="/landing/os.css">',
     '<script src="/landing/js/boot.js"></script>',
   );
@@ -333,7 +338,7 @@ function head(target, site, w) {
  * preview also has the live demo at /demo/). `site` is the origin of the host. `route` is one of ROUTES: the window it
  * opens with (the Workshop is open on every route on a desktop).
  */
-export function renderPage(target = 'prod', site = SITE, route = '/') {
+export function renderPage(target = 'prod', site = SITE, route = '/', { stars = null } = {}) {
   const link = appLinks(target);
   const ctx = { link, demo: target === 'preview' };
   const current = WINDOWS.find((w) => w.path === route) || byId.home;
@@ -348,7 +353,7 @@ ${head(target, site, current)}
 ${glyphSprite()}
 <a class="skip" href="#win-${current.id}">Skip to the ${esc(current.title)} window</a>
 <header class="menubar"><nav class="menus" aria-label="Main">${menus(link)}</nav>
-<div class="status"><a class="st-gh" href="${REPO}" target="_blank" rel="noopener">${svg('star', 'ic sm')}Star on GitHub</a><button class="st-btn" data-search-open aria-label="Search (Command K)">${svg('search', 'ic sm')}</button><span class="st-ic" aria-hidden="true">${svg('wifi', 'ic sm')}</span><span class="bat" aria-hidden="true"><i></i></span><time data-clock>Thu 10:24</time></div></header>
+<div class="status"><a class="st-gh" href="${REPO}" target="_blank" rel="noopener">${svg('star', 'ic sm')}${stars ? `Star · <b class="st-n" title="${stars.toLocaleString('en-US')} stars on GitHub">${fmtStars(stars)}</b>` : 'Star on GitHub'}</a><button class="st-btn" data-search-open aria-label="Search (Command K)">${svg('search', 'ic sm')}</button><span class="st-ic" aria-hidden="true">${svg('wifi', 'ic sm')}</span><span class="bat" aria-hidden="true"><i></i></span><time data-clock>Thu 10:24</time></div></header>
 <main class="desk" id="desk">
 <nav class="dicons left" aria-label="Desktop">${DESKTOP_LEFT.map((id) => iconLink(id, 'dicon')).join('')}</nav>
 <nav class="dicons right" aria-label="More on the desktop">${DESKTOP_RIGHT.map((id) => iconLink(id, 'dicon')).join('')}</nav>

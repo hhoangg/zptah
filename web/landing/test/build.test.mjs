@@ -7,7 +7,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from '../build.mjs';
-import { ROUTES, renderPage } from '../src/html/page.mjs';
+import { ROUTES, fmtStars, renderPage } from '../src/html/page.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const src = path.join(here, '..', 'src');
@@ -18,7 +18,8 @@ before(async () => {
   for (const target of ['prod', 'beta']) {
     const dir = mkdtempSync(path.join(tmpdir(), `landing-${target}-`));
     dirs.push(dir);
-    await build({ target, out: dir });
+    // A fixed star count: the tests never call GitHub.
+    await build({ target, out: dir, stars: 1234 });
     out[target] = dir;
   }
 });
@@ -97,6 +98,46 @@ describe('targets', () => {
     const html = page('prod');
     for (const name of ['og:title', 'og:description', 'og:image', 'og:url', 'twitter:card', 'twitter:image']) assert.ok(html.includes(`"${name}"`), name);
     assert.ok(existsSync(path.join(out.prod, 'landing', 'og.jpg')));
+  });
+});
+
+describe('web font and GitHub stars', () => {
+  it('self-hosts the OFL font with its licence, preloads it and declares it in os.css', () => {
+    const font = path.join(out.prod, 'landing', 'fonts', 'nunito-latin.woff2');
+    assert.ok(existsSync(font));
+    assert.ok(readFileSync(font).length < 60_000, 'the subset stays small');
+    assert.match(readFileSync(path.join(out.prod, 'landing', 'fonts', 'OFL.txt'), 'utf8'), /SIL Open Font License/);
+    assert.match(page('prod'), /<link rel="preload" href="\/landing\/fonts\/nunito-latin\.woff2" as="font" type="font\/woff2" crossorigin>/);
+    const css = readFileSync(path.join(out.prod, 'landing', 'os.css'), 'utf8');
+    assert.match(css, /@font-face \{ font-family: "Nunito"; src: url\("\/landing\/fonts\/nunito-latin\.woff2"\)/);
+    assert.doesNotMatch(css + page('prod'), /fonts\.googleapis|fonts\.gstatic/, 'no third-party font host');
+  });
+  it('shows the star count read at build time, and no number without one', () => {
+    assert.match(page('prod'), /Star · <b class="st-n" title="1,234 stars on GitHub">1\.2k<\/b>/);
+    assert.doesNotMatch(page('prod'), /api\.github\.com/, 'the page never calls GitHub');
+    assert.match(renderPage('prod', 'https://zptah.app', '/', { stars: null }), />Star on GitHub<\/a>/);
+    assert.deepEqual([0, 987, 1000, 1234, 9950, 12345].map(fmtStars), ['0', '987', '1k', '1.2k', '9.9k', '12k']);
+  });
+});
+
+describe('window pages on the production site', () => {
+  const windowRoutes = ROUTES.filter((r) => r !== '/');
+  it('prod writes landing/<route>/index.html with that window open, and canonical to its own URL', () => {
+    for (const route of windowRoutes) {
+      const html = readFileSync(path.join(out.prod, 'landing', route, 'index.html'), 'utf8');
+      assert.match(html, new RegExp(`<meta name="zptah-window" content="${route.replaceAll('/', '')}">`), route);
+      assert.match(html, new RegExp(`<link rel="canonical" href="https://zptah\\.app${route}">`), route);
+    }
+  });
+  it('the sitemap lists the Workshop, every window page and the privacy policy', () => {
+    const xml = readFileSync(path.join(out.prod, 'sitemap.xml'), 'utf8');
+    const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
+    assert.deepEqual(locs, [...ROUTES, '/privacy'].map((r) => `https://zptah.app${r}`));
+  });
+  it('the Worker routes exactly these windows (worker/src/landing.ts LANDING_WINDOW_ROUTES)', () => {
+    const ts = readFileSync(path.join(here, '..', '..', 'worker', 'src', 'landing.ts'), 'utf8');
+    const list = [...ts.match(/LANDING_WINDOW_ROUTES = \[([^\]]*)\]/)[1].matchAll(/"([a-z-]+)"/g)].map((m) => m[1]);
+    assert.deepEqual([...list].sort(), windowRoutes.map((r) => r.replaceAll('/', '')).sort());
   });
 });
 
