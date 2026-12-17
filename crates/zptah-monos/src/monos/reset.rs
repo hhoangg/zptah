@@ -25,17 +25,18 @@ impl ResetSource {
 }
 
 /// The one app log line a finished reset writes: ids, name and counts only,
-/// never message text.
+/// never message text. `cleanup_requests` counts the provider sessions queued for cleanup (one request each),
+/// logged before the cleanup runs, which can still fail and is then reported through the reset notice.
 pub(crate) fn reset_log_line(
     id: &str,
     name: &str,
     source: ResetSource,
-    files_deleted: usize,
+    cleanup_requests: usize,
     transcript_deleted: bool,
 ) -> String {
     let name: String = name.chars().filter(|c| !c.is_control()).collect();
     format!(
-        "[mono] reset id={id} name={name:?} source={} files_deleted={files_deleted} transcript_deleted={transcript_deleted}",
+        "[mono] reset id={id} name={name:?} source={} cleanup_requests={cleanup_requests} transcript_deleted={transcript_deleted}",
         source.as_str()
     )
 }
@@ -309,10 +310,10 @@ impl Monos {
             .get(id)
             .map(|m| m.name.clone())
             .unwrap_or_default();
-        let files = read.as_ref().map_or(0, |r| r.requests.len());
+        let cleanup_requests = read.as_ref().map_or(0, |r| r.requests.len());
         log::info!(
             "{}",
-            reset_log_line(id, &name, source, files, old.is_some())
+            reset_log_line(id, &name, source, cleanup_requests, old.is_some())
         );
         // The gate opens before the fresh chat is made, so that chat is not
         // held back by it.
@@ -595,11 +596,11 @@ mod log_tests {
         let line = reset_log_line("m1", "Ada", ResetSource::Phone, 3, true);
         assert_eq!(
             line,
-            "[mono] reset id=m1 name=\"Ada\" source=phone files_deleted=3 transcript_deleted=true"
+            "[mono] reset id=m1 name=\"Ada\" source=phone cleanup_requests=3 transcript_deleted=true"
         );
         assert!(
             reset_log_line("m1", "Ada", ResetSource::Desktop, 0, false)
-                .contains("source=desktop files_deleted=0 transcript_deleted=false")
+                .contains("source=desktop cleanup_requests=0 transcript_deleted=false")
         );
     }
 }
