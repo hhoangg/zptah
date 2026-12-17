@@ -100,6 +100,12 @@ const I = {
   refresh: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
   x: 'M6 6l12 12M18 6L6 18',
   layout: 'M4 5h16v14H4zM12 5v14',
+  left: 'M15 6l-6 6 6 6',
+  right: 'M9 6l6 6-6 6',
+  grid: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+  diff: 'M12 4v8M8 8h8M8 18h8M5 3h14v18H5z',
+  clock: 'M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z',
+  dots: 'M5 12h.01M12 12h.01M19 12h.01',
 };
 export const nic = (name, cls = 'ni') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="${I[name]}"/></svg>`;
 
@@ -108,16 +114,30 @@ const monoRow = (m, i) =>
 
 /** The title bar of the app window: traffic lights (window controls of the landing), sidebar toggle, tabs, panel icons. */
 export function nativeTitlebar(lights) {
-  return `<header class="tb za-tb" data-drag>${lights}<button class="za-ib" data-za-toggle aria-label="Toggle sidebar">${nic('side')}</button><h2 id="wt-chat" class="sr-only">zptah</h2>
-<div class="za-tabs" role="tablist" aria-label="Open tabs" data-za-tabs></div><button class="za-ib" data-za-newsession aria-label="New tab">${nic('plus')}</button>
-<div class="za-tb-r"><span class="za-diffpill"><i class="add">+5</i> <i class="del">-1</i></span><button class="za-ib" data-search-open aria-label="Search">${nic('search')}</button><button class="za-ib" data-za-panel aria-label="Toggle panel">${nic('layout')}</button></div><a class="home-btn" href="/" data-act="close">‹ Home</a></header>`;
+  // As in the app: the left part spans the sidebar (window controls, sidebar toggle, back and forward), then the tabs,
+  // then the right panel switcher and the window tools.
+  const rp = [['overview', 'grid', 'Overview'], ['changes', 'diff', 'Changes'], ['history', 'clock', 'History']]
+    .map(([id, icon, label], i) => `<button class="za-ib" data-za-rp="${id}" aria-label="${label}" title="${label}" aria-pressed="${i === 0}">${nic(icon)}</button>`)
+    .join('');
+  return `<header class="tb za-tb" data-drag>
+<div class="za-tb-l">${lights}<button class="za-ib" data-za-toggle aria-label="Toggle sidebar" title="Toggle sidebar">${nic('side')}</button><span class="za-sp"></span><button class="za-ib" data-za-back aria-label="Back" title="Back" disabled>${nic('left')}</button><button class="za-ib" data-za-fwd aria-label="Forward" title="Forward" disabled>${nic('right')}</button></div>
+<h2 id="wt-chat" class="sr-only">zptah</h2>
+<div class="za-tabs" role="tablist" aria-label="Open tabs" data-za-tabs></div><button class="za-ib" data-za-newsession aria-label="New tab" title="New tab (⌘T)">${nic('plus')}</button>
+<div class="za-tb-r"><span class="za-diffpill" title="Lines changed in this project today"><i class="add">+5</i> <i class="del">-1</i></span><div class="za-seg" role="group" aria-label="Right panel">${rp}</div><button class="za-ib" data-search-open aria-label="Search" title="Search (⌘K)">${nic('search')}</button><button class="za-ib" data-za-panel aria-label="Toggle right panel" title="Toggle right panel" aria-pressed="true">${nic('layout')}</button></div><a class="home-btn" href="/" data-act="close">‹ Home</a></header>`;
 }
+
+const menu = (id, items) =>
+  `<div class="za-menu" role="menu" data-za-menu-pop="${id}" hidden>${items
+    .map((it) => (it === '-' ? '<hr>' : `<button role="menuitem" data-za-cmd="${it[0]}">${it[1]}${it[2] ? `<kbd>${it[2]}</kbd>` : ''}</button>`))
+    .join('')}</div>`;
 
 /** The native desktop app window body (light theme). */
 export function nativeApp() {
   return `<div class="za" data-za>
 <aside class="za-side" aria-label="zptah sidebar">
-  <div class="za-proj"><span class="za-tile">${avatar('invader', '#e2447a', 14)}</span><b>acme-web</b>${nic('chev', 'ni xs')}<span class="za-sp"></span>${nic('search')}<span class="za-dots">⋯</span></div>
+  <div class="za-proj"><button class="za-projbtn" data-za-menu="proj" aria-haspopup="menu" aria-expanded="false"><span class="za-tile">${avatar('invader', '#e2447a', 14)}</span><b data-za-projname>acme-web</b>${nic('chev', 'ni xs')}</button><span class="za-sp"></span><button class="za-ib" data-search-open aria-label="Search" title="Search (⌘K)">${nic('search')}</button><button class="za-ib" data-za-menu="more" aria-label="Project actions" aria-haspopup="menu" aria-expanded="false">${nic('dots')}</button>
+  ${menu('proj', [['proj:acme-web', '<span class="za-ck" aria-hidden="true">✓</span>acme-web'], ['proj:docs-site', '<span class="za-ck" aria-hidden="true"></span>docs-site'], ['proj:mobile-app', '<span class="za-ck" aria-hidden="true"></span>mobile-app'], '-', ['addproj', 'Add project…']])}
+  ${menu('more', [['new', 'New session', '⌘T'], ['note', 'New note'], ['refresh', 'Refresh sessions'], '-', ['settings', 'Project settings…']])}</div>
   <nav class="za-views" aria-label="Views">
     <button data-za-view="today">${nic('today')}Today</button>
     <button data-za-newsession>${nic('plus')}New<kbd>⌘T</kbd></button>

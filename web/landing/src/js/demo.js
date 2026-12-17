@@ -82,6 +82,10 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
   const convs = new Map();
   const tabs = [];
   let active = null;
+  const hist = [];
+  const fwd = [];
+  let rightMode = 'overview';
+  let showRight = true;
   let pending = null; // {convId, resolve}
   let busy = false;
   const listeners = new Set();
@@ -123,12 +127,13 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
         b.setAttribute('aria-selected', String(id === active));
         b.dataset.zaOpen = id;
         const tile = el('span', 'za-tab-ic');
-        const av = c.kind === 'mono' ? avatarOf(c.monoId) : $(`.za-pop [data-prov="${c.prov}"] svg`)?.cloneNode(true);
+        const av = c.kind === 'mono' ? avatarOf(c.monoId) : c.kind === 'view' ? $(`[data-za-view="${id.slice(5)}"] svg`)?.cloneNode(true) : $(`.za-pop [data-prov="${c.prov}"] svg`)?.cloneNode(true);
         if (av) tile.append(av);
         const x = el('span', 'za-tab-x', ic('x', 'ni xs'));
         x.dataset.zaClose = id;
         x.setAttribute('aria-label', `Close ${c.title}`);
-        b.append(tile, el('span', 'za-tab-t', el('b', null, c.title), el('small', null, c.kind === 'mono' ? 'Mono' : c.kind === 'view' ? 'zptah' : c.sub)), x);
+        b.title = `${c.title} · ${c.kind === 'mono' ? 'Mono' : c.kind === 'view' ? 'zptah' : c.sub}`;
+        b.append(tile, el('span', 'za-tab-t', c.title), x);
         if (c.status === 'running' || c.status === 'approval') b.classList.add('live');
         return b;
       }),
@@ -187,8 +192,37 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
   function renderRight(c) {
     const r = $('[data-za-right]');
     if (!r) return;
-    r.hidden = c.kind !== 'mono';
+    $$('[data-za-rp]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.zaRp === rightMode)));
+    r.hidden = !showRight || (rightMode === 'overview' && c.kind !== 'mono');
     if (r.hidden) return;
+    const all = [...convs.values()].filter((s) => s.kind === 'session');
+    if (rightMode === 'changes') {
+      const rows = all.filter((s) => s.diff && s.diff !== '+0 -0');
+      return r.replaceChildren(
+        el('p', 'za-r-h', 'Changes'),
+        ...(rows.length
+          ? rows.map((s) => {
+              const [a, d] = s.diff.split(' ');
+              const b = el('button', 'za-r-row', el('span', null, el('b', null, s.title), el('small', null, s.branch || s.sub || '')), el('span', 'za-diff', el('i', 'add', a), ' ', el('i', 'del', d)));
+              b.dataset.zaOpen = s.id;
+              return b;
+            })
+          : [el('p', 'za-r-t', 'No changes yet. Ask a Mono to fix something.')]),
+      );
+    }
+    if (rightMode === 'history') {
+      return r.replaceChildren(
+        el('p', 'za-r-h', 'Recently opened'),
+        ...[...hist, active].filter((id, i, a) => id && a.lastIndexOf(id) === i).reverse().slice(0, 8).map((id) => {
+          const h = convs.get(id);
+          const b = el('button', 'za-r-row', el('span', null, el('b', null, h.title), el('small', null, h.kind === 'mono' ? 'Mono' : h.kind === 'view' ? 'View' : 'Session')));
+          b.dataset.zaOpen = id;
+          b.toggleAttribute('aria-current', id === active);
+          return b;
+        }),
+      );
+    }
+    if (c.kind !== 'mono') return;
     const sessions = [...convs.values()].filter((s) => s.kind === 'session' && (s.monoId === c.monoId || c.monoId === 'hero'));
     const live = sessions.some((s) => s.status !== 'done');
     const stat = (n, l, cls) => el('div', 'za-stat', el('b', cls, n), el('small', null, l));
@@ -217,12 +251,26 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
     $$('[data-za-view]').forEach((b) => (`view:${b.dataset.zaView}` === active ? b.setAttribute('aria-current', 'true') : b.removeAttribute('aria-current')));
     emit();
   }
-  function open(id) {
+  function open(id, nav = false) {
     if (!convs.has(id)) return;
+    if (!nav && active && active !== id) (hist.push(active), (fwd.length = 0));
     if (!tabs.includes(id)) tabs.push(id);
     if (tabs.length > 4) tabs.splice(tabs.findIndex((t) => t !== id && convs.get(t)?.status !== 'running'), 1);
     active = id;
     render();
+    const back = $('[data-za-back]');
+    if (back) back.disabled = !hist.some((h) => convs.has(h));
+    const fw = $('[data-za-fwd]');
+    if (fw) fw.disabled = !fwd.length;
+  }
+  function go(dir) {
+    const from = dir < 0 ? hist : fwd;
+    const to = dir < 0 ? fwd : hist;
+    let id;
+    while (from.length && !convs.has((id = from.pop())));
+    if (!id || !convs.has(id)) return;
+    to.push(active);
+    open(id, true);
   }
   function close(id) {
     const i = tabs.indexOf(id);
@@ -418,9 +466,65 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
       return b;
     }));
     const root = app.closest('.win') || app;
+    const closeMenus = () =>
+      $$('[data-za-menu-pop]', app).forEach((m) => {
+        m.hidden = true;
+        $(`[data-za-menu="${m.dataset.zaMenuPop}"]`, app)?.setAttribute('aria-expanded', 'false');
+      });
+    function toggleMenu(btn) {
+      const pop = $(`[data-za-menu-pop="${btn.dataset.zaMenu}"]`, app);
+      const show = pop.hidden;
+      closeMenus();
+      if (!show) return;
+      pop.hidden = false;
+      btn.setAttribute('aria-expanded', 'true');
+      $('[role=menuitem]', pop)?.focus();
+    }
+    app.addEventListener('keydown', (e) => {
+      const pop = e.target.closest?.('[data-za-menu-pop]');
+      if (!pop) return;
+      const list = $$('[role=menuitem]', pop);
+      const i = list.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown') list[(i + 1) % list.length].focus();
+      else if (e.key === 'ArrowUp') list[(i - 1 + list.length) % list.length].focus();
+      else if (e.key === 'Escape') (closeMenus(), $(`[data-za-menu="${pop.dataset.zaMenuPop}"]`, app)?.focus());
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    document.addEventListener('pointerdown', (e) => !e.target.closest('[data-za-menu], [data-za-menu-pop]') && closeMenus());
+    function runCmd(c) {
+      if (c.startsWith('proj:')) {
+        const name = c.slice(5);
+        $('[data-za-projname]', app).textContent = name;
+        $$('[data-za-cmd^="proj:"] .za-ck', app).forEach((k) => (k.textContent = k.parentElement.dataset.zaCmd === c ? '✓' : ''));
+        return name === 'acme-web' ? null : notify?.(`Switched to ${name}`, 'Demo data: every project shows the same Monos and sessions here.');
+      }
+      if (c === 'new') return (open('mono:hero'), input.focus());
+      if (c === 'note') return open('view:notes');
+      if (c === 'refresh') return (render(), notify?.('Sessions refreshed', 'Everything is up to date.'));
+      if (c === 'addproj') return notify?.('Add project', 'In the app you pick a folder or clone a repository.');
+      if (c === 'settings') return notify?.('Project settings', 'In the app: worktrees, sandboxes, providers and Monos for this project.');
+    }
     root.addEventListener('click', (e) => {
-      if (e.target.closest('[data-za-toggle]')) return app.classList.toggle('no-side');
-      if (e.target.closest('[data-za-panel]')) return app.classList.toggle('no-right');
+      const mb = e.target.closest('[data-za-menu]');
+      if (mb) return toggleMenu(mb);
+      const cmd = e.target.closest('[data-za-cmd]');
+      if (cmd) return (closeMenus(), runCmd(cmd.dataset.zaCmd));
+      if (e.target.closest('[data-za-toggle]')) {
+        const off = app.classList.toggle('no-side');
+        root.classList.toggle('za-noside', off);
+        return;
+      }
+      if (e.target.closest('[data-za-panel]')) {
+        showRight = !showRight;
+        e.target.closest('[data-za-panel]').setAttribute('aria-pressed', String(showRight));
+        return render();
+      }
+      const rp = e.target.closest('[data-za-rp]');
+      if (rp) return ((rightMode = rp.dataset.zaRp), (showRight = true), $('[data-za-panel]')?.setAttribute('aria-pressed', 'true'), render());
+      if (e.target.closest('[data-za-back]')) return go(-1);
+      if (e.target.closest('[data-za-fwd]')) return go(1);
       if (e.target.closest('[data-za-newmono]')) return notify?.('New mono', 'In the app: pick a name, a sprite, a provider and the projects it can see.');
       const close_ = e.target.closest('[data-za-close]');
       if (close_) return e.stopPropagation(), close(close_.dataset.zaClose);
