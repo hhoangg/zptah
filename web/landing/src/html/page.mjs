@@ -2,6 +2,7 @@
 // sidebars and tabs, a dock, context menus, notifications) with felt plush Monos living on it. Every window has its own
 // path (WINDOWS[].path); the build writes one copy of the page per path with that window open and its own title and
 // description, so deep links work without script. js/os.js turns the links into a window manager. `renderPage` is pure.
+import { glyphSprite, iosApp, nativeApp, nativeTitlebar } from './native.mjs';
 import { AGENTS, BREW, CHANGELOG, CREW, DOCS, LATEST, PRODUCTS, RELEASES, REPO, doc } from './content.mjs';
 
 export const SITE = 'https://zptah.app';
@@ -30,7 +31,8 @@ export const WINDOWS = [
   { id: 'changelog', title: 'Changelog', path: '/changelog/', icon: 'icon-changelog', w: 760, h: 620, x: 34, y: 46, desc: 'What is new in zptah, release by release.' },
   { id: 'about', title: 'About zptah', path: '/about/', icon: 'hero-idle', w: 820, h: 620, x: 30, y: 60, desc: 'The story of zptah, the workshop and the Hero Mono.' },
   { id: 'terminal', title: 'Terminal', path: '/terminal/', icon: 'icon-terminal', w: 680, h: 440, x: 42, y: 90, desc: 'Watch a zptah sandbox build a branch and open a pull request.' },
-  { id: 'chat', title: 'Monos', path: '/chat/', icon: 'icon-sessions', w: 1080, h: 680, x: 16, y: 20, desc: 'Chat with a Mono in a live demo of the zptah web app, with demo data only.' },
+  { id: 'chat', title: 'zptah', path: '/chat/', icon: 'icon-sessions', w: 1120, h: 700, x: 12, y: 16, desc: 'Try the zptah desktop app: chat with a Mono, watch a session run and approve a command. Demo data only.' },
+  { id: 'iphone', title: 'zptah for iPhone', path: '/iphone/', icon: 'icon-phone', w: 372, h: 780, x: 76, y: 12, desc: 'A preview of the native zptah iPhone app in development: your desktops, Monos, sessions and approvals.' },
   { id: 'adopt', title: 'Mono adoption center', path: '/adopt/', icon: 'crew-yellow', w: 860, h: 600, x: 38, y: 70, desc: 'Meet the zptah crew: Tess, Vio, Sunny, Blu and Moss.' },
   { id: 'trash', title: 'Trash', path: '/trash/', icon: 'icon-trash', w: 640, h: 420, x: 48, y: 110, desc: 'Where old apps go to rest.' },
 ];
@@ -38,10 +40,10 @@ export const ROUTES = WINDOWS.map((w) => w.path);
 const byId = Object.fromEntries(WINDOWS.map((w) => [w.id, w]));
 
 const DESKTOP_LEFT = ['home', 'product', 'docs', 'pricing', 'changelog'];
-const DESKTOP_RIGHT = ['chat', 'terminal', 'adopt', 'about', 'trash'];
-const PHONE_APPS = ['home', 'product', 'docs', 'pricing', 'changelog', 'chat', 'terminal', 'adopt', 'about', 'trash'];
-const DOCK = ['home', 'product', 'chat', 'terminal', 'docs', 'pricing'];
-const LABEL = { home: 'Workshop', pricing: 'Download', chat: 'Monos', about: 'About', adopt: 'Adopt a Mono' };
+const DESKTOP_RIGHT = ['chat', 'iphone', 'terminal', 'adopt', 'about', 'trash'];
+const PHONE_APPS = ['home', 'iphone', 'product', 'docs', 'pricing', 'changelog', 'terminal', 'adopt', 'about', 'trash'];
+const DOCK = ['home', 'chat', 'iphone', 'product', 'terminal', 'docs', 'pricing'];
+const LABEL = { home: 'Workshop', pricing: 'Download', chat: 'zptah app', iphone: 'iPhone app', about: 'About', adopt: 'Adopt a Mono' };
 const label = (id) => LABEL[id] || byId[id].title;
 
 // ---- Small pieces ----
@@ -127,7 +129,7 @@ function home() {
 function product() {
   const nav = [['overview', 'Overview'], ...PRODUCTS.map((p) => [p.id, p.label])];
   const overview = `<article class="prod" id="p-overview" data-pane="overview"><p class="crumb">Product</p><h2>Everything zptah does</h2><p class="lede">One native window for every coding agent you use, and a crew of Monos that work while you do something else.</p>
-<div class="grid2">${PRODUCTS.map((p) => `<a class="tile" href="#${p.id}" data-pane-link="${p.id}">${img(p.art, '', 240, p.art.startsWith('hero') ? 240 : 160)}<b>${p.label}</b><span>${p.lede.split('. ')[0]}.</span></a>`).join('')}</div></article>`;
+<div class="grid2">${PRODUCTS.map((p) => `<a class="tile" href="#${p.id}" data-pane-link="${p.id}">${img(p.art, '', 240, p.art.startsWith('hero') ? 240 : 160)}<b>${p.label}</b><span>${p.card}</span></a>`).join('')}</div></article>`;
   const pages = PRODUCTS.map(
     (p) => `<article class="prod" id="p-${p.id}" data-pane="${p.id}" hidden><p class="crumb">Product &rsaquo; ${p.label}</p><h2>${p.title}</h2>
 <div class="prod-hero"><p class="lede">${p.lede}</p>${img(p.art, '', p.art.startsWith('hero') ? 260 : 420, p.art.startsWith('hero') ? 260 : 280)}</div>
@@ -224,16 +226,12 @@ function terminal() {
   return `<div class="term" data-term><pre class="term-out" aria-live="off" data-term-out>alex@macbook ~/code/acme-web % zptah sandbox up --branch fix/empty-body</pre><p class="sr-only" aria-live="polite" data-term-status></p></div>`;
 }
 
-function chat(demo) {
-  const monos = [{ id: 'hero', name: 'Hero Mono', color: 'pink', job: 'Your first Mono' }, ...CREW];
-  const body = demo
-    ? `<div class="chat-frame" data-chat-frame><div class="chat-ph">${img('hero-thinking', '', 140, 140, { lazy: true })}<p>Waking up the Mono&hellip;</p></div></div>`
-    : `<div class="chat-frame"><div class="chat-ph">${img('hero-thinking', '', 140, 140)}<p>The live demo runs on the preview build. ${open('pricing', 'Get the app')} to meet the real Monos.</p></div></div>`;
-  return `<div class="split chat"><nav class="sidebar" aria-label="Monos"><p class="side-h">Your Monos</p>${monos
-    .map((m, i) => `<button class="mono-row" data-chat-mono="${m.id}"${i === 0 ? ' aria-current="true"' : ''}>${m.id === 'hero' ? img('hero-idle', '', 32, 35) : img(`crew-${m.color}`, '', 32, 35)}<span><b>${m.name}</b><small>${m.job}</small></span></button>`)
-    .join('')}<p class="side-h">Scenes</p><div class="scenes" role="tablist" aria-label="Demo scenes"><button role="tab" aria-selected="true" data-scene="mono">Mono chat</button><button role="tab" aria-selected="false" data-scene="session">A session</button><button role="tab" aria-selected="false" data-scene="approval">An approval</button></div>
-<p class="note">Live demo: the real zptah web app against a scripted desktop in your browser. Demo data only, nothing leaves this page.</p></nav>
-<div class="main flush">${body}</div></div>`;
+function chat() {
+  return nativeApp();
+}
+
+function iphone() {
+  return `<div class="phone-frame"><div class="phone-screen">${iosApp()}</div></div><p class="phone-cap">Preview of the native iPhone app in development. Demo data.</p>`;
 }
 
 function adopt() {
@@ -256,18 +254,20 @@ function trash() {
 <div class="finder-bar"><span data-trash-count>${items.length} items</span><span><button class="btn sm" data-trash-restore>Put Back</button> <button class="btn sm danger" data-trash-empty>Empty Trash</button></span></div></div>`;
 }
 
-const BODY = { home, product, pricing, docs, changelog, about, terminal, chat, adopt, trash };
-const URLBAR = { home: '', product: 'product', pricing: 'download', docs: 'docs', changelog: 'changelog', about: 'about', terminal: 'terminal', chat: 'monos', adopt: 'adopt', trash: 'trash' };
+const BODY = { home, product, pricing, docs, changelog, about, terminal, chat, iphone, adopt, trash };
+const URLBAR = { home: '', product: 'product', pricing: 'download', docs: 'docs', changelog: 'changelog', about: 'about', terminal: 'terminal', chat: 'app', iphone: 'iphone', adopt: 'adopt', trash: 'trash' };
 
 function win(w, isOpen, ctx) {
   const t = esc(w.title);
   const dark = w.id === 'terminal' ? ' dark' : '';
+  const lights = `<div class="lights"><button class="lt close" data-act="close" aria-label="Close ${t}"></button><button class="lt min" data-act="min" aria-label="Minimize ${t}"></button><button class="lt zoom" data-act="zoom" aria-label="Zoom ${t}"></button></div>`;
   const toolbar =
-    w.id === 'terminal' || w.id === 'trash'
+    w.id === 'terminal' || w.id === 'trash' || w.id === 'iphone'
       ? `<div class="tb-title"><img src="${IMG}/${w.icon}.webp" alt="" width="16" height="16"><h2 id="wt-${w.id}">${w.id === 'terminal' ? 'Terminal &middot; sbx-7f3a &middot; 80&times;24' : t}</h2></div><div class="tb-right">${w.id === 'terminal' ? '<button class="btn sm ghost" data-replay>Run again</button>' : ''}</div>`
       : `<div class="nav-btns"><button class="tbtn" data-nav="back" aria-label="Back">${svg('back')}</button><button class="tbtn" data-nav="fwd" aria-label="Forward">${svg('fwd')}</button></div><h2 id="wt-${w.id}" class="sr-only">${t}</h2><div class="urlbar"><img src="${IMG}/${w.icon}.webp" alt="" width="16" height="16"><span>zptah.app/<b>${URLBAR[w.id]}</b></span></div><div class="tb-right"><button class="tbtn" data-share aria-label="Copy link to ${t}">${svg('link')}</button><button class="tbtn" data-search-open aria-label="Search">${svg('search')}</button></div>`;
-  return `<section class="win${dark}" id="win-${w.id}" data-win="${w.id}" data-path="${w.path}" role="dialog" aria-labelledby="wt-${w.id}" tabindex="-1" style="--ww:${w.w}px;--wh:${w.h}px;--wx:${w.x}%;--wy:${w.y}px"${isOpen ? '' : ' hidden'}>
-<header class="tb" data-drag><div class="lights"><button class="lt close" data-act="close" aria-label="Close ${t}"></button><button class="lt min" data-act="min" aria-label="Minimize ${t}"></button><button class="lt zoom" data-act="zoom" aria-label="Zoom ${t}"></button></div>${toolbar}<a class="home-btn" href="/" data-act="close">${svg('back', 'ic sm')}Home</a></header>
+  const kind = w.id === 'chat' ? ' app' : w.id === 'iphone' ? ' phone' : '';
+  return `<section class="win${dark}${kind}" id="win-${w.id}" data-win="${w.id}" data-path="${w.path}" role="dialog" aria-labelledby="wt-${w.id}" tabindex="-1" style="--ww:${w.w}px;--wh:${w.h}px;--wx:${w.x}%;--wy:${w.y}px"${isOpen ? '' : ' hidden'}>
+${w.id === 'chat' ? nativeTitlebar(lights) : `<header class="tb" data-drag>${lights}${toolbar}<a class="home-btn" href="/" data-act="close">${svg('back', 'ic sm')}Home</a></header>`}
 <div class="wb">${BODY[w.id](ctx.demo)}</div><span class="grip" data-resize aria-hidden="true"></span></section>`;
 }
 
@@ -344,7 +344,8 @@ export function renderPage(target = 'prod', site = SITE, route = '/') {
 <head>
 ${head(target, site, current)}
 </head>
-<body class="os" data-demo="${ctx.demo ? '1' : '0'}" data-route="${current.id}">
+<body class="os" data-route="${current.id}">
+${glyphSprite()}
 <a class="skip" href="#win-${current.id}">Skip to the ${esc(current.title)} window</a>
 <header class="menubar"><nav class="menus" aria-label="Main">${menus(link)}</nav>
 <div class="status"><a class="st-gh" href="${REPO}" target="_blank" rel="noopener">${svg('star', 'ic sm')}Star on GitHub</a><button class="st-btn" data-search-open aria-label="Search (Command K)">${svg('search', 'ic sm')}</button><span class="st-ic" aria-hidden="true">${svg('wifi', 'ic sm')}</span><span class="bat" aria-hidden="true"><i></i></span><time data-clock>Thu 10:24</time></div></header>

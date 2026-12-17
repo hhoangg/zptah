@@ -116,10 +116,13 @@ describe('zptah OS page', () => {
     assert.match(term, /<link rel="canonical" href="https:\/\/zptah\.app\/terminal\/">/);
     assert.match(html, /Download for Mac/);
   });
-  it('beta and preview write a page per route; only preview frames the demo', () => {
+  it('beta and preview write a page per route; the app demos are in the page, with no frame', () => {
     for (const route of ROUTES.filter((r) => r !== '/')) assert.ok(existsSync(path.join(out.beta, route, 'index.html')), route);
-    assert.match(page('beta'), /data-demo="0"/);
-    assert.match(renderPage('preview'), /data-demo="1"/);
+    const html = renderPage('preview');
+    assert.doesNotMatch(html, /<iframe|\/demo\//);
+    assert.match(html, /<div class="za" data-za>/);
+    assert.match(html, /<div class="ios" data-ios>/);
+    for (const label of ['Read-only', 'Supervised', 'Auto-accept edits', 'Auto', 'Full access', 'Allow once', 'Sign in with passkey']) assert.ok(html.includes(label) || readFileSync(path.join(here, '..', 'src', 'js', 'demo.js'), 'utf8').includes(label), label);
   });
   it('ships every image it references, as WebP, with sizes and lazy loading below the fold', () => {
     const html = page('prod');

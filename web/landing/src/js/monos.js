@@ -44,15 +44,27 @@ export function initMonos({ reduced, phone, onChat, wins }) {
     if (p === 'sleep') hero.node.append(Object.assign(el('span', 'zz', 'z'), { ariaHidden: 'true' }));
   }
 
+  // Slots left and right of the dock (the middle of the screen), 100px apart. The Hero Mono takes the first slot on the
+  // right; the crew fills the rest. A Mono without a slot (a narrow screen) waits off stage instead of overlapping.
+  const GAP = 100;
   function layout() {
     const w = width();
-    hero.x = phone.matches ? w - 110 : w * 0.5 + 330;
-    hero.x = Math.min(hero.x, w - 150);
+    if (phone.matches) {
+      hero.x = w - 110;
+      put(hero);
+      return;
+    }
+    const dock = (document.querySelector('.dock')?.offsetWidth || 480) / 2 + 30;
+    const slots = (from, to) => Array.from({ length: Math.max(0, Math.floor((to - from) / GAP) + 1) }, (_, i) => from + i * GAP);
+    const right = slots(w / 2 + dock, w - 100);
+    const left = slots(120, w / 2 - dock - 80).reverse();
+    hero.x = right.shift() ?? w - 140;
     put(hero);
-    // The crew spreads over both sides of the dock (which sits in the middle), never on top of each other.
-    const slots = [0.1, 0.19, 0.28, 0.85, 0.93];
+    const free = [];
+    for (let i = 0; i < Math.max(left.length, right.length); i++) free.push(...[left[i], right[i]].filter((x) => x !== undefined));
     crew.forEach((m, i) => {
-      m.x = Math.max(120, Math.min(w - 200, w * slots[i]));
+      m.node.hidden = free[i] === undefined;
+      m.x = free[i] ?? 0;
       m.target = null;
       put(m);
     });
@@ -100,7 +112,13 @@ export function initMonos({ reduced, phone, onChat, wins }) {
     const lo = 120;
     const hi = w - size(m) - 130;
     const step = (Math.random() * 0.25 + 0.08) * (hi - lo) * (Math.random() < 0.5 ? -1 : 1);
-    m.target = Math.max(lo, Math.min(hi, m.x + step));
+    const t = Math.max(lo, Math.min(hi, m.x + step));
+    if (m.node.hidden || Math.sign(t - width() / 2) !== Math.sign(m.x - width() / 2)) return;
+    // Keep off the dock in the middle of the screen.
+    if (Math.abs(t - width() / 2) < (document.querySelector('.dock')?.offsetWidth || 480) / 2 + 30) return;
+    // Never walk into another Mono: skip a target that ends within 90px of where someone stands or is heading.
+    if (all.some((o) => o !== m && Math.abs((o.target ?? o.x) - t) < 95)) return;
+    m.target = t;
     m.node.classList.add('walking');
     loop();
   }
@@ -176,7 +194,8 @@ export function initMonos({ reduced, phone, onChat, wins }) {
   }
 
   layout();
-  addEventListener('resize', () => all.forEach((m) => ((m.x = Math.min(m.x, width() - size(m) - 8)), put(m))));
+  let rz = 0;
+  addEventListener('resize', () => (clearTimeout(rz), (rz = setTimeout(layout, 150))));
   phone.addEventListener('change', layout);
 
   return {

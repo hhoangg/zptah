@@ -18,7 +18,7 @@
 //  - sessionStorage key `monoptah.mock.signedIn` ("1") keeps the mock session across reloads.
 import { setApiTransport } from "../api";
 import { createMockServer } from "./transport";
-import { createMockState, nowSeconds, type MockState, SEED_HANDLE, SEED_INVITE_CODE, type MockPushTest, type SeedOptions } from "./state";
+import { createMockState, nowSeconds, SEED_HANDLE, SEED_INVITE_CODE, type MockPushTest, type SeedOptions } from "./state";
 
 /** Unique string that must never appear in a production bundle. */
 export const MOCK_MARKER = "__MONOPTAH_MOCK_API__";
@@ -103,10 +103,8 @@ function persistSignedIn(signedIn: boolean): void {
   }
 }
 
-/** `prepare` edits the seeded state before the first request (the landing demo names its one desktop). */
-export function installMockApi(options: { prepare?: (state: MockState) => void } = {}): void {
+export function installMockApi(): void {
   let server = createMockServer({ ...seedFromQuery(window.location.search, readStoredSignedIn()), latencyMs: 120 });
-  options.prepare?.(server.state);
 
   // Follows the real flag after every call, so a reload keeps the mock session.
   const syncSession = () => persistSignedIn(server.state.signedIn);

@@ -21,7 +21,7 @@ export const CREW = [
 /** Product pages: id, title, sidebar label, felt illustration (or null), lede, bullets, and a small spec table. */
 export const PRODUCTS = [
   {
-    id: 'monos', label: 'Monos', title: 'Monos: helpers with a memory', art: 'hero-working-laptop', artW: 360, artH: 360,
+    id: 'monos', card: 'Helpers with a memory that start work, watch it and ask you.', label: 'Monos', title: 'Monos: helpers with a memory', art: 'hero-working-laptop', artW: 360, artH: 360,
     lede: 'A Mono is an agent that works across your projects. It has a memory, a personality, a provider you pick, and sessions of its own. Ask it for something in plain words and it starts the work, keeps an eye on it, and tells you when a decision is yours.',
     points: [
       ['Habits', 'Scheduled tasks: hourly, daily, weekdays, weekly or every N hours. Shareable as YAML.'],
@@ -32,7 +32,7 @@ export const PRODUCTS = [
     table: [['Providers', 'Any agent you have signed in to'], ['Schedules', 'Hourly, daily, weekdays, weekly, every N hours'], ['Where you talk to it', 'Desktop, Agent Dock (macOS beta), zptah.app']],
   },
   {
-    id: 'agents', label: 'Parallel agents', title: 'Every agent you use, side by side', art: 'feat-parallel-agents', artW: 720, artH: 480,
+    id: 'agents', card: 'Claude Code, Codex, Cursor and 8 more as tabs and splits.', label: 'Parallel agents', title: 'Every agent you use, side by side', art: 'feat-parallel-agents', artW: 720, artH: 480,
     lede: 'zptah does not sell tokens. It drives the coding CLIs you already have installed and signed in to. Sessions are tabs; drag one to an edge and two agents work next to each other.',
     points: [
       ['Tabs, splits, folders', 'Run many sessions at once, split panes, group them in folders and pin the ones you keep.'],
@@ -43,7 +43,7 @@ export const PRODUCTS = [
     table: null,
   },
   {
-    id: 'worktrees', label: 'Worktrees and sandboxes', title: 'A worktree for every task', art: 'feat-worktree-sandbox', artW: 720, artH: 480,
+    id: 'worktrees', card: 'A git worktree per task, or a sandbox, a Codespace or a remote box.', label: 'Worktrees and sandboxes', title: 'A worktree for every task', art: 'feat-worktree-sandbox', artW: 720, artH: 480,
     lede: 'Parallel agents need separate desks. Each task can get its own git worktree, so agents never edit the same files as each other, or as you. Heavy work can move to a sandbox or the cloud.',
     points: [
       ['Worktree switcher', 'Create, switch and manage worktrees per project, from the composer or Settings > Projects.'],
@@ -54,7 +54,7 @@ export const PRODUCTS = [
     table: [['Local', 'Git worktree per task'], ['Cloud', 'GitHub Codespaces, Docker Sandboxes'], ['Remote', 'Any SSH machine with zptah-host']],
   },
   {
-    id: 'phone', label: 'Phone approvals', title: 'Approve from your phone', art: 'feat-phone-approvals', artW: 720, artH: 480,
+    id: 'phone', card: 'Approve commands and talk to Monos from your phone.', label: 'Phone approvals', title: 'Approve from your phone', art: 'feat-phone-approvals', artW: 720, artH: 480,
     lede: 'Pair zptah.app once and your sessions follow you. An agent that wants to run a command, or a Mono that needs a yes, shows up as a card on your phone. The channel is end-to-end encrypted after pairing.',
     points: [
       ['Install it like an app', 'Add zptah.app to the home screen. Web push reaches the installed app, Mono chats included.'],
@@ -65,7 +65,7 @@ export const PRODUCTS = [
     table: null,
   },
   {
-    id: 'browser', label: 'Browser automation', title: 'A Mono can use your browser', art: 'feat-browser-automation', artW: 720, artH: 480,
+    id: 'browser', card: 'A Mono works in a real browser and asks before risky steps.', label: 'Browser automation', title: 'A Mono can use your browser', art: 'feat-browser-automation', artW: 720, artH: 480,
     lede: 'Through the zptah Browser extension and the ardia command, a Mono works in a real browser profile with your logged-in sessions. It reads pages, fills forms and clicks, and it stops to ask before anything risky.',
     points: [
       ['Asks before risk', 'Payments, sending, deleting and credentials always ask for your approval, in English and Vietnamese.'],
@@ -76,7 +76,7 @@ export const PRODUCTS = [
     table: null,
   },
   {
-    id: 'workflows', label: 'Workflows and habits', title: 'Workflows that run while you sleep', art: 'hero-thinking', artW: 360, artH: 360,
+    id: 'workflows', card: 'Graphs of steps on a schedule or an inbox trigger.', label: 'Workflows and habits', title: 'Workflows that run while you sleep', art: 'hero-thinking', artW: 360, artH: 360,
     lede: 'A workflow is a graph of steps: a session, a shell command, ask a Mono, a condition, for-each and loops. It runs on a schedule, by hand, or when something lands in your inbox, and you watch it as a live run graph.',
     points: [
       ['Inbox triggers', 'GitHub, GitLab, Linear, Jira, ClickUp and Azure DevOps. A new PR, issue or ticket can start a run.'],
@@ -87,7 +87,7 @@ export const PRODUCTS = [
     table: null,
   },
   {
-    id: 'selfhost', label: 'Open source and self-host', title: 'Yours to read, run and host', art: 'feat-open-source-self-host', artW: 720, artH: 480,
+    id: 'selfhost', card: 'MIT, native Rust, a web companion you can host yourself.', label: 'Open source and self-host', title: 'Yours to read, run and host', art: 'feat-open-source-self-host', artW: 720, artH: 480,
     lede: 'zptah is MIT licensed. The desktop app is native Rust and GPUI. The web companion is a Cloudflare Worker you can deploy on your own domain, and zptah-host runs on any machine you can reach over SSH.',
     points: [
       ['Native, not a WebView', 'Rust and GPUI for macOS, Linux and Windows. Signed auto-updates.'],
