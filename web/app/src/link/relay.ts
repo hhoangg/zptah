@@ -18,6 +18,8 @@ export interface RelaySocket {
   /** `reason` is absent on sockets that do not report it. */
   onclose: ((code: number, reason?: string) => void) | null;
   readonly closed: boolean;
+  /** Bytes handed to the socket and not yet on the network (`WebSocket.bufferedAmount`); absent on in-memory sockets. */
+  readonly bufferedAmount?: number;
 }
 
 /** Frames kept for a consumer that has not attached yet. */
@@ -26,8 +28,6 @@ const MAX_BACKLOG = 16;
 export interface RelayConnectionOptions {
   /** Text `ping` period (default `PING_INTERVAL_MS`, 30 s). */
   pingIntervalMs?: number;
-  /** Clock for the send pacer (tests). */
-  now?: () => number;
 }
 
 /**
@@ -40,6 +40,15 @@ export const SEND_PACE = {
   messagesPerSecond: Math.floor(ROOM_QUOTAS.deviceRate.messagesPerSecond * 0.9),
   burst: Math.floor(ROOM_QUOTAS.deviceRate.burst * 0.9),
 } as const;
+
+/**
+ * Pacing bounds the rate frames leave this page, not the rate they reach the relay: after a network stall the
+ * browser can flush its socket buffer in one burst. The pacer holds frames while more than this is still buffered,
+ * so such a burst stays well under the relay's 1 MiB byte bucket.
+ */
+export const MAX_BUFFERED_BYTES = 256 * 1024;
+/** How often the pacer looks at `bufferedAmount` again while it is over `MAX_BUFFERED_BYTES` (the API has no drain event). */
+const BUFFERED_POLL_MS = 50;
 
 /** How long the pacer needs to put `bytes` on the wire from empty buckets, in ms. */
 export function paceDelayMs(bytes: number): number {
@@ -105,16 +114,15 @@ export class RelayConnection {
   #closed = false;
   #timer: ReturnType<typeof setInterval> | null = null;
   readonly #probes = new Set<(alive: boolean) => void>();
-  readonly #now: () => number;
   readonly #bytes: Budget;
   readonly #messages: Budget;
   readonly #queue: Uint8Array[] = [];
+  #queuedBytes = 0;
   #drainTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(socket: RelaySocket, options: RelayConnectionOptions = {}) {
     this.#socket = socket;
-    this.#now = options.now ?? Date.now;
-    const start = this.#now();
+    const start = Date.now();
     this.#bytes = new Budget(SEND_PACE.bytesPerSecond, SEND_PACE.bytesPerSecond, start);
     this.#messages = new Budget(SEND_PACE.burst, SEND_PACE.messagesPerSecond, start);
     socket.onmessage = (bytes) => this.#onBinary(bytes);
@@ -138,7 +146,9 @@ export class RelayConnection {
   /** Encodes and sends one frame, in order, held back while it would exceed `SEND_PACE`. Ignored after close. */
   send(frame: { type: Frame["type"]; channel: number; deviceId: string; body?: Uint8Array }): void {
     if (this.#closed) return;
-    this.#queue.push(encodeFrame(frame));
+    const bytes = encodeFrame(frame);
+    this.#queue.push(bytes);
+    this.#queuedBytes += bytes.length;
     if (this.#drainTimer === null) this.#drain();
   }
 
@@ -147,12 +157,18 @@ export class RelayConnection {
     return this.#queue.length;
   }
 
+  /** Bytes waiting for the pacer: a new request waits for them before its own frames go out. */
+  get queuedBytes(): number {
+    return this.#queuedBytes;
+  }
+
   #drain(): void {
     this.#drainTimer = null;
     while (this.#queue.length > 0 && !this.#closed) {
       const bytes = this.#queue[0]!;
-      const now = this.#now();
-      const wait = Math.max(this.#bytes.wait(bytes.length, now), this.#messages.wait(1, now));
+      const now = Date.now();
+      const buffered = (this.#socket.bufferedAmount ?? 0) > MAX_BUFFERED_BYTES ? BUFFERED_POLL_MS : 0;
+      const wait = Math.max(buffered, this.#bytes.wait(bytes.length, now), this.#messages.wait(1, now));
       if (wait > 0) {
         this.#drainTimer = setTimeout(() => this.#drain(), wait);
         return;
@@ -160,6 +176,7 @@ export class RelayConnection {
       this.#bytes.take(bytes.length);
       this.#messages.take(1);
       this.#queue.shift();
+      this.#queuedBytes -= bytes.length;
       this.#socket.send(bytes);
     }
   }
@@ -168,6 +185,7 @@ export class RelayConnection {
     if (this.#drainTimer !== null) clearTimeout(this.#drainTimer);
     this.#drainTimer = null;
     this.#queue.length = 0;
+    this.#queuedBytes = 0;
   }
 
   /**
@@ -261,6 +279,7 @@ export class RelayConnection {
 export interface WebSocketLike {
   binaryType: string;
   readyState?: number;
+  readonly bufferedAmount?: number;
   send(data: Uint8Array | string): void;
   close(code?: number): void;
   onopen: (() => void) | null;
@@ -317,6 +336,10 @@ class WebSocketRelaySocket implements RelaySocket {
       this.closed = true;
       this.onclose?.(event.code, event.reason ?? "");
     };
+  }
+
+  get bufferedAmount(): number {
+    return this.#ws.bufferedAmount ?? 0;
   }
 
   send(bytes: Uint8Array): void {

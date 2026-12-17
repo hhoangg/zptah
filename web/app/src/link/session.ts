@@ -330,8 +330,9 @@ export class LinkSession {
           reject(new LinkRequestError("The request was aborted", "aborted"));
         }
       };
-      // A large request (attachments) is paced onto the relay first, so its time on the wire is added.
-      const upload = paceDelayMs(bytes.length);
+      // A large request (attachments) is paced onto the relay behind any frames already queued, so the time to put
+      // both on the wire is added. `upload` is 0 for a request that goes out at once.
+      const upload = paceDelayMs(this.#relay.queuedBytes + bytes.length);
       const timer = setTimeout(() => {
         if (this.#pending.delete(rid)) {
           cleanup();

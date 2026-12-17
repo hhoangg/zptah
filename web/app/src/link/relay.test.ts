@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { FrameType, PING_INTERVAL_MS, encodeFrame } from "@monoptah/protocol";
 import {
   RelayConnectError,
+  MAX_BUFFERED_BYTES,
   RelayConnection,
   SEND_PACE,
   openRelay,
@@ -24,6 +25,7 @@ class FakeSocket implements RelaySocket {
   ontext: ((text: string) => void) | null = null;
   onclose: ((code: number, reason?: string) => void) | null = null;
   closed = false;
+  bufferedAmount = 0;
   readonly binary: Uint8Array[] = [];
   readonly texts: string[] = [];
   closeCodes: (number | undefined)[] = [];
@@ -124,6 +126,22 @@ describe("RelayConnection", () => {
     expect(SEND_PACE.bytesPerSecond).toBeLessThan(1024 * 1024);
   });
 
+  it("counts queued bytes and holds frames while the socket buffer is over its bound", () => {
+    vi.useFakeTimers();
+    const socket = new FakeSocket();
+    const relay = new RelayConnection(socket, { pingIntervalMs: 10 * 60_000 });
+    socket.bufferedAmount = MAX_BUFFERED_BYTES + 1;
+    for (let i = 0; i < 3; i++) relay.send({ type: FrameType.TRANSPORT, channel: 1, deviceId: DEVICE, body: new Uint8Array(65_535) });
+    expect(socket.binary).toHaveLength(0);
+    expect(relay.queuedBytes).toBe(3 * 65_555);
+    vi.advanceTimersByTime(1_000);
+    expect(socket.binary).toHaveLength(0);
+    socket.bufferedAmount = 0;
+    vi.advanceTimersByTime(100);
+    expect(socket.binary).toHaveLength(3);
+    expect(relay.queuedBytes).toBe(0);
+  });
+
   it("drops queued frames when the connection closes", () => {
     vi.useFakeTimers();
     const socket = new FakeSocket();
@@ -135,6 +153,7 @@ describe("RelayConnection", () => {
     vi.advanceTimersByTime(60_000);
     expect(socket.binary).toHaveLength(sent);
     expect(relay.queuedFrames).toBe(0);
+    expect(relay.queuedBytes).toBe(0);
   });
 
   it("reports a close from the other side with its code and reason, once", () => {
