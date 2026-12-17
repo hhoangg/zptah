@@ -62,11 +62,13 @@ impl ProjectRule {
     /// Invalid fields are ignored, as in loadNotificationPreferences.
     pub fn from_preferences(preferences: &Value, project: &str, category: &str) -> Self {
         let preference = &preferences[project];
-        // A project with no saved choice has every category off; saving any choice creates the
-        // entry (see `saved_entry`), so a saved project keeps exactly what it chose.
+        // A project with no saved choice has every category the Settings page lists off; saving
+        // any choice creates the entry (see `saved_entry`), so a saved project keeps exactly what
+        // it chose. A category with no switch there (`monoMessages`, already gated by the Mono's
+        // own notify-on-delivery switch) is not part of that default and stays on.
         if !preference.is_object() {
             return Self {
-                enabled: false,
+                enabled: !is_listed_category(category),
                 after: 0,
             };
         }
@@ -86,6 +88,31 @@ impl ProjectRule {
     }
 }
 
+/// Whether Settings offers a switch for `category`.
+fn is_listed_category(category: &str) -> bool {
+    CATEGORIES.iter().any(|(listed, _)| *listed == category)
+}
+
+/// The main working copy of a linked git worktree at `cwd` (a `.git` file naming
+/// `<main>/.git/worktrees/<name>`), read lexically so the id matches the paths the project
+/// list stores. None for a normal folder or a worktree whose folder is gone.
+fn linked_worktree_main(cwd: &str) -> Option<String> {
+    let dot_git = std::path::Path::new(cwd).join(".git");
+    if !std::fs::symlink_metadata(&dot_git).ok()?.is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&dot_git).ok()?;
+    let gitdir = std::path::Path::new(text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim());
+    let admin = if gitdir.is_absolute() {
+        gitdir.to_path_buf()
+    } else {
+        std::path::Path::new(cwd).join(gitdir)
+    };
+    let worktrees = admin.parent().filter(|p| p.file_name().is_some_and(|n| n == "worktrees"))?;
+    let common = worktrees.parent().filter(|p| p.file_name().is_some_and(|n| n == ".git"))?;
+    Some(common.parent()?.to_string_lossy().into_owned())
+}
+
 /// The first saved choice of a project: every category off, so a change to one category does not
 /// switch the others on.
 fn saved_entry() -> Value {
@@ -101,10 +128,19 @@ fn timestamp(value: &Value) -> u64 {
 }
 
 impl Preferences {
+    /// The project a folder belongs to. A linked git worktree (for example an agent's temporary
+    /// `mc-native-<id>-<ts>` folder) belongs to the project of its main working copy, so a
+    /// choice made for the project also covers the worktrees made from it.
     pub fn known_notification_project_id(&self, cwd: &str) -> Option<String> {
         if !looks_like_project(cwd) {
             return None;
         }
+        match linked_worktree_main(cwd) {
+            Some(main) => self.project_id_of_folder(&main),
+            None => self.project_id_of_folder(cwd),
+        }
+    }
+    fn project_id_of_folder(&self, cwd: &str) -> Option<String> {
         let key = path_key(cwd);
         self.notification_projects
             .as_array()
@@ -176,12 +212,14 @@ impl Preferences {
             })
             .sum()
     }
-    /// Whether `category` is on for the project: off when nothing was saved for it, otherwise
+    /// Whether `category` is on for the project: off for a listed category when nothing was saved for it, otherwise
     /// every category not listed in its `disabled` array.
     pub fn notification_category_enabled(&self, id: &str, category: &str) -> bool {
         let p = &self.project_notifications[id];
-        p.is_object()
-            && !p["disabled"]
+        if !p.is_object() {
+            return !is_listed_category(category);
+        }
+        !p["disabled"]
                 .as_array()
                 .is_some_and(|values| values.iter().any(|v| v.as_str() == Some(category)))
     }
@@ -285,5 +323,54 @@ mod tests {
         let mut muted = self::prefs(json!({}));
         muted.mute_projects(&["q".into()], Some(json!(null)), 5);
         assert!(!muted.notification_category_enabled("q", "reminders"));
+    }
+
+    #[test]
+    fn a_category_without_a_settings_switch_stays_on_for_a_project_with_no_saved_choice() {
+        let prefs = prefs(json!({}));
+        assert!(prefs.allows_notification_project("p", "monoMessages", None, 10));
+        assert!(prefs.allows_project_notification(DIR, "monoMessages", None, 10));
+        assert!(prefs.notification_category_enabled("p", "monoMessages"));
+        // Muting or choosing a category writes the entry; it still lists only the visible ones.
+        let mut saved = self::prefs(json!({}));
+        saved.mute_projects(&["p".into()], None, 5);
+        saved.set_category("p", "reminders", true, 6);
+        assert!(saved.allows_notification_project("p", "monoMessages", None, 10));
+        assert!(!saved.allows_notification_project("p", "agentInput", None, 10));
+    }
+
+    #[test]
+    fn a_linked_worktree_belongs_to_the_project_of_its_main_working_copy() {
+        let root = std::env::temp_dir().join(format!("zptah-notify-worktree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let main = root.join("app");
+        let admin = main.join(".git/worktrees/mc-native-1-2");
+        let worktree = root.join("worktrees/mc-native-1-2");
+        std::fs::create_dir_all(&admin).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", admin.display()),
+        )
+        .unwrap();
+        let main_path = main.to_string_lossy().into_owned();
+        let worktree_path = worktree.to_string_lossy().into_owned();
+        let mut prefs = prefs(json!({}));
+        prefs.notification_projects = json!([{
+            "id": "repo:app", "name": "app", "detail": "", "kind": "repository",
+            "paths": [main_path]
+        }]);
+        assert_eq!(
+            prefs.known_notification_project_id(&worktree_path).as_deref(),
+            Some("repo:app")
+        );
+        prefs.set_category("repo:app", "agentInput", true, 5);
+        assert!(prefs.allows_project_notification(&worktree_path, "agentInput", None, 10));
+        // A plain folder keeps its own project.
+        assert_eq!(
+            prefs.known_notification_project_id(&main_path).as_deref(),
+            Some("repo:app")
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

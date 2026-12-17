@@ -904,19 +904,6 @@ fn notify_on_delivery(w: &World, on: bool, cx: &mut TestAppContext) {
     });
 }
 
-/// A project with no saved notification choice has every category off, so a test that expects a
-/// notice saves one first (any saved choice leaves the Mono message category on).
-fn save_project_notification_choice(w: &World, cx: &mut TestAppContext) {
-    let project = w.project.clone();
-    w.window
-        .update(cx, |shell, _, _| {
-            let prefs = &mut shell.workspace.preferences;
-            let id = prefs.known_notification_project_id(&project).unwrap();
-            prefs.set_category(&id, "reminders", true, 0);
-        })
-        .unwrap();
-}
-
 #[gpui::test]
 fn every_state_change_appends_one_line_to_the_log(cx: &mut TestAppContext) {
     let w = world(cx, "claude");
@@ -968,7 +955,6 @@ fn a_delivery_notice_is_posted_once_when_it_is_turned_on(cx: &mut TestAppContext
     let w = world(cx, "claude");
     std::fs::create_dir_all(&w.project).unwrap();
     notify_on_delivery(&w, true, cx);
-    save_project_notification_choice(&w, cx);
     let view = session_view(&w, w.free, cx);
     view.update(cx, |v, cx| v.load(cx));
     cx.run_until_parked();
@@ -1010,7 +996,6 @@ fn a_direct_send_posts_the_notice_and_the_setting_off_posts_none(cx: &mut TestAp
     assert!(notices(cx).is_empty());
     // On: the next delivery posts one.
     notify_on_delivery(&w, true, cx);
-    save_project_notification_choice(&w, cx);
     let on = propose(&w, w.free, None, cx).unwrap()["proposalId"]
         .as_str()
         .unwrap()
