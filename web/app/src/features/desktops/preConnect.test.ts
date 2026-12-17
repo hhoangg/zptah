@@ -5,7 +5,7 @@ const grant = vi.hoisted(() => ({ requestOnce: vi.fn() }));
 vi.mock("./useLazyGrant", () => ({ requestOnce: grant.requestOnce }));
 
 import { createGrantHook } from "./preConnect";
-import { markGrantRequested } from "./storage";
+import { markGrantRequested, noteGrantRevoked } from "./storage";
 
 const queryClient = new QueryClient();
 let hook = createGrantHook(queryClient);
@@ -28,6 +28,15 @@ describe("pre-connect grant hook", () => {
     grant.requestOnce.mockResolvedValue("posted");
     expect(await hook({ desktopId: "d1", deviceId: "dev1" })).toBe("ok");
     expect(grant.requestOnce).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks again after this page revoked the device, even though an earlier connect of the load already asked", async () => {
+    markGrantRequested("d1", "dev1");
+    grant.requestOnce.mockResolvedValueOnce("posted").mockResolvedValueOnce("revoked");
+    expect(await hook({ desktopId: "d1", deviceId: "dev1" })).toBe("ok");
+    noteGrantRevoked("d1", "dev1");
+    expect(await hook({ desktopId: "d1", deviceId: "dev1" })).toBe("denied");
+    expect(grant.requestOnce).toHaveBeenCalledTimes(2);
   });
 
   it("skips the request on a later reconnect of the same load when the marker is set", async () => {

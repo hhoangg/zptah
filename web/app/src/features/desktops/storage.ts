@@ -34,6 +34,23 @@ export function markGrantRequested(desktopId: string, deviceId: string): void {
   write(grantKey(desktopId, deviceId), "1");
 }
 
+/** Grants this page revoked itself: the next connect must ask again, because the earlier "ok" of this load is stale. */
+const revokedHere = new Set<string>();
+
+/**
+ * Called after this browser revoked a device's grant (`revokeGrant`). Without it a screen opened in the same page load
+ * skips the check, joins the relay of a desktop that has just dropped the device and waits out a handshake that is
+ * never answered (30 s), instead of reading the 409 and showing "Access revoked" at once.
+ */
+export function noteGrantRevoked(desktopId: string, deviceId: string): void {
+  revokedHere.add(`${desktopId}:${deviceId}`);
+}
+
+/** True once after `noteGrantRevoked` for this pair; the connect that reads it asks the server again. */
+export function takeGrantRevoked(desktopId: string, deviceId: string): boolean {
+  return revokedHere.delete(`${desktopId}:${deviceId}`);
+}
+
 /** Desktop ids, most recently opened first. */
 export function readLastUsed(): string[] {
   const raw = read(LAST_USED_KEY);

@@ -13,13 +13,14 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { GrantCheck, PreConnectHook } from "@/link";
 import { requestOnce } from "./useLazyGrant";
-import { wasGrantRequested } from "./storage";
+import { takeGrantRevoked, wasGrantRequested } from "./storage";
 
 export function createGrantHook(queryClient: QueryClient): PreConnectHook {
   const askedThisLoad = new Set<string>();
   return async ({ desktopId, deviceId }): Promise<GrantCheck> => {
     const key = `${desktopId}:${deviceId}`;
-    if (wasGrantRequested(desktopId, deviceId) && askedThisLoad.has(key)) return "ok";
+    const stale = takeGrantRevoked(desktopId, deviceId);
+    if (!stale && wasGrantRequested(desktopId, deviceId) && askedThisLoad.has(key)) return "ok";
     askedThisLoad.add(key);
     return (await requestOnce(queryClient, desktopId, deviceId)) === "revoked" ? "denied" : "ok";
   };
