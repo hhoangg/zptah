@@ -337,8 +337,9 @@ export function initMonos({ reduced, phone, onChat, wins }) {
     const r = top.getBoundingClientRect();
     const f = floor.getBoundingClientRect();
     if (r.width < 320 || r.bottom > f.bottom - FLOOR_LIFT - 40) return;
-    // On the title bar when there is room above the window, otherwise hanging on to its bottom edge, in front.
-    const onTop = r.top >= 110;
+    // Only on the title bar: a Mono never covers a window, so the window's controls stay clickable.
+    if (r.top < 110) return;
+    const onTop = true;
     const t = begin(m);
     m.homeX = m.x;
     const spot = r.left - f.left + 90 + Math.random() * (r.width - 260);
@@ -348,7 +349,6 @@ export function initMonos({ reduced, phone, onChat, wins }) {
     m.node.classList.add('glide');
     m.x = spot;
     m.y = onTop ? f.bottom - FLOOR_LIFT - r.top + 4 : f.bottom - FLOOR_LIFT - r.bottom - size(m) * 0.55;
-    m.node.classList.toggle('front', !onTop);
     state(m, 'work');
     put(m);
     await wait(650);

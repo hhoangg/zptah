@@ -106,6 +106,11 @@ const I = {
   diff: 'M12 4v8M8 8h8M8 18h8M5 3h14v18H5z',
   clock: 'M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z',
   dots: 'M5 12h.01M12 12h.01M19 12h.01',
+  gear: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 3v2.5M12 18.5V21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M3 12h2.5M18.5 12H21M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8',
+  tasks: 'M4 5h16v14H4zM9.3 5v14M14.7 5v14',
+  term: 'M4 5h16v14H4zM8 10l3 2-3 2M13 15h3',
+  play: 'M8 5l11 7-11 7z',
+  clip: 'M15 7l-6.5 6.5a2 2 0 0 0 2.8 2.8L18 9.6a4 4 0 0 0-5.7-5.7L5.6 10.6a6 6 0 0 0 8.5 8.5L20 13',
 };
 export const nic = (name, cls = 'ni') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="${I[name]}"/></svg>`;
 
@@ -141,15 +146,16 @@ export function nativeApp() {
   <nav class="za-views" aria-label="Views">
     <button data-za-view="today">${nic('today')}Today</button>
     <button data-za-newsession>${nic('plus')}New<kbd>⌘T</kbd></button>
-    <button data-za-view="inbox">${nic('inbox')}Inbox<span class="za-count">3</span></button>
-    <button data-za-view="notes">${nic('notes')}Notes<span class="za-count">2</span></button>
+    <button data-za-view="inbox">${nic('inbox')}Inbox<span class="za-count" data-za-count="inbox">3</span></button>
+    <button data-za-view="tasks">${nic('tasks')}Tasks<span class="za-count" data-za-count="tasks">2</span></button>
+    <button data-za-view="notes">${nic('notes')}Notes<span class="za-count" data-za-count="notes">2</span></button>
     <button data-za-view="workflows">${nic('flow')}Workflows</button>
   </nav>
   <p class="za-label">Monos <button class="za-ib sm" data-za-newmono aria-label="New mono">${nic('plus')}</button></p>
   <div class="za-monos">${DEMO_MONOS.map(monoRow).join('')}</div>
   <p class="za-label">Sessions</p>
   <div class="za-sessions" data-za-sessions></div>
-  <div class="za-foot"><span class="za-footbar">${avatar('invader', '#e2447a', 12)}</span></div>
+  <div class="za-foot"><button class="za-ib" data-za-view="settings" aria-label="Settings" title="Settings">${nic('gear')}</button><button class="za-footbar" data-za-open="mono:hero" aria-label="Chat with Hero Mono" title="Hero Mono">${avatar('invader', '#e2447a', 12)}</button></div>
 </aside>
 <section class="za-main">
   <div class="za-pane" data-za-pane>
@@ -158,6 +164,7 @@ export function nativeApp() {
       <div class="za-suggest" data-za-suggest></div>
       <div class="za-approval" data-za-approval hidden></div>
       <form class="za-composer" data-za-composer>
+        <div class="za-attached" data-za-attached hidden></div>
         <textarea rows="2" placeholder="Message Hero Mono" aria-label="Message" data-za-input></textarea>
         <div class="za-c-foot">
           <button type="button" class="za-chip icon" aria-label="Attach a file" data-za-attach>${nic('plus')}</button>
@@ -169,12 +176,13 @@ export function nativeApp() {
           <button type="submit" class="za-send" aria-label="Send">${nic('up')}</button>
         </div>
       </form>
-      <div class="za-under" data-za-under>${nic('branch')}<span>Worktree</span>${nic('branch')}<span data-za-branch>main</span></div>
+      <div class="za-under" data-za-under><button type="button" class="za-under-b" data-za-act="wt">${nic('folder')}Worktree</button><button type="button" class="za-under-b" data-za-act="branch" title="Copy branch name">${nic('branch')}<span data-za-branch>main</span></button></div>
     </div>
+    <div class="za-termd" data-za-termd hidden><div class="za-termh">${nic('term')}<b>Terminal</b><span class="za-sp"></span><button type="button" class="za-ib sm" data-za-act="term" aria-label="Close terminal">${nic('x')}</button></div><pre class="za-termo" data-za-termout aria-live="polite"></pre><form class="za-termf" data-za-termform><span aria-hidden="true">$</span><input data-za-termin aria-label="Terminal command" autocomplete="off" spellcheck="false" placeholder="try: help, git status, pnpm test"></form></div>
   </div>
   <aside class="za-right" data-za-right aria-label="Mono overview"></aside>
 </section>
-<footer class="za-status"><span class="za-ok"></span>zptah.app connected<span class="za-sp"></span>▷ Actions<span class="za-term">⌘ Terminal</span></footer>
+<footer class="za-status"><button type="button" class="za-stbtn" data-za-act="conn"><span class="za-ok"></span>zptah.app connected</button><span class="za-sp"></span><span class="za-actwrap"><button type="button" class="za-stbtn" data-za-menu="actions" aria-haspopup="menu" aria-expanded="false">${nic('play', 'ni xs')}Actions${nic('chev', 'ni xs')}</button>${menu('actions', [['act:test', 'Run tests'], ['act:commit', 'Commit changes'], ['act:pr', 'Open pull request']])}</span><button type="button" class="za-stbtn" data-za-act="term">${nic('term', 'ni xs')}Terminal</button></footer>
 </div>`;
 }
 
@@ -210,7 +218,7 @@ export function iosApp() {
   <section class="ios-screen" data-ios-screen="settings" hidden>
     <header class="ios-nav"><span></span><b>Settings</b><button class="ios-back r" data-ios-back>Done</button></header>
     <div class="ios-list"><p class="ios-sec">Notifications</p><div class="ios-group"><label class="ios-row"><span class="ios-row-t"><b>Keep running in background</b></span><input type="checkbox" class="ios-tog" checked></label><label class="ios-row"><span class="ios-row-t"><b>Notify when a turn finishes</b></span><input type="checkbox" class="ios-tog" checked></label></div>
-    <p class="ios-sec">This device</p><div class="ios-group"><div class="ios-row"><span class="ios-row-t"><b>Fingerprint</b></span><small class="ios-mono">D3M0 F1N6</small></div><button class="ios-row danger" data-ios-signout>Sign out</button></div></div>
+    <p class="ios-sec">This device</p><div class="ios-group"><button class="ios-row" data-ios-copy="D3M0 F1N6"><span class="ios-row-t"><b>Fingerprint</b><small>Tap to copy</small></span><small class="ios-mono">D3M0 F1N6</small></button><button class="ios-row danger" data-ios-signout>Sign out</button></div></div>
   </section>
 </div>
 <div class="ios-push" data-ios-push hidden></div>

@@ -2,7 +2,6 @@
 // The page works as plain links without this script (every window path is a page of its own); with it, links open
 // windows in place and the URL follows the window on top, so deep links and the back button work.
 import { $, $$, el } from './dom.js';
-import { initDemo } from './demo.js';
 import { initMonos } from './monos.js';
 
 const IMG = '/landing/v3';
@@ -99,7 +98,8 @@ async function minimize(id) {
   b.dataset.mini = id;
   b.setAttribute('aria-label', `Restore ${title}`);
   const im = el('img');
-  im.src = $('.urlbar img, .tb-title img', w).src;
+  // The app windows have no URL bar: use their dock icon.
+  im.src = $('.urlbar img, .tb-title img', w)?.src || $(`[data-dock="${id}"] img`)?.src || `${IMG}/hero-idle.webp`;
   im.alt = '';
   b.append(im, el('span', 'tip', title));
   b.addEventListener('click', () => openWin(id));
@@ -532,7 +532,10 @@ $('[data-replay]', termWin).addEventListener('click', runTerminal);
 
 // ---- The app demos: the zptah desktop app (window "chat") and the iPhone app (window "iphone"), js/demo.js ----
 
-let demo = null;
+// The demo script loads only when one of its windows opens (or a Mono chat is asked for), so the desktop stays light.
+let demoP = null;
+const loadDemo = () =>
+  (demoP ||= import('./demo.js').then(({ initDemo }) => initDemo({ notify, monos, openWin, isPhone: () => phone.matches, isOpen: (id) => !wins.get(id).hidden })));
 const CREW_IDS = new Set(['hero', 'tess', 'vio', 'sunny', 'blu', 'moss']);
 /** Opens a chat with a Mono: in the desktop app on a computer, in the iPhone app on a phone. */
 function openChat(id) {
@@ -540,7 +543,7 @@ function openChat(id) {
   const win = phone.matches ? 'iphone' : 'chat';
   history.pushState({ app: true }, '', `/${win === 'chat' ? 'chat' : 'iphone'}/${id === 'hero' ? '' : `?mono=${id}`}`);
   openWin(win, { push: false });
-  demo?.openMono(id, phone.matches);
+  loadDemo().then((d) => d?.openMono(id, phone.matches));
 }
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-chat-mono]');
@@ -550,8 +553,9 @@ document.addEventListener('click', (e) => {
 });
 wins.get('chat').addEventListener('os:open', () => {
   const id = new URLSearchParams(location.search).get('mono');
-  if (id) demo?.openMono(id);
+  loadDemo().then((d) => id && d?.openMono(id));
 });
+wins.get('iphone').addEventListener('os:open', () => loadDemo());
 
 // ---- Small things: copy, download celebration, adoption, trash ----
 
@@ -601,7 +605,7 @@ $$('[data-trash] tbody tr').forEach((r) => r.addEventListener('click', () => ($$
 // ---- Start ----
 
 monos = initMonos({ reduced, phone, onChat: (id) => openChat(id), wins: () => openOnes() });
-demo = initDemo({ notify, monos, openWin, isPhone: () => phone.matches, isOpen: (id) => !wins.get(id).hidden });
+if (!wins.get('chat').hidden || !wins.get('iphone').hidden) loadDemo();
 $('[data-wake]').addEventListener('click', () => monos.wake());
 
 for (const w of wins.values()) if (!w.hidden) (place(w), raise(w));

@@ -88,6 +88,70 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
   let showRight = true;
   let pending = null; // {convId, resolve}
   let busy = false;
+  let project = 'acme-web';
+
+  // ---- More demo data: inbox, notes, workflows, the task board, habits and settings ----
+  const inbox = [
+    { src: 'GitHub #318', t: 'Failed webhook deliveries are never retried' },
+    { src: 'Linear ENG-42', t: 'Rate-limit headers missing on 429' },
+    { src: 'Jira OPS-7', t: 'Nightly backup job is slow' },
+  ];
+  const notes = [
+    { id: 'n1', title: 'Release checklist', body: '- Bump the version\n- Green checks on main\n- Write the release notes\n- Ask Moss to watch the rollout', by: 'Blu', when: '2h ago' },
+    { id: 'n2', title: 'Webhook design', body: 'Retries use exponential backoff with jitter, at most 5 attempts.\nAfter the last attempt the delivery goes to the Inbox.', by: 'you', when: 'yesterday' },
+  ];
+  let noteOpen = null;
+  const flows = [
+    { id: 'f1', title: 'New PR → review', trigger: 'Inbox trigger: a new pull request', on: true, runs: 3, steps: ['Inbox: a new pull request', 'Ask Vio: review the diff', 'Condition: changes requested?', 'Session: apply the review comments', 'Shell: pnpm test'] },
+    { id: 'f2', title: 'Nightly dependency bump', trigger: 'Daily at 02:00', on: true, runs: 1, steps: ['Shell: pnpm outdated', 'For each outdated package', 'Session: bump it and fix the types', 'Shell: pnpm test', 'Ask Moss: summarize for the morning'] },
+  ];
+  let flowOpen = null;
+  let flowRun = null; // {id, i}
+  const tasks = [
+    { id: 't1', title: 'Retry failed webhooks', col: 'todo', who: 'hero' },
+    { id: 't2', title: 'Add rate-limit headers to 429s', col: 'todo', who: 'sunny' },
+    { id: 't3', title: 'Speed up the nightly backup', col: 'doing', who: 'moss' },
+    { id: 't4', title: 'Rate-limit the public API', col: 'done', who: 'vio', session: 's:ratelimit' },
+    { id: 't5', title: 'Fix the flaky sync test', col: 'done', who: 'tess', session: 's:flaky' },
+  ];
+  const habits = {
+    hero: [{ name: 'Morning briefing', when: 'Daily at 08:30', on: true, out: 'Six new issues, two need you. Four sessions finished overnight.' }],
+    tess: [{ name: 'Triage new issues', when: 'Weekdays at 9:00', on: true, out: 'Two bugs labelled and assigned, one pricing question sent to the Inbox.' }],
+    vio: [{ name: 'Review open PRs', when: 'Every 2 hours', on: true, out: 'PR #212 looks good; one test sleeps for 5 seconds, I left a comment.' }],
+    sunny: [{ name: 'Check new PRs in a sandbox', when: 'On a new PR', on: true, out: 'Checks ran in a sandbox: lint, types and 412 tests green.' }],
+    blu: [{ name: 'Summarize today', when: 'Daily at 18:00', on: true, out: 'Done today: 4 tasks. Waiting on you: 2. Blocked by CI: 1.' }],
+    moss: [{ name: 'Check the playbook', when: 'Nightly', on: true, out: 'Both overnight sessions finished; their diffs are ready for review.' }],
+  };
+  const prefs = { page: 'general', theme: 'Light', login: true, quit: true, notify: true, sandbox: 'Worktree', phone: true, prov: { claude: true, codex: true, cursor: false, grok: false, opencode: false }, can: {} };
+  let attached = null;
+
+  /** A button that runs a demo action (handled in act()). */
+  function A(cls, act, arg, ...kids) {
+    const b = el('button', cls, ...kids);
+    b.type = 'button';
+    b.dataset.zaAct = act;
+    if (arg != null) b.dataset.arg = arg;
+    return b;
+  }
+  function sw(on, act, arg, label) {
+    const b = A('za-switch', act, arg, el('i'));
+    b.setAttribute('role', 'switch');
+    b.setAttribute('aria-checked', String(!!on));
+    b.setAttribute('aria-label', label);
+    return b;
+  }
+  /** A small tooltip next to a control, for things a demo cannot do. */
+  function hint(target, text) {
+    document.querySelector('.za-hint')?.remove();
+    const r = target.getBoundingClientRect();
+    const h = el('div', 'za-hint', text);
+    h.setAttribute('role', 'status');
+    document.body.append(h);
+    const w = h.offsetWidth;
+    h.style.left = `${Math.round(Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)))}px`;
+    h.style.top = `${Math.round(r.top - h.offsetHeight - 8 > 4 ? r.top - h.offsetHeight - 8 : r.bottom + 8)}px`;
+    setTimeout(() => h.remove(), 2800);
+  }
   const listeners = new Set();
   const emit = () => listeners.forEach((f) => f());
 
@@ -127,7 +191,7 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
         b.setAttribute('aria-selected', String(id === active));
         b.dataset.zaOpen = id;
         const tile = el('span', 'za-tab-ic');
-        const av = c.kind === 'mono' ? avatarOf(c.monoId) : c.kind === 'view' ? $(`[data-za-view="${id.slice(5)}"] svg`)?.cloneNode(true) : $(`.za-pop [data-prov="${c.prov}"] svg`)?.cloneNode(true);
+        const av = c.kind === 'mono' ? avatarOf(c.monoId) : c.kind === 'view' ? $(c.view === 'newmono' ? '[data-za-newmono] svg' : `[data-za-view="${c.view}"] svg`)?.cloneNode(true) : $(`.za-pop [data-prov="${c.prov}"] svg`)?.cloneNode(true);
         if (av) tile.append(av);
         const x = el('span', 'za-tab-x', ic('x', 'ni xs'));
         x.dataset.zaClose = id;
@@ -155,8 +219,10 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
       return r;
     }
     if (it.who === 'diff') {
-      const card = el('div', 'za-diffcard', el('div', 'za-dh', el('code', null, TASK.file), el('span', 'za-meta', el('i', 'add', '+5 '), el('i', 'del', '-1'))));
-      for (const [k, n, t] of TASK.diff) card.append(el('div', `za-dl ${k === '+' ? 'add' : k === '-' ? 'del' : ''}`, el('span', 'ln', n), el('span', 'gut', k), el('span', 'tx', t)));
+      const head = A('za-dh', 'diff-toggle', null, el('code', null, TASK.file), el('span', 'za-meta', el('i', 'add', '+5 '), el('i', 'del', '-1')), ic('chev', `ni xs za-dchev${it.closed ? '' : ' open'}`));
+      head.setAttribute('aria-expanded', String(!it.closed));
+      const card = el('div', 'za-diffcard', head);
+      if (!it.closed) for (const [k, n, t] of TASK.diff) card.append(el('div', `za-dl ${k === '+' ? 'add' : k === '-' ? 'del' : ''}`, el('span', 'ln', n), el('span', 'gut', k), el('span', 'tx', t)));
       return card;
     }
     if (it.who === 'card') {
@@ -167,7 +233,22 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
       return b;
     }
     if (it.who === 'worked') return el('div', 'za-worked', ic('check', 'ni ok'), it.text);
-    if (it.who === 'files') return el('div', 'za-files', el('span', null, '› 2 Files'), el('span', 'za-files-b', el('button', null, 'Undo All'), el('button', null, 'Keep All'), el('button', 'pri', 'Review')));
+    if (it.who === 'files') {
+      const t = A('za-files-t', 'files-toggle', null, ic('chev', `ni xs za-dchev${it.open ? ' open' : ''}`), '2 Files');
+      t.setAttribute('aria-expanded', String(!!it.open));
+      const btns = it.state
+        ? [el('span', 'za-files-s', it.state === 'kept' ? 'Kept' : 'Undone')]
+        : [A('', 'files-undo', null, 'Undo All'), A('', 'files-keep', null, 'Keep All'), A('pri', 'files-review', null, 'Review')];
+      const box = el('div', 'za-files', el('div', 'za-files-r', t, el('span', 'za-files-b', ...btns)));
+      if (it.open)
+        box.append(
+          ...[[TASK.file, '+4', '-1'], ['src/webhooks/config.ts', '+1', '-0']].map(([f, a, d]) => {
+            const r = A('za-file', 'files-review', null, el('code', null, f), el('span', 'za-meta', el('i', 'add', a + ' '), el('i', 'del', d)));
+            return r;
+          }),
+        );
+      return box;
+    }
     return el('div');
   }
   function renderTranscript() {
@@ -182,11 +263,16 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
     renderRight(c);
     suggestBox.hidden = c.kind !== 'mono' || busy;
     renderApproval();
-    requestAnimationFrame(() => (scroller.scrollTop = scroller.scrollHeight));
+    // Chats stick to the newest message; views start at the top.
+    if (c.kind === 'view') {
+      if (lastView !== active) scroller.scrollTop = 0;
+      lastView = active;
+    } else ((lastView = null), requestAnimationFrame(() => (scroller.scrollTop = scroller.scrollHeight)));
   }
+  let lastView = null;
   /** The empty-state header of a Mono chat, as in the app: avatar, name pill, what it can see. */
   function monoIntro(c) {
-    return el('div', 'za-intro', avatarOf(c.monoId), el('span', 'za-pill', c.title), el('p', null, 'I can see every session, note and folder in acme-web. Ask what\u2019s going on, or hand me work.'));
+    return el('div', 'za-intro', avatarOf(c.monoId), el('span', 'za-pill', c.title), el('p', null, `I can see every session, note and folder in ${project}. Ask what\u2019s going on, or hand me work.`));
   }
   /** The right panel of a Mono: status, Today numbers, Up next (the app's Mono overview). */
   function renderRight(c) {
@@ -225,15 +311,18 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
     if (c.kind !== 'mono') return;
     const sessions = [...convs.values()].filter((s) => s.kind === 'session' && (s.monoId === c.monoId || c.monoId === 'hero'));
     const live = sessions.some((s) => s.status !== 'done');
-    const stat = (n, l, cls) => el('div', 'za-stat', el('b', cls, n), el('small', null, l));
+    const stat = (n, l, act, cls) => A('za-stat', act, c.monoId, el('b', cls, n), el('small', null, l));
+    const hs = habits[c.monoId] || [];
     r.replaceChildren(
       el('div', 'za-r-head', avatarOf(c.monoId), el('span', null, el('b', null, c.title), el('small', null, live ? 'Working' : 'Idle'))),
       el('p', 'za-r-h', 'Today'),
-      el('div', 'za-stats', stat('2', 'PRs merged'), stat('+217 -40', 'Lines changed', 'add'), stat(String(sessions.length), 'Sessions'), stat('1/2', 'Habits run')),
-      el('p', 'za-r-h', 'Up next'),
-      el('p', 'za-r-t', c.monoId === 'tess' ? 'Weekday triage at 9:00' : c.monoId === 'moss' ? 'Nightly check at 02:00' : 'Daily summary at 18:00'),
+      el('div', 'za-stats', stat('2', 'PRs merged', 'prs'), stat('+217 -40', 'Lines changed', 'changes', 'add'), stat(String(sessions.length), 'Sessions', 'history'), stat(`${hs.filter((h) => h.ran).length}/${hs.length}`, 'Habits run', 'habit-run')),
+      el('p', 'za-r-h', 'Habits'),
+      ...(hs.length
+        ? hs.map((h, i) => el('div', 'za-habit', el('span', null, el('b', null, h.name), el('small', null, h.on ? h.when : 'Paused')), A('za-mini', 'habit-run', `${c.monoId}:${i}`, 'Run now'), sw(h.on, 'habit-toggle', `${c.monoId}:${i}`, `${h.name} on`)))
+        : [el('p', 'za-r-t', 'No habits yet. Ask this Mono to put recurring work on a habit.')]),
       el('p', 'za-r-h', 'New today'),
-      el('p', 'za-r-t', HELLO[c.monoId].split('. ')[0] + '.'),
+      el('p', 'za-r-t', (HELLO[c.monoId] || '').split('. ')[0] + '.'),
     );
   }
   function render() {
@@ -246,6 +335,8 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
     renderSessions();
     renderTabs();
     renderTranscript();
+    const count = { inbox: inbox.filter((i) => !i.session).length, tasks: tasks.filter((t) => t.col !== 'done').length, notes: notes.length };
+    $$('[data-za-count]').forEach((n) => (n.textContent = count[n.dataset.zaCount] || ''));
     $$('[data-za-mono]').forEach((b) => ($('[data-za-mono-live]', b).hidden = ![...convs.values()].some((s) => s.kind === 'session' && s.monoId === b.dataset.zaMono && s.status !== 'done')));
     $$('[data-za-mono]').forEach((b) => (`mono:${b.dataset.zaMono}` === active ? b.setAttribute('aria-current', 'true') : b.removeAttribute('aria-current')));
     $$('[data-za-view]').forEach((b) => (`view:${b.dataset.zaView}` === active ? b.setAttribute('aria-current', 'true') : b.removeAttribute('aria-current')));
@@ -282,24 +373,128 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
 
   // ---- App views of the sidebar (Today, Inbox, Notes, Workflows) ----
   const VIEWS = {
-    today: () =>
-      el('div', 'za-viewpane', el('h3', null, 'Today'), el('p', 'za-muted', 'What your Monos did and what waits for you.'),
-        el('ul', 'za-list', el('li', null, el('b', null, '2 waiting on you'), el('span', null, 'A flaky test on main, a webhook bug')), el('li', null, el('b', null, '4 sessions finished'), el('span', null, 'Diffs ready for review')), el('li', null, el('b', null, 'Habits'), el('span', null, 'Tess at 9:00, Blu at 18:00, Moss nightly')))),
-    inbox: () => {
+    today() {
+      const done = [...convs.values()].filter((c) => c.kind === 'session' && c.status === 'done').length;
+      const waiting = inbox.filter((i) => !i.session).length;
+      const rows = [
+        A('za-li', 'goto', 'view:inbox', el('b', null, `${waiting} waiting on you`), el('span', null, 'New items in the Inbox'), ic('chev', 'ni xs')),
+        A('za-li', 'changes', null, el('b', null, `${done} session${done === 1 ? '' : 's'} finished`), el('span', null, 'Diffs ready for review'), ic('chev', 'ni xs')),
+        A('za-li', 'goto', 'view:tasks', el('b', null, `${tasks.filter((t) => t.col === 'doing').length} in progress`), el('span', null, 'On the task board'), ic('chev', 'ni xs')),
+      ];
+      const hab = Object.entries(habits).flatMap(([id, hs]) => hs.map((h) => A('za-li', 'goto', `mono:${id}`, avatarOf(id), el('b', null, h.name), el('span', null, `${MONO_NAMES[id]} · ${h.on ? h.when : 'Paused'}${h.ran ? ' · ran today' : ''}`), ic('chev', 'ni xs'))));
+      return el('div', 'za-viewpane', el('h3', null, 'Today'), el('p', 'za-muted', 'What your Monos did and what waits for you.'), el('div', 'za-list2', ...rows), el('p', 'za-r-h', 'Habits'), el('div', 'za-list2', ...hab));
+    },
+    inbox() {
       const box = el('div', 'za-viewpane', el('h3', null, 'Inbox'), el('p', 'za-muted', 'GitHub, GitLab, Linear, Jira, ClickUp and Azure DevOps. Demo items.'));
       const ul = el('ul', 'za-list');
-      for (const [src, t] of [['GitHub #318', 'Failed webhook deliveries are never retried'], ['Linear ENG-42', 'Rate-limit headers missing on 429'], ['Jira OPS-7', 'Nightly backup job is slow']]) {
-        const b = el('button', 'za-mini', 'Start work');
-        b.dataset.zaStart = t;
-        ul.append(el('li', null, el('b', null, t), el('span', null, src), b));
+      for (const it of inbox) {
+        const b = it.session ? el('button', 'za-mini', 'Open session') : el('button', 'za-mini pri', 'Start work');
+        b.type = 'button';
+        if (it.session) b.dataset.zaOpen = it.session;
+        else b.dataset.zaStart = it.t;
+        ul.append(el('li', null, el('b', null, it.t), el('span', null, it.session ? `${it.src} · in progress` : it.src), b));
       }
       box.append(ul);
       return box;
     },
-    notes: () => el('div', 'za-viewpane', el('h3', null, 'Notes'), el('ul', 'za-list', el('li', null, el('b', null, 'Release checklist'), el('span', null, 'Edited by Blu, 2h ago')), el('li', null, el('b', null, 'Webhook design'), el('span', null, 'Edited by you, yesterday')))),
-    workflows: () => el('div', 'za-viewpane', el('h3', null, 'Workflows'), el('p', 'za-muted', 'Graphs of session, shell, ask-a-Mono, condition, for-each and loop steps.'), el('ul', 'za-list', el('li', null, el('b', null, 'New PR → review'), el('span', null, 'Inbox trigger · ran 3 times today')), el('li', null, el('b', null, 'Nightly dependency bump'), el('span', null, 'Daily at 02:00 · last run green')))),
+    notes() {
+      const n = notes.find((x) => x.id === noteOpen);
+      if (n) {
+        const title = el('input', 'za-note-title');
+        title.value = n.title;
+        title.dataset.zaNote = 'title';
+        title.setAttribute('aria-label', 'Note title');
+        const body = el('textarea', 'za-note-body');
+        body.value = n.body;
+        body.dataset.zaNote = 'body';
+        body.rows = 10;
+        body.setAttribute('aria-label', 'Note');
+        return el('div', 'za-viewpane', A('za-backlink', 'note-back', null, ic('chev', 'ni xs flip'), 'All notes'), title, el('p', 'za-muted', `Edited by ${n.by}, ${n.when}`), body,
+          el('div', 'za-row', A('za-mini pri', 'note-ask', n.id, 'Ask Hero Mono about this note'), A('za-mini', 'note-del', n.id, 'Delete')));
+      }
+      return el('div', 'za-viewpane', el('div', 'za-vhead', el('h3', null, 'Notes'), A('za-mini pri', 'note-new', null, 'New note')), el('p', 'za-muted', 'Notes your Monos can read and write. Demo notes, edits stay in this page.'),
+        el('div', 'za-list2', ...notes.map((x) => A('za-li', 'note-open', x.id, el('b', null, x.title || 'Untitled'), el('span', null, `Edited by ${x.by}, ${x.when}`), ic('chev', 'ni xs')))));
+    },
+    workflows() {
+      const f = flows.find((x) => x.id === flowOpen);
+      if (f) {
+        const running = flowRun?.id === f.id;
+        const steps = f.steps.map((t, i) => {
+          const st = running ? (i < flowRun.i ? 'done' : i === flowRun.i ? 'running' : 'wait') : 'idle';
+          return el('li', `za-step ${st}`, st === 'done' ? ic('check', 'ni ok') : st === 'running' ? el('span', 'za-spin') : el('span', 'za-dot'), el('span', null, t));
+        });
+        const run = A('za-mini pri', 'flow-run', f.id, running ? 'Running…' : 'Run now');
+        run.disabled = running || !f.on;
+        return el('div', 'za-viewpane', A('za-backlink', 'flow-back', null, ic('chev', 'ni xs flip'), 'All workflows'),
+          el('div', 'za-vhead', el('h3', null, f.title), el('span', 'za-row', sw(f.on, 'flow-toggle', f.id, 'Workflow on'), run)),
+          el('p', 'za-muted', `${f.trigger} · ran ${f.runs} time${f.runs === 1 ? '' : 's'} today${f.on ? '' : ' · paused'}`), el('ol', 'za-steps', ...steps));
+      }
+      return el('div', 'za-viewpane', el('h3', null, 'Workflows'), el('p', 'za-muted', 'Graphs of session, shell, ask-a-Mono, condition, for-each and loop steps.'),
+        el('div', 'za-list2', ...flows.map((x) => A('za-li', 'flow-open', x.id, el('b', null, x.title), el('span', null, `${x.trigger} · ${x.on ? `ran ${x.runs}× today` : 'paused'}`), ic('chev', 'ni xs')))));
+    },
+    tasks() {
+      const col = (id, name) =>
+        el('div', 'za-col2', el('p', 'za-r-h', `${name} · ${tasks.filter((t) => t.col === id).length}`),
+          ...tasks.filter((t) => t.col === id).map((t) => {
+            const btns = id === 'todo' ? [A('za-mini pri', 'task-start', t.id, 'Start')] : id === 'doing' ? [t.session ? Object.assign(el('button', 'za-mini', 'Open'), { type: 'button' }) : null, A('za-mini', 'task-done', t.id, 'Done')].filter(Boolean) : [A('za-mini', 'task-reopen', t.id, 'Reopen')];
+            if (id === 'doing' && t.session) btns[0].dataset.zaOpen = t.session;
+            return el('div', 'za-task', el('b', null, t.title), el('span', 'za-task-m', avatarOf(t.who) || '', MONO_NAMES[t.who]), el('span', 'za-row', ...btns));
+          }));
+      const add = el('input', 'za-task-in');
+      add.placeholder = 'Add a task and press Enter';
+      add.dataset.zaTaskNew = '';
+      add.setAttribute('aria-label', 'New task');
+      return el('div', 'za-viewpane wide', el('div', 'za-vhead', el('h3', null, 'Tasks'), el('span', 'za-muted', 'Blu keeps this board. Start a task and a Mono runs it.')), el('div', 'za-row', add, A('za-mini pri', 'task-add', null, 'Add')), el('div', 'za-board', col('todo', 'To do'), col('doing', 'In progress'), col('done', 'Done')));
+    },
+    settings() {
+      const pages = [['general', 'General'], ['providers', 'Providers'], ['monos', 'Monos'], ['sandboxes', 'Sandboxes'], ['remote', 'Phone & remote']];
+      const nav = el('nav', 'za-snav', ...pages.map(([id, n]) => {
+        const b = A('', 'set-page', id, n);
+        if (prefs.page === id) b.setAttribute('aria-current', 'true');
+        return b;
+      }));
+      const row = (label, sub, ctl) => el('div', 'za-srow', el('span', null, el('b', null, label), sub ? el('small', null, sub) : ''), ctl);
+      const radio = (key, vals) => el('span', 'za-radio', ...vals.map((v) => {
+        const b = A('', 'set-radio', `${key}:${v}`, v);
+        b.setAttribute('aria-pressed', String(prefs[key] === v));
+        return b;
+      }));
+      let body;
+      if (prefs.page === 'general')
+        body = [row('Theme', 'The demo shows the light theme', radio('theme', ['Light', 'Dark', 'System'])), row('Open at login', null, sw(prefs.login, 'set-toggle', 'login', 'Open at login')), row('Confirm before quitting', 'While a session is running', sw(prefs.quit, 'set-toggle', 'quit', 'Confirm before quitting')), row('Notifications', 'When a turn finishes or needs you', sw(prefs.notify, 'set-toggle', 'notify', 'Notifications'))];
+      else if (prefs.page === 'providers')
+        body = [['claude', 'Claude Code'], ['codex', 'Codex'], ['cursor', 'Cursor'], ['grok', 'Grok Build'], ['opencode', 'OpenCode']].map(([id, n]) => row(n, prefs.prov[id] === 'busy' ? 'Signing in…' : prefs.prov[id] ? 'Signed in · demo account' : 'Not signed in', A(prefs.prov[id] === true ? 'za-mini' : 'za-mini pri', 'prov', id, prefs.prov[id] === true ? 'Sign out' : 'Sign in')));
+      else if (prefs.page === 'monos')
+        body = Object.keys(MONO_NAMES).map((id) => row(MONO_NAMES[id], `${(habits[id] || []).length} habit · can start sessions`, el('span', 'za-row', sw(prefs.can[id] !== false, 'set-can', id, `${MONO_NAMES[id]} can start sessions`), A('za-mini', 'goto', `mono:${id}`, 'Open'))));
+      else if (prefs.page === 'sandboxes')
+        body = [row('Where sessions run', 'Each session gets its own copy of the project', radio('sandbox', ['Worktree', 'Docker', 'Cloud'])), row('Clean up merged worktrees', null, sw(prefs.clean !== false, 'set-toggle', 'clean', 'Clean up merged worktrees'))];
+      else body = [row('iPhone (demo)', 'Paired · approvals and chat on the go', A('za-mini pri', 'open-iphone', null, 'Open iPhone app')), row('Allow approvals from the phone', null, sw(prefs.phone, 'set-toggle', 'phone', 'Allow approvals from the phone')), row('Remote Host', 'Run sessions on another machine', A('za-mini', 'hint', 'Pair a Host with zptah-host in the real app.', 'Add Host'))];
+      return el('div', 'za-viewpane wide', el('h3', null, 'Settings'), el('div', 'za-settings', nav, el('div', 'za-spage', ...body)));
+    },
+    newmono() {
+      const name = el('input', 'za-note-title');
+      name.dataset.zaNm = 'name';
+      name.placeholder = 'Name your Mono';
+      name.setAttribute('aria-label', 'Mono name');
+      name.value = draft.name;
+      const pick = el('div', 'za-sprites', ...Object.keys(MONO_NAMES).filter((id) => BASE.includes(id)).map((id) => {
+        const b = A('za-sprite', 'nm-sprite', id, avatarOf(id));
+        b.setAttribute('aria-pressed', String(draft.sprite === id));
+        b.setAttribute('aria-label', `Look like ${MONO_NAMES[id]}`);
+        return b;
+      }));
+      const job = el('input', 'za-task-in');
+      job.dataset.zaNm = 'job';
+      job.placeholder = 'What should it look after? e.g. "Keep the docs up to date"';
+      job.setAttribute('aria-label', 'What the Mono looks after');
+      job.value = draft.job;
+      return el('div', 'za-viewpane', el('h3', null, 'New mono'), el('p', 'za-muted', 'A Mono is a helper with a memory. It can start sessions, watch them and ask you.'), name, el('p', 'za-r-h', 'Look'), pick, el('p', 'za-r-h', 'Job'), job, el('div', 'za-row', A('za-mini pri', 'nm-create', null, 'Create Mono'), A('za-mini', 'goto', 'mono:hero', 'Cancel')));
+    },
   };
-  for (const v of Object.keys(VIEWS)) convs.set(`view:${v}`, { id: `view:${v}`, kind: 'view', view: v, title: v[0].toUpperCase() + v.slice(1), items: [] });
+  const BASE = Object.keys(MONO_NAMES);
+  const draft = { name: '', job: '', sprite: 'tess' };
+  const VIEW_TITLES = { newmono: 'New mono' };
+  for (const v of Object.keys(VIEWS)) convs.set(`view:${v}`, { id: `view:${v}`, kind: 'view', view: v, title: VIEW_TITLES[v] || v[0].toUpperCase() + v.slice(1), items: [] });
 
   // ---- Scripts ----
   async function push(c, it, delay = 0) {
@@ -336,6 +531,19 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
     setThinking(c, true);
     await wait(900);
     setThinking(c, false);
+    const note = text.match(/^Summarize the note “(.*)”$/);
+    if (note) {
+      const n = notes.find((x) => (x.title || 'Untitled') === note[1]);
+      const lines = (n?.body || '').split('\n').map((l) => l.replace(/^- /, '').trim()).filter(Boolean);
+      await stream(c, 'mono', lines.length ? `“${note[1]}” in short: ${lines.slice(0, 3).join('; ')}.${lines.length > 3 ? ` Plus ${lines.length - 3} more.` : ''} Want me to turn it into tasks?` : `“${note[1]}” is empty so far. Write a few lines and I'll keep them in mind.`);
+      busy = false;
+      return render();
+    }
+    if (/\(attached .+\)$/.test(text)) {
+      await stream(c, 'mono', 'Thanks for the screenshot. I can see a 500 from the webhook endpoint in it. Want me to start a session to fix it?');
+      busy = false;
+      return render();
+    }
     if (/fix|bug|webhook|retry|test|build/.test(low)) {
       await stream(c, 'mono', "On it. I started a session with a goal: **retries with backoff, tests green**. I'll ask you before anything risky.");
       const s = startSession(c.monoId);
@@ -418,6 +626,7 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
   }
   async function finish(s, ok) {
     s.status = 'done';
+    for (const t of tasks) if (t.session === s.id) t.col = 'done';
     await push(s, { who: 'worked', text: 'Worked for 1m 12s' }, 200);
     await push(s, { who: 'files' });
     render();
@@ -497,16 +706,275 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
       if (c.startsWith('proj:')) {
         const name = c.slice(5);
         $('[data-za-projname]', app).textContent = name;
+        project = name;
+        render();
         $$('[data-za-cmd^="proj:"] .za-ck', app).forEach((k) => (k.textContent = k.parentElement.dataset.zaCmd === c ? '✓' : ''));
         return name === 'acme-web' ? null : notify?.(`Switched to ${name}`, 'Demo data: every project shows the same Monos and sessions here.');
       }
       if (c === 'new') return (open('mono:hero'), input.focus());
-      if (c === 'note') return open('view:notes');
+      if (c === 'note') return act('note-new');
+      if (c.startsWith('act:')) return runAction(c.slice(4));
       if (c === 'refresh') return (render(), notify?.('Sessions refreshed', 'Everything is up to date.'));
-      if (c === 'addproj') return notify?.('Add project', 'In the app you pick a folder or clone a repository.');
-      if (c === 'settings') return notify?.('Project settings', 'In the app: worktrees, sandboxes, providers and Monos for this project.');
+      if (c === 'addproj') return hint($('[data-za-menu="proj"]', app), 'In the app you pick a folder or clone a repository. The demo has three projects.');
+      if (c === 'settings') return ((prefs.page = 'sandboxes'), open('view:settings'));
     }
+    // ---- Every demo control: one handler for data-za-act ----
+    function sessionFor() {
+      const c = convs.get(active);
+      if (c?.kind === 'session') return c;
+      return [...convs.values()].filter((x) => x.kind === 'session').pop();
+    }
+    async function runHabit(id, i) {
+      const h = habits[id]?.[i];
+      if (!h) return;
+      const c = convs.get(`mono:${id}`);
+      open(c.id);
+      if (busy) return hint($('[data-za-input]'), 'One moment, a Mono is still answering.');
+      busy = true;
+      c.items.push({ who: 'user', text: `Run “${h.name}” now.` });
+      setThinking(c, true, `Running ${h.name}`);
+      await wait(1100);
+      setThinking(c, false);
+      await stream(c, 'mono', h.out);
+      h.ran = true;
+      busy = false;
+      render();
+    }
+    function act(name, arg, btn) {
+      const it = (who) => convs.get(active)?.items.find((x) => x.who === who);
+      switch (name) {
+        case 'goto': return open(arg);
+        case 'hint': return hint(btn, arg);
+        case 'changes': return ((rightMode = 'changes'), (showRight = true), render());
+        case 'history': return ((rightMode = 'history'), (showRight = true), render());
+        case 'prs': return hint(btn, 'Merged today: #212 retry logic and #305 rate limits (demo).');
+        case 'habit-run': {
+          const [id, i] = arg.includes(':') ? arg.split(':') : [arg, 0];
+          return runHabit(id, Number(i));
+        }
+        case 'habit-toggle': {
+          const [id, i] = arg.split(':');
+          habits[id][i].on = !habits[id][i].on;
+          return render();
+        }
+        case 'note-open': return ((noteOpen = arg), renderTranscript());
+        case 'note-back': return ((noteOpen = null), renderTranscript());
+        case 'note-new': {
+          const n = { id: `n${Date.now()}`, title: '', body: '', by: 'you', when: 'just now' };
+          notes.unshift(n);
+          noteOpen = n.id;
+          if (active !== 'view:notes') open('view:notes');
+          else render();
+          return $('[data-za-note="title"]')?.focus();
+        }
+        case 'note-del': {
+          notes.splice(notes.findIndex((n) => n.id === arg), 1);
+          noteOpen = null;
+          return render();
+        }
+        case 'note-ask': {
+          const n = notes.find((x) => x.id === arg);
+          return send(`Summarize the note “${n.title || 'Untitled'}”`, 'mono:hero');
+        }
+        case 'flow-open': return ((flowOpen = arg), renderTranscript());
+        case 'flow-back': return ((flowOpen = null), renderTranscript());
+        case 'flow-toggle': {
+          const f = flows.find((x) => x.id === arg);
+          f.on = !f.on;
+          return renderTranscript();
+        }
+        case 'flow-run': {
+          const f = flows.find((x) => x.id === arg);
+          flowRun = { id: f.id, i: 0 };
+          renderTranscript();
+          const tick = setInterval(() => {
+            flowRun.i++;
+            if (flowRun.i >= f.steps.length) {
+              clearInterval(tick);
+              flowRun = null;
+              f.runs++;
+              notify?.('Workflow finished', `${f.title}: all ${f.steps.length} steps green.`, { icon: 'hero-celebrate' });
+              monos?.cheer();
+            }
+            if (active === 'view:workflows') renderTranscript();
+          }, 850);
+          return;
+        }
+        case 'task-start': {
+          const t = tasks.find((x) => x.id === arg);
+          const s = startSession(t.who, t.title);
+          t.col = 'doing';
+          t.session = s.id;
+          return render();
+        }
+        case 'task-done': return ((tasks.find((x) => x.id === arg).col = 'done'), render());
+        case 'task-reopen': return ((tasks.find((x) => x.id === arg).col = 'todo'), render());
+        case 'task-add': {
+          const inp = $('[data-za-task-new]');
+          const t = inp?.value.trim();
+          if (!t) return hint(btn, 'Type a task first.');
+          tasks.push({ id: `t${Date.now()}`, title: t, col: 'todo', who: 'blu' });
+          render();
+          return $('[data-za-task-new]')?.focus();
+        }
+        case 'set-page': return ((prefs.page = arg), renderTranscript());
+        case 'set-toggle': return ((prefs[arg] = prefs[arg] === false ? true : !prefs[arg]), renderTranscript());
+        case 'set-can': return ((prefs.can[arg] = prefs.can[arg] === false), renderTranscript());
+        case 'set-radio': {
+          const [k, v] = arg.split(':');
+          prefs[k] = v;
+          renderTranscript();
+          if (k === 'theme' && v !== 'Light') hint($(`[data-arg="${arg}"]`) || btn, 'The real app follows this setting; the demo stays light.');
+          return;
+        }
+        case 'prov':
+          if (prefs.prov[arg] === true) return ((prefs.prov[arg] = false), renderTranscript());
+          prefs.prov[arg] = 'busy';
+          renderTranscript();
+          return setTimeout(() => ((prefs.prov[arg] = true), active === 'view:settings' && renderTranscript()), 900);
+        case 'open-iphone': return openWin('iphone');
+        case 'nm-sprite': return ((draft.sprite = arg), renderTranscript());
+        case 'nm-create': return createMono(btn);
+        case 'diff-toggle': {
+          const d = it('diff');
+          d.closed = !d.closed;
+          return renderTranscript();
+        }
+        case 'files-toggle': {
+          const f = it('files');
+          f.open = !f.open;
+          return renderTranscript();
+        }
+        case 'files-keep': {
+          it('files').state = 'kept';
+          notify?.('Changes kept', 'Both files stay on the branch, ready to commit.');
+          return renderTranscript();
+        }
+        case 'files-undo': {
+          const c = convs.get(active);
+          it('files').state = 'undone';
+          c.diff = '+0 -0';
+          c.items.push({ who: 'text', text: 'Reverted both files. The branch is back where it started.' });
+          return render();
+        }
+        case 'files-review': {
+          const d = it('diff');
+          if (d) d.closed = false;
+          rightMode = 'changes';
+          showRight = true;
+          render();
+          return $('.za-diffcard')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        }
+        case 'wt': return hint(btn, `Each session runs in its own git worktree of ${project}, so sessions never step on each other.`);
+        case 'branch': {
+          const b = $('[data-za-branch]').textContent;
+          navigator.clipboard?.writeText(b).catch(() => {});
+          return hint(btn, `Copied “${b}”`);
+        }
+        case 'conn': return (hint(btn, 'Paired with your iPhone (demo). Approvals reach you there too.'), setTimeout(() => openWin('iphone'), 900));
+        case 'term': return toggleTerm();
+        case 'attach': {
+          attached = 'screenshot.png';
+          const box = $('[data-za-attached]');
+          box.replaceChildren(el('span', 'za-att', ic('read', 'ni xs'), attached, A('za-att-x', 'attach-x', null, ic('x', 'ni xs'))));
+          box.hidden = false;
+          return input.focus();
+        }
+        case 'attach-x': return ((attached = null), ($('[data-za-attached]').hidden = true));
+        case 'newmono': return open('view:newmono');
+      }
+    }
+    function createMono(btn) {
+      const name = draft.name.trim();
+      if (!name) return hint(btn, 'Give your Mono a name first.');
+      const id = `m${Date.now()}`;
+      MONO_NAMES[id] = name;
+      HELLO[id] = `Hi, I'm ${name}! ${draft.job ? `I'll look after this: ${draft.job}.` : 'Tell me what to look after.'} Give me a habit and I'll run it on time.`;
+      habits[id] = [];
+      convs.set(`mono:${id}`, { id: `mono:${id}`, kind: 'mono', monoId: id, title: name, sub: 'Mono', items: [{ who: 'mono', text: HELLO[id] }], status: 'idle' });
+      const row = el('button', 'za-mono', avatarOf(draft.sprite), el('span', null, name), el('i', 'za-live'));
+      row.dataset.zaMono = id;
+      row.lastChild.dataset.zaMonoLive = '';
+      row.lastChild.hidden = true;
+      $('.za-monos').append(row);
+      const ir = ios && $('[data-ios-list="monos"]', ios);
+      if (ir) {
+        const r = el('button', 'ios-row', avatarOf(draft.sprite), el('span', 'ios-row-t', el('b', null, name), el('small', null, 'Idle')), el('span', 'ios-chev', '›'));
+        r.dataset.iosChat = `mono:${id}`;
+        ir.append(r);
+      }
+      draft.name = '';
+      draft.job = '';
+      tabs.splice(tabs.indexOf('view:newmono'), 1);
+      open(`mono:${id}`);
+      monos?.cheer();
+    }
+    // The status bar Actions menu runs on the open session (or the latest one).
+    async function runAction(kind) {
+      const s = sessionFor();
+      if (!s) return hint($('[data-za-menu="actions"]'), 'Start a session first: ask a Mono to fix something.');
+      if (active !== s.id) open(s.id);
+      const step = { test: ['term', 'Run', 'pnpm test', '46 passed'], commit: ['edit', 'Commit', `fix: ${s.title.toLowerCase()}`, s.diff], pr: ['read', 'Open PR', `${s.sub} → main`, '#319'] }[kind];
+      const t = await push(s, { who: 'tool', icon: step[0], verb: step[1], arg: step[2], state: 'running' });
+      await wait(kind === 'test' ? 1500 : 900);
+      t.state = 'done';
+      t.meta = step[3];
+      if (s.id === active) renderTranscript();
+      if (kind === 'pr') notify?.('Pull request opened', `#319 ${s.title} (demo, nothing was pushed).`, { icon: 'hero-celebrate' });
+      if (kind === 'test') monos?.cheer();
+    }
+    // Typing in the demo views (note editor, new Mono form, task input) updates the demo data in place.
+    app.addEventListener('input', (e) => {
+      const n = e.target.dataset;
+      if (n.zaNote) {
+        const note = notes.find((x) => x.id === noteOpen);
+        if (note) ((note[n.zaNote] = e.target.value), (note.when = 'just now'), (note.by = 'you'));
+      }
+      if (n.zaNm) draft[n.zaNm] = e.target.value;
+    });
+    app.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      if (e.target.matches('[data-za-task-new]')) (e.preventDefault(), act('task-add', null, e.target));
+      if (e.target.matches('[data-za-nm="name"], [data-za-nm="job"]')) (e.preventDefault(), act('nm-create', null, e.target));
+    });
+    // A tiny demo terminal with a few scripted commands.
+    const termd = $('[data-za-termd]');
+    const termOut = $('[data-za-termout]');
+    const termLine = (t) => (termOut.append(t + '\n'), (termOut.scrollTop = termOut.scrollHeight));
+    function toggleTerm() {
+      termd.hidden = !termd.hidden;
+      if (!termd.hidden) {
+        if (!termOut.textContent) termLine(`Demo terminal in ~/code/${project}. Type help.`);
+        $('[data-za-termin]').focus();
+      }
+    }
+    $('[data-za-termform]').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const inp = $('[data-za-termin]');
+      const cmd = inp.value.trim();
+      inp.value = '';
+      if (!cmd) return;
+      termLine(`$ ${cmd}`);
+      const s = sessionFor();
+      const out = {
+        help: 'Try: ls, git status, git log, pnpm test, whoami, clear',
+        ls: 'README.md  package.json  src  test  tsconfig.json',
+        whoami: 'demo',
+        pwd: `/Users/demo/code/${project}`,
+        'git status': `On branch ${s?.sub || 'main'}\nChanges not staged for commit:\n  modified:   ${TASK.file}`,
+        'git log': 'a1b2c3d fix: retry failed webhooks\n9f8e7d6 feat: rate-limit the public API\n5c4b3a2 test: fix the flaky sync test',
+      }[cmd];
+      if (cmd === 'clear') return (termOut.textContent = '');
+      if (out) return termLine(out);
+      if (/^(pnpm|npm) (run )?test/.test(cmd)) {
+        for (const l of ['> acme-web@1.4.0 test', ' ✓ test/webhooks.test.ts (12)', ' ✓ test/sync.test.ts (18)', ' ✓ test/api.test.ts (16)', ' Tests  46 passed (46)']) (await wait(380), termLine(l));
+        return;
+      }
+      termLine(`${cmd.split(' ')[0]}: not in this demo terminal. Type help.`);
+    });
     root.addEventListener('click', (e) => {
+      const ac = e.target.closest('[data-za-act]');
+      if (ac && !ac.disabled) return act(ac.dataset.zaAct, ac.dataset.arg, ac);
       const mb = e.target.closest('[data-za-menu]');
       if (mb) return toggleMenu(mb);
       const cmd = e.target.closest('[data-za-cmd]');
@@ -525,7 +993,7 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
       if (rp) return ((rightMode = rp.dataset.zaRp), (showRight = true), $('[data-za-panel]')?.setAttribute('aria-pressed', 'true'), render());
       if (e.target.closest('[data-za-back]')) return go(-1);
       if (e.target.closest('[data-za-fwd]')) return go(1);
-      if (e.target.closest('[data-za-newmono]')) return notify?.('New mono', 'In the app: pick a name, a sprite, a provider and the projects it can see.');
+      if (e.target.closest('[data-za-newmono]')) return open('view:newmono');
       const close_ = e.target.closest('[data-za-close]');
       if (close_) return e.stopPropagation(), close(close_.dataset.zaClose);
       const o = e.target.closest('[data-za-open]');
@@ -537,11 +1005,13 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
       const st = e.target.closest('[data-za-start]');
       if (st) {
         const s = startSession('hero', st.dataset.zaStart === 'Failed webhook deliveries are never retried' ? TASK.title : st.dataset.zaStart);
+        const ib = inbox.find((i) => i.t === st.dataset.zaStart);
+        if (ib) ib.session = s.id;
         return open(s.id);
       }
       if (e.target.closest('[data-za-newsession]')) return (open('mono:hero'), input.focus());
       if (!e.target.closest('.za-tabs, .za-side, .za-main')) return;
-      if (e.target.closest('[data-za-attach]')) return notify?.('Attach a file', 'In the app you can attach files and images. This demo keeps your files to yourself.');
+      if (e.target.closest('[data-za-attach]')) return act('attach');
       if (e.target.closest('[data-za-files]')) return notify?.('Files', 'The Files tab is the project explorer and editor in the app.');
     });
     // Pickers (model, effort, access): a button with a listbox popover, arrow keys inside.
@@ -599,6 +1069,11 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
     text = text.trim();
     if (!text || busy) return;
     if (input) input.value = '';
+    if (attached && target === active) {
+      text += ` (attached ${attached})`;
+      attached = null;
+      if (app) $('[data-za-attached]').hidden = true;
+    }
     let c = convs.get(target);
     if (!c || c.kind === 'view') c = convs.get('mono:hero');
     if (c.id !== active && app) open(c.id);
@@ -653,6 +1128,8 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
         go(g.dataset.iosGo);
       }
       if (e.target.closest('[data-ios-back]')) back();
+      const cp = e.target.closest('[data-ios-copy]');
+      if (cp) (navigator.clipboard?.writeText(cp.dataset.iosCopy).catch(() => {}), iosToast('Copied', 'Fingerprint copied to the clipboard'));
       if (e.target.closest('[data-ios-signout]')) ((signedIn = false), stack.splice(0), stack.push('signin'), show('signin', true));
       const seg = e.target.closest('[data-ios-seg]');
       if (seg) {

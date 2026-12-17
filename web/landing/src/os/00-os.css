@@ -363,7 +363,9 @@ code { font: 0.9em var(--mono); background: #f3eee4; padding: 1px 5px; border-ra
 .floor { position: absolute; inset: auto 0 0; height: 150px; pointer-events: none; }
 /* Windows cover the Monos like any desktop decoration; one that speaks steps in front for a moment. */
 .mono { z-index: 5; }
-.mono.front { z-index: 3000; }
+/* A talking Mono steps in front of the other Monos, never in front of windows: their controls must stay clickable. */
+.mono.front { z-index: 6; }
+.mono.held { z-index: 3000; }
 .mono { position: absolute; bottom: 74px; left: 0; width: max-content; border: 0; padding: 0; background: none; cursor: grab; pointer-events: auto; touch-action: none; transform-origin: 50% 100%; }
 .mono .bd { display: block; width: max-content; transform: scaleX(var(--face, 1)); transform-origin: 50% 100%; }
 .mono img { display: block; width: 72px; height: auto; filter: drop-shadow(0 6px 6px rgba(60, 40, 10, 0.25)); transform-origin: 50% 100%; transform: rotate(var(--look, 0deg)); transition: transform 0.25s; animation: breathe 3.2s ease-in-out infinite; }
