@@ -555,7 +555,11 @@ wins.get('chat').addEventListener('os:open', () => {
   const id = new URLSearchParams(location.search).get('mono');
   loadDemo().then((d) => id && d?.openMono(id));
 });
-wins.get('iphone').addEventListener('os:open', () => loadDemo());
+// A deep link (/chat/?mono=sunny on a phone, /iphone/?mono=sunny) opens that Mono's chat in the iPhone app directly.
+wins.get('iphone').addEventListener('os:open', () => {
+  const id = new URLSearchParams(location.search).get('mono');
+  loadDemo().then((d) => id && d?.openMono(id, true));
+});
 
 // ---- Small things: copy, download celebration, adoption, trash ----
 

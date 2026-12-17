@@ -1233,6 +1233,9 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
       const key = `mono:${MONO_NAMES[id] ? id : 'hero'}`;
       open(key);
       if (ios && onPhone) {
+        // Skip the demo sign-in: a deep link lands in the chat, with Back leading to the desktop and its Monos.
+        signedIn = true;
+        lastPushed = null;
         $('[data-ios-chat="' + key + '"]', ios)?.click();
         iosChat = key;
         renderIos();
