@@ -13,7 +13,7 @@ import { test, expect } from "../lib/fixtures.ts";
 import { probePair } from "../lib/probes.ts";
 import { HeadlessDesktop } from "../lib/r12.ts";
 import { startPairing, type PendingPairing } from "../lib/w14-headless.ts";
-import { registerThroughUi } from "../lib/w14-ui.ts";
+import { registerThroughUi, visibleAfterRefusals } from "../lib/w14-ui.ts";
 
 const HANDLE = "apibudget";
 const MACHINE = "budget-headless";
@@ -161,7 +161,7 @@ test.describe("API call budget", () => {
 
     await page.goto(`/d/${desktopId}`);
     const pendingScreen = page.getByRole("alertdialog", { name: "Confirm this device on your desktop" });
-    await expect(pendingScreen).toBeVisible({ timeout: 30_000 });
+    await visibleAfterRefusals(page, pendingScreen);
     let deviceId = "";
     await expect
       .poll(async () => {

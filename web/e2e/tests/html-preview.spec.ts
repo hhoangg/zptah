@@ -16,6 +16,7 @@ import { testIp } from "../lib/pure.ts";
 import { HeadlessDesktop } from "../lib/r12.ts";
 import { SoftActor } from "../lib/soft-actor.ts";
 import { startPairing, type PendingPairing } from "../lib/w14-headless.ts";
+import { visibleAfterRefusals } from "../lib/w14-ui.ts";
 
 const MACHINE = "html-preview-headless";
 
@@ -257,7 +258,7 @@ test.describe("html preview on the web app", () => {
     }).toPass({ timeout: 20_000 });
 
     const pendingScreen = page.getByRole("alertdialog", { name: "Confirm this device on your desktop" });
-    await expect(pendingScreen).toBeVisible({ timeout: 30_000 });
+    await visibleAfterRefusals(page, pendingScreen);
     let deviceId = "";
     await expect
       .poll(async () => {
