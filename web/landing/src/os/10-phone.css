@@ -1,0 +1,51 @@
+/* Phone: zptah OS becomes a home screen. The Workshop is the big widget, the icons are apps, the windows open as
+   full-screen apps with a Home button, and the Monos walk above the dock. */
+@media (max-width:759px){
+  :root{--bar:34px;--floor:92px;--sprite:2}
+  body.os{font-size:20px;background-size:16px 16px}
+  .menubar{border-bottom:0;background:transparent;padding:0 18px;font-size:15px}
+  .menus>a,.logo b{display:none}
+  .logo{padding:4px 0}
+  .desk{overflow-y:auto;overflow-x:hidden;padding:4px 14px calc(var(--floor) + 120px);-webkit-overflow-scrolling:touch}
+  .dicons{display:none}
+  .win{position:fixed;inset:var(--bar) 0 0;width:auto;max-height:none;border:0;border-top:3px solid var(--k);box-shadow:none;z-index:990!important;left:0!important;top:var(--bar)!important}
+  .menubar{background:var(--c)}
+  .win.top{box-shadow:none}
+  .tb{height:52px;cursor:default}
+  .tb h2{margin-right:0}
+  .lights{display:none}
+  .home-btn{display:block;position:absolute;left:12px;font:400 16px var(--px);color:var(--k);text-decoration:none;border:3px solid var(--k);padding:2px 10px;background:var(--w)}
+  .tb{position:relative}
+  .wb{padding:18px 16px 40px}
+  /* The Workshop is a widget on the home screen, not an app window. */
+  #win-workshop{position:static;width:auto;max-width:100%;border:4px solid var(--k);box-shadow:6px 6px 0 var(--d);margin:10px 0 18px;z-index:auto;display:flex}
+  #win-workshop{z-index:auto!important;border-top:4px solid var(--k)}
+  #win-workshop .tb{height:36px}
+  #win-workshop .tb h2{font-size:16px}
+  #win-workshop .home-btn{display:none}
+  #win-workshop .wb{padding:16px 16px 18px}
+  .wb>.hero{min-height:0}
+  .hero h1{font-size:44px}
+  .lede{font-size:20px}
+  .btn.big{font-size:22px;padding:10px 16px}
+  .apps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px 8px}
+  .app{display:flex;flex-direction:column;align-items:center;gap:6px;color:var(--k);text-decoration:none;font:400 13px var(--px)}
+  .app .pi{--tile:var(--w);box-sizing:content-box;width:48px;height:48px;padding:8px;background:url(/landing/os/icons.png) calc(var(--i)*-48px) 0/432px 48px no-repeat content-box,linear-gradient(var(--tile),var(--tile)) border-box;border:3px solid var(--k);border-radius:16px;box-shadow:3px 3px 0 var(--d)}
+  .apps .app:nth-child(6n+1) .pi{--tile:var(--h)}.apps .app:nth-child(6n+2) .pi{--tile:var(--s)}.apps .app:nth-child(6n+3) .pi{--tile:var(--l)}
+  .apps .app:nth-child(6n+4) .pi{--tile:#c9f0d1}.apps .app:nth-child(6n+5) .pi{--tile:#e5d6fb}
+  .dock{display:flex;justify-content:space-around;position:fixed;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom));z-index:950;background:rgba(255,253,241,.92);border:3px solid var(--k);border-radius:24px;padding:10px 8px;box-shadow:4px 4px 0 var(--d)}
+  .dock .app span:last-child{display:none}
+  .floor{position:fixed;bottom:calc(98px + env(safe-area-inset-bottom));height:var(--floor);background-size:320px 88px}
+  .mono.crew{--cs:2;bottom:20px}
+  .mono.hero{bottom:8px}
+  .minis{display:none}
+  .app-open .floor,.app-open .dock{visibility:hidden}
+  .feats,.dlgrid{grid-template-columns:1fr}
+  .ptable{font-size:17px}
+  .ptable th:nth-child(5),.ptable td:nth-child(5),.ptable th:nth-child(3),.ptable td:nth-child(3){display:none}
+  .chat-frame{height:auto;min-height:0}
+  #win-chat .wb{padding:10px}
+  .term-out{min-height:0}
+  .toasts{top:calc(8px + env(safe-area-inset-top));left:10px;right:10px;width:auto}
+  .toast{border-radius:16px}
+}

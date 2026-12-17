@@ -7,6 +7,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from '../build.mjs';
+import { ROUTES, renderPage } from '../src/html/page.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const src = path.join(here, '..', 'src');
@@ -64,7 +65,6 @@ describe('targets', () => {
   it('prod: relative app links, canonical, no noindex', () => {
     const html = page('prod');
     assert.match(html, /href="\/login"/);
-    assert.match(html, /href="\/register"/);
     assert.doesNotMatch(html, /https:\/\/zptah\.app\/(login|register)/);
     assert.match(html, /<link rel="canonical" href="https:\/\/zptah\.app\/">/);
     assert.doesNotMatch(html, /noindex/);
@@ -81,7 +81,6 @@ describe('targets', () => {
   it('beta: absolute app links, noindex meta, site-root files, noindex header, production CSP', () => {
     const html = page('beta');
     assert.match(html, /href="https:\/\/zptah\.app\/login"/);
-    assert.match(html, /href="https:\/\/zptah\.app\/register"/);
     assert.doesNotMatch(html, /href="\/(login|register)"/);
     assert.match(html, /<meta name="robots" content="noindex, nofollow">/);
     assert.doesNotMatch(html, /rel="canonical"/);
@@ -99,49 +98,37 @@ describe('targets', () => {
     for (const name of ['og:title', 'og:description', 'og:image', 'og:url', 'twitter:card', 'twitter:image']) assert.ok(html.includes(`"${name}"`), name);
     assert.ok(existsSync(path.join(out.prod, 'landing', 'og.png')));
   });
-
-  it('uses the Hugeicons the web app uses for the phone', () => {
-    assert.match(page('prod'), /<symbol id="i-hg-sidebar-right"/);
-    assert.match(page('prod'), /<symbol id="i-hg-mic"/);
-  });
 });
 
-describe('remote control, reveal and hero layout', () => {
-  const css = () => readFileSync(path.join(out.prod, 'landing', 'landing.css'), 'utf8');
-  it('has the remote-anywhere feature row and the hero line', () => {
+describe('zptah OS page', () => {
+  it('has the menu bar, desktop icons and a window per route, with the route open', () => {
     const html = page('prod');
-    assert.match(html, /<article class="frow2[^"]*" id="remote">/);
-    assert.match(html, /same LAN or Wi-Fi/);
-    assert.match(html, /no VPN or port forwarding/);
-    assert.match(html, /passkey/);
-    assert.match(html, /end-to-end encrypted/);
-    assert.match(html, /class="mock any"/);
-    assert.match(html, /class="sub remote-line">[^<]*over the internet/);
-    assert.ok(html.indexOf('remote-line') < html.indexOf('class="cta"'));
+    for (const label of ['zptah OS', 'Product', 'Docs', 'Download', 'Changelog']) assert.match(html, new RegExp(`>${label}</`));
+    for (const id of ['projects', 'terminal', 'docs', 'changelog', 'download', 'trash']) assert.match(html, new RegExp(`class="dicon" href="/${id}/" data-open="${id}"`));
+    for (const route of ROUTES) assert.match(html, new RegExp(`data-path="${route.replace(/\//g, '\\/')}"`));
+    assert.match(html, /id="win-workshop"[^>]*role="dialog"[^>]*>/);
+    assert.doesNotMatch(html.match(/<section class="win" id="win-workshop"[^>]*>/)[0], /hidden/);
+    assert.match(html.match(/<section class="win" id="win-terminal"[^>]*>/)[0], /hidden/);
+    const term = renderPage('prod', 'https://zptah.app', '/terminal/');
+    assert.doesNotMatch(term.match(/<section class="win" id="win-terminal"[^>]*>/)[0], / hidden/);
+    assert.match(html, /Download for Mac/);
   });
-  it('marks reveal targets and ships the reveal script', () => {
-    const html = page('prod');
-    assert.match(html, /<h2 class="reveal">/);
-    assert.ok((html.match(/class="frow2 reveal-grp/g) ?? []).length >= 6);
-    assert.ok(existsSync(path.join(out.prod, 'landing', 'js', 'reveal.js')));
-    assert.match(readFileSync(path.join(out.prod, 'landing', 'js', 'main.js'), 'utf8'), /initReveal\(\)/);
-    assert.match(readFileSync(path.join(out.prod, 'landing', 'js', 'boot.js'), 'utf8'), /reveal-on/);
-    const boot = readFileSync(path.join(out.prod, 'landing', 'js', 'boot.js'), 'utf8');
-    assert.match(boot, /classList\.add\('js'\)/);
-    assert.match(boot, /location\.replace\('\/app'\)/);
+  it('beta and preview write a page per route; only preview frames the demo', () => {
+    for (const route of ROUTES.filter((r) => r !== '/')) assert.ok(existsSync(path.join(out.beta, route, 'index.html')), route);
+    assert.match(page('beta'), /data-demo="0"/);
+    assert.match(renderPage('preview'), /data-demo="1"/);
   });
-  it('hides content only under .reveal-on and has a reduced-motion rule', () => {
-    const c = css();
-    assert.match(c, /\.reveal-on \.reveal[^{]*\{opacity:0/);
-    assert.doesNotMatch(c.replace(/\.reveal-on[^{]*\{[^}]*\}/g, ''), /\.reveal[^{]*\{[^}]*opacity:0/);
-    assert.match(c, /@media\(prefers-reduced-motion:reduce\)\{\s*\.reveal-on \.reveal[^}]*opacity:1!important[^}]*transition:none!important/);
+  it('ships the pixel assets and crisp scaling', () => {
+    for (const f of ['mono.png', 'crew.png', 'icons.png', 'floor.png', 'dots.png', 'pixelify-700.woff2', 'vt323.woff2']) assert.ok(existsSync(path.join(out.prod, 'landing', 'os', f)), f);
+    const css = readFileSync(path.join(out.prod, 'landing', 'os.css'), 'utf8');
+    assert.match(css, /image-rendering:pixelated/);
+    assert.match(css, /@media \(prefers-reduced-motion:reduce\)/);
+    assert.match(css, /@media \(max-width:759px\)/);
   });
-  it('puts the brew box after the buttons in the hero', () => {
-    const html = page('prod');
-    const cta = html.slice(html.indexOf('<div class="cta">'), html.indexOf('<div class="wrap wide">'));
-    assert.ok(cta.indexOf('class="cta-btns"') < cta.indexOf('class="brew'));
-    assert.ok(cta.indexOf('Open web app') < cta.indexOf('class="brew'));
-    assert.match(css(), /\.cta\{display:flex;flex-direction:column;align-items:center/);
+  it('every Mono is a button with a name', () => {
+    const monos = page('prod').match(/<button class="mono[^>]*>/g) ?? [];
+    assert.equal(monos.length, 6);
+    for (const m of monos) assert.match(m, /aria-label="[^"]+"/);
   });
 });
 

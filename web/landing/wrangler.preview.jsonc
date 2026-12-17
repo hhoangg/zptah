@@ -1,0 +1,16 @@
+// Preview host of the redesigned landing page and its live demo: https://zptah-preview.hypercoding.dev. A SEPARATE Worker
+// that serves only the static files of `node landing/build.mjs --target preview` (landing/dist/preview). Like the beta
+// host it binds nothing: no D1, R2, Durable Object, var, secret or cron, and has no script (assets only). The demo at
+// /demo/ is the web app against an in-browser scripted desktop; it calls no API. Headers (CSP, noindex) come from the
+// `_headers` file the build writes. Deploy: `node landing/deploy-preview.mjs` from web/. Remove: `wrangler delete --name zptah-landing-preview`.
+{
+  "name": "zptah-landing-preview",
+  "compatibility_date": "2026-09-01",
+  "routes": [{ "pattern": "zptah-preview.hypercoding.dev", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./dist/preview",
+    "not_found_handling": "404-page"
+  }
+}
