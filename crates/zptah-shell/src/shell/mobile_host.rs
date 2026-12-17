@@ -7928,8 +7928,7 @@ mod tests {
                         ..Default::default()
                     });
                 });
-                for conversation in [format!("mono:{id}"), policy::CHIEF_CONVERSATION.to_owned()]
-                {
+                for conversation in [format!("mono:{id}"), policy::CHIEF_CONVERSATION.to_owned()] {
                     let answer = ask(
                         shell,
                         window,

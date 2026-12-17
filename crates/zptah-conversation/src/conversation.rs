@@ -5624,10 +5624,19 @@ mod menu_tests {
                 });
                 assert!(!view.transcript.read(cx).history_rows().is_empty());
                 view.new_session_with_summary(cx);
-                assert_eq!(transfers.get(), 0, "a Mono's chat must emit no Transfer");
+            })
+            .unwrap();
+        // Events reach their subscribers when the update ends.
+        assert_eq!(transfers.get(), 0, "a Mono's chat must emit no Transfer");
+        window
+            .update(visual, |view, _, cx| {
                 view.settings.mono = None;
                 view.new_session_with_summary(cx);
-                assert_eq!(transfers.get(), 1, "a normal session does emit one");
+            })
+            .unwrap();
+        assert_eq!(transfers.get(), 1, "a normal session does emit one");
+        window
+            .update(visual, |view, _, cx| {
                 view.settings.mono = Some(monocode_core::agent::MonoContext {
                     mono: Default::default(),
                     root: "/fixture".into(),
