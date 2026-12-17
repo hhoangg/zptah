@@ -1276,8 +1276,9 @@ export const METHODS = {
   "mono.delete": method({ class: "denied", transport: "app", params: z.object({ monoId: z.string().min(1) }), result: Json }),
 
   // The shared vault (one for the whole app, not per Mono). Monos type its values into pages without seeing them. Every
-  // call needs Control; the list never carries a value, and `vault.reveal` also needs a single-use passkey `ticket`
-  // (the same ticket flow as a raise of `mono.browserUpdate`).
+  // call needs Control; the list never carries a value. `vault.reveal`, `vault.remove` and a `vault.update` that changes
+  // `origin` or `value` also need a single-use passkey `ticket` (scope `vault`, the same ticket flow as a raise of
+  // `mono.browserUpdate`); a phone has none and is refused.
   "vault.list": method({
     class: "control",
     transport: "app",
@@ -1301,13 +1302,15 @@ export const METHODS = {
       origin: VaultOrigin.optional(),
       username: VaultUsername.optional(),
       note: VaultNote.optional(),
+      /** Needed when `origin` or `value` is set. */
+      ticket: z.string().min(1).max(4096).optional(),
     }),
     result: z.looseObject({ updated: VaultEntrySchema }),
   }),
   "vault.remove": method({
     class: "control",
     transport: "app",
-    params: z.strictObject({ name: VaultName }),
+    params: z.strictObject({ name: VaultName, ticket: z.string().min(1).max(4096).optional() }),
     result: z.looseObject({ removed: VaultEntrySchema }),
   }),
   "vault.reveal": method({

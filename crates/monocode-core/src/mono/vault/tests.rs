@@ -207,3 +207,60 @@ fn an_entry_matches_only_its_own_site() {
     assert!(!origin_matches("", "https://shop.example/"));
     assert!(!origin_matches("shop.example", "not a url"));
 }
+
+#[test]
+fn a_site_is_saved_as_an_origin_or_a_site_and_a_public_suffix_is_refused() {
+    let (_dir, vault) = vault();
+    let with_site = |name: &str, origin: &str| {
+        let mut e = entry(name, FAKE);
+        e.origin = origin.into();
+        vault.add(e)
+    };
+    assert_eq!(
+        with_site("A", "HTTPS://Shop.Example/").unwrap().origin,
+        "https://shop.example"
+    );
+    assert_eq!(
+        with_site("B", "https://shop.example:8443").unwrap().origin,
+        "https://shop.example:8443"
+    );
+    assert_eq!(
+        with_site("C", "Login.Shop.Example").unwrap().origin,
+        "login.shop.example"
+    );
+    // No site: saved, but a Mono can never type it.
+    assert_eq!(with_site("D", "").unwrap().origin, "");
+    // A path, query or user name can never match a page; a public suffix matches too much.
+    for (i, bad) in [
+        "https://shop.example/login",
+        "https://shop.example/?next=1",
+        "https://me@shop.example",
+        "ftp://shop.example",
+        "com",
+        "co.uk",
+        "com.vn",
+        "github.io",
+        "shop..example",
+        "shop_example",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(with_site(&format!("bad{i}"), bad).is_err(), "{bad}");
+        let change = EntryChange {
+            origin: Some((*bad).into()),
+            ..EntryChange::default()
+        };
+        assert!(vault.update("A", change).is_err(), "{bad}");
+    }
+    assert_eq!(
+        vault.find("A").unwrap().unwrap().origin,
+        "https://shop.example"
+    );
+    // A row saved before the check does not match a whole suffix either.
+    assert!(!super::origin_matches(
+        "github.io",
+        "https://anyone.github.io/"
+    ));
+    assert!(!super::origin_matches("co.uk", "https://bank.co.uk/"));
+}

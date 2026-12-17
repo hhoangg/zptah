@@ -514,6 +514,7 @@ fn typing_credentials() {
     let t = task("https://example.com/");
     let (e, f) = (ElementSignals::default(), FormSignals::default());
     for kind in [
+        FieldKind::Otp,
         FieldKind::CardNumber,
         FieldKind::CardCvc,
         FieldKind::CardExpiry,
@@ -526,14 +527,8 @@ fn typing_credentials() {
         );
     }
     assert!(cats(ActionKind::Type(FieldKind::Other), &e, &f, &t).is_empty());
-    // Passwords and one-time codes are typed like any text (#316).
-    for kind in [FieldKind::Password, FieldKind::Otp] {
-        let out = gate_categories(ActionKind::Type(kind), &e, &f, &t);
-        assert!(
-            out.blocked.is_none() && out.categories.is_empty(),
-            "{kind:?}"
-        );
-    }
+    let out = gate_categories(ActionKind::Type(FieldKind::Password), &e, &f, &t);
+    assert!(out.blocked.is_some());
 }
 
 #[test]

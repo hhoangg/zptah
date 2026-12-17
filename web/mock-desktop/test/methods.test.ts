@@ -283,10 +283,11 @@ describe("Mono emoji and reset", () => {
           { id: "payments-ask", title: "Payments always ask." },
           { id: "no-credentials", title: "Never type passwords, one-time codes or recovery codes." },
           { id: "no-deletion", title: "Never delete data without asking." },
+          { id: "vault-changes", title: "Never remove a vault entry or change its site or value without asking." },
         ],
       },
     });
-    expect((response as { result: { hardRules: unknown[] } }).result.hardRules).toHaveLength(5);
+    expect((response as { result: { hardRules: unknown[] } }).result.hardRules).toHaveLength(6);
   });
 
   it("the vault lists entries without values and reveals a value only with a ticket", async () => {
@@ -304,11 +305,15 @@ describe("Mono emoji and reset", () => {
     expect(added).toMatchObject({ ok: true, result: { added: { name: "Staging", username: "tester" } } });
     expect(JSON.stringify(added)).not.toContain("fake-vault-value-789");
     expect(await s.client.request("vault.add", { name: "Staging", value: "fake-vault-value-000" })).toMatchObject({ ok: false, code: "forbidden" });
-    const updated = await s.client.request("vault.update", { name: "Staging", newName: "Staging login", value: "fake-vault-value-790" });
+    // A new value, a new site and a removal need a ticket; a rename does not.
+    expect(await s.client.request("vault.update", { name: "Staging", value: "fake-vault-value-790" })).toMatchObject({ ok: false, code: "fresh_required" });
+    expect(await s.client.request("vault.update", { name: "Staging", origin: "https://attacker.example" })).toMatchObject({ ok: false, code: "fresh_required" });
+    expect(await s.client.request("vault.remove", { name: "Staging" })).toMatchObject({ ok: false, code: "fresh_required" });
+    const updated = await s.client.request("vault.update", { name: "Staging", newName: "Staging login", value: "fake-vault-value-790", ticket: "t1" });
     expect(updated).toMatchObject({ ok: true, result: { updated: { name: "Staging login" } } });
     expect(await s.client.request("vault.reveal", { name: "Staging login", ticket: "t1" })).toMatchObject({ ok: true, result: { value: "fake-vault-value-790" } });
-    expect(await s.client.request("vault.remove", { name: "Staging login" })).toMatchObject({ ok: true, result: { removed: { name: "Staging login" } } });
-    expect(await s.client.request("vault.remove", { name: "Staging login" })).toMatchObject({ ok: false, code: "not_found" });
+    expect(await s.client.request("vault.remove", { name: "Staging login", ticket: "t1" })).toMatchObject({ ok: true, result: { removed: { name: "Staging login" } } });
+    expect(await s.client.request("vault.remove", { name: "Staging login", ticket: "t1" })).toMatchObject({ ok: false, code: "not_found" });
   });
 
   it("a read device can neither list nor change the vault", async () => {

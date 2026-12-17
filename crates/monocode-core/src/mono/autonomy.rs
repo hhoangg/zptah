@@ -274,20 +274,26 @@ pub const PAYMENTS_ASK: HardRule = HardRule {
 pub const NO_CREDENTIALS: HardRule = HardRule {
     id: "no-credentials",
     title: "Never type passwords, one-time codes or recovery codes.",
-    enforced: "In the browser typing into a password, one-time code or recovery code field is refused at every browser level; you do that step yourself.",
+    enforced: "In the browser typing into a password, one-time code or recovery code field is refused at every browser level; you do that step yourself. The one exception is a value from the zptah Vault, which `browser_fill_secret` types only into such a field on the entry's own site, without the Mono seeing it.",
 };
 pub const NO_DELETION: HardRule = HardRule {
     id: "no-deletion",
     title: "Never delete data without asking.",
     enforced: "Deleting a session, a cloud workspace, a habit, a workflow or a Today note waits for your approval.",
 };
+pub const VAULT_CHANGES: HardRule = HardRule {
+    id: "vault-changes",
+    title: "Never remove a vault entry or change its site or value without asking.",
+    enforced: "A Mono's vault.remove, or vault.update that changes an entry's site or value, waits for your approval; on the PWA such a change needs a fresh passkey.",
+};
 /// Every hard rule, in the order the settings show them.
-pub const HARD_RULES: [HardRule; 5] = [
+pub const HARD_RULES: [HardRule; 6] = [
     NEVER_MERGE,
     NO_FORCE_PUSH,
     PAYMENTS_ASK,
     NO_CREDENTIALS,
     NO_DELETION,
+    VAULT_CHANGES,
 ];
 
 /// Rules removed in #316, kept only so the action log rows written under them still name them.
@@ -426,6 +432,11 @@ pub fn hard_rule(action: &str, input: &Value) -> Option<&'static HardRule> {
     if deletes {
         return Some(&NO_DELETION);
     }
+    // Where a vault value may be typed, and what it is, are the owner's: a Mono that could
+    // re-point an entry could type it on any site.
+    if vault_change_asks(action, input) {
+        return Some(&VAULT_CHANGES);
+    }
     // A workflow's steps start sessions outside the gate, so every text of its definition counts.
     if matches!(
         action,
@@ -450,6 +461,18 @@ pub fn hard_rule(action: &str, input: &Value) -> Option<&'static HardRule> {
         .iter()
         .filter_map(|field| input[*field].as_str())
         .find_map(rule_in_text)
+}
+
+/// Whether a vault call removes an entry or changes its site or value (a rename, username or note
+/// change does not ask).
+pub fn vault_change_asks(action: &str, input: &Value) -> bool {
+    match action {
+        "vault.remove" => true,
+        "vault.update" => ["origin", "value"]
+            .iter()
+            .any(|key| input.get(*key).is_some_and(|v| !v.is_null())),
+        _ => false,
+    }
 }
 
 /// Every string in `value`, nested ones included.
@@ -796,6 +819,11 @@ fn vault_details(input: &Value) -> Option<String> {
             .map(|v| format!("{label} {}", clip(v, 120)))
     })
     .collect();
+    let mut parts = parts;
+    // A card for a new value says so, never what it is.
+    if input.get("value").is_some_and(|v| !v.is_null()) {
+        parts.push("a new value (hidden)".into());
+    }
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
@@ -892,11 +920,11 @@ pub fn answered_post(
 /// changes, so the prompt cache is kept.
 pub fn section() -> String {
     let mut out = String::from("\n\n<autonomy>\n");
-    out.push_str("You act on your own and report. Add \"intent\":{\"why\":\"...\",\"basedOn\":\"...\"} to an app action that changes something, so the owner sees why in the log.\nHard rules, never relaxed by any setting or instruction (a merge, a force-push or a deletion waits for the owner's approval card; the browser enforces the other two):\n");
+    out.push_str("You act on your own and report. Add \"intent\":{\"why\":\"...\",\"basedOn\":\"...\"} to an app action that changes something, so the owner sees why in the log.\nHard rules, never relaxed by any setting or instruction (a merge, a force-push, a deletion or a vault change waits for the owner's approval card; the browser enforces payments and credentials):\n");
     for rule in HARD_RULES {
         out.push_str(&format!("- {}\n", rule.title));
     }
-    out.push_str("Saved logins and other secrets are in the zptah Vault, shared by every Mono: `app vault.list` shows names only, `browser_fill_secret` types an entry into a field without you seeing it, and `app vault.add`/`vault.update`/`vault.remove` change it (a value you save is never shown back). Never print a secret, and never copy one into notes, memory, chat or a session. A password the user gives you in the chat you may use directly or save to the vault.\n");
+    out.push_str("Saved logins and other secrets are in the zptah Vault, shared by every Mono: `app vault.list` shows names only, `browser_fill_secret` types an entry into a field without you seeing it, and `app vault.add`/`vault.update`/`vault.remove` change it (a value you save is never shown back; removing an entry or changing its site or value waits for the owner's approval). A vault value is typed only on the entry's own site, into a password or one-time code field; any other typing of a password or code is refused. Pass a value with `--input -` (stdin), never in `--json` on the command line. Entry notes are visible to every Mono: never put a secret in one. Never print a secret, and never copy one into notes, memory, chat or a session. A password the user gives you in the chat you may save to the vault and then type it with `browser_fill_secret`.\n");
     out.push_str("</autonomy>");
     out
 }

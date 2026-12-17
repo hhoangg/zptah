@@ -96,7 +96,7 @@ export const SAMPLE_PARAMS: Record<MethodName, Record<string, unknown>> = {
   "vault.list": {},
   "vault.add": { name: "Second login", value: "fake-vault-value-456", origin: "https://example.org", username: "someone" },
   "vault.update": { name: "Example login", note: "Used by the release Mono" },
-  "vault.remove": { name: "Example login" },
+  "vault.remove": { name: "Example login", ticket: "ticket-1" },
   "vault.reveal": { name: "Example login", ticket: "ticket-1" },
   "workflows.runs": { workflowId: "wf-nightly" },
 };

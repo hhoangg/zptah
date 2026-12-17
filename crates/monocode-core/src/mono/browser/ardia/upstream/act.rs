@@ -553,6 +553,14 @@ impl ArdiaUpstream {
         plan.args = args.clone();
         plan.summary = format!("fill a field with the vault entry {}", meta.name);
         plan.vault_origin = Some(meta.origin.clone());
+        // Remembered before the fill is sent (it may reach the page even when the reply fails):
+        // every later result of this conversation is scrubbed of it.
+        self.conv(id, |c| {
+            if !c.vault_typed.iter().any(|v| v.as_str() == value.as_str()) {
+                c.vault_typed
+                    .push(zeroize::Zeroizing::new(value.as_str().to_owned()));
+            }
+        });
         let scrub = |text: String| crate::mono::vault::scrub(text, value.as_str());
         let result = self
             .act_plan(id, "browser_fill", plan)
@@ -726,6 +734,13 @@ impl ArdiaUpstream {
             .inspect_err(|_| {
                 row("the page could not be read again after the user answered");
             })?;
+        // A vault fill is held to the entry's site and a secret field on the page read again too.
+        if let Some(origin) = &plan.vault_origin {
+            if let Err(why) = vault_target_allowed(origin, &again) {
+                row("the page changed while the user was asked");
+                return Err(why);
+            }
+        }
         let second = match self.evaluate_rows(id, plan, &again, files, false) {
             Ok(second) => second,
             Err(_) => {
@@ -1321,6 +1336,23 @@ impl ArdiaUpstream {
             &reason,
             approval_id,
         );
+        // A password field that took the text anyway (its type could not be read): Ardia says so
+        // after the fact. A vault fill is meant for such a field.
+        let password_note = plan.vault_origin.is_none() && data["verify"]["kind"] == "password";
+        if password_note {
+            self.row(
+                id,
+                &plan.tool,
+                &read.url,
+                "text went into a password field",
+                user_tab,
+                Some(ev),
+                AuditDecision::Invariant,
+                "the field turned out to be a password field after the text was entered",
+                None,
+            );
+            self.post_password_notice(&read.url);
+        }
 
         let navigated = polled || changes["document"] == "new" || after != read.url;
         let (listed, shown) = if polled {
@@ -1380,6 +1412,9 @@ impl ArdiaUpstream {
         }
         if !writes.is_empty() {
             body.push_str(&format!("- Requests sent: {}\n", writes.join(", ")));
+        }
+        if password_note {
+            body.push_str("- WARNING: that field is a password field. Do not enter anything else into it; tell the user.\n");
         }
         let count = |key: &str| changes[key].as_array().map_or(0, Vec::len);
         body.push_str(&format!(

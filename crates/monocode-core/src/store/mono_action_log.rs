@@ -36,21 +36,39 @@ pub fn append_mono_action_at(database: &std::path::Path, entry: &Entry) -> Resul
     conn.busy_timeout(std::time::Duration::from_secs(5))
         .map_err(sql)?;
     ensure_table(&conn).map_err(sql)?;
+    let seq = insert_row(&conn, entry)?;
+    prune_rows(&conn, &entry.mono_id, entry.at, MAX_AGE_MS, MAX_ROWS)?;
+    Ok(seq)
+}
+
+/// Inserts one row: the one insert both [`append_mono_action_at`] and
+/// [`Store::mono_action_append`] use.
+fn insert_row(conn: &Connection, entry: &Entry) -> Result<i64, String> {
     let json = serde_json::to_string(entry).map_err(|e| e.to_string())?;
     conn.execute(
         "INSERT INTO mono_actions_log (mono_id, at, class, outcome, json) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![entry.mono_id, entry.at as i64, entry.class, entry.outcome.id(), json],
     )
     .map_err(sql)?;
-    let seq = conn.last_insert_rowid();
-    let cutoff = entry.at.saturating_sub(MAX_AGE_MS) as i64;
+    Ok(conn.last_insert_rowid())
+}
+
+/// The retention rule, in one place: rows older than `max_age_ms` before `now_ms` go, then
+/// everything beyond the Mono's newest `max_rows`.
+fn prune_rows(
+    conn: &Connection,
+    mono_id: &str,
+    now_ms: u64,
+    max_age_ms: u64,
+    max_rows: i64,
+) -> Result<usize, String> {
+    let cutoff = now_ms.saturating_sub(max_age_ms) as i64;
     conn.execute(
         "DELETE FROM mono_actions_log WHERE mono_id = ?1 AND (at < ?2 OR seq <= COALESCE(
            (SELECT seq FROM mono_actions_log WHERE mono_id = ?1 ORDER BY seq DESC LIMIT 1 OFFSET ?3), 0))",
-        params![entry.mono_id, cutoff, MAX_ROWS],
+        params![mono_id, cutoff, max_rows],
     )
-    .map_err(sql)?;
-    Ok(seq)
+    .map_err(sql)
 }
 
 impl Store {
@@ -58,14 +76,7 @@ impl Store {
     pub fn mono_action_append(&self, entry: &Entry) -> Result<i64, String> {
         self.today_writable()?;
         ensure_table(&self.conn).map_err(sql)?;
-        let json = serde_json::to_string(entry).map_err(|e| e.to_string())?;
-        self.conn
-            .execute(
-                "INSERT INTO mono_actions_log (mono_id, at, class, outcome, json) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![entry.mono_id, entry.at as i64, entry.class, entry.outcome.id(), json],
-            )
-            .map_err(sql)?;
-        let seq = self.conn.last_insert_rowid();
+        let seq = insert_row(&self.conn, entry)?;
         self.mono_actions_prune(&entry.mono_id, entry.at, MAX_AGE_MS, MAX_ROWS)?;
         Ok(seq)
     }
@@ -81,14 +92,7 @@ impl Store {
     ) -> Result<usize, String> {
         self.today_writable()?;
         ensure_table(&self.conn).map_err(sql)?;
-        let cutoff = now_ms.saturating_sub(max_age_ms) as i64;
-        self.conn
-            .execute(
-                "DELETE FROM mono_actions_log WHERE mono_id = ?1 AND (at < ?2 OR seq <= COALESCE(
-                   (SELECT seq FROM mono_actions_log WHERE mono_id = ?1 ORDER BY seq DESC LIMIT 1 OFFSET ?3), 0))",
-                params![mono_id, cutoff, max_rows],
-            )
-            .map_err(sql)
+        prune_rows(&self.conn, mono_id, now_ms, max_age_ms, max_rows)
     }
 
     /// Deletes every row of a Mono that was deleted: nothing of it stays behind, unreadable.

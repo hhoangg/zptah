@@ -116,18 +116,88 @@ pub fn origin_matches(entry_origin: &str, url: &str) -> bool {
         return url::Url::parse(&entry_origin)
             .is_ok_and(|e| e.origin() == page.origin() && e.path() == "/");
     }
-    page.scheme() == "https"
+    // A row saved before bare sites were checked is held to the same rule.
+    bare_site(&entry_origin).is_ok()
+        && page.scheme() == "https"
         && (host == entry_origin || host.ends_with(&format!(".{entry_origin}")))
 }
 
-/// An origin (`https://site.example`) or a bare site (`site.example`), kept as the user wrote it
-/// apart from trimming. Empty means any site.
+/// Public suffixes that many unrelated owners share, besides the multi-label country ones the risk
+/// table knows (`co.uk`, `com.vn` ...): a bare site equal to one of these would match every site
+/// under it.
+const SHARED_SUFFIXES: [&str; 16] = [
+    "github.io",
+    "gitlab.io",
+    "pages.dev",
+    "workers.dev",
+    "vercel.app",
+    "netlify.app",
+    "herokuapp.com",
+    "web.app",
+    "firebaseapp.com",
+    "appspot.com",
+    "blogspot.com",
+    "azurewebsites.net",
+    "cloudfront.net",
+    "amazonaws.com",
+    "onrender.com",
+    "fly.dev",
+];
+
+/// A bare site (`shop.example`): host labels only, at least two of them, and not itself a public
+/// suffix (`com`, `co.uk`, `github.io`), which would match every site under it.
+fn bare_site(site: &str) -> Result<(), String> {
+    let labels: Vec<&str> = site.split('.').collect();
+    let label_ok = |l: &&str| {
+        !l.is_empty()
+            && l.len() <= 63
+            && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+    };
+    if !labels.iter().all(label_ok) {
+        return Err("The site must be a host name like shop.example, or an origin like https://shop.example.".into());
+    }
+    let public = labels.len() < 2
+        || SHARED_SUFFIXES.contains(&site)
+        || crate::mono::browser::risk::signals::is_registrable_suffix(site);
+    if public {
+        return Err(format!(
+            "The site {site} is a public suffix shared by many sites. Use the site itself, like shop.{site}."
+        ));
+    }
+    Ok(())
+}
+
+/// An origin (`https://site.example`, kept as scheme, host and port) or a bare site
+/// (`site.example`, lowercased). Empty is allowed and matches no page: a Mono can never type
+/// such an entry. A full origin with a path, query or user name is refused (it could never
+/// match), as is a bare site that is a public suffix.
 fn clean_origin(origin: &str) -> Result<String, String> {
     let origin = clean(origin, MAX_FIELD, "site")?;
     if origin.contains(char::is_whitespace) {
         return Err("The site has spaces.".into());
     }
-    Ok(origin)
+    if origin.is_empty() {
+        return Ok(origin);
+    }
+    if origin.contains("://") {
+        let url = url::Url::parse(&origin).map_err(|_| "The site is not a valid address.")?;
+        let plain = matches!(url.scheme(), "https" | "http")
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none();
+        if !plain {
+            return Err("The site must be an origin only, like https://shop.example (no path, query or user name).".into());
+        }
+        return Ok(url.origin().ascii_serialization());
+    }
+    let site = origin.trim_end_matches('/').to_ascii_lowercase();
+    bare_site(&site)?;
+    Ok(site)
 }
 
 fn check_value(value: &Secret) -> Result<(), String> {

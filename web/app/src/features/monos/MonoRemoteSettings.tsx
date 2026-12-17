@@ -37,7 +37,7 @@ export function MonoRemoteSettings({ monoId, save }: RemoteSettingsProps) {
   );
 }
 
-/** The hard rules every Mono keeps, as text: neither the Mono nor this device can change them. */
+/** The hard rules every Mono keeps (six today), as text: neither the Mono nor this device can change them. */
 export function HardRulesGroup({ rules }: { rules: readonly MonoHardRule[] }) {
   // Today the desktop sends five rules (never merge, never force-push, payments always ask, never type
   // credentials, never delete without asking); the group renders whatever it sends.

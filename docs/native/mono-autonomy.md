@@ -1,4 +1,4 @@
-# Mono hard rule and the zptah Vault
+# Mono hard rules and the zptah Vault
 
 What a Mono may do on its own (P2 of
 [`docs/design/long-context-memory.md`](../design/long-context-memory.md)). The code is
@@ -32,7 +32,12 @@ on the desktop (Mono settings > Browser > Hard rules) and the PWA (`mono.profile
    payment page again (reload, back or forward onto the answer of an order, checkout or payment form) opens an
    approval card, even at Full auto.
 5. **Never type passwords, one-time codes or recovery codes.** Typing into a password, one-time code or recovery code
-   field is refused at every browser level, and the user is told to do it themselves.
+   field is refused at every browser level, and the user is told to do it themselves. The one exception is a value
+   typed from the zptah Vault with `browser_fill_secret` (below).
+6. **Never remove a vault entry or change its site or value without asking.** A Mono's `vault.remove`, or a
+   `vault.update` that changes an entry's site or value, opens an approval card (`autonomy::vault_change_asks`). The
+   card names the entry and says "a new value (hidden)", never the value. On the PWA the same changes need a fresh
+   passkey ticket (scope `vault`); a phone is refused.
 
 ## The zptah Vault
 
@@ -48,9 +53,15 @@ One vault for the whole app; every Mono can use every entry.
   summary with the entry name, and an error that quotes it is scrubbed. It is typed only on the entry's own site (a
   full origin matches exactly; a bare site matches it and its subdomains over https; an entry with no site is typed
   nowhere) and only into a password or one-time code field whose kind zptah could read. The value goes to Ardia on
-  stdin (`ardia browse ... batch --bail`, one JSON line), never as a command-line argument.
+  stdin (`ardia browse ... batch --bail`, one JSON line), never as a command-line argument. Once a value was typed in a
+  browser conversation, every later tool result of that conversation is scrubbed of it (a snapshot shows
+  `[vault value]`) and `browser_screenshot` is refused there. A site must be an http(s) origin (no path, query,
+  credentials) or a bare site of at least two labels that is not a public suffix or a shared host (`github.io`,
+  `vercel.app` and the like), so an entry cannot match every site under a suffix.
 - **Monos change the vault.** `app vault.add {name, value, origin?, username?, note?}`, `vault.update {name, newName?,
-  value?, origin?, username?, note?}` and `vault.remove {name}` (`name` is the entry name or id). A value goes straight
+  value?, origin?, username?, note?}` and `vault.remove {name}` (`name` is the entry name or id); the CLI passes the
+  input on stdin with `--input -` so a value is not on a command line. Removing an entry or changing its site or value
+  asks first (rule 6). A note is visible to every Mono: never put a secret in it. A value goes straight
   into storage and is never answered back. The value is in the Mono's own tool call, as is any password the user types
   in the chat: the Mono may use such a password directly or save it.
 - **The user** manages the vault in Settings > Vault on the desktop and on the PWA's Vault page: values hidden, add,
@@ -60,7 +71,9 @@ One vault for the whole app; every Mono can use every entry.
   `browser_fill_secret` (`vault.fill`, class Vault) with the entry's name, site and username, never the value or the
   note.
 - Limits: 500 entries, name 120 characters, site and username 512, note 2000, value 8192 bytes.
-- Known limits: the Mono's own call to `vault.add` holds the value it saves.
+- Known limits: the Mono's own `vault.add` or `vault.update` call holds the value it saves, so that value is in the
+  Mono's transcript (an approval card and the action log fingerprint only its length). The in-memory copies made while
+  typing are not all zeroized.
 
 ## What else holds
 

@@ -672,7 +672,10 @@ impl SettingsView {
                 .child(labelled("Name").child(field_box("settings-vault-form-name", &name)))
                 .child(
                     labelled("Site (optional)")
-                        .child(field_box("settings-vault-form-origin", &origin)),
+                        .child(field_box("settings-vault-form-origin", &origin))
+                        .child(form_hint(
+                            "Monos type the value only on this site. Without a site, no Mono can type it.",
+                        )),
                 )
                 .child(
                     labelled("Username (optional)")
@@ -681,7 +684,10 @@ impl SettingsView {
                 .child(labelled(value_label).child(field_box("settings-vault-form-value", &value)))
                 .child(
                     labelled("Note (optional)")
-                        .child(field_box("settings-vault-form-note", &note_input)),
+                        .child(field_box("settings-vault-form-note", &note_input))
+                        .child(form_hint(
+                            "Every Mono can read the note: never put a secret or a recovery code in it.",
+                        )),
                 )
                 .children(error.map(|error| error_line("settings-vault-form-error", &error)))
                 .child(
@@ -798,4 +804,12 @@ fn error_line(id: &'static str, error: &str) -> AnyElement {
         .text_color(danger_color())
         .child(error.to_owned())
         .into_any_element()
+}
+
+/// A short grey line under a form field.
+fn form_hint(text: &'static str) -> gpui::Div {
+    div()
+        .text_size(px(11.))
+        .text_color(content(0.5))
+        .child(text)
 }

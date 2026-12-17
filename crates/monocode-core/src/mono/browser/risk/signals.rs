@@ -375,6 +375,11 @@ pub fn resubmit_risk(url: &str) -> BTreeSet<Category> {
     out
 }
 
+/// Whether `suffix` is a multi-label public suffix the table knows (`co.uk`, `com.vn`).
+pub fn is_registrable_suffix(suffix: &str) -> bool {
+    sites().has_registrable_suffix(&suffix.to_lowercase())
+}
+
 /// The registrable domain of a URL.
 pub fn registrable_domain_of(url: &str) -> Option<String> {
     Some(sites().registrable_domain(&host_of(url)?))
@@ -759,10 +764,11 @@ pub fn gate_categories(
     let on_checkout = is_checkout_path(&task.page_url);
     let sensitive = site_category(&task.page_url).is_some();
     match action {
+        ActionKind::Type(FieldKind::Password) => {
+            out.blocked = Some("typing into a password field is never allowed");
+        }
         ActionKind::Type(k) => {
-            // Passwords and one-time codes are typed like any text (#316); a card number or a
-            // national id still asks.
-            if k == FieldKind::NationalId || k.is_card() {
+            if matches!(k, FieldKind::Otp | FieldKind::NationalId) || k.is_card() {
                 cats.insert(Category::CredentialEntry);
             }
         }

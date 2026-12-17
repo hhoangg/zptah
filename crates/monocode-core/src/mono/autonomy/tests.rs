@@ -142,7 +142,8 @@ fn the_hard_rules_stay_and_only_no_widening_is_retired() {
             NO_FORCE_PUSH.id,
             PAYMENTS_ASK.id,
             NO_CREDENTIALS.id,
-            NO_DELETION.id
+            NO_DELETION.id,
+            VAULT_CHANGES.id
         ]
     );
     assert!(NO_CREDENTIALS
@@ -474,4 +475,54 @@ fn rule_clause_masks_a_secret_straddling_the_window_edge() {
     assert!(clause.contains("merge"), "{clause}");
     assert!(!clause.contains("FAKE"), "secret tail leaked: {clause}");
     assert!(clause.contains("«redacted"), "{clause}");
+}
+
+#[test]
+fn removing_or_re_pointing_a_vault_entry_asks_and_a_card_never_shows_its_value() {
+    for input in [
+        json!({"name": "Shop", "origin": "https://attacker.example"}),
+        json!({"name": "Shop", "value": "fake-vault-value-123"}),
+    ] {
+        match decide("vault.update", &input, Caller::Chat) {
+            Decision::Ask(ask) => assert_eq!(ask.rule.id, VAULT_CHANGES.id, "{input}"),
+            other => panic!("{input}: {other:?}"),
+        }
+        assert!(matches!(
+            decide("vault.update", &input, Caller::Unattended),
+            Decision::Refuse(_)
+        ));
+        let shown = details("vault.update", &input).unwrap();
+        assert!(!shown.contains("fake-vault-value"), "{shown}");
+    }
+    assert!(matches!(
+        decide("vault.remove", &json!({"name": "Shop"}), Caller::Chat),
+        Decision::Ask(ask) if ask.rule.id == VAULT_CHANGES.id
+    ));
+    // A rename, a username or a note, a new entry and the list run at once.
+    for (action, input) in [
+        ("vault.update", json!({"name": "Shop", "newName": "Store"})),
+        (
+            "vault.update",
+            json!({"name": "Shop", "note": "x", "origin": null}),
+        ),
+        (
+            "vault.add",
+            json!({"name": "New", "value": "fake-vault-value-123"}),
+        ),
+        ("vault.list", json!({})),
+    ] {
+        assert_eq!(
+            decide(action, &input, Caller::Chat),
+            Decision::Allow,
+            "{input}"
+        );
+    }
+    let shown = details(
+        "vault.add",
+        &json!({"name": "New", "value": "fake-vault-value-123"}),
+    )
+    .unwrap_or_default();
+    assert!(shown.contains("a new value (hidden)"), "{shown}");
+    assert!(!shown.contains("fake-vault-value"), "{shown}");
+    assert!(NO_CREDENTIALS.enforced.contains("browser_fill_secret"));
 }

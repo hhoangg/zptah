@@ -372,8 +372,21 @@ pub(super) fn id(v: &Value, key: &str) -> Result<i64, String> {
 fn flag(v: &Value, key: &str, default: bool) -> bool {
     v.get(key).and_then(Value::as_bool).unwrap_or(default)
 }
+/// What a retried call is compared with. A vault value never goes into it: the receipt is kept in
+/// the settings table, and an unsalted hash of a short password is a verifier anyone can test
+/// guesses against, so a vault call is fingerprinted with `value` replaced by its length.
 pub(super) fn fingerprint(call: &Call) -> String {
-    files::content_hash(&format!("{}:{}", call.action, call.input))
+    files::content_hash(&format!("{}:{}", call.action, fingerprinted_input(call)))
+}
+fn fingerprinted_input(call: &Call) -> std::borrow::Cow<'_, Value> {
+    match call.input.get("value") {
+        Some(Value::String(value)) if call.action.starts_with("vault.") => {
+            let mut input = call.input.clone();
+            input["value"] = json!({"hiddenLength": value.chars().count()});
+            std::borrow::Cow::Owned(input)
+        }
+        _ => std::borrow::Cow::Borrowed(&call.input),
+    }
 }
 /// What a `sessions.delete` with `providerFiles` answers, and whether the
 /// launches it dismissed must be restored: they must whenever the delete may
@@ -555,6 +568,7 @@ impl Monos {
                 | "terminals.list"
                 | "terminals.read"
                 | "projects.list"
+                | "vault.list"
         ) {
             let _ = call.reply.send(result);
             return;

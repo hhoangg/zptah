@@ -643,7 +643,8 @@ impl Runner for FakeRunner {
         cancel: &CancelToken,
     ) -> Result<Output, RunFailure> {
         // Like `ardia browse --session S --json batch --bail`: one JSON array per stdin line, the
-        // replies in `data.results`.
+        // replies in `data`, one `{command, success, result, error?, code?}` per command, the
+        // command echoed with its values masked (as the real Ardia does).
         assert_eq!(args.get(4).map(String::as_str), Some("batch"), "{args:?}");
         let text = String::from_utf8(input.to_vec()).expect("utf-8 input");
         {
@@ -655,16 +656,30 @@ impl Runner for FakeRunner {
         for line in text.lines().filter(|l| !l.trim().is_empty()) {
             let words: Vec<String> = serde_json::from_str(line).expect("a JSON array line");
             let mut call = args[..4].to_vec();
-            call.extend(words);
+            call.extend(words.iter().cloned());
             let out = self.run_cancellable(&call, timeout, cancel)?;
             let reply: Value = serde_json::from_str(out.stdout.trim()).unwrap_or(Value::Null);
             let failed = reply["success"] != true;
-            results.push(reply);
+            let shown: Vec<&str> = match words.iter().position(|w| w == "--") {
+                Some(at) => words[..=at]
+                    .iter()
+                    .map(String::as_str)
+                    .chain(words[at + 1..].iter().map(|_| "••••"))
+                    .collect(),
+                None => words.iter().map(String::as_str).collect(),
+            };
+            results.push(json!({
+                "command": shown,
+                "success": !failed,
+                "result": reply["data"],
+                "error": reply["error"],
+                "code": reply["code"],
+            }));
             if failed {
                 break;
             }
         }
-        ok(json!({"success": true, "data": {"results": results}, "error": null}).to_string())
+        ok(json!({"success": true, "data": results, "error": null}).to_string())
     }
     fn watch(&self, _args: &[String]) -> Result<Box<dyn LineStream>, RunFailure> {
         let mut st = self.lock();

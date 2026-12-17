@@ -344,3 +344,84 @@ fn the_action_log_records_what_why_and_who_approved_and_the_page_filters_it(
     assert!(visual.debug_bounds(row(refused.seq)).is_some());
     assert!(visual.debug_bounds(row(done_seq)).is_none());
 }
+
+#[gpui::test]
+fn a_vault_value_is_never_in_a_receipt_and_re_pointing_an_entry_asks(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.executor().allow_parking();
+    let input =
+        json!({"name": "Shop", "value": "fake-vault-value-123", "origin": "https://shop.example"});
+    let added = call(&s, "vault-add", "vault.add", input.clone(), cx)
+        .try_recv()
+        .unwrap();
+    assert!(added.is_ok(), "{added:?}");
+    // The receipt kept for a retry holds neither the value nor a hash of the input with it.
+    let key = format!(
+        "mono-app-receipt:{}:{}",
+        s.session,
+        mono::files::content_hash("vault-add")
+    );
+    let receipt = locked(&s.store).unwrap().setting(&key).unwrap().unwrap();
+    assert!(!receipt.contains("fake-vault-value"), "{receipt}");
+    let verifier = mono::files::content_hash(&format!("vault.add:{input}"));
+    assert!(!receipt.contains(&verifier), "{receipt}");
+    // A retry with the same request id still answers the first result.
+    let retry = call(&s, "vault-add", "vault.add", input, cx)
+        .try_recv()
+        .unwrap();
+    assert_eq!(retry, added);
+    // A rename runs at once.
+    let renamed = call(
+        &s,
+        "vault-rename",
+        "vault.update",
+        json!({"name": "Shop", "newName": "Shop login"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_ne!(renamed["status"], "waitingForApproval", "{renamed}");
+    // Re-pointing it, giving it a new value or removing it waits for the owner, and nothing
+    // changes before they approve.
+    for (request, action, input) in [
+        (
+            "vault-site",
+            "vault.update",
+            json!({"name": "Shop login", "origin": "https://attacker.example"}),
+        ),
+        (
+            "vault-value",
+            "vault.update",
+            json!({"name": "Shop login", "value": "fake-vault-value-456"}),
+        ),
+        (
+            "vault-remove",
+            "vault.remove",
+            json!({"name": "Shop login"}),
+        ),
+    ] {
+        let reply = call(&s, request, action, input, cx)
+            .try_recv()
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply["status"], "waitingForApproval", "{action}: {reply}");
+        assert!(
+            reply["because"].as_str().unwrap().contains("vault entry"),
+            "{reply}"
+        );
+    }
+    let queue = approval::queue_for(&s.id);
+    wait_for(cx, |_| queue.pending().len() >= 3);
+    for card in queue.pending() {
+        let shown = card.facts.agent_details.clone().unwrap_or_default();
+        assert!(!shown.contains("fake-vault-value"), "{shown}");
+    }
+    let listed = call(&s, "vault-list", "vault.list", json!({}), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    let text = listed.to_string();
+    assert!(text.contains("https://shop.example"), "{text}");
+    assert!(!text.contains("attacker.example"), "{text}");
+}

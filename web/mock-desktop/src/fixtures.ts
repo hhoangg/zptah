@@ -256,12 +256,17 @@ const MOCK_HARD_RULES = [
   {
     id: "no-credentials",
     title: "Never type passwords, one-time codes or recovery codes.",
-    enforced: "In the browser typing into a password, one-time code or recovery code field is refused at every browser level; you do that step yourself.",
+    enforced: "In the browser typing into a password, one-time code or recovery code field is refused at every browser level; you do that step yourself. The one exception is a value from the zptah Vault, which `browser_fill_secret` types only into such a field on the entry's own site, without the Mono seeing it.",
   },
   {
     id: "no-deletion",
     title: "Never delete data without asking.",
     enforced: "Deleting a session, a cloud workspace, a habit, a workflow or a Today note waits for your approval.",
+  },
+  {
+    id: "vault-changes",
+    title: "Never remove a vault entry or change its site or value without asking.",
+    enforced: "A Mono's vault.remove, or vault.update that changes an entry's site or value, waits for your approval; on the PWA such a change needs a fresh passkey.",
   },
 ];
 
@@ -1657,8 +1662,8 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
     return mockBrowserSettings(p.monoId);
   },
 
-  // The shared vault, in memory on the world. Values never leave `vault.reveal`, and reveal needs a ticket: the mock
-  // cannot check it with the Worker, so any non-empty ticket passes (like `mono.reset`).
+  // The shared vault, in memory on the world. Values never leave `vault.reveal`. Reveal, remove and a change of site or
+  // value need a ticket: the mock cannot check it with the Worker, so any non-empty ticket passes (like `mono.reset`).
   "vault.list": (_p, ctx) => ({ entries: ctx.world.vault.list() }),
   "vault.add": (p, ctx) => {
     vaultGuard(ctx);
@@ -1666,10 +1671,15 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
   },
   "vault.update": (p, ctx) => {
     vaultGuard(ctx);
-    return { updated: ctx.world.vault.update(p) };
+    if ((p.origin !== undefined || p.value !== undefined) && !p.ticket) {
+      throw new FixtureError("Confirm with your passkey to change a site or a value", "fresh_required");
+    }
+    const { ticket: _ticket, ...change } = p;
+    return { updated: ctx.world.vault.update(change) };
   },
   "vault.remove": (p, ctx) => {
     vaultGuard(ctx);
+    if (!p.ticket) throw new FixtureError("Confirm with your passkey to remove an entry", "fresh_required");
     return { removed: ctx.world.vault.remove(p.name) };
   },
   "vault.reveal": (p, ctx) => {

@@ -389,9 +389,9 @@ read and change the browser under these rules, decided on the desktop by compari
   can be lowered from the desktop or any Control device. Residual risk, accepted: a person holding the user's unlocked phone and passkey
   can raise a Mono to Full auto or Full access, as they could already send it prompts.
 - **Payments** are unchanged: a browser approval card about money is view and Deny only from any device.
-- **Passwords and codes**: a Mono may type passwords, one-time codes and recovery codes on any site (user decision, PR #320,
-  replacing the earlier per-Mono password site list, which is removed). It takes them from the Vault below, without
-  seeing the values. The one hard rule left is "Payments always ask."
+- **Passwords and codes**: typing into a password, one-time code or recovery code field stays refused, except a value taken
+  from the Vault below with `browser_fill_secret`: only into a password or one-time code field, only on the entry's own site,
+  without the Mono seeing the value (PR #323, replacing the earlier per-Mono password site list, which is removed).
 - A profile is named by id and must be one the desktop already knows (Ardia's list or one saved on a Mono); its name comes from the
   desktop. A path, a secret or any other key is refused.
 - Every applied change is written to `mobile-audit.jsonl` (`mono_browser_changed`), to the Mono's browser activity log, and shown as a
@@ -410,11 +410,16 @@ every Mono can use.
 - **Encrypted on the desktop.** Values are stored encrypted on the computer (`mono::vault`); no value is ever stored by the Worker,
   the web app or its caches. `vault.list` returns names, sites, usernames, notes and update times, never a value.
 - **Monos use values without seeing them.** A Mono asks the browser to type an entry into a page; the desktop fills it in, and the
-  value never enters the Mono's context or its transcript. A Mono may also add, update and remove entries. The Mono's action log
+  value is not returned to the Mono: later results of that browser conversation are scrubbed of it and screenshots are refused
+  there. It is typed only into a password or one-time code field on the entry's own site (an origin, or a bare site that is not a
+  public suffix or a shared host). A Mono may also add, update and remove entries; a value it saves itself is in its own tool call.
+  Removing an entry or changing its site or value opens an approval card first (hard rule `vault-changes`). Notes are visible to
+  every Mono. The Mono's action log
   records each vault action (class `vault`, actions `vault.add`, `vault.update`, `vault.remove`, `vault.fill`) with the entry's
   name, never its value.
 - **From the web** (all class `control`, so a read-only device gets nothing): `vault.list`, `vault.add`, `vault.update` and
-  `vault.remove` need Control. `vault.reveal` returns one value only with a single-use passkey ticket, the same flow as a raise of
+  `vault.remove` need Control. `vault.reveal`, `vault.remove` and a `vault.update` that changes the value or site need a
+  single-use passkey ticket (refused for a phone); every vault change from a device is announced on the desktop. `vault.reveal` returns one value only with that ticket, the same flow as a raise of
   a Mono's browser (`POST /api/desktops/:id/grants/:deviceId/mono-browser-ticket`, bound to the scope `vault` in place of a Mono id);
   the desktop refuses it without a verified ticket (`fresh_required`). The web shows a revealed value only in the page's memory and
   hides it again on Hide, on any other change and when the page closes; it is never cached or persisted.

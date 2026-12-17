@@ -75,10 +75,16 @@ function Vault({ desktopId }: { desktopId: string }) {
     }
   };
 
+  // A fresh passkey ticket (scope `vault`): revealing a value, removing an entry and changing its site or value need
+  // one, so a device cannot re-point an entry and have a Mono type it elsewhere.
+  const vaultTicket = async () => {
+    if (!device?.deviceId) throw new Error("This browser is not registered with your account yet.");
+    return requestVaultTicket(desktopId, device.deviceId);
+  };
+
   const doReveal = (entry: VaultEntry) =>
     void run(async () => {
-      if (!device?.deviceId) throw new Error("This browser is not registered with your account yet.");
-      const ticket = await requestVaultTicket(desktopId, device.deviceId);
+      const ticket = await vaultTicket();
       const { value } = await reveal.mutateAsync({ name: entry.id, ticket });
       setRevealed({ id: entry.id, value });
     }, "Could not reveal the value.");
@@ -96,12 +102,15 @@ function Vault({ desktopId }: { desktopId: string }) {
           ...(draft.note.trim() ? { note: draft.note.trim() } : {}),
         });
       } else if (target) {
+        const originChanged = draft.origin.trim() !== (target.origin ?? "");
+        const ticket = draft.value || originChanged ? await vaultTicket() : undefined;
         await update.mutateAsync({
           name: target.id,
+          ...(ticket ? { ticket } : {}),
           ...(draft.name.trim() !== target.name ? { newName: draft.name.trim() } : {}),
           ...(draft.value ? { value: draft.value } : {}),
           // An empty field clears it on the desktop; an unchanged one is not sent.
-          ...(draft.origin.trim() !== (target.origin ?? "") ? { origin: draft.origin.trim() } : {}),
+          ...(originChanged ? { origin: draft.origin.trim() } : {}),
           ...(draft.username.trim() !== (target.username ?? "") ? { username: draft.username.trim() } : {}),
           ...(draft.note.trim() !== (target.note ?? "") ? { note: draft.note.trim() } : {}),
         });
@@ -116,7 +125,8 @@ function Vault({ desktopId }: { desktopId: string }) {
     if (!entry) return;
     setRevealed(null);
     const ok = await run(async () => {
-      await remove.mutateAsync({ name: entry.id });
+      const ticket = await vaultTicket();
+      await remove.mutateAsync({ name: entry.id, ticket });
       await refresh();
     }, "Could not delete the entry.");
     if (ok) setDeleting(null);
@@ -254,9 +264,24 @@ function VaultForm({ entry, busy, onCancel, onSave }: { entry: VaultEntry | null
         hint={entry ? "Leave empty to keep the current value." : "A password, a one-time code secret, a recovery code or any other secret."}
         onChange={set("value")}
       />
-      <Field label="Site (optional)" value={draft.origin} maxLength={512} placeholder="https://example.com" disabled={busy} onChange={set("origin")} />
+      <Field
+        label="Site (optional)"
+        value={draft.origin}
+        maxLength={512}
+        placeholder="https://example.com"
+        hint="Monos type the value only on this site. Without a site, no Mono can type it."
+        disabled={busy}
+        onChange={set("origin")}
+      />
       <Field label="Username (optional)" value={draft.username} maxLength={512} autoComplete="off" disabled={busy} onChange={set("username")} />
-      <Field label="Note (optional)" value={draft.note} maxLength={2000} disabled={busy} onChange={set("note")} />
+      <Field
+        label="Note (optional)"
+        value={draft.note}
+        maxLength={2000}
+        hint="Every Mono can read the note: never put a secret or a recovery code in it."
+        disabled={busy}
+        onChange={set("note")}
+      />
       <div className="flex flex-col-reverse gap-2 min-[40rem]:flex-row min-[40rem]:justify-end">
         <Button type="button" variant="ghost" disabled={busy} onClick={onCancel}>
           Cancel

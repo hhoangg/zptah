@@ -642,37 +642,29 @@ pub fn secret_batch_line(cmd: &[&str], values: &[&str]) -> zeroize::Zeroizing<St
     zeroize::Zeroizing::new(line)
 }
 
-/// The reply of the one command of a batch: the batch answers its commands' replies in a list
-/// (`data.results`, `data.steps` or `data` itself); a reply that is not a list is that command's
-/// own. A failed command is a refusal, like a failed [`Cli::browse`].
+/// The reply of the one command of a batch. `ardia browse --json batch` answers a list with one
+/// item per command, `{command, success, result, error?, code?}` (checked on a real Ardia; the
+/// command is echoed with its values masked). A failed command is a refusal, like a failed
+/// [`Cli::browse`]; any other shape is malformed.
 fn first_batch_reply(data: Value) -> Result<Value, Failure> {
-    let list = ["results", "steps", "commands"]
-        .iter()
-        .find_map(|key| data.get(*key).and_then(Value::as_array).cloned())
-        .or_else(|| data.as_array().cloned());
-    let Some(list) = list else {
-        return Ok(data);
-    };
-    let Some(first) = list.into_iter().next() else {
+    let Some(first) = data.as_array().and_then(|list| list.first()) else {
         return Err(Failure::Malformed("the batch answered no command".into()));
     };
-    if first.get("success").is_none() {
-        return Ok(first);
+    match first.get("success").and_then(Value::as_bool) {
+        Some(true) => Ok(first["result"].clone()),
+        Some(false) => Err(Failure::Refused {
+            code: first["code"].as_str().map(str::to_owned),
+            message: first["error"]
+                .as_str()
+                .filter(|m| !m.is_empty())
+                .unwrap_or("the command failed")
+                .to_owned(),
+            data: Box::new(first["result"].clone()),
+        }),
+        None => Err(Failure::Malformed(
+            "the batch answered a command without success".into(),
+        )),
     }
-    if first["success"] == true {
-        // Ardia's batch puts a command's reply in `result`; an envelope puts it in `data`.
-        let reply = first.get("result").unwrap_or(&first["data"]);
-        return Ok(reply.clone());
-    }
-    Err(Failure::Refused {
-        code: first["code"].as_str().map(str::to_owned),
-        message: first["error"]
-            .as_str()
-            .filter(|m| !m.is_empty())
-            .unwrap_or("the command failed")
-            .to_owned(),
-        data: Box::new(first["data"].clone()),
-    })
 }
 
 /// The `data` of one `ardia browse --json` reply, or why it failed.
@@ -856,9 +848,6 @@ mod secret_tests {
         let args = browse_args("s1", &["batch", "--bail"], &[]);
         assert!(!args.iter().any(|a| a.contains("vault")), "{args:?}");
 
-        let done = json!({"results": [{"success": true, "data": {"filled": true}}]});
-        assert_eq!(first_batch_reply(done).unwrap(), json!({"filled": true}));
-        let listed = json!([{"success": true, "data": 1}]);
         // The shape the real `ardia browse --json batch` prints (checked against Ardia).
         let real = json!([{"command": ["fill", "@e3", "--", "••••"], "success": true,
             "result": {"filled": "@e3", "sensitive": true}}]);
@@ -872,18 +861,17 @@ mod secret_tests {
             first_batch_reply(real_fail),
             Err(Failure::Refused { code: Some(c), .. }) if c == "unknown_ref"
         ));
-        assert_eq!(first_batch_reply(listed).unwrap(), json!(1));
-        let bare = json!({"filled": true});
-        assert_eq!(first_batch_reply(bare.clone()).unwrap(), bare);
-        let refused =
-            json!({"results": [{"success": false, "code": "stale_ref", "error": "gone"}]});
-        assert!(matches!(
-            first_batch_reply(refused),
-            Err(Failure::Refused { code: Some(c), .. }) if c == "stale_ref"
-        ));
-        assert!(matches!(
-            first_batch_reply(json!({"results": []})),
-            Err(Failure::Malformed(_))
-        ));
+        // Anything else is not guessed at.
+        for other in [
+            json!([]),
+            json!({"results": [{"success": true, "result": 1}]}),
+            json!({"filled": true}),
+            json!([{"result": 1}]),
+        ] {
+            assert!(
+                matches!(first_batch_reply(other.clone()), Err(Failure::Malformed(_))),
+                "{other}"
+            );
+        }
     }
 }

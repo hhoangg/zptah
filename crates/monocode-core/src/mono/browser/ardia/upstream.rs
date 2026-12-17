@@ -225,6 +225,10 @@ struct Conv {
     /// What the pointer tools remember: the page the Mono last looked at, the `g` refs of its
     /// last snapshot, the calibration of each tab and the blind cards of this turn.
     pointer: pointer::PointerState,
+    /// The vault values typed in this conversation (in memory only, wiped when dropped): every
+    /// later browser result of the conversation is scrubbed of them, since a one-time code field
+    /// is often plain text and a "show password" toggle shows a password field.
+    vault_typed: Vec<zeroize::Zeroizing<String>>,
 }
 
 impl Conv {
@@ -609,6 +613,19 @@ impl ArdiaUpstream {
         if outcome.is_err() && lost && may_repeat(name) && !carded {
             outcome = self.dispatch(conversation, name, args);
         }
+        // A vault value typed earlier in this conversation never comes back in a later result
+        // (a page read, a snapshot of form values, an eval, the console, a flow's output).
+        let outcome = self.conv(conversation, |c| {
+            let scrub = |text: String| {
+                c.vault_typed.iter().fold(text, |text, value| {
+                    crate::mono::vault::scrub(text, value.as_str())
+                })
+            };
+            match outcome {
+                Ok(text) => Ok(scrub(text)),
+                Err(error) => Err(scrub(error)),
+            }
+        });
         match outcome {
             // Page text was cleaned where it was taken from the reply; the addresses and the
             // paths zptah made stay as they are.
@@ -655,6 +672,11 @@ impl ArdiaUpstream {
             ReadTool::Reload => self.history(id, "reload")?,
             ReadTool::Snapshot => self.snapshot(id, args)?,
             ReadTool::Read => self.read(id, args)?,
+            // An image cannot be scrubbed: no screenshot once a vault value was typed in this
+            // conversation.
+            ReadTool::Screenshot if self.conv(id, |c| !c.vault_typed.is_empty()) => {
+                return Err("No screenshot in this conversation: a vault value was typed here, and a picture of the page could show it. Use browser_snapshot or browser_read, which hide it.".into())
+            }
             ReadTool::Screenshot => self.screenshot(id)?,
             ReadTool::Tabs => self.tabs(id, args)?,
             ReadTool::Console => self.console(id, "console")?,
@@ -1727,7 +1749,7 @@ pub(super) fn tool_definitions(uploads: bool) -> Vec<Value> {
         act("browser_click", "Click", "Click an element. zptah reads the element fresh first and asks the user before a risky click (payment, deletion, sending, posting, account changes). Take a browser_snapshot first: only refs from a snapshot work, and a ref that changed since fails. `ref` is an eN ref, or a gN ref (g1, g2 ... listed by browser_snapshot under \"Clickable (no role)\": elements with no role that are clickable by a handler or an image). Prefer an eN ref over a gN ref: a gN ref is clicked at its centre like browser_mouse, after zptah checks what is there. `double` (true) double-clicks and `button` (left or right) picks the button; with an eN ref either of them clicks at the centre of the element. Without them an eN ref click is the plain click.", object(json!({"ref": target_any, "double": {"type": "boolean", "description": "Double-click."}, "button": {"type": "string", "enum": ["left", "right"], "description": "Mouse button, default left."}, "purpose": purpose, "declared_risk": declared}), json!(["ref"]))),
         act("browser_type", "Type text", "Type text into a field, key by key. For a saved password or code use browser_fill_secret. `ref` is an eN ref: a gN ref is not accepted.", object(json!({"ref": target, "text": {"type": "string"}, "purpose": purpose, "declared_risk": declared}), json!(["ref", "text"]))),
         act("browser_fill", "Fill a field", "Set the value of a field. For a saved password or code use browser_fill_secret. `ref` is an eN ref: a gN ref is not accepted.", object(json!({"ref": target, "text": {"type": "string"}, "purpose": purpose, "declared_risk": declared}), json!(["ref", "text"]))),
-        act("browser_fill_secret", "Fill a field from the vault", "Type the value of a zptah Vault entry into a field (a password, a one-time code or any saved secret). zptah types it itself: you never see the value, and it is never shown in a result. `entry` is the entry's name or id from `app vault.list`. `ref` is an eN ref: a gN ref is not accepted.", object(json!({"ref": target, "entry": {"type": "string", "description": "The vault entry's name or id."}, "purpose": purpose, "declared_risk": declared}), json!(["ref", "entry"]))),
+        act("browser_fill_secret", "Fill a field from the vault", "Type the value of a zptah Vault entry into a password or one-time code field, on the entry's own site only (an entry with no site is never typed). zptah types it itself: you never see the value, and it is scrubbed from every later result of this conversation (no screenshot is taken after it). `entry` is the entry's name or id from `app vault.list`. `ref` is an eN ref of the password or code field: a gN ref is not accepted.", object(json!({"ref": target, "entry": {"type": "string", "description": "The vault entry's name or id."}, "purpose": purpose, "declared_risk": declared}), json!(["ref", "entry"]))),
         act("browser_press", "Press a key", "Press a key (Enter, Tab, Escape, ArrowDown, Control+Enter ...). Give `ref` (an eN ref from a browser_snapshot, never a gN ref) to press it in that element: zptah then judges that element and its form. Without `ref` the key goes to whatever has the focus, which zptah reads first. Enter can submit a form. A character key is only sent when zptah can tell the target is not a password field.", object(json!({"key": {"type": "string"}, "ref": target, "purpose": purpose, "declared_risk": declared}), json!(["key"]))),
         act("browser_select", "Choose an option", "Choose an option of a select or dropdown by its text or value.", object(json!({"ref": target, "value": {"type": "string"}, "purpose": purpose, "declared_risk": declared}), json!(["ref", "value"]))),
         act("browser_check", "Check or uncheck", "Tick (checked true, the default) or untick (checked false) a checkbox or radio.", object(json!({"ref": target, "checked": {"type": "boolean"}, "purpose": purpose, "declared_risk": declared}), json!(["ref"]))),

@@ -6606,7 +6606,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn remote_vault_calls_need_control_and_a_reveal_needs_a_web_passkey_ticket(
+    fn remote_vault_calls_need_control_and_a_reveal_or_re_point_needs_a_web_passkey_ticket(
         cx: &mut gpui::TestAppContext,
     ) {
         const FAKE: &str = "fake-vault-value-123";
@@ -6668,13 +6668,62 @@ mod tests {
             .collect();
         assert_eq!(names, ["Bank", "Shop"]);
         assert!(!listed.to_string().contains(FAKE), "{listed}");
-        // Update: rename and a new value; the answer still has no value.
+        let notices = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                cx.default_global::<super::super::remote_update::State>()
+                    .notices
+                    .clone()
+            })
+        };
+        // A rename or a note needs no ticket, and the computer is told.
+        let before = notices(cx).len();
+        let answer = browser_call(
+            &window,
+            cx,
+            &phone(),
+            "vault.update",
+            json!({"name": "Shop", "newName": "Store"}),
+        );
+        let updated = answer.expect("answered").expect("renamed");
+        assert_eq!(updated["updated"]["name"], "Store");
+        let all = notices(cx);
+        assert_eq!(all.len(), before + 1);
+        assert!(
+            all.last()
+                .unwrap()
+                .contains("changed the vault entry Store")
+        );
+        // A new site or value, or a removal, needs a web device with a verified ticket: a phone
+        // is refused even if the call claims one, a web device without one too.
+        for (method, params) in [
+            (
+                "vault.update",
+                json!({"name": "Store", "origin": "https://attacker.example"}),
+            ),
+            ("vault.update", json!({"name": "Store", "value": NEW_FAKE})),
+            ("vault.remove", json!({"name": "Store"})),
+        ] {
+            let mut claimed = params.clone();
+            claimed["ticketVerified"] = json!(true);
+            let answer = browser_call(&window, cx, &phone(), method, claimed);
+            assert_eq!(code(answer).as_deref(), Some("forbidden"), "{params}");
+            let answer = browser_call(&window, cx, &web(None, None), method, params.clone());
+            assert_eq!(code(answer).as_deref(), Some("fresh_required"), "{params}");
+        }
+        let answer = browser_call(&window, cx, &web(None, None), "vault.list", json!({}));
+        let listed = answer.expect("answered").expect("listed");
+        assert!(
+            listed.to_string().contains("https://shop.example"),
+            "{listed}"
+        );
+        assert!(!listed.to_string().contains("attacker.example"), "{listed}");
+        // With the host's verified ticket: a new value; the answer still has no value.
         let answer = browser_call(
             &window,
             cx,
             &web(None, None),
             "vault.update",
-            json!({"name": "Shop", "newName": "Store", "value": NEW_FAKE}),
+            json!({"name": "Store", "value": NEW_FAKE, "ticketVerified": true}),
         );
         let updated = answer.expect("answered").expect("updated");
         assert_eq!(updated["updated"]["name"], "Store");
@@ -6695,13 +6744,6 @@ mod tests {
         assert_eq!(refused.code.as_deref(), Some("fresh_required"));
         assert!(!format!("{refused:?}").contains(NEW_FAKE));
         // A web device with Control and the host's verified ticket gets the value.
-        let notices = |cx: &mut gpui::TestAppContext| {
-            cx.update(|cx| {
-                cx.default_global::<super::super::remote_update::State>()
-                    .notices
-                    .clone()
-            })
-        };
         let before = notices(cx).len();
         let answer = browser_call(&window, cx, &web(None, None), "vault.reveal", verified);
         let revealed = answer.expect("answered").expect("revealed");
@@ -6716,7 +6758,7 @@ mod tests {
             cx,
             &web(None, None),
             "vault.remove",
-            json!({"name": "Store"}),
+            json!({"name": "Store", "ticketVerified": true}),
         );
         let removed = answer.expect("answered").expect("removed");
         assert_eq!(removed["removed"]["name"], "Store");

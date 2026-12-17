@@ -181,6 +181,7 @@ impl ArdiaUpstream {
         };
         let key = plan.key.as_deref();
         let effect = (plan.op == Op::Press).then(|| press_effect(plan, read));
+        let types = matches!(plan.op, Op::Type | Op::Fill) || effect == Some(PressEffect::Types);
 
         if plan.op == Op::Check && !is_checkable_role(&read.role) {
             return Err(deny(
@@ -210,8 +211,30 @@ impl ArdiaUpstream {
                 "A character key is only sent into a text field zptah can see: here the focus is on nothing, on something that is not a text field, or on something zptah could not read, and a page can act on a key (shortcuts) or the key could land in a password field. Use browser_type or browser_fill with the ref of the field, or press it with the ref of the field.".into(),
             ));
         }
-        // Passwords, one-time codes and recovery codes are typed like any text (#316): the only
-        // hard rule left in the browser is that payments ask.
+        // A vault fill was checked before this read (`vault_target_allowed`): it is meant for a
+        // password or one-time code field of the entry's own site.
+        let vault = plan.vault_origin.is_some();
+        if types && !vault {
+            if read.attrs.type_unreadable || read.attrs.autocomplete_unreadable {
+                return Err(deny(
+                    AuditDecision::Blocked,
+                    "the type of the field could not be read",
+                    "Not done: zptah could not read what kind of field this is, so it did not type into it (it could be a password).".into(),
+                ));
+            }
+            if let Some(why) = fresh::secret_field(&name, &read.attrs) {
+                if rows {
+                    self.post_password_notice(page);
+                }
+                return Err(deny(
+                    AuditDecision::Invariant,
+                    why,
+                    format!(
+                        "Not allowed: {why}. Ask the user to enter it themselves, then continue."
+                    ),
+                ));
+            }
+        }
 
         // The element the classifier judges first: the target, or the focused control.
         let mut element = match (&read.focus, plan.ref_.is_some()) {
@@ -420,7 +443,13 @@ impl ArdiaUpstream {
             unclear.get_or_insert("a bare word with no dialog or page text to explain it");
         }
         let mut cands: Vec<Cand> = Vec::new();
-        let field_kind = || fresh::field_kind(&name, &read.attrs);
+        let field_kind = || {
+            if vault {
+                crate::mono::browser::risk::signals::FieldKind::Other
+            } else {
+                fresh::field_kind(&name, &read.attrs)
+            }
+        };
         match plan.op {
             Op::Click | Op::Check => cands.push(Cand {
                 kind: Some(ActionKind::Click),
@@ -504,6 +533,15 @@ impl ArdiaUpstream {
         }
         // Pasting puts text the gate never sees into the field.
         if key.is_some_and(fresh::is_paste_chord) {
+            declared.insert(Category::CredentialEntry);
+        }
+        // A textbox whose kind could not be read, on a sign-in page: asks first.
+        if types
+            && !vault
+            && read.attrs.input_type.is_none()
+            && (is_field_role(&read.role) || read.role.is_empty())
+            && fresh::login_like(page, &read.title, &read.form)
+        {
             declared.insert(Category::CredentialEntry);
         }
 
