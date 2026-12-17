@@ -1710,8 +1710,6 @@ fn write_mcp_config(
     Ok(file)
 }
 
-/// The Claude rule that keeps a Mono's shell from running `ardia`, for a launch whose browser
-/// is not attached (an attached one carries it in `Runtime::claude_disallowed`).
 /// The tools a Claude ReadOnly run may use without asking. Shared by every ReadOnly caller,
 /// the unattended nightly check included.
 const CLAUDE_READ_ONLY_ALLOWED: &str = "Read,Glob,Grep,Bash(git status *),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(pwd),Bash(ls *),Bash(rg *)";
@@ -1721,13 +1719,20 @@ const CLAUDE_READ_ONLY_ALLOWED: &str = "Read,Glob,Grep,Bash(git status *),Bash(g
 /// - `rg --pre <cmd>` runs a program per searched file (`--pre-glob` only narrows it).
 /// - `git --output <file>` writes the diff to a file; git rejects abbreviated long options
 ///   here, but `--out` covers them anyway.
+/// - `rg --hostname-bin <cmd>` (ripgrep 14+) runs a program to learn the host name when
+///   `--hyperlink-format` uses `{host}`.
 /// - `git --ext-diff` runs the configured external diff program, `--textconv` the configured
-///   text conversion filters.
+///   text conversion filters. Both are already on by default for `git diff`/`log`/`show`, so
+///   these two rules only stop an explicit flag: the real protection is that a ReadOnly run
+///   cannot set `diff.external` or a textconv driver (no `git -c` or `git config` is allowed).
+///   Do not rely on these rules alone.
 ///
 /// Codex needs no list: its ReadOnly runs use the `readOnly` sandbox, enforced by the OS.
 const CLAUDE_READ_ONLY_DENIED: &str =
-    "Bash(rg *--pre*),Bash(git *--out*),Bash(git *--ext-diff*),Bash(git *--textconv*)";
+    "Bash(rg *--pre*),Bash(rg *--hostname-bin*),Bash(git *--out*),Bash(git *--ext-diff*),Bash(git *--textconv*)";
 
+/// The Claude rule that keeps a Mono's shell from running `ardia`, for a launch whose browser
+/// is not attached (an attached one carries it in `Runtime::claude_disallowed`).
 pub(crate) fn unattached_shell_deny(settings: &Settings, attached: bool) -> Option<&'static str> {
     (!attached && settings.mono.is_some() && !settings.text_only)
         .then_some(crate::mono::browser::SHELL_DENY)
@@ -2882,6 +2887,8 @@ mod tests {
             "rg --pre ./x foo",
             "rg --pre=sh foo",
             "rg foo --pre-glob '*.gz' --pre sh",
+            "rg --hostname-bin=./x --hyperlink-format=default foo",
+            "rg --hostname-bin ./x --hyperlink-format=default foo",
             "git diff --output=/tmp/x",
             "git diff --output /tmp/x",
             "git log -p --output=/tmp/x",
@@ -2895,7 +2902,15 @@ mod tests {
         request.settings.access = AccessMode::FullAccess;
         let mut command = Command::new("claude");
         let _file = configure_cli(&mut command, &request, None, None).unwrap();
-        assert!(!args_of(&command).iter().any(|a| a.contains("--pre")));
+        let args = args_of(&command);
+        let disallowed = args
+            .iter()
+            .position(|a| a == "--disallowedTools")
+            .map_or("", |at| args[at + 1].as_str());
+        assert!(
+            !disallowed.contains(CLAUDE_READ_ONLY_DENIED),
+            "{disallowed:?}"
+        );
     }
 
     #[test]
