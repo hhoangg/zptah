@@ -364,19 +364,40 @@ code { font: 0.9em var(--mono); background: #f3eee4; padding: 1px 5px; border-ra
 /* Windows cover the Monos like any desktop decoration; one that speaks steps in front for a moment. */
 .mono { z-index: 5; }
 .mono.front { z-index: 3000; }
-.mono { position: absolute; bottom: 74px; left: 0; transform: translateX(var(--mx, 0)); border: 0; padding: 0; background: none; cursor: pointer; pointer-events: auto; }
-.mono img { display: block; width: 72px; height: auto; filter: drop-shadow(0 6px 6px rgba(60, 40, 10, 0.25)); transition: transform 0.2s; transform-origin: bottom center; }
+.mono { position: absolute; bottom: 74px; left: 0; width: max-content; border: 0; padding: 0; background: none; cursor: grab; pointer-events: auto; touch-action: none; transform-origin: 50% 100%; }
+.mono .bd { display: block; width: max-content; transform: scaleX(var(--face, 1)); transform-origin: 50% 100%; }
+.mono img { display: block; width: 72px; height: auto; filter: drop-shadow(0 6px 6px rgba(60, 40, 10, 0.25)); transform-origin: 50% 100%; transform: rotate(var(--look, 0deg)); transition: transform 0.25s; animation: breathe 3.2s ease-in-out infinite; }
+.mono.hero { display: block; }
 .mono.hero img { width: 112px; }
 .mono.hero[data-pose="sleep"] img { width: 140px; }
-.mono.left img { transform: scaleX(-1); }
-.mono.walking img { animation: waddle 0.5s ease-in-out infinite; }
-.mono.walking.left img { animation-name: waddle-l; }
-.mono.yay img { animation: hop 0.45s ease 3; }
-.mono:hover img { transform: translateY(-4px) scale(1.04); }
-.mono.peek { transition: transform 0.6s cubic-bezier(0.3, 1.3, 0.5, 1); }
+.mono[data-pose="sleep"]:not(.hero) img { width: 70px; margin-top: 8px; }
+/* Step cycle: a bob with a little lean, faster when running. */
+.mono.walking img { animation: step 0.42s ease-in-out infinite; }
+.mono.running img { animation-duration: 0.2s; }
+.mono.walking::after { content: ""; position: absolute; left: 20%; right: 20%; bottom: -4px; height: 6px; border-radius: 50%; background: rgba(60, 40, 10, 0.12); animation: shadow 0.42s ease-in-out infinite; }
+.mono[data-mode="nap"] img, .mono[data-mode="sleep"] img { animation: snooze 3.6s ease-in-out infinite; }
+.mono[data-pose="wave"] img { animation: sway 0.7s ease-in-out infinite; }
+.mono.work img { animation: tinker 0.36s ease-in-out infinite; }
+.mono.give img { animation: give 0.5s ease-out; }
+.mono.held { cursor: grabbing; transition: rotate 0.12s; z-index: 3000; }
+.mono.held img { animation: dangle 0.6s ease-in-out infinite; filter: drop-shadow(0 18px 10px rgba(60, 40, 10, 0.22)); }
+.mono.land img { animation: squash 0.45s cubic-bezier(0.3, 1.6, 0.5, 1); }
+.mono.stretch img { animation: stretch 0.7s ease-out; }
+.mono.yay img, .mono.hop1 img { animation: hop 0.45s ease 3; }
+.mono.hop1 img { animation-iteration-count: 1; }
+.mono:not(.held):hover img { transform: translateY(-4px) scale(1.04) rotate(var(--look, 0deg)); }
+.mono.glide { transition: transform 0.6s cubic-bezier(0.3, 1.35, 0.5, 1); }
+.mono.poof { opacity: 0; transition: opacity 0.25s; }
+.mono:not(.poof) { transition: opacity 0.25s; }
+.mono.glide:not(.poof) { transition: transform 0.6s cubic-bezier(0.3, 1.35, 0.5, 1), opacity 0.25s; }
+.mono.behind, .mono.behind.front { z-index: 5; }
+.burst { position: absolute; z-index: 3001; font-size: 22px; pointer-events: none; animation: burst 1.1s ease-out forwards; }
 .say { position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); padding: 5px 10px; border-radius: 12px; background: #fff; box-shadow: var(--sh-pop); font-size: 12.5px; font-weight: 600; white-space: nowrap; color: var(--ink); animation: pop 0.18s ease-out; }
 .say::after { content: ""; position: absolute; top: 100%; left: 50%; margin-left: -6px; border: 6px solid transparent; border-top-color: #fff; }
-.zz { position: absolute; top: -6px; right: 6px; font: 700 15px var(--font); color: var(--ink2); animation: zz 2.4s ease-in-out infinite; }
+.zz { position: absolute; top: -10px; right: 2px; font: 700 15px var(--font); color: var(--ink2); pointer-events: none; }
+.zz i { position: absolute; font-style: normal; opacity: 0; animation: zz 2.7s ease-out infinite; }
+.zz i:nth-child(2) { animation-delay: 0.9s; font-size: 12px; }
+.zz i:nth-child(3) { animation-delay: 1.8s; font-size: 18px; }
 
 /* ---- Context menu, spotlight, toasts ---- */
 .ctx { position: fixed; z-index: 7000; min-width: 210px; padding: 5px; background: rgba(255, 253, 249, 0.94); backdrop-filter: blur(30px); -webkit-backdrop-filter: blur(30px); border-radius: 9px; box-shadow: var(--sh-pop); animation: pop 0.12s ease-out; }
@@ -409,8 +430,17 @@ code { font: 0.9em var(--mono); background: #f3eee4; padding: 1px 5px; border-ra
 @keyframes winmin { to { opacity: 0; transform: translateY(60vh) scale(0.1); } }
 @keyframes slidein { from { opacity: 0; transform: translateX(30px); } }
 @keyframes bob { 50% { transform: translateY(-6px) rotate(-1deg); } }
-@keyframes waddle { 0%, 100% { transform: rotate(-4deg); } 50% { transform: rotate(4deg) translateY(-3px); } }
-@keyframes waddle-l { 0%, 100% { transform: scaleX(-1) rotate(-4deg); } 50% { transform: scaleX(-1) rotate(4deg) translateY(-3px); } }
+@keyframes breathe { 50% { transform: scale(1.015, 0.985) rotate(var(--look, 0deg)); } }
+@keyframes step { 0%, 100% { transform: translateY(0) rotate(-3deg) scale(1.02, 0.97); } 25% { transform: translateY(-6px) rotate(0deg) scale(0.98, 1.03); } 50% { transform: translateY(0) rotate(3deg) scale(1.02, 0.97); } 75% { transform: translateY(-6px) rotate(0deg) scale(0.98, 1.03); } }
+@keyframes shadow { 25%, 75% { transform: scaleX(0.8); opacity: 0.6; } }
+@keyframes snooze { 50% { transform: scale(1.03, 0.97); } }
+@keyframes sway { 50% { transform: rotate(4deg); } }
+@keyframes tinker { 50% { transform: translateY(-2px) rotate(-3deg); } }
+@keyframes give { 50% { transform: translateX(8px) rotate(6deg); } }
+@keyframes dangle { 50% { transform: rotate(-5deg) scale(0.97, 1.05); } }
+@keyframes squash { 0% { transform: scale(1.25, 0.72); } 45% { transform: scale(0.9, 1.12) translateY(-6px); } 100% { transform: none; } }
+@keyframes stretch { 40% { transform: scale(0.94, 1.1); } }
+@keyframes burst { 0% { opacity: 0; transform: translateY(6px) scale(0.6); } 25% { opacity: 1; transform: translateY(-8px) scale(1.2); } 100% { opacity: 0; transform: translateY(-46px) scale(1); } }
 @keyframes hop { 50% { transform: translateY(-22px); } }
 @keyframes blink { 50% { opacity: 0; } }
 @keyframes zz { 0% { opacity: 0; transform: translate(0, 6px); } 40% { opacity: 1; } 100% { opacity: 0; transform: translate(10px, -18px); } }
@@ -422,4 +452,7 @@ code { font: 0.9em var(--mono); background: #f3eee4; padding: 1px 5px; border-ra
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+  .zz i { opacity: 1; animation: none !important; }
+  .zz i:nth-child(2) { left: 10px; top: -10px; }
+  .zz i:nth-child(3) { left: 20px; top: -22px; }
 }

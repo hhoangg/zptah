@@ -32,10 +32,13 @@ def save(im, name, w, q=80):
     im.resize((w, h), Image.LANCZOS).save(OUT / f'{name}.webp', 'WEBP', quality=q, method=6, exact=False)
 
 
-for p in ['idle', 'wave', 'celebrate', 'sleeping', 'thinking', 'working-laptop']:
+for p in ['idle', 'wave', 'celebrate', 'sleeping', 'thinking', 'working-laptop', 'coffee']:
     save(clean(Image.open(SRC / f'hero-plush-{p}.png')), f'hero-{p}', 360)
 for c in ['blue', 'green', 'purple', 'teal', 'yellow']:
     save(clean(Image.open(SRC / f'crew-plush-{c}.png')), f'crew-{c}', 240)
+    # Extra poses for the desktop floor only (shown at about 72 CSS px), so they stay small.
+    for p in ['wave', 'sleep']:
+        save(clean(Image.open(SRC / f'crew-plush-{c}-{p}.png')), f'crew-{c}-{p}', 180, 76)
 for f in ['browser-automation', 'open-source-self-host', 'parallel-agents', 'phone-approvals', 'worktree-sandbox']:
     save(clean(Image.open(SRC / f'feature-{f}.png')), f'feat-{f}', 720, 78)
 for f in ['browser', 'phone', 'changelog', 'docs', 'download', 'projects', 'sessions', 'terminal', 'trash']:
