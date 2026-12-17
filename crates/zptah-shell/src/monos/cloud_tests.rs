@@ -60,7 +60,8 @@ fn run(
     input: Value,
     cx: &mut TestAppContext,
 ) -> Result<Value, String> {
-    super::tests::call_now(s, request, action, input, cx)
+    // A deletion asks the owner (the hard rule on deletion), who approves it.
+    super::tests::call_approved(s, request, action, input, cx)
 }
 /// Shows a stored session in the shell, as the sidebar does for a cloud session.
 fn show(s: &Setup, summary: monocode_core::store::Session, cx: &mut TestAppContext) -> i64 {
