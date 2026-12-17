@@ -6,6 +6,7 @@
 import { findRoute, USER_CODE_ALPHABET, USER_CODE_LENGTH, type ApiErrorCode } from "@monoptah/protocol";
 import type { ApiTransport } from "../api";
 import {
+  type MockDesktop,
   base64url,
   createMockState,
   defaultPrefs,
@@ -334,10 +335,12 @@ const handlers: Record<string, Handler> = {
   },
 
   "GET /api/desktops": ({ state }) => ({ desktops: state.desktops }),
-  // The directory entry of one desktop. The key is a placeholder of the wrong length, so the key status reads as unreadable.
+  // The directory entry of one desktop. Unless the seed gave it a key (the landing demo does), the key is a placeholder of
+  // the wrong length, so the key status reads as unreadable.
   "GET /api/desktops/:id": ({ state, params }) => {
-    const desktop = state.desktops.find((entry) => entry.id === params.id);
+    const desktop = state.desktops.find((entry) => entry.id === params.id) as (MockDesktop & { publicKey?: string; fingerprint?: string }) | undefined;
     if (!desktop) throw new MockHttpError(404, "not_found", "Desktop not found");
+    if (desktop.publicKey && desktop.fingerprint) return desktop;
     return { ...desktop, publicKey: "cHVibGljLWtleQ", fingerprint: "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0" };
   },
   "GET /api/desktops/:id/grants": ({ state, params }) => {

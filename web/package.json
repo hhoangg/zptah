@@ -14,6 +14,8 @@
     "landing:build": "node landing/build.mjs",
     "landing:build:beta": "node landing/build.mjs --target beta --out landing/dist/beta",
     "landing:deploy:beta": "node landing/deploy-beta.mjs",
+    "landing:build:preview": "node landing/build.mjs --target preview --out landing/dist/preview",
+    "landing:deploy:preview": "node landing/deploy-preview.mjs",
     "typecheck": "pnpm -r run typecheck",
     "lint": "pnpm -r run lint",
     "test": "pnpm -r run test",

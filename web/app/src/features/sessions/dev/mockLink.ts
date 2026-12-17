@@ -18,6 +18,12 @@ export interface MockLinkOptions {
   seed?: (desktop: MockDesktop) => void;
   /** The relay never opens: the link stays `connecting` (a cold start whose network has not answered yet). */
   holdRelay?: boolean;
+  /** Advance the scripted fixture steps (cloud startup, moves) on this period; default off (tests advance them). */
+  autoAdvanceMs?: number;
+  /** The desktop's name (default "Example Desktop"). */
+  name?: string;
+  /** This browser's device key pair (default: a new random one). The landing demo passes the stored one. */
+  deviceKey?: ReturnType<typeof generateKeyPair>;
 }
 
 export interface MockLink {
@@ -28,13 +34,14 @@ export interface MockLink {
 /** Creates the mock desktop, attaches it to a relay and registers the link connection for `DESKTOP_ID`. */
 export function connectMockDesktop(options: MockLinkOptions = {}): MockLink {
   const relay = new InMemoryRelay();
-  const deviceKey = generateKeyPair();
+  const deviceKey = options.deviceKey ?? generateKeyPair();
   const desktop = new MockDesktop({
     desktopId: DESKTOP_ID,
-    name: "Example Desktop",
+    name: options.name ?? "Example Desktop",
     version: "9.9.9",
     // A desktop that predates `fileTransfer` and has no terminal unless a test asks for them.
     capabilities: options.capabilities ?? KNOWN_CAPABILITIES.filter((name) => name !== "fileTransfer" && name !== "terminal"),
+    ...(options.autoAdvanceMs !== undefined ? { autoAdvanceMs: options.autoAdvanceMs } : {}),
   });
   resetFixtures(desktop.world);
   desktop.setDevice(fingerprint(deviceKey.publicKey), { status: "confirmed", permission: options.permission ?? "control" });
@@ -42,7 +49,7 @@ export function connectMockDesktop(options: MockLinkOptions = {}): MockLink {
   desktop.attach(relay.connectDesktop());
   const directory = {
     id: DESKTOP_ID,
-    name: "Example Desktop",
+    name: options.name ?? "Example Desktop",
     color: null,
     online: true,
     pendingCount: 0,
