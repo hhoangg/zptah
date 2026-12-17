@@ -108,8 +108,12 @@ fn linked_worktree_main(cwd: &str) -> Option<String> {
     } else {
         std::path::Path::new(cwd).join(gitdir)
     };
-    let worktrees = admin.parent().filter(|p| p.file_name().is_some_and(|n| n == "worktrees"))?;
-    let common = worktrees.parent().filter(|p| p.file_name().is_some_and(|n| n == ".git"))?;
+    let worktrees = admin
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == "worktrees"))?;
+    let common = worktrees
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == ".git"))?;
     Some(common.parent()?.to_string_lossy().into_owned())
 }
 
@@ -220,8 +224,8 @@ impl Preferences {
             return !is_listed_category(category);
         }
         !p["disabled"]
-                .as_array()
-                .is_some_and(|values| values.iter().any(|v| v.as_str() == Some(category)))
+            .as_array()
+            .is_some_and(|values| values.iter().any(|v| v.as_str() == Some(category)))
     }
     pub fn project_muted(&self, id: &str, now: u64) -> bool {
         let p = &self.project_notifications[id];
@@ -341,7 +345,8 @@ mod tests {
 
     #[test]
     fn a_linked_worktree_belongs_to_the_project_of_its_main_working_copy() {
-        let root = std::env::temp_dir().join(format!("zptah-notify-worktree-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("zptah-notify-worktree-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let main = root.join("app");
         let admin = main.join(".git/worktrees/mc-native-1-2");
@@ -361,7 +366,9 @@ mod tests {
             "paths": [main_path]
         }]);
         assert_eq!(
-            prefs.known_notification_project_id(&worktree_path).as_deref(),
+            prefs
+                .known_notification_project_id(&worktree_path)
+                .as_deref(),
             Some("repo:app")
         );
         prefs.set_category("repo:app", "agentInput", true, 5);
