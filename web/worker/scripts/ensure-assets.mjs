@@ -22,7 +22,7 @@ const SPA_PLACEHOLDER_MARKER = "Monoptah web placeholder";
 function windowRoutes() {
   const src = readFileSync(join(here, "..", "src", "landing.ts"), "utf8");
   const list = src.match(/LANDING_WINDOW_ROUTES = \[([^\]]*)\]/);
-  return list ? [...list[1].matchAll(/"([a-z-]+)"/g)].map((m) => m[1]) : [];
+  return list?.[1] ? [...list[1].matchAll(/"([a-z-]+)"/g)].map((m) => m[1] ?? "").filter(Boolean) : [];
 }
 
 export function ensureAssets() {
