@@ -5597,11 +5597,44 @@ mod menu_tests {
             visual.debug_bounds("new-session-with-summary").is_none(),
             "a plain session would not be the Mono"
         );
+        // The guard is the only thing standing between a Mono and a plain session: with history
+        // present, the same call on a normal session emits a `Transfer`.
+        let transfers = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = transfers.clone();
+        let _subscription = window
+            .update(visual, |_, _, cx| {
+                cx.subscribe(&cx.entity(), move |_, _, _: &Transfer, _| {
+                    counted.set(counted.get() + 1)
+                })
+            })
+            .unwrap();
         window
             .update(visual, |view, _, cx| {
-                let before = view.transcript.read(cx).history_rows().len();
+                view.transcript.update(cx, |transcript, cx| {
+                    transcript.patch(
+                        0,
+                        vec![monocode_core::transcript::Row {
+                            role: "user".into(),
+                            text: "Review the footer".into(),
+                            first: true,
+                            sent_at: None,
+                        }],
+                        cx,
+                    )
+                });
+                assert!(!view.transcript.read(cx).history_rows().is_empty());
                 view.new_session_with_summary(cx);
-                assert_eq!(view.transcript.read(cx).history_rows().len(), before);
+                assert_eq!(transfers.get(), 0, "a Mono's chat must emit no Transfer");
+                view.settings.mono = None;
+                view.new_session_with_summary(cx);
+                assert_eq!(transfers.get(), 1, "a normal session does emit one");
+                view.settings.mono = Some(monocode_core::agent::MonoContext {
+                    mono: Default::default(),
+                    root: "/fixture".into(),
+                    executable: "/fixture/binary".into(),
+                    browser_database: None,
+                    role: Default::default(),
+                });
                 let refused = view.mobile_handoff(cx);
                 assert_eq!(refused.err().as_deref(), Some(MONO_HANDOFF_REFUSAL));
             })
