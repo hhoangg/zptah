@@ -92,7 +92,7 @@ already has:
 GCM chunks and R2 multipart parts are decoupled. One multipart part is **8 sealed chunks**:
 `8 × (1 MiB + 16)` = 8,388,736 bytes. Every non-final part has that exact size, the final part
 is whatever remains (at least one chunk), and chunk boundaries never straddle a part. A file
-under 8 MiB is a single `PUT`, with no multipart. The largest file (64 MiB) is 8 parts.
+of at most 8 MiB (`≤ 8 MiB`, exactly one 8-chunk part) is a single `PUT`, with no multipart. The largest file (64 MiB) is 8 parts.
 
 Resume works part by part: a failed part is sent again on its own, with its chunks sealed again
 under the same key and indexes, so it produces the same bytes. The upload id and key live only in
@@ -116,7 +116,10 @@ A random name reveals nothing about the content, and two uploads of the same fil
    keeps meaning `file.prepare` only (`policy.rs:1301`). Without `fileUpload`, the PWA uses
    inline attachments over the paced relay.
 2. Upload, with session cookie auth plus a confirmed **Control** grant of `?device=` for
-   `:desktopId` (the same SQL and live-link binding as `download`; one 404 for every refusal):
+   `:desktopId`: the query is `DEVICE_GRANT_SQL` from `download` **plus `g.permission = 'control'`**
+   (that query alone checks only `g.state = 'confirmed'`, so a read-only device would pass it), with
+   the same live-link binding and one 404 for every refusal. PR 2 adds a test that a read-only
+   device gets the 404 on every upload route:
    - `POST /api/uploads/:desktopId/:object?device=ID` `{size}` creates the multipart upload and
      returns `{uploadId}`. A file ≤ 8 MiB skips this step and uses a single `PUT` without `part`.
    - `PUT /api/uploads/:desktopId/:object?device=ID&upload=…&part=N` sends one part.
@@ -275,7 +278,7 @@ Object messages and 20+ seconds of a paced socket.
 |---|---|
 | 0 (#326) | Relay pacing in the PWA under the device quota, which also holds frames while `WebSocket.bufferedAmount` > 256 KiB. The timeout grows with the queued bytes, and there is a clear error when a large send still times out. |
 | 1 | Protocol: `Upload`, `uploads`, `fileUpload`; `sealChunk` in the browser with shared vectors against `crypto.rs`; T19 and section 7 updated in `security.md`. |
-| 2 | Worker: `/api/uploads/*` and `/api/desktop/uploads/:object`, the grant check, the part-size rule, rate limits. The runbook gains `--abort-multipart-days 1`. |
+| 2 | Worker: `/api/uploads/*` and `/api/desktop/uploads/:object`, the grant check with `g.permission = 'control'` and a read-only-device test, the part-size rule, rate limits. The runbook gains `--abort-multipart-days 1`. |
 | 3 | Desktop: `receive`, the `.zptah/inbox` with `info/exclude`, the path/image rule in the prompt, audit, the `fileUpload` capability. |
 | 4 | PWA: sealed upload with parts, progress and retry; it sends `uploads` when the desktop advertises `fileUpload`. |
 | 5 | Android `share_target` and the "Send to…" picker. |
