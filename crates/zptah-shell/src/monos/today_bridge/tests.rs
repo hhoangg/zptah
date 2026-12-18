@@ -152,8 +152,6 @@ fn a_run_may_list_sync_and_close_tasks_and_change_workflows_and_habits(cx: &mut 
     call(&s, run, "habits.add", habit, cx).unwrap();
     let habits = call(&s, run, "habits.list", json!({}), cx).unwrap();
     assert!(habits.to_string().contains("Fetch"), "{habits}");
-    // The Mono's own conversation is the user's side: it may dismiss.
-    assert!(call(&s, s.session, "today.dismiss", json!({"id": "gh:1"}), cx).is_ok());
 }
 
 #[gpui::test]

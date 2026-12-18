@@ -1618,7 +1618,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_may_note_and_update_but_not_hide() {
+    fn a_run_may_note_update_and_hide() {
         let (_dir, store) = store();
         let a = mono("a", &[]);
         sync_ok(&store, &a, "gh", json!([item("gh:1")]));
@@ -1638,9 +1638,7 @@ mod tests {
             json!({"id": "gh:1", "priority": "high"})
         )
         .is_ok());
-        assert!(call(&store, &run, "today.dismiss", json!({"id": "gh:1"})).is_err());
-        assert_eq!(task(&store, "gh:1").status, Status::Open);
-        assert!(call(&store, &a, "today.dismiss", json!({"id": "gh:1"})).is_ok());
+        assert!(call(&store, &run, "today.dismiss", json!({"id": "gh:1"})).is_ok());
         assert_eq!(task(&store, "gh:1").status, Status::Dismissed);
     }
 

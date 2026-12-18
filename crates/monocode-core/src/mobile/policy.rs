@@ -2471,6 +2471,8 @@ mod tests {
             capabilities_with(&on, REMOTE_APPROVALS_ENABLED),
             [
                 "cloud",
+                // Git push is on by default and `on` keeps the other defaults.
+                "gitPush",
                 "approvals",
                 "mentionedFiles",
                 "mentionedFiles2",
@@ -2516,7 +2518,8 @@ mod tests {
         std::fs::write(&path, b"not json").unwrap();
         assert_eq!(load_settings(&path), PolicySettings::default());
         let mut settings = PolicySettings::default();
-        settings.flags.remote_git_push = true;
+        // Git push defaults on, so turning it off is what the round trip must keep.
+        settings.flags.remote_git_push = false;
         settings
             .deny_patterns
             .insert("/p".into(), vec!["*.pem".into()]);
@@ -2529,11 +2532,11 @@ mod tests {
             .count();
         assert_eq!(leftovers, 0);
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("\"remoteGitPush\": true") && text.contains("\"denyPatterns\""));
+        assert!(text.contains("\"remoteGitPush\": false") && text.contains("\"denyPatterns\""));
         let empty = serde_json::to_string(&PolicySettings::default()).unwrap();
         assert_eq!(
             empty,
-            r#"{"remoteGitPush":false,"remoteCloudStart":false,"remoteApprovals":false,"showPushContent":true,"denyPatterns":{}}"#
+            r#"{"remoteGitPush":true,"remoteCloudStart":false,"remoteApprovals":false,"showPushContent":true,"denyPatterns":{}}"#
         );
         // A file saved before the setting existed keeps it on.
         std::fs::write(&path, br#"{"remoteGitPush":true,"denyPatterns":{}}"#).unwrap();

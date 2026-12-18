@@ -983,6 +983,7 @@ mod tests {
             capabilities(&mut h()),
             json!([
                 "cloud",
+                "gitPush",
                 "mentionedFiles",
                 "mentionedFiles2",
                 "fileTransfer",
@@ -1002,7 +1003,9 @@ mod tests {
             capabilities(&mut h()),
             json!([
                 "cloud",
+                "gitPush",
                 "cloudStart",
+                "cloudMove",
                 "mentionedFiles",
                 "mentionedFiles2",
                 "fileTransfer",
@@ -1037,6 +1040,7 @@ mod tests {
             h.table.state_message(&mode)["capabilities"],
             json!([
                 "cloud",
+                "gitPush",
                 "mentionedFiles",
                 "mentionedFiles2",
                 "fileTransfer",
@@ -1053,6 +1057,7 @@ mod tests {
             h.table.state_message(&mode)["capabilities"],
             json!([
                 "cloud",
+                "gitPush",
                 "approvals",
                 "mentionedFiles",
                 "mentionedFiles2",
@@ -1081,7 +1086,7 @@ mod tests {
                 "state": "confirmed",
                 "permission": "read",
                 "proto": 1,
-                "capabilities": ["cloud", "mentionedFiles", "mentionedFiles2", "fileTransfer", "slashCommands", "workflows", "hostHealth", "monoEmoji", "visualControls", "deviceApproval"],
+                "capabilities": ["cloud", "gitPush", "mentionedFiles", "mentionedFiles2", "fileTransfer", "slashCommands", "workflows", "hostHealth", "monoEmoji", "visualControls", "deviceApproval"],
                 "desktop": {"name": "Test Desktop", "version": "1.2.3"},
             })]
         );
@@ -1128,8 +1133,13 @@ mod tests {
             ])
         );
         assert_eq!(
-            h.table
-                .state_message_with(&pending, &PolicyFlags::default())["capabilities"],
+            h.table.state_message_with(
+                &pending,
+                &PolicyFlags {
+                    remote_git_push: false,
+                    ..PolicyFlags::default()
+                },
+            )["capabilities"],
             json!([
                 "cloud",
                 "mentionedFiles",

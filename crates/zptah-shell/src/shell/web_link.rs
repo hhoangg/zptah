@@ -776,7 +776,15 @@ mod tests {
         let _serial = POLICY.lock().unwrap_or_else(|e| e.into_inner());
         let (window, _, _) = crate::shell::tests::window(cx);
         let dir = scratch_dir("fail");
-        policy::install_settings(Default::default());
+        // Git push defaults on, so start from it turned off: the failed turn-on must revert.
+        let off = PolicyFlags {
+            remote_git_push: false,
+            ..PolicyFlags::default()
+        };
+        policy::install_settings(policy::PolicySettings {
+            flags: off,
+            ..Default::default()
+        });
         window
             .update(cx, |shell, _, cx| {
                 shell.data_dir = Some(dir.join("missing"));
@@ -790,7 +798,7 @@ mod tests {
             })
             .unwrap();
         cx.run_until_parked();
-        assert_eq!(policy::flags(), PolicyFlags::default());
+        assert_eq!(policy::flags(), off);
         window
             .update(cx, |shell, _, cx| {
                 let notice = shell.web_notice(cx).expect("a notice");

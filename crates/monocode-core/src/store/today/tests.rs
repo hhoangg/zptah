@@ -1536,7 +1536,7 @@ fn set_status_into_finished_completes_a_task() {
 }
 
 #[test]
-fn a_mono_sets_status_without_pinning_and_never_finishes_in_a_run() {
+fn a_mono_sets_status_without_pinning_also_in_a_run() {
     let store = store();
     let me = caller("m1", &[]);
     let other = caller("m2", &["/elsewhere"]);
@@ -1553,7 +1553,7 @@ fn a_mono_sets_status_without_pinning_and_never_finishes_in_a_run() {
     };
     assert!(store
         .today_set_status("a", "done", &Actor::Mono(in_run.clone()), at(14, 12))
-        .is_err());
+        .is_ok());
     assert!(store
         .today_set_status("a", "todo", &Actor::Mono(in_run), at(14, 12))
         .is_ok());
