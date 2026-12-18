@@ -2269,11 +2269,18 @@ pub(super) fn set_mtime(path: &std::path::Path, at: std::time::SystemTime) {
     file.set_modified(at).unwrap();
 }
 
-/// Waits (up to 15 seconds, the file system of a CI machine can be slow) until the fake `ardia`
-/// is hanging on a command, or until the call that should have reached it has returned: then the
-/// reply of the call and every command the fake received are in the message.
+/// How long a call may take to reach a hanging fake command before the test gives up.
+const REACH_HANG_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Waits (up to [`REACH_HANG_TIMEOUT`]: a CI machine under load can be slow) until the fake
+/// `ardia` is hanging on a command, or until the call that should have reached it has returned:
+/// then the reply of the call and every command the fake received are in the message.
 pub(super) fn reach_hang(r: &Rig, done: &Arc<Mutex<Option<(bool, String)>>>) -> Result<(), String> {
-    for _ in 0..1500 {
+    // A deadline, not a count of sleeps: a sleep can last much longer than asked on a loaded CI
+    // runner (Windows rounds it up to its timer tick), and the call only has to get there. It
+    // returns as soon as the call hangs in the fake, so a passing run does not wait longer.
+    let deadline = std::time::Instant::now() + REACH_HANG_TIMEOUT;
+    while std::time::Instant::now() < deadline {
         if r.runner.lock().hanging == 1 {
             return Ok(());
         }
