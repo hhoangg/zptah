@@ -1258,3 +1258,33 @@ fn new_mono_has_heartbeat_off_and_saved_choices_are_kept() {
     let legacy: Mono = serde_json::from_str(r#"{"id":"a"}"#).unwrap();
     assert_eq!(legacy.heartbeat_minutes, heartbeat::DEFAULT_MINUTES);
 }
+
+#[test]
+fn existing_monos_heartbeat_is_turned_off_once_and_later_choices_are_kept() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = Store::open(&temp.path().join("native.sqlite")).unwrap();
+    // A roster saved before the migration: one Mono on 60, one with no field (reads 30).
+    db.save_setting(
+        "mono-roster",
+        r#"{"monos":[{"id":"a","heartbeatMinutes":60},{"id":"b"}]}"#,
+    )
+    .unwrap();
+    let mut roster = Roster::load(&db).unwrap();
+    assert!(roster.heartbeat_default_off_applied);
+    assert_eq!(roster.get("a").unwrap().heartbeat_minutes, 0);
+    assert_eq!(roster.get("b").unwrap().heartbeat_minutes, 0);
+    // The user turns it on again; it survives a save and the next load.
+    roster.get_mut("a").unwrap().heartbeat_minutes = 15;
+    roster.save(&db).unwrap();
+    let again = Roster::load(&db).unwrap();
+    assert_eq!(again.get("a").unwrap().heartbeat_minutes, 15);
+    assert_eq!(again.get("b").unwrap().heartbeat_minutes, 0);
+    // A fresh install starts marked, so a Mono created later is not touched either.
+    let fresh = Store::open(&temp.path().join("fresh.sqlite")).unwrap();
+    let mut roster = Roster::load(&fresh).unwrap();
+    assert!(roster.heartbeat_default_off_applied);
+    roster.create(vec![]);
+    roster.monos[0].heartbeat_minutes = 30;
+    roster.save(&fresh).unwrap();
+    assert_eq!(Roster::load(&fresh).unwrap().monos[0].heartbeat_minutes, 30);
+}

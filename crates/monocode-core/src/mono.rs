@@ -431,6 +431,10 @@ pub struct Roster {
     /// never count against the Chief's open proposals or history.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peer_commands: Vec<peer_commands::PeerCommand>,
+    /// Set once the one-time move to "heartbeat off by default" has run (see `Roster::load`), so
+    /// an interval a user turns on afterwards is kept.
+    #[serde(default)]
+    pub heartbeat_default_off_applied: bool,
 }
 impl Roster {
     /// Sessions another Mono launched (and this one did not). Monos that share a project all see
@@ -472,6 +476,14 @@ impl Roster {
         });
         for mono in &mut roster.monos {
             mono.normalize();
+        }
+        // One time: the heartbeat now defaults to off, for Monos that already exist too. The
+        // marker is saved with the roster, so a later choice of the user is never reset.
+        if !roster.heartbeat_default_off_applied {
+            for mono in &mut roster.monos {
+                mono.heartbeat_minutes = 0;
+            }
+            roster.heartbeat_default_off_applied = true;
         }
         // No turn is running at a start: peer entries a quit or crash cut off are settled.
         peers::settle_after_restart(&mut roster);
