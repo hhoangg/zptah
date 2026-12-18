@@ -376,6 +376,9 @@ impl Conversation {
     /// The transfer behind a paired device's "New session with summary": the desktop's own handoff to this
     /// provider and model, briefed from every loaded turn. Refused while a turn runs or the history is still loading.
     pub fn mobile_handoff(&self, cx: &gpui::App) -> Result<Transfer, String> {
+        if self.settings.mono.is_some() {
+            return Err(super::MONO_HANDOFF_REFUSAL.into());
+        }
         if self.busy || self.stopping || self.account_switching {
             return Err("Wait for the current turn to finish before handing off".into());
         }

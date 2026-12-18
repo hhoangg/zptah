@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compactBlockedReason, contextMeter, formatTokens } from "./contextMeter";
+import { compactBlockedReason, contextMeter, formatTokens, isMonoConversation } from "./contextMeter";
 
 const claude = { contextUsed: 351_000, contextWindow: 1_000_000, contextThreshold: 400_000, compactWindow: "standard", compactWindowOverride: null } as const;
 
@@ -84,5 +84,18 @@ describe("compactBlockedReason", () => {
   it("passes on the desktop's own reason", () => {
     expect(compactBlockedReason({ ...free, row: { available: false, reason: "Wait for queued messages" } })).toBe("Wait for queued messages");
     expect(compactBlockedReason({ ...free, row: { available: false } })).toMatch(/not available/);
+  });
+});
+
+describe("isMonoConversation", () => {
+  it("is true for a Mono's chat, the Chief and a session owned by a Mono", () => {
+    expect(isMonoConversation("mono:m1", undefined)).toBe(true);
+    expect(isMonoConversation("chief", undefined)).toBe(true);
+    expect(isMonoConversation("sess-1", { monoId: "m1" })).toBe(true);
+  });
+
+  it("is false for a normal session", () => {
+    expect(isMonoConversation("sess-1", {})).toBe(false);
+    expect(isMonoConversation("sess-1", undefined)).toBe(false);
   });
 });

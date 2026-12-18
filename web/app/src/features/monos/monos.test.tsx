@@ -616,7 +616,7 @@ describe("reactions store (F-71)", () => {
   });
 });
 
-describe("A Mono needs a project (no project = invisible on the desktop)", () => {
+describe("New Mono and its projects", () => {
   const handlers = FIXTURE_HANDLERS as unknown as Record<string, (p: never, c: never) => unknown>;
   const saved = { update: handlers["mono.update"], list: handlers["workspace.list"] };
   let updates: Array<Record<string, unknown>>;
@@ -632,7 +632,7 @@ describe("A Mono needs a project (no project = invisible on the desktop)", () =>
     }) as never;
   });
 
-  it("New Mono preselects a project, assigns it with the look, and stays off while none is ticked", async () => {
+  it("New Mono preselects a project, assigns it with the look, and still works with none ticked", async () => {
     const user = userEvent.setup();
     mount("/monos");
     await user.click(await screen.findByRole("button", { name: "New Mono" }));
@@ -643,11 +643,29 @@ describe("A Mono needs a project (no project = invisible on the desktop)", () =>
     const create = within(dialog).getByRole("button", { name: "Create" });
     expect(create).toBeEnabled();
     await user.click(projects[0]!);
-    expect(create).toBeDisabled();
+    expect(create).toBeEnabled();
     await user.click(projects[0]!);
     await user.click(create);
     await waitFor(() => expect(updates).toHaveLength(1));
     expect(updates[0]).toMatchObject({ monoId: "mono-created", name: "Scout", addProject: "proj-alpha" });
+  });
+
+  it("creates a Mono without a project when the desktop shows this browser none (empty selection)", async () => {
+    const user = userEvent.setup();
+    const catalog = handlers["workspace.list"]!;
+    handlers["workspace.list"] = ((p: never, c: never) => ({ ...(catalog(p, c) as object), projects: [] })) as never;
+    mount("/monos");
+    await user.click(await screen.findByRole("button", { name: "New Mono" }));
+    const dialog = await screen.findByTestId("create-mono");
+    await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "Scout");
+    const group = within(dialog).getByTestId("create-mono-projects");
+    expect(await within(group).findByText(/sees no projects/)).toBeInTheDocument();
+    const create = within(dialog).getByRole("button", { name: "Create" });
+    expect(create).toBeEnabled();
+    await user.click(create);
+    await waitFor(() => expect(updates).toHaveLength(1));
+    expect(updates[0]).toMatchObject({ monoId: "mono-created", name: "Scout" });
+    expect(updates[0]).not.toHaveProperty("addProject");
   });
 
   it("lists a Mono without a project with a No project mark", async () => {

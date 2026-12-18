@@ -1719,7 +1719,9 @@ impl Conversation {
     /// How full the current thread of this Mono is, as a ring in the composer toolbar. A Mono is
     /// one long conversation; it rotates threads itself.
     fn mono_context_meter(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        self.context_meter_button("mono-context-meter", 26., true, cx)
+        // No "New session with summary" here: a plain session would have no soul, memory or checkpoint.
+        // Compact now already writes the checkpoint first.
+        self.context_meter_button("mono-context-meter", 26., false, cx)
             .into_any_element()
     }
 }

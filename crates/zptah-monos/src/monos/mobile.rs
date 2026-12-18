@@ -309,7 +309,13 @@ impl Monos {
         }
         self.phone_resets.insert(id.to_string());
         let delete_files = (delete_files == Some(false)).then_some(false);
-        let reset = self.run_reset(id.to_string(), delete_files, None, cx);
+        let reset = self.run_reset(
+            id.to_string(),
+            delete_files,
+            None,
+            super::reset::ResetSource::Phone,
+            cx,
+        );
         cx.spawn(async move |_, _| reset.await.map(|()| Value::Null))
     }
     /// The phone's Delete Mono, confirmed there.

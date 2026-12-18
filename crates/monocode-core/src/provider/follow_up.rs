@@ -343,6 +343,114 @@ for line in sys.stdin:
         assert_eq!(output, "BeforeAfter");
     }
 
+    /// A single-threaded Claude that writes a lot to stdout before it reads its
+    /// next stdin line cannot take a large steer frame unless the app keeps draining
+    /// its stdout while the frame is written.
+    #[cfg(unix)]
+    #[test]
+    fn a_large_image_steer_is_delivered_while_the_provider_is_busy_writing() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let binary = temp.path().join("provider");
+        std::fs::write(
+            &binary,
+            r##"#!/usr/bin/env python3
+import json, sys
+
+def send(v):
+    sys.stdout.write(json.dumps(v) + '\n')
+    sys.stdout.flush()
+
+def text(id, value):
+    send({'type': 'assistant', 'parent_tool_use_id': None,
+          'message': {'id': id, 'content': [{'type': 'text', 'text': value}]}})
+
+prompts = 0
+while True:
+    line = sys.stdin.readline()
+    if not line:
+        break
+    v = json.loads(line)
+    if v['type'] == 'control_request':
+        send({'type': 'control_response',
+              'response': {'subtype': 'success', 'request_id': v['request_id']}})
+    elif v['type'] == 'user':
+        prompts += 1
+        if prompts == 1:
+            text('first', 'working')
+            # Far more than the stdout pipe and any line channel can hold, written
+            # before the next stdin line is read.
+            for i in range(6000):
+                send({'type': 'system', 'subtype': 'noise', 'pad': 'x' * 200})
+        else:
+            send({'type': 'user', 'isReplay': True, 'uuid': v['uuid'],
+                  'parent_tool_use_id': None, 'message': {'content': []}})
+            text('second', 'RECEIVED %d' % len(line))
+            send({'type': 'result', 'subtype': 'success', 'num_turns': 1})
+"##,
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let image = temp.path().join("screenshot.png");
+        std::fs::write(&image, vec![7u8; 3 * 1024 * 1024]).unwrap();
+        let (controls, receive) = mpsc::channel();
+        let mut steered = false;
+        let mut accepted = false;
+        let mut failed = None;
+        let mut output = String::new();
+        let started = Instant::now();
+        let result = run_with_controls(
+            Request {
+                kind: Kind::Claude,
+                binary,
+                cwd: temp.path().into(),
+                prompt: "first".into(),
+                provider_id: Some("11111111-2222-4333-8444-555555555555".into()),
+                model: None,
+                settings: Default::default(),
+            },
+            Arc::new(AtomicBool::new(false)),
+            Some(receive),
+            |events| {
+                for event in events {
+                    match event {
+                        Event::Text(text) => {
+                            output.push_str(&text);
+                            if !steered {
+                                steered = true;
+                                controls
+                                    .send(Control {
+                                        id: "big".into(),
+                                        decision: Decision::Steer(Message {
+                                            id: "big".into(),
+                                            text: "look".into(),
+                                            attachments: vec![image.clone()],
+                                            ..Default::default()
+                                        }),
+                                    })
+                                    .unwrap();
+                            }
+                        }
+                        Event::FollowUp(_) => accepted = true,
+                        Event::FollowUpFailed { error, .. } => failed = Some(error),
+                        _ => {}
+                    }
+                }
+                Ok(())
+            },
+        );
+        assert_eq!(failed, None, "the steer must not fail");
+        assert!(accepted, "result: {result:?}, output: {output}");
+        let size: usize = output
+            .split("RECEIVED ")
+            .nth(1)
+            .and_then(|rest| rest.trim().parse().ok())
+            .unwrap_or_else(|| panic!("the provider never reported the frame: {output}"));
+        // 3 MiB as base64 is 4 MiB.
+        assert!(size > 4 * 1024 * 1024, "{size}");
+        assert!(started.elapsed() < Duration::from_secs(12));
+    }
+
     fn claude_steer(p: &mut Protocol) -> String {
         let mut stdin = Vec::new();
         let message = Message {

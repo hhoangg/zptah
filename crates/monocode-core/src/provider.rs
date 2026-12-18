@@ -1710,6 +1710,27 @@ fn write_mcp_config(
     Ok(file)
 }
 
+/// The tools a Claude ReadOnly run may use without asking. Shared by every ReadOnly caller,
+/// the unattended nightly check included.
+const CLAUDE_READ_ONLY_ALLOWED: &str = "Read,Glob,Grep,Bash(git status *),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(pwd),Bash(ls *),Bash(rg *)";
+/// Flags of the allowed commands that write files or run programs. Claude Code applies deny
+/// rules before allow rules and its `*` matches any characters, so each rule matches the flag
+/// anywhere in the command, joined (`--output=f`) or separate (`--output f`):
+/// - `rg --pre <cmd>` runs a program per searched file (`--pre-glob` only narrows it).
+/// - `git --output <file>` writes the diff to a file; git rejects abbreviated long options
+///   here, but `--out` covers them anyway.
+/// - `rg --hostname-bin <cmd>` (ripgrep 14+) runs a program to learn the host name when
+///   `--hyperlink-format` uses `{host}`.
+/// - `git --ext-diff` runs the configured external diff program, `--textconv` the configured
+///   text conversion filters. Both are already on by default for `git diff`/`log`/`show`, so
+///   these two rules only stop an explicit flag: the real protection is that a ReadOnly run
+///   cannot set `diff.external` or a textconv driver (no `git -c` or `git config` is allowed).
+///   Do not rely on these rules alone.
+///
+/// Codex needs no list: its ReadOnly runs use the `readOnly` sandbox, enforced by the OS.
+const CLAUDE_READ_ONLY_DENIED: &str =
+    "Bash(rg *--pre*),Bash(rg *--hostname-bin*),Bash(git *--out*),Bash(git *--ext-diff*),Bash(git *--textconv*)";
+
 /// The Claude rule that keeps a Mono's shell from running `ardia`, for a launch whose browser
 /// is not attached (an attached one carries it in `Runtime::claude_disallowed`).
 pub(crate) fn unattached_shell_deny(settings: &Settings, attached: bool) -> Option<&'static str> {
@@ -2435,7 +2456,7 @@ fn configure_cli(
             let mut allowed: Vec<String> = Vec::new();
             if !settings.text_only && !chief && settings.access == AccessMode::ReadOnly {
                 command.args(["--tools", "Read,Glob,Grep,Bash"]);
-                allowed.push("Read,Glob,Grep,Bash(git status *),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(pwd),Bash(ls *),Bash(rg *)".into());
+                allowed.push(CLAUDE_READ_ONLY_ALLOWED.into());
             }
             let app_server = (!settings.text_only)
                 .then(|| {
@@ -2448,6 +2469,9 @@ fn configure_cli(
                 allowed.push(crate::mono::bridge::CLAUDE_ALLOWED_TOOLS.into());
             }
             let mut disallowed: Vec<String> = Vec::new();
+            if !settings.text_only && !chief && settings.access == AccessMode::ReadOnly {
+                disallowed.push(CLAUDE_READ_ONLY_DENIED.into());
+            }
             if let Some(browser) = &browser {
                 servers.insert(
                     crate::mono::browser::MCP_SERVER.into(),
@@ -2806,6 +2830,87 @@ mod tests {
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
+    }
+
+    /// Claude Code's rule matching for a `Bash(...)` pattern: `*` matches any characters.
+    fn claude_rule_matches(rule: &str, command: &str) -> bool {
+        let pattern = rule.strip_prefix("Bash(").and_then(|r| r.strip_suffix(')'));
+        let Some(pattern) = pattern else { return false };
+        let parts: Vec<&str> = pattern.split('*').collect();
+        let (first, rest) = parts.split_first().unwrap();
+        let Some(mut tail) = command.strip_prefix(first) else {
+            return false;
+        };
+        for (i, part) in rest.iter().enumerate() {
+            if i + 1 == rest.len() {
+                return part.is_empty() || tail.ends_with(part);
+            }
+            match tail.find(part) {
+                Some(at) => tail = &tail[at + part.len()..],
+                None => return false,
+            }
+        }
+        tail.is_empty()
+    }
+
+    #[test]
+    fn a_claude_read_only_launch_denies_the_write_and_exec_flags_of_its_allowed_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut request = isolated_request(Kind::Claude, dir.path(), false);
+        request.settings.mono = None;
+        let mut command = Command::new("claude");
+        let _file = configure_cli(&mut command, &request, None, None).unwrap();
+        let args = args_of(&command);
+        let value = |flag: &str| {
+            let at = args.iter().position(|a| a == flag).expect(flag);
+            args[at + 1]
+                .split(',')
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        let (allowed, denied) = (value("--allowedTools"), value("--disallowedTools"));
+        let verdict = |cmd: &str| {
+            let deny = denied.iter().any(|r| claude_rule_matches(r, cmd));
+            !deny && allowed.iter().any(|r| claude_rule_matches(r, cmd))
+        };
+        for cmd in [
+            "git status --short",
+            "git diff HEAD~1",
+            "git log --oneline -5",
+            "git show HEAD:src/main.rs",
+            "ls -la",
+            "rg -n foo src",
+        ] {
+            assert!(verdict(cmd), "{cmd} should run: {allowed:?} {denied:?}");
+        }
+        for cmd in [
+            "rg --pre ./x foo",
+            "rg --pre=sh foo",
+            "rg foo --pre-glob '*.gz' --pre sh",
+            "rg --hostname-bin=./x --hyperlink-format=default foo",
+            "rg --hostname-bin ./x --hyperlink-format=default foo",
+            "git diff --output=/tmp/x",
+            "git diff --output /tmp/x",
+            "git log -p --output=/tmp/x",
+            "git show --output /tmp/x HEAD",
+            "git diff --ext-diff",
+            "git log --textconv -p",
+        ] {
+            assert!(!verdict(cmd), "{cmd} must be denied: {denied:?}");
+        }
+        // Full access has no ReadOnly allowlist and so no deny list for it either.
+        request.settings.access = AccessMode::FullAccess;
+        let mut command = Command::new("claude");
+        let _file = configure_cli(&mut command, &request, None, None).unwrap();
+        let args = args_of(&command);
+        let disallowed = args
+            .iter()
+            .position(|a| a == "--disallowedTools")
+            .map_or("", |at| args[at + 1].as_str());
+        assert!(
+            !disallowed.contains(CLAUDE_READ_ONLY_DENIED),
+            "{disallowed:?}"
+        );
     }
 
     #[test]
