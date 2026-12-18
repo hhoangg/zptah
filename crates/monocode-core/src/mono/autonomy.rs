@@ -8,8 +8,7 @@
 //!
 //! The classes stay as data: the action log files every row under one.
 //!
-//! Everything here is pure data and checks; the app enforces [`decide`] at its one `app_call`
-//! choke point.
+//! Everything here is pure data and checks; the app's one `app_call` choke point logs every call.
 use super::browser::copy::Lang;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -224,7 +223,7 @@ pub const ACTIONS: &[(&str, Kind)] = &[
     ("workflows.remove", Kind::Change(Class::Workflows)),
 ];
 
-/// What `action` does, or `None` for an action nobody declared (refused by [`decide`]).
+/// What `action` does, or `None` for an action nobody declared (it runs and is logged under "none").
 pub fn kind_of(action: &str) -> Option<Kind> {
     ACTIONS
         .iter()
