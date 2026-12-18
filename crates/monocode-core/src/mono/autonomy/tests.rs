@@ -332,7 +332,10 @@ fn only_moving_a_vault_entry_to_another_site_is_the_owners() {
         assert!(!vault_moves_site(action, &input), "{action} {input}");
     }
     // From a paired device, a removal or a new site or value needs a fresh passkey.
-    assert!(vault_change_needs_ticket("vault.remove", &json!({"name": "Shop"})));
+    assert!(vault_change_needs_ticket(
+        "vault.remove",
+        &json!({"name": "Shop"})
+    ));
     assert!(vault_change_needs_ticket(
         "vault.update",
         &json!({"name": "Shop", "value": "fake-vault-value-123"})

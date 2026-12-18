@@ -417,6 +417,10 @@ every Mono can use.
   every Mono. The Mono's action log
   records each vault action (class `vault`, actions `vault.add`, `vault.update`, `vault.remove`, `vault.fill`) with the entry's
   name, never its value.
+- **Residual risk, accepted:** the scrub covers one browser conversation. A value typed into the user's own tab (one the
+  user approved for the Mono) stays in that tab's page after the conversation ends, so a later conversation approved onto
+  the same tab could read it back unscrubbed. The user approves each such tab, and a password field does not show its
+  value in a snapshot.
 - **From the web** (all class `control`, so a read-only device gets nothing): `vault.list`, `vault.add`, `vault.update` and
   `vault.remove` need Control. `vault.reveal`, `vault.remove` and a `vault.update` that changes the value or site need a
   single-use passkey ticket (refused for a phone); every vault change from a device is announced on the desktop. `vault.reveal` returns one value only with that ticket, the same flow as a raise of
