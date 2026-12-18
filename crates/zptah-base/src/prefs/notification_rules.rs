@@ -60,15 +60,22 @@ impl Default for ProjectRule {
 impl ProjectRule {
     /// Read the exact React preference schema, including indefinite null mutes.
     /// Invalid fields are ignored, as in loadNotificationPreferences.
-    pub fn from_preferences(preferences: &Value, project: &str, category: &str) -> Self {
+    ///
+    /// A project with no saved choice follows the app's own notification setting (`app_on`) for
+    /// every category the Settings page lists: on when the app's notifications are on, off when
+    /// they are off. Saving any choice creates the entry (see `saved_entry`), so a saved project
+    /// keeps exactly what it chose. A category with no switch there (`monoMessages`, already
+    /// gated by the Mono's own notify-on-delivery switch) is not part of that default and stays on.
+    pub fn from_preferences(
+        preferences: &Value,
+        project: &str,
+        category: &str,
+        app_on: bool,
+    ) -> Self {
         let preference = &preferences[project];
-        // A project with no saved choice has every category the Settings page lists off; saving
-        // any choice creates the entry (see `saved_entry`), so a saved project keeps exactly what
-        // it chose. A category with no switch there (`monoMessages`, already gated by the Mono's
-        // own notify-on-delivery switch) is not part of that default and stays on.
         if !preference.is_object() {
             return Self {
-                enabled: !is_listed_category(category),
+                enabled: app_on || !is_listed_category(category),
                 after: 0,
             };
         }
@@ -117,10 +124,15 @@ fn linked_worktree_main(cwd: &str) -> Option<String> {
     Some(common.parent()?.to_string_lossy().into_owned())
 }
 
-/// The first saved choice of a project: every category off, so a change to one category does not
-/// switch the others on.
-fn saved_entry() -> Value {
-    json!({"disabled": CATEGORIES.map(|(category, _)| category)})
+/// The first saved choice of a project: what the project showed until now, so a change to one
+/// category does not flip the others. That is every category on while the app's notifications
+/// are on, and every category off while they are off.
+fn saved_entry(app_on: bool) -> Value {
+    if app_on {
+        json!({"disabled": []})
+    } else {
+        json!({"disabled": CATEGORIES.map(|(category, _)| category)})
+    }
 }
 
 fn timestamp(value: &Value) -> u64 {
@@ -194,7 +206,12 @@ impl Preferences {
         occurred_at: Option<u64>,
         now: u64,
     ) -> bool {
-        let rule = ProjectRule::from_preferences(&self.project_notifications, id, category);
+        let rule = ProjectRule::from_preferences(
+            &self.project_notifications,
+            id,
+            category,
+            self.notifications,
+        );
         rule.allows(occurred_at.unwrap_or(now), now)
     }
     /// How many of the times notification rules switch at (mutes ending,
@@ -216,12 +233,12 @@ impl Preferences {
             })
             .sum()
     }
-    /// Whether `category` is on for the project: off for a listed category when nothing was saved for it, otherwise
-    /// every category not listed in its `disabled` array.
+    /// Whether `category` is on for the project: for a listed category with nothing saved, the
+    /// app's own notification setting; otherwise every category not listed in its `disabled` array.
     pub fn notification_category_enabled(&self, id: &str, category: &str) -> bool {
         let p = &self.project_notifications[id];
         if !p.is_object() {
-            return !is_listed_category(category);
+            return self.notifications || !is_listed_category(category);
         }
         !p["disabled"]
             .as_array()
@@ -236,10 +253,11 @@ impl Preferences {
         if !self.project_notifications.is_object() {
             self.project_notifications = json!({});
         }
+        let app_on = self.notifications;
         for id in ids {
             let p = &mut self.project_notifications[id];
             if !p.is_object() {
-                *p = saved_entry();
+                *p = saved_entry(app_on);
             }
             if let Some(until) = &until {
                 p["mutedUntil"] = until.clone();
@@ -253,9 +271,10 @@ impl Preferences {
         if !self.project_notifications.is_object() {
             self.project_notifications = json!({});
         }
+        let app_on = self.notifications;
         let p = &mut self.project_notifications[id];
         if !p.is_object() {
-            *p = saved_entry();
+            *p = saved_entry(app_on);
         }
         let mut disabled: Vec<_> = p["disabled"]
             .as_array()
@@ -293,14 +312,49 @@ mod tests {
         }
     }
 
+    fn prefs_app_on(saved: Value) -> Preferences {
+        Preferences {
+            notifications: true,
+            ..prefs(saved)
+        }
+    }
+
     #[test]
-    fn project_without_saved_choice_has_every_category_off() {
+    fn project_without_saved_choice_has_every_category_off_while_the_app_is_off() {
         let prefs = prefs(json!({}));
         for (category, _) in CATEGORIES {
             assert!(!prefs.allows_notification_project("p", category, None, 10));
             assert!(!prefs.notification_category_enabled("p", category));
         }
         assert!(!prefs.allows_project_notification(DIR, "agentFinished", None, 10));
+    }
+
+    #[test]
+    fn project_without_saved_choice_follows_the_app_when_it_is_on() {
+        let prefs = prefs_app_on(json!({}));
+        for (category, _) in CATEGORIES {
+            assert!(prefs.allows_notification_project("p", category, None, 10));
+            assert!(prefs.notification_category_enabled("p", category));
+        }
+        assert!(prefs.allows_project_notification(DIR, "agentInput", None, 10));
+        // A saved choice wins over the app default in both directions.
+        let saved = self::prefs_app_on(json!({"p": {"disabled": ["agentInput"]}}));
+        assert!(!saved.allows_notification_project("p", "agentInput", None, 10));
+        assert!(saved.allows_notification_project("p", "reminders", None, 10));
+        let saved_off = self::prefs(json!({"p": {"disabled": []}}));
+        assert!(saved_off.allows_notification_project("p", "agentInput", None, 10));
+    }
+
+    #[test]
+    fn first_saved_choice_while_the_app_is_on_keeps_the_other_categories_on() {
+        let mut prefs = prefs_app_on(json!({}));
+        prefs.set_category("p", "issues", false, 5);
+        assert!(!prefs.notification_category_enabled("p", "issues"));
+        assert!(prefs.notification_category_enabled("p", "agentInput"));
+        let mut muted = self::prefs_app_on(json!({}));
+        muted.mute_projects(&["q".into()], Some(json!(null)), 5);
+        assert!(muted.notification_category_enabled("q", "agentInput"));
+        assert!(!muted.allows_notification_project("q", "agentInput", None, 10));
     }
 
     #[test]

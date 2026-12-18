@@ -713,7 +713,7 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        self.group(Some("project-notifications"),false,"Project notifications",Some("Choose sounds, banners and sidebar indicators by category. Projects start with every category off until you turn one on. Mute pauses them without changing your choices. Unread items stay marked in Inbox.".into()),
+        self.group(Some("project-notifications"),false,"Project notifications",Some("Choose sounds, banners and sidebar indicators by category. A project you have not set up follows the Notifications switch in General until you change one of its categories. Mute pauses them without changing your choices. Unread items stay marked in Inbox.".into()),
             Some(secondary_button("notification-select-projects",if selecting {"Done"} else {"Select projects"},false,projects.is_empty()).child(if selecting {"Done"} else {"Select projects"})
                 .on_click(cx.listener(|this,_,_,cx| {this.notification_state.selecting = !this.notification_state.selecting;this.notification_state.selected.clear();cx.notify();})).into_any_element()),rows)
     }
