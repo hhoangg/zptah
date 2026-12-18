@@ -1037,3 +1037,23 @@ fn the_four_new_categories_parse_and_old_ids_still_do() {
     }
     assert_eq!(Category::parse("nope"), None);
 }
+
+#[test]
+fn resend_risk_keeps_the_payment_of_the_form_behind_a_generic_answer() {
+    // The answer alone is an ordinary page.
+    assert!(resubmit_risk("https://shop.example/submit").is_empty());
+    assert!(resend_risk([
+        "https://shop.example/contact",
+        "https://shop.example/submit"
+    ])
+    .is_empty());
+    // The page the form was on, or a payment provider it went through, makes it a payment.
+    for through in [
+        "https://shop.example/checkout/payment",
+        "https://www.paypal.com/pay/approve",
+    ] {
+        let risk = resend_risk([through, "https://shop.example/submit"]);
+        assert!(risk.contains(&Category::Payment), "{through}: {risk:?}");
+    }
+    assert!(is_resend_risk(Category::Payment) && !is_resend_risk(Category::Unclear));
+}
