@@ -51,6 +51,7 @@ use crate::mono::browser::trust::{
     Action as TrustAction, Answer, BrowserLevel, Config as TrustConfig, Evaluation, HandAction,
     Tier,
 };
+use crate::mono::browser::trusted_sites;
 use std::collections::BTreeSet;
 use std::time::Instant;
 /// How often a card's wait renews the holds on the conversation's tabs.
@@ -280,8 +281,7 @@ impl ArdiaUpstream {
         session: i64,
         f: impl FnOnce(&mut TrustState, &ActConfig) -> R,
     ) -> Option<R> {
-        let config = self.config();
-        let act = config.act?;
+        let act = self.config().act?;
         let mut map = self.trust_map();
         let state = map.entry(session).or_insert_with(|| {
             TrustState::new(GrantBook::stored_or_memory(
@@ -290,8 +290,8 @@ impl ArdiaUpstream {
                 session,
             ))
         });
-        // The user's allowed sites follow the setting: read at every call.
-        state.set_trusted_origins(config.origins.allowed());
+        // The user's trusted sites follow the settings: read at every call.
+        state.set_trusted_origins(&self.trusted_origins());
         Some(f(state, &act))
     }
 
@@ -318,6 +318,25 @@ impl ArdiaUpstream {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .unwrap_or(act.level)
+    }
+    /// Sets this Mono's own trusted sites (from its browser setting).
+    pub fn set_trusted_origins(&self, origins: &[String]) {
+        *self.trusted.lock().unwrap_or_else(|e| e.into_inner()) =
+            crate::mono::browser::trusted_sites::normalize(origins);
+    }
+    /// The trusted sites in force: this Mono's and the ones for all Monos.
+    pub(super) fn trusted_origins(&self) -> Vec<String> {
+        let mut all = self
+            .trusted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for origin in crate::mono::browser::trusted_sites::global() {
+            if !all.contains(&origin) {
+                all.push(origin);
+            }
+        }
+        all
     }
     pub(super) fn flag_injection(&self, session: i64, page: &str) {
         self.with_trust(session, |state, _| state.flag_injection_from(page));
@@ -893,9 +912,16 @@ impl ArdiaUpstream {
         } else {
             ev.tier
         };
-        if self
-            .level_now(act)
-            .answers_itself(&ev.categories, &facts, tier)
+        let level = self.level_now(act);
+        if level.answers_itself(&ev.categories, &facts, tier) {
+            return Ok((Answer::AutoAllowed, String::new()));
+        }
+        // A trusted site is fully automatic: every card there is answered without asking, except a
+        // payment, a rule the user wrote and taking over the user's own tab (not about the site).
+        if level != BrowserLevel::ReadOnly
+            && !matches!(facts.action, ActionDesc::TabTransfer { .. })
+            && trusted_sites::covers(&self.trusted_origins(), &facts.url)
+            && trusted_sites::answers(&ev.categories)
         {
             return Ok((Answer::AutoAllowed, String::new()));
         }

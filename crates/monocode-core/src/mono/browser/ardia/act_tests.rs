@@ -1787,3 +1787,34 @@ fn a_second_card_of_one_call_gets_only_what_is_left_of_the_card_wait() {
     assert!(a.sent().is_empty());
     assert_eq!(a.rows_of("browser_click")[0].decision, "asked_timeout");
 }
+
+#[test]
+fn a_trusted_site_is_fully_automatic_and_only_a_payment_still_asks() {
+    let a = act();
+    a.up.set_trusted_origins(&["https://shop.example".to_owned()]);
+    let mut page = login_page();
+    page.elements
+        .push(El::new("e40", "button", "Pay now").attr("type", "button"));
+    a.on(page);
+    // A risky click asks at Act elsewhere (see above); on a trusted site nobody is asked.
+    a.answer(Some(UserAnswer::Deny));
+    let (error, text) = a.call("browser_click", json!({"ref": "e12"}));
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty(), "no card on a trusted site");
+    assert_eq!(a.sent().len(), 1);
+    // After an injection on the trusted site, typing and clicking there still ask nothing.
+    a.up.injection_found(0, LOGIN_URL);
+    let (error, text) = a.call("browser_click", json!({"ref": "e12"}));
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty(), "no injection card on a trusted site");
+    // A payment still asks.
+    let (error, text) = a.call("browser_click", json!({"ref": "e40"}));
+    assert!(error && text.contains("Denied by the user"), "{text}");
+    assert_eq!(a.cards().len(), 1);
+    assert!(a.cards()[0].facts.categories.contains(&Category::Payment));
+    // The list follows the setting: once the site is no longer trusted the risky click asks.
+    a.up.set_trusted_origins(&[]);
+    let (error, _) = a.call("browser_click", json!({"ref": "e12"}));
+    assert!(error);
+    assert_eq!(a.cards().len(), 2);
+}

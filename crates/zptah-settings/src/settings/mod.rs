@@ -432,6 +432,8 @@ pub struct SettingsView {
     chief: Option<AnyView>,
     /// The Site adapters page, once the app has installed it.
     site_adapters: Option<AnyView>,
+    /// The Trusted sites page, once the app has installed it.
+    trusted_sites: Option<AnyView>,
     _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -606,6 +608,7 @@ impl SettingsView {
             emoji_library,
             chief: None,
             site_adapters: None,
+            trusted_sites: None,
             _subscriptions: subscriptions,
         };
         this.refresh_import();
@@ -883,6 +886,11 @@ impl SettingsView {
     /// Installs the Site adapters page, which the Monos manager draws and changes.
     pub fn set_site_adapters(&mut self, view: AnyView, cx: &mut Context<Self>) {
         self.site_adapters = Some(view);
+        cx.notify();
+    }
+    /// Installs the Trusted sites page, which the Monos manager draws and changes.
+    pub fn set_trusted_sites(&mut self, view: AnyView, cx: &mut Context<Self>) {
+        self.trusted_sites = Some(view);
         cx.notify();
     }
     /// Settings > Monos > Emoji: the Monos page, scrolled to the emoji library.

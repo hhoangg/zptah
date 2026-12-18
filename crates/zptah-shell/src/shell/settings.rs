@@ -242,6 +242,10 @@ impl Shell {
                 crate::monos::browser_sites::SiteAdaptersSettings::new(monos.clone(), cx)
             });
             view.update(cx, |view, cx| view.set_site_adapters(sites.into(), cx));
+            let trusted = cx.new(|cx| {
+                crate::monos::browser_trusted::TrustedSitesSettings::new(monos.clone(), cx)
+            });
+            view.update(cx, |view, cx| view.set_trusted_sites(trusted.into(), cx));
         }
         self.settings_events = Some(cx.subscribe_in(
             &view,
@@ -1146,6 +1150,7 @@ mod tests {
             (Section::Skills, "settings-nav-skills"),
             (Section::Monos, "settings-nav-monos"),
             (Section::SiteAdapters, "settings-nav-site-adapters"),
+            (Section::TrustedSites, "settings-nav-trusted-sites"),
             (Section::Projects, "settings-nav-projects"),
             (Section::Integrations, "settings-nav-integrations"),
             (Section::Advanced, "settings-nav-advanced"),

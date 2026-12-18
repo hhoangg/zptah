@@ -465,9 +465,9 @@ pub struct TrustState {
     injection: bool,
     /// The origins of the pages an injection pattern was found in this run (`""`: unknown).
     injection_sources: BTreeSet<String>,
-    /// The origins on the user's allowed site list (Settings > Browser). A pattern found on one
-    /// of them does not make an ordinary step on one of them ask: there the user chose the site,
-    /// and a chat or assistant site answers in sentences that read like instructions.
+    /// The user's trusted sites ([`super::trusted_sites`]). A pattern found on one of them does
+    /// not make a step on one of them ask: the user made the site fully automatic, and a chat or
+    /// assistant site answers in sentences that read like instructions.
     trusted_origins: BTreeSet<String>,
     /// The grant book read once, for a check that evaluates many actions in a row (a flow).
     /// While it is held, [`TrustState::evaluate`] uses it instead of reading the book again.
@@ -589,20 +589,19 @@ impl TrustState {
             .insert(origin_of(url).unwrap_or_default());
     }
 
-    /// Sets the origins of the user's allowed site list ([`Self::trusted_origins`]).
+    /// Sets the user's trusted sites ([`super::trusted_sites`]).
     pub fn set_trusted_origins<'a>(&mut self, origins: impl IntoIterator<Item = &'a String>) {
         self.trusted_origins = origins.into_iter().cloned().collect();
     }
 
     /// Whether the injection flag applies to a step on `url`: always, unless every pattern of the
-    /// run was found on a site of the user's allowed list and the step is on one of them too.
+    /// run was found on a trusted site and the step is on one of them too.
     fn injection_applies(&self, url: &str) -> bool {
         if !self.injection {
             return false;
         }
-        let trusted = |origin: &str| !origin.is_empty() && self.trusted_origins.contains(origin);
-        let on_trusted = origin_of(url).is_some_and(|o| trusted(&o));
-        !(on_trusted && self.injection_sources.iter().all(|o| trusted(o)))
+        let trusted = |url: &str| super::trusted_sites::covers(&self.trusted_origins, url);
+        !(trusted(url) && self.injection_sources.iter().all(|o| trusted(o)))
     }
 
     /// Whether an injection pattern was found in a page of this run.

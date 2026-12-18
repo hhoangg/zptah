@@ -189,6 +189,8 @@ pub struct Policy {
     pub blocked_origins: Vec<String>,
     /// When not empty, only these origins may be used (the Mono's allowed list).
     pub allowed_origins: Vec<String>,
+    /// The Mono's trusted sites: fully automatic, only a payment asks (`trusted_sites`).
+    pub trusted_origins: Vec<String>,
     /// `browser_upload` can run: there is a private folder for the copies of uploaded files
     /// ([`ardia::upstream::private_staging_dir`]). Without one the tool is not offered.
     pub uploads: bool,
@@ -203,6 +205,7 @@ impl Policy {
             trust,
             blocked_origins,
             allowed_origins: Vec::new(),
+            trusted_origins: Vec::new(),
             uploads: true,
             site: SiteRules::default(),
         }
@@ -220,6 +223,11 @@ impl Policy {
     /// The same rules with the Mono's allowed origins.
     pub fn with_allowed_origins(mut self, allowed: Vec<String>) -> Self {
         self.allowed_origins = allowed;
+        self
+    }
+    /// The same rules with the Mono's trusted sites.
+    pub fn with_trusted_origins(mut self, trusted: Vec<String>) -> Self {
+        self.trusted_origins = trusted;
         self
     }
     /// The decision for one `tools/call`: the read tools are allowed at every level, the act tools

@@ -6474,6 +6474,7 @@ mod tests {
                         ardia_profile_name: "Work".into(),
                         blocked_origins: vec!["https://bank.example".into()],
                         allowed_origins: vec![],
+                        trusted_origins: vec![],
                         trust: BrowserLevel::ReadOnly,
                         site: Default::default(),
                     });

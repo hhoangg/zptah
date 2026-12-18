@@ -23,6 +23,7 @@ pub mod sites;
 pub mod soul_rules;
 pub mod status;
 pub mod trust;
+pub mod trusted_sites;
 pub mod web_setup;
 pub use trust::BrowserLevel;
 
@@ -62,6 +63,9 @@ pub struct MonoBrowser {
     pub blocked_origins: Vec<String>,
     /// When not empty, only these origins may be used.
     pub allowed_origins: Vec<String>,
+    /// Sites where this Mono's browser is fully automatic: no approval card except a payment
+    /// (see [`trusted_sites`]). Joined with the list for all Monos. Not a restriction.
+    pub trusted_origins: Vec<String>,
     /// How far the Mono may act on its own: read only, act (asks only before risky steps) or full
     /// auto (asks only before a payment; off unless chosen, an older build reads it as read only). A
     /// stored value of a retired level reads as `act`; an unknown value reads as read only, never
@@ -90,6 +94,7 @@ impl MonoBrowser {
     fn policy_with_trust(&self, trust: BrowserLevel) -> gate::Policy {
         gate::Policy::ardia(trust, self.blocked_origins.clone())
             .with_allowed_origins(self.allowed_origins.clone())
+            .with_trusted_origins(self.trusted_origins.clone())
             .with_uploads(uploads_available())
             .with_site(self.site.clone())
     }
@@ -124,7 +129,11 @@ impl MonoBrowser {
             self.ardia_profile_name.clear();
         }
         self.site.normalize(&sites::Registry::bundled());
-        for list in [&mut self.blocked_origins, &mut self.allowed_origins] {
+        for list in [
+            &mut self.blocked_origins,
+            &mut self.allowed_origins,
+            &mut self.trusted_origins,
+        ] {
             let mut seen = Vec::new();
             for origin in list.iter() {
                 if let Ok(origin) = normalize_origin(origin) {

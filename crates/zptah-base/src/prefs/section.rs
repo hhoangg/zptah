@@ -24,6 +24,10 @@ pub enum Section {
     /// Monos. A Mono's own page holds only its exceptions.
     #[serde(rename = "site-adapters")]
     SiteAdapters,
+    /// Settings > Browser > Trusted sites: the sites where every Mono's browser is fully automatic
+    /// (only a payment asks). A Mono's own page adds its own.
+    #[serde(rename = "trusted-sites")]
+    TrustedSites,
     /// The services that feed the Inbox (it was the Inbox page).
     Integrations,
     /// Project settings, worktrees and the archive.
@@ -108,7 +112,7 @@ impl<'de> Deserialize<'de> for Section {
 
 impl Section {
     /// Every page, in search order.
-    pub const ALL: [Section; 16] = [
+    pub const ALL: [Section; 17] = [
         Section::General,
         Section::Remote,
         Section::Devices,
@@ -124,6 +128,7 @@ impl Section {
         Section::Projects,
         Section::Chief,
         Section::SiteAdapters,
+        Section::TrustedSites,
         Section::Advanced,
     ];
     /// Opens a Settings page by the id a link, command or saved value carries: a page id or an
@@ -174,6 +179,7 @@ impl Section {
             Section::Monos => "monos",
             Section::Chief => "chief",
             Section::SiteAdapters => "site-adapters",
+            Section::TrustedSites => "trusted-sites",
             Section::Integrations => "integrations",
             Section::Projects => "projects",
             Section::Advanced => "advanced",
@@ -198,6 +204,7 @@ impl Section {
             Section::Monos => "Monos",
             Section::Chief => "Chief",
             Section::SiteAdapters => "Site adapters",
+            Section::TrustedSites => "Trusted sites",
             Section::Integrations => "Integrations",
             Section::Projects => "Projects",
             Section::Advanced => "Advanced",
@@ -235,6 +242,9 @@ impl Section {
             }
             Section::SiteAdapters => {
                 "The reads a Mono can make in one call from common sites, for all Monos: which adapters and public channels run, their defaults and their health."
+            }
+            Section::TrustedSites => {
+                "Sites where every Mono's browser is fully automatic: no approval card, except a payment."
             }
             Section::Integrations => {
                 "Services that feed the Inbox: connect GitHub, GitLab, Jira and more."
@@ -278,6 +288,9 @@ impl Section {
             Section::SiteAdapters => {
                 "browser site read adapters structured github hacker news arxiv youtube reddit wikipedia stack overflow npm pypi crates lobsters dev.to bluesky v2ex public channel health check ardia"
             }
+            Section::TrustedSites => {
+                "browser trusted sites fully automatic approval card ask allow chatgpt prompt injection full auto"
+            }
             Section::Integrations => {
                 "inbox github gitlab linear jira clickup atlassian azure devops connect token integration sources"
             }
@@ -305,6 +318,7 @@ impl Section {
             Section::Monos => "ghost",
             Section::Chief => "sparkles",
             Section::SiteAdapters => "globe",
+            Section::TrustedSites => "globe",
             Section::Integrations => "inbox-hi",
             Section::Projects => "folder-tree",
             Section::Advanced => "settings",

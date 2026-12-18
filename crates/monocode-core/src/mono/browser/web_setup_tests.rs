@@ -14,6 +14,7 @@ fn on() -> MonoBrowser {
         ardia_profile_name: "Mono profile".into(),
         blocked_origins: vec!["https://bank.example".into()],
         allowed_origins: vec!["https://a.example".into(), "https://b.example".into()],
+        trusted_origins: vec![],
         trust: BrowserLevel::FullAuto,
         site: Default::default(),
     }

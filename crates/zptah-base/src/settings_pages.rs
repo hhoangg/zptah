@@ -71,6 +71,8 @@ pub trait PageHost {
     fn chief(&self) -> Option<AnyView>;
     /// The Site adapters page view, once the app installed it.
     fn site_adapters(&self) -> Option<AnyView>;
+    /// The Trusted sites page view, once the app installed it.
+    fn trusted_sites(&self) -> Option<AnyView>;
     fn group(
         &self,
         id: Option<&'static str>,

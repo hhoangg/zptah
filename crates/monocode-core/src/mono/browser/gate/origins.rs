@@ -31,10 +31,6 @@ impl Origins {
             blocked: clean(blocked),
         }
     }
-    /// The allowed list (normalized origins); empty when every site may be used.
-    pub fn allowed(&self) -> &[String] {
-        &self.allowed
-    }
     /// `Ok` when the page at `url` may be read.
     pub fn check(&self, url: &str) -> Result<(), ReadRefusal> {
         let Some(origin) = origin_of(url) else {

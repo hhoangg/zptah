@@ -1823,8 +1823,8 @@ fn a_pointer_row_keeps_what_it_hit_and_the_command_in_the_summary_suffix() {
 }
 
 #[test]
-fn an_injection_found_on_an_allowed_site_does_not_make_ordinary_steps_there_ask() {
-    // A chat site the user put on the allowed list answers in sentences that read like
+fn an_injection_found_on_a_trusted_site_does_not_make_ordinary_steps_there_ask() {
+    // A chat site the user put on the trusted list answers in sentences that read like
     // instructions. Typing the next message and clicking Send there must not ask for that.
     let chat = "https://chatgpt.com".to_owned();
     let mut s = state();
@@ -1837,7 +1837,7 @@ fn an_injection_found_on_an_allowed_site_does_not_make_ordinary_steps_there_ask(
     let eval = s.evaluate(&act(), &typed);
     assert!(
         !eval.categories.contains(&Category::Injection),
-        "typing on the allowed site: {eval:?}"
+        "typing on the trusted site: {eval:?}"
     );
     assert_eq!(eval.decision, Decision::Allow);
     let send = click(&args, "https://chatgpt.com/c/123", "Send prompt");
@@ -1859,7 +1859,7 @@ fn an_injection_found_on_an_allowed_site_does_not_make_ordinary_steps_there_ask(
         },
     );
     assert!(!hand.categories.contains(&Category::Injection));
-    // A hard ask still asks there: a payment is not lifted by the allowed list.
+    // A hard ask still asks there: a payment is not lifted by the trusted list.
     let pay = click(&args, "https://chatgpt.com/checkout", "Pay now");
     assert!(matches!(
         s.evaluate(&act(), &pay).decision,
@@ -1868,7 +1868,7 @@ fn an_injection_found_on_an_allowed_site_does_not_make_ordinary_steps_there_ask(
 }
 
 #[test]
-fn an_injection_still_asks_off_the_allowed_list_or_from_an_unlisted_page() {
+fn an_injection_still_asks_off_the_trusted_list_or_from_an_unlisted_page() {
     let chat = "https://chatgpt.com".to_owned();
     let args = json!({});
     let typed_on = |url: &'static str| {
@@ -1877,7 +1877,7 @@ fn an_injection_still_asks_off_the_allowed_list_or_from_an_unlisted_page() {
         a.typed = Some("hello there");
         a
     };
-    // Found on the allowed site, the step is on another site: it asks.
+    // Found on the trusted site, the step is on another site: it asks.
     let mut s = state();
     s.set_trusted_origins([&chat]);
     s.flag_injection_from("https://chatgpt.com/c/1");
@@ -1885,13 +1885,13 @@ fn an_injection_still_asks_off_the_allowed_list_or_from_an_unlisted_page() {
         .evaluate(&act(), &typed_on("https://mail.example/compose"))
         .categories
         .contains(&Category::Injection));
-    // Found on a site that is not on the list: a step on the allowed site asks too.
+    // Found on a site that is not on the list: a step on the trusted site asks too.
     s.flag_injection_from("https://evil.example/");
     assert!(s
         .evaluate(&act(), &typed_on("https://chatgpt.com/c/1"))
         .categories
         .contains(&Category::Injection));
-    // An injection of unknown origin, or with no allowed list, asks as before.
+    // An injection of unknown origin, or with no trusted site, asks as before.
     let mut s = state();
     s.set_trusted_origins([&chat]);
     s.flag_injection();
