@@ -8,8 +8,7 @@
 //!
 //! The classes stay as data: the action log files every row under one.
 //!
-//! Everything here is pure data and checks; the app enforces [`decide`] at its one `app_call`
-//! choke point.
+//! Everything here is pure data and checks; the app's one `app_call` choke point logs every call.
 use super::browser::copy::Lang;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
