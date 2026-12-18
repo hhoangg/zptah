@@ -24,6 +24,11 @@ export interface ContextMeterMenuProps {
   compactReason: string | null;
   /** Why New session with summary cannot run; `null` when it can. */
   handoffReason: string | null;
+  /**
+   * Whether New session with summary is offered at all. `false` for a Mono's chat (the Chief too): the new session
+   * would be a plain one without the Mono's soul, memory and checkpoint, so only Compact now stays. Default `true`.
+   */
+  showHandoff?: boolean;
   /** Why the window cannot be changed (a read-only device); `null` when it can. */
   windowReason: string | null;
   /** The action in flight: it disables the others. */
@@ -83,7 +88,7 @@ export function ContextBar({ meter }: { meter: ContextMeterModel }) {
   );
 }
 
-export function ContextMeterMenu({ meter, compactReason, handoffReason, windowReason, pending, onOpenChange, onCompact, onHandoff, onPickWindow }: ContextMeterMenuProps) {
+export function ContextMeterMenu({ meter, compactReason, handoffReason, showHandoff = true, windowReason, pending, onOpenChange, onCompact, onHandoff, onPickWindow }: ContextMeterMenuProps) {
   const reasonId = useId();
   const warn = meter.level === "warn";
   return (
@@ -132,22 +137,26 @@ export function ContextMeterMenu({ meter, compactReason, handoffReason, windowRe
             {compactReason}
           </p>
         ) : null}
-        <DropdownMenuItem
-          disabled={handoffReason !== null || pending !== null}
-          aria-describedby={handoffReason ? `${reasonId}-handoff` : undefined}
-          onSelect={onHandoff}
-          data-testid="context-handoff"
-        >
-          <Icon name="compose" size={16} className="shrink-0 text-muted-text" />
-          <span className="min-w-0 flex-1">
-            <span className="block font-medium">{pending === "handoff" ? "Starting…" : "New session with summary"}</span>
-            <span className="block text-caption text-muted-text">Same model, starts from a brief of this one.</span>
-          </span>
-        </DropdownMenuItem>
-        {handoffReason ? (
-          <p id={`${reasonId}-handoff`} className="px-3 pb-1.5 text-caption text-muted-text" data-testid="context-handoff-reason">
-            {handoffReason}
-          </p>
+        {showHandoff ? (
+          <>
+          <DropdownMenuItem
+            disabled={handoffReason !== null || pending !== null}
+            aria-describedby={handoffReason ? `${reasonId}-handoff` : undefined}
+            onSelect={onHandoff}
+            data-testid="context-handoff"
+          >
+            <Icon name="compose" size={16} className="shrink-0 text-muted-text" />
+            <span className="min-w-0 flex-1">
+              <span className="block font-medium">{pending === "handoff" ? "Starting…" : "New session with summary"}</span>
+              <span className="block text-caption text-muted-text">Same model, starts from a brief of this one.</span>
+            </span>
+          </DropdownMenuItem>
+          {handoffReason ? (
+            <p id={`${reasonId}-handoff`} className="px-3 pb-1.5 text-caption text-muted-text" data-testid="context-handoff-reason">
+              {handoffReason}
+            </p>
+          ) : null}
+          </>
         ) : null}
         {meter.window ? (
           <>

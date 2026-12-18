@@ -3299,7 +3299,10 @@ impl Shell {
             let id = match self.mobile_target(&conversation, &request.device, cx)? {
                 Target::Session(id) => id,
                 Target::Mono(_) | Target::Chief => {
-                    return Err(policy::Code::UnsupportedTarget.failure());
+                    return Err(Failure::coded(
+                        policy::Code::UnsupportedTarget.as_str(),
+                        zptah_conversation::conversation::MONO_HANDOFF_REFUSAL,
+                    ));
                 }
             };
             // A cloud session's new chat would have to start on its instance: not from a device yet.
@@ -8070,6 +8073,49 @@ mod tests {
                     panic!("a running turn must refuse the handoff");
                 };
                 assert!(error.contains("Wait for the current turn"), "{error}");
+            })
+            .unwrap();
+    }
+
+    /// `sessions.handoff` for a Mono's chat or the Chief goes through the host handler, whose
+    /// `Target::Mono` / `Target::Chief` branch refuses with the reason and keeps the code.
+    #[gpui::test]
+    fn a_handoff_of_a_mono_or_the_chief_is_refused_with_the_reason_and_the_code(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (window, _, _) = super::super::tests::window(cx);
+        let (id, _) = new_mono(&window, cx);
+        window
+            .update(cx, |shell, window, cx| {
+                shell.mono_manager().update(cx, |monos, _| {
+                    monos.prefs.monos = true;
+                    monos.roster.chief = Some(monocode_core::mono::chief::Chief {
+                        enabled: true,
+                        ..Default::default()
+                    });
+                });
+                for conversation in [format!("mono:{id}"), policy::CHIEF_CONVERSATION.to_owned()] {
+                    let answer = ask(
+                        shell,
+                        window,
+                        cx,
+                        &web(None, None),
+                        "sessions.handoff",
+                        json!({"conversationId": conversation}),
+                    );
+                    let Some(Err(failure)) = answer else {
+                        panic!("{conversation}: the handoff must be refused at once: {answer:?}");
+                    };
+                    assert_eq!(
+                        failure,
+                        Failure::coded(
+                            policy::Code::UnsupportedTarget.as_str(),
+                            zptah_conversation::conversation::MONO_HANDOFF_REFUSAL,
+                        ),
+                        "{conversation}"
+                    );
+                    assert!(failure.error.contains("Compact now"), "{failure:?}");
+                }
             })
             .unwrap();
     }

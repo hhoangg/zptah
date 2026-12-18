@@ -39,7 +39,9 @@ use super::*;
 use crate::mono::browser::ardia::runner::literal_value;
 use crate::mono::browser::copy::{ActionDesc, CardFacts};
 use crate::mono::browser::risk::decide::Decision;
-use crate::mono::browser::risk::signals::{registrable_domain_of, resubmit_risk, site_category};
+use crate::mono::browser::risk::signals::{
+    is_resend_risk, registrable_domain_of, resend_risk, resubmit_risk, site_category,
+};
 use crate::mono::browser::risk::Category;
 use crate::mono::browser::trust::approval::{
     offers_conversation, NoticeKind, Outcome, Request, UserAnswer,
@@ -1261,6 +1263,19 @@ impl ArdiaUpstream {
         // beacons and XHR a page fires on every click do not.
         let committed = changes["url"]["to"].as_str().filter(|u| !u.is_empty());
         let docs = fresh::committed_posts(&changes["network"], committed);
+        // The risk of the form that was sent, kept with its answer: the page it was on, every
+        // document it went through (a payment provider too) and what the act was judged to be
+        // (a click on a card form), so a generic answer page (`/submit`) still resends a payment.
+        let mut risk = BTreeSet::new();
+        if !docs.is_empty() {
+            let through = fresh::document_urls(&changes["network"]);
+            risk = resend_risk(
+                std::iter::once(read.url.as_str())
+                    .chain(through.iter().map(String::as_str))
+                    .chain(docs.iter().map(String::as_str)),
+            );
+            risk.extend(ev.categories.iter().copied().filter(|c| is_resend_risk(*c)));
+        }
         self.conv(id, |c| {
             if docs.is_empty() {
                 // Another address was reached some other way: that document is not a POST.
@@ -1268,11 +1283,14 @@ impl ArdiaUpstream {
                     c.on_post.remove(&read.tab);
                 }
             } else {
-                c.post_entries
-                    .entry(read.tab.clone())
-                    .or_default()
-                    .extend(docs.iter().map(|u| fresh::without_fragment(u).to_owned()));
-                c.on_post.insert(read.tab.clone());
+                let entries = c.post_entries.entry(read.tab.clone()).or_default();
+                for u in &docs {
+                    entries
+                        .entry(fresh::without_fragment(u).to_owned())
+                        .or_default()
+                        .extend(risk.iter().copied());
+                }
+                c.on_post.insert(read.tab.clone(), risk.clone());
             }
         });
         let mut head = plan.summary.clone();
@@ -1856,46 +1874,61 @@ impl ArdiaUpstream {
     /// POST only when it was reached by a form and its address is a recorded one). When the
     /// history can not be read, back and forward do not ask, and a reload asks only when the
     /// tab's current document came from a POST. It is an unclear step: never granted for the
-    /// conversation. `Ok(true)`: the move lands on such a page and the user allowed it.
-    pub(super) fn ask_before_history(&self, id: i64, command: &str) -> Result<bool, String> {
+    /// conversation. The resend keeps the risk of the form that produced the page (a payment
+    /// form answered on a generic `/submit` page asks at Full auto). `Ok(Some(risk))`: the move
+    /// lands on such a page and the user allowed it; `risk` is that form's risk.
+    pub(super) fn ask_before_history(
+        &self,
+        id: i64,
+        command: &str,
+    ) -> Result<Option<BTreeSet<Category>>, String> {
         let (tool, desc, going) = match command {
             "back" => ("browser_back", ActionDesc::GoBack, "going back to"),
             "forward" => ("browser_forward", ActionDesc::GoForward, "going forward to"),
             _ => ("browser_reload", ActionDesc::Reload, "reloading"),
         };
         let Some(tab) = self.conv(id, |c| c.bound.clone()) else {
-            return Ok(false);
+            return Ok(None);
         };
         let (recorded, on_post, halted, page) = self.conv(id, |c| {
             (
                 c.post_entries.get(&tab).cloned().unwrap_or_default(),
-                c.on_post.contains(&tab),
+                c.on_post.get(&tab).cloned(),
                 c.halted.contains(&tab),
                 c.page.clone(),
             )
         });
         // The fast path: nothing of this tab was ever a POST answer (a halted tab fails later).
-        if (recorded.is_empty() && !on_post) || halted {
-            return Ok(false);
+        if (recorded.is_empty() && on_post.is_none()) || halted {
+            return Ok(None);
         }
+        let mut form_risk: BTreeSet<Category> = BTreeSet::new();
         let target = match self.history_target(id, command) {
             Some((url, transition)) => {
                 // The current page came from a form (also a lost flow that wrote, which records
                 // no address): its reload asks.
-                let known = recorded.contains(fresh::without_fragment(&url))
-                    || (command == "reload" && on_post);
+                let entry = recorded.get(fresh::without_fragment(&url));
+                let current = on_post.as_ref().filter(|_| command == "reload");
+                let known = entry.is_some() || current.is_some();
                 // A reload of the page that came from the POST keeps asking even when the entry
                 // no longer says it was reached by a form (a reload changes that).
                 // A reload that was allowed makes Chrome call the entry `reload`.
-                let by_form = matches!(transition.as_str(), "form_submit" | "reload")
-                    || (command == "reload" && on_post);
+                let by_form =
+                    matches!(transition.as_str(), "form_submit" | "reload") || current.is_some();
                 if !(known && by_form) {
-                    return Ok(false);
+                    return Ok(None);
                 }
+                form_risk.extend(entry.into_iter().flatten().copied());
+                form_risk.extend(current.into_iter().flatten().copied());
                 url
             }
-            None if command == "reload" && on_post => page.clone(),
-            None => return Ok(false),
+            None => match on_post.as_ref().filter(|_| command == "reload") {
+                Some(current) => {
+                    form_risk.extend(current.iter().copied());
+                    page.clone()
+                }
+                None => return Ok(None),
+            },
         };
         let Some(act) = self.config().act else {
             return Err(NO_ACT.into());
@@ -1913,6 +1946,8 @@ impl ArdiaUpstream {
         // (`block: payment on …`) apply to it.
         let mut categories: BTreeSet<Category> = [Category::Unclear].into_iter().collect();
         categories.extend(resubmit_risk(&target));
+        // The form that produced the page: a payment form answered on a generic page.
+        categories.extend(form_risk.iter().copied());
         let signals = self
             .with_trust(id, |state, cfg| {
                 state.hand_card_signals(
@@ -1974,7 +2009,7 @@ impl ArdiaUpstream {
                     &ev.reason,
                     Some(card).filter(|c| !c.is_empty()),
                 );
-                Ok(true)
+                Ok(Some(form_risk.clone()))
             }
             Err((text, audit, card)) => {
                 self.row(

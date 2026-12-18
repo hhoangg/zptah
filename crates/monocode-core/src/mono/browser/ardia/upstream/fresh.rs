@@ -602,6 +602,24 @@ pub fn committed_posts(requests: &Value, committed: Option<&str>) -> Vec<String>
     out
 }
 
+/// Every main document a set of requests loaded, with any method, in order: the form's own
+/// address, each redirect (also to another site, a payment provider) and the answer.
+pub fn document_urls(requests: &Value) -> Vec<String> {
+    requests
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|n| {
+            n["type"]
+                .as_str()
+                .is_some_and(|t| t.eq_ignore_ascii_case("document"))
+        })
+        .filter_map(|n| n["url"].as_str())
+        .filter(|u| !u.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// An address without its fragment, to compare a recorded address with a history entry.
 pub fn without_fragment(url: &str) -> &str {
     url.split('#').next().unwrap_or(url)

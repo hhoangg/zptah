@@ -315,6 +315,24 @@ pub fn segment_matches(seg: &str, list: &[String]) -> bool {
 /// [`Category::Payment`], [`Category::SensitiveSite`] and [`Category::AccountSecurity`], which
 /// Full auto never answers (`full_auto_asks`). Empty for an ordinary page (a search, a
 /// comment, a filter form).
+/// The risk a page that answered a form sent with POST carries into a resend (a reload, back or
+/// forward onto it): [`resubmit_risk`] of every address the form went through, the page the form
+/// was on, the address it was sent to, each document in between (a payment provider the bank or
+/// shop redirected through) and the answer. A payment form on `/checkout/payment` that answers on
+/// a generic `/submit`, `/process` or `/callback` page keeps its resend a payment.
+pub fn resend_risk<'a>(urls: impl IntoIterator<Item = &'a str>) -> BTreeSet<Category> {
+    urls.into_iter().flat_map(resubmit_risk).collect()
+}
+
+/// Whether a category of the act that sent a form (a click on a card or payment form) carries
+/// into its resend: the ones [`resubmit_risk`] gives, which Full auto never answers.
+pub fn is_resend_risk(c: Category) -> bool {
+    matches!(
+        c,
+        Category::Payment | Category::SensitiveSite | Category::AccountSecurity
+    )
+}
+
 pub fn resubmit_risk(url: &str) -> BTreeSet<Category> {
     let mut out = BTreeSet::new();
     if site_category(url).is_some() {

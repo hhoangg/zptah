@@ -25,6 +25,8 @@ mod history;
 #[cfg(test)]
 pub(crate) use history::previews_sent;
 mod mobile;
+/// Why a Mono's chat has no "New session with summary" (desktop button hidden, `sessions.handoff` refused).
+pub const MONO_HANDOFF_REFUSAL: &str = "A Mono keeps its soul, memory and checkpoint only in its own chat, so it has no new session with a summary. Use Compact now instead";
 mod mobile_commands;
 mod mobile_pending_send;
 mod mono;
@@ -3716,8 +3718,10 @@ impl Conversation {
             self.branch.clone()
         };
         let show_context = self.context_meter_state(cx).is_some() || draft;
+        // A session of a Mono has no "New session with summary": the new chat would not be the Mono.
+        let handoff = self.settings.mono.is_none();
         let context_meter =
-            show_context.then(|| self.context_meter_button("context-meter", 22., true, cx));
+            show_context.then(|| self.context_meter_button("context-meter", 22., handoff, cx));
         div()
             .min_w_0()
             .flex()
@@ -5563,6 +5567,86 @@ mod menu_tests {
         assert_eq!(transfer.through.len(), 2);
         window
             .update(visual, |view, _, _| assert!(!view.context_open))
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_meter_popover_of_a_mono_chat_has_no_new_session_with_summary(cx: &mut TestAppContext) {
+        let window = conversation(cx);
+        window
+            .update(cx, |view, _, cx| {
+                claude_with_usage(view, 90_000, 1_000_000);
+                view.summary.has_messages = true;
+                view.summary.provider_id = Some("provider-session".into());
+                view.settings.mono = Some(monocode_core::agent::MonoContext {
+                    mono: Default::default(),
+                    root: "/fixture".into(),
+                    executable: "/fixture/binary".into(),
+                    browser_database: None,
+                    role: Default::default(),
+                });
+                view.context_open = true;
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("compact-now").is_some());
+        assert!(
+            visual.debug_bounds("new-session-with-summary").is_none(),
+            "a plain session would not be the Mono"
+        );
+        // The guard is the only thing standing between a Mono and a plain session: with history
+        // present, the same call on a normal session emits a `Transfer`.
+        let transfers = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = transfers.clone();
+        let _subscription = window
+            .update(visual, |_, _, cx| {
+                cx.subscribe(&cx.entity(), move |_, _, _: &Transfer, _| {
+                    counted.set(counted.get() + 1)
+                })
+            })
+            .unwrap();
+        window
+            .update(visual, |view, _, cx| {
+                view.transcript.update(cx, |transcript, cx| {
+                    transcript.patch(
+                        0,
+                        vec![monocode_core::transcript::Row {
+                            role: "user".into(),
+                            text: "Review the footer".into(),
+                            first: true,
+                            sent_at: None,
+                        }],
+                        cx,
+                    )
+                });
+                assert!(!view.transcript.read(cx).history_rows().is_empty());
+                view.new_session_with_summary(cx);
+            })
+            .unwrap();
+        // Events reach their subscribers when the update ends.
+        assert_eq!(transfers.get(), 0, "a Mono's chat must emit no Transfer");
+        window
+            .update(visual, |view, _, cx| {
+                view.settings.mono = None;
+                view.new_session_with_summary(cx);
+            })
+            .unwrap();
+        assert_eq!(transfers.get(), 1, "a normal session does emit one");
+        window
+            .update(visual, |view, _, cx| {
+                view.settings.mono = Some(monocode_core::agent::MonoContext {
+                    mono: Default::default(),
+                    root: "/fixture".into(),
+                    executable: "/fixture/binary".into(),
+                    browser_database: None,
+                    role: Default::default(),
+                });
+                let refused = view.mobile_handoff(cx);
+                assert_eq!(refused.err().as_deref(), Some(MONO_HANDOFF_REFUSAL));
+            })
             .unwrap();
     }
 }
