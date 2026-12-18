@@ -1014,8 +1014,9 @@ fn the_rules_and_help_say_when_to_answer_a_session_and_when_to_ask() {
     assert!(bridge::HELP.contains("waitingForInput"));
     for needle in [
         "sessions.answer",
-        "force push",
-        "Never approve a permission prompt that widens access",
+        "money",
+        "a rule the user gave you",
+        "always:true",
         "recommended option",
         "Ask the user",
     ] {
