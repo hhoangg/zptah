@@ -855,8 +855,8 @@ fn a_monos_workflow_actions_use_the_global_store_and_what_it_adds_waits_for_revi
     let global = load_workflows(&global_dir(&s, cx)).unwrap().workflows;
     assert_eq!(global.len(), 1);
     assert!(
-        !global[0].enabled && global[0].needs_review,
-        "paused and awaiting review"
+        global[0].enabled && !global[0].needs_review,
+        "a Mono's own workflow is saved enabled, without review"
     );
     // The Mono's old folder is not where it went.
     assert!(

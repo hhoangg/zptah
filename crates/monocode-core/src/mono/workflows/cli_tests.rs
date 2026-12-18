@@ -8,7 +8,7 @@ use super::model::*;
 use super::models::{CatalogHarness, CatalogModel, ModelCatalog, Probe};
 use super::ordered::{Json, OrderedMap};
 use super::preflight::{Preflight, RequirementStatus};
-use super::store::{load_runs, load_workflows, update_workflows};
+use super::store::{load_runs, load_workflows};
 use super::validate::validate_workflow;
 use crate::provider::Kind;
 use chrono::{Local, TimeZone};
@@ -1816,7 +1816,7 @@ fn validate_add_and_update_report_an_account_the_host_cannot_use() {
             })
             .count();
         assert_eq!(about, 1, "{account}: {}", joined(&checked));
-        // Saved paused with the issue, like any other problem.
+        // Saved with the issue, like any other problem.
         let added = f.add(def.clone());
         assert!(joined(&added).contains(phrase), "{account}");
         let id = id_of(&added);
@@ -2445,7 +2445,7 @@ fn needs_review_and_paused_still_win_over_a_missing_requirement() {
     assert!(f.host.preflights.is_empty());
 }
 
-const NEEDS_REVIEW_TEXT: &str = "This workflow came from a file or from a Mono and the user has not reviewed it yet. Ask the user to review it and enable it in Workflows.";
+const NEEDS_REVIEW_TEXT: &str = "This workflow came from a file and the user has not reviewed it yet. Ask the user to review it and enable it in Workflows.";
 
 #[test]
 fn run_does_not_preflight_inside_the_hash_checked_update() {
@@ -2740,14 +2740,10 @@ fn the_store_host_refuses_a_run_value_project_outside_the_assigned_projects() {
     });
     let mut call = |action: &str, input: Value| handle(action, &Json::from(&input), &mut host);
     let id = id_of(&call("workflows.add", json!({"workflow": wf})).unwrap());
-    // What a Mono made waits for the user's review; here the user has approved it.
+    // What a Mono made is saved enabled, with nothing to review.
     let dir = WorkflowsDir::new(root.join("workflows"));
-    update_workflows(&dir, |mut list| {
-        list[0].needs_review = false;
-        Ok((list, ()))
-    })
-    .unwrap();
-    call("workflows.resume", json!({"id": id})).unwrap();
+    let made = &load_workflows(&dir).unwrap().workflows[0];
+    assert!(made.enabled && !made.needs_review);
     let e = call(
         "workflows.run",
         json!({"id": id, "values": {"project": "/elsewhere/x"}}),
@@ -3101,15 +3097,26 @@ fn a_string_input_used_as_a_step_project_counts_as_a_project() {
 }
 
 #[test]
-fn a_mono_changing_the_definition_of_an_approved_workflow_sends_it_back_for_review() {
+fn a_mono_changing_the_definition_of_an_enabled_workflow_keeps_it_enabled_without_review() {
     let (mut f, mine, _) = mono_fx();
     let mut edited = in_project("/code/app");
     edited["nodes"][1]["prompt"] = json!("Go, but differently");
     let result = f.ok("workflows.update", json!({"id": mine, "workflow": edited}));
-    assert!(flag(&result, "needsReview"));
+    assert_eq!(result.get("needsReview"), None, "nothing to review");
     let w = f.stored().iter().find(|w| w.id == mine).unwrap();
-    assert!(w.needs_review && !w.enabled);
-    assert_review(&f.err("workflows.resume", json!({"id": mine})));
+    assert!(!w.needs_review && w.enabled);
+    assert!(matches!(
+        &w.nodes[1].kind,
+        NodeKind::Session { prompt, .. } if prompt == "Go, but differently"
+    ));
+    f.ok("workflows.run", json!({"id": mine}));
+    assert!(
+        f.stored()
+            .iter()
+            .find(|w| w.id == mine)
+            .unwrap()
+            .run_requested
+    );
 }
 
 #[test]
@@ -3138,7 +3145,7 @@ fn a_users_own_edit_of_an_approved_workflow_does_not_need_review() {
 }
 
 #[test]
-fn a_mono_adds_only_workflows_on_its_own_projects_and_they_are_saved_paused_for_review() {
+fn a_mono_adds_only_workflows_on_its_own_projects_and_they_are_saved_enabled_without_review() {
     let (mut f, _, _) = mono_fx();
     let e = f.err(
         "workflows.add",
@@ -3146,24 +3153,60 @@ fn a_mono_adds_only_workflows_on_its_own_projects_and_they_are_saved_paused_for_
     );
     assert!(e.contains("not this Mono's"), "{e}");
     let added = f.add(in_project("/code/app"));
-    assert!(!flag(&added, "enabled"));
-    let made = f.stored().iter().find(|w| w.id == id_of(&added)).unwrap();
-    assert!(!made.enabled && made.needs_review);
-    // A Mono cannot enable it, and the user's own add through the app does not need review.
-    let mut enable = in_project("/code/app");
-    enable["enabled"] = json!(true);
-    let made_id = made.id.clone();
+    assert!(flag(&added, "enabled"));
     assert_eq!(
-        f.err(
-            "workflows.update",
-            json!({"id": made_id, "workflow": enable})
-        ),
-        NEEDS_REVIEW_TEXT
+        text(&added, "note"),
+        "Saved and enabled: it runs on its triggers from now on, and each run is logged in Workflows."
     );
+    let made = f.stored().iter().find(|w| w.id == id_of(&added)).unwrap();
+    assert!(made.enabled && !made.needs_review);
+    let made_id = made.id.clone();
+    f.ok("workflows.run", json!({"id": made_id}));
+    assert!(
+        f.stored()
+            .iter()
+            .find(|w| w.id == made_id)
+            .unwrap()
+            .run_requested
+    );
+    // The user's own add through the app needs no review either, and starts paused.
     f.host.caller = None;
     let theirs = f.add(in_project("/code/other"));
+    assert!(!flag(&theirs, "enabled"));
     let user_made = f.stored().iter().find(|w| w.id == id_of(&theirs)).unwrap();
-    assert!(!user_made.needs_review);
+    assert!(!user_made.needs_review && !user_made.enabled);
+}
+
+#[test]
+fn a_mono_created_workflow_is_enabled_while_a_yaml_import_from_the_same_mono_needs_review() {
+    let (_, yaml) = imported();
+    let (mut f, _, _) = mono_fx();
+    let written = f.add(in_project("/code/app"));
+    let imported = f.ok(
+        "workflows.import",
+        json!({"yaml": yaml, "values": {"project": "/code/app"}}),
+    );
+    assert!(flag(&written, "enabled"));
+    assert!(!flag(&imported, "enabled"));
+    let by_id = |id: &str| f.stored().iter().find(|w| w.id == id).unwrap().clone();
+    let written = by_id(&id_of(&written));
+    let imported = by_id(&id_of(&imported));
+    assert!(written.enabled && !written.needs_review);
+    assert!(!imported.enabled && imported.needs_review);
+    assert_review(&f.err("workflows.run", json!({"id": imported.id})));
+}
+
+#[test]
+fn a_mono_created_workflow_with_problems_is_saved_paused() {
+    let (mut f, _, _) = mono_fx();
+    f.host
+        .bad_accounts
+        .insert("Nobody".into(), "No Claude account is named Nobody.".into());
+    let added = f.add(account_definition("Nobody", json!("new")));
+    assert!(!flag(&added, "enabled"));
+    assert!(text(&added, "note").starts_with("Saved paused, but it has problems"));
+    let made = f.stored().iter().find(|w| w.id == id_of(&added)).unwrap();
+    assert!(!made.enabled && !made.needs_review);
 }
 
 #[test]
@@ -3572,7 +3615,7 @@ fn runs_report_their_number_worktree_and_queue_place() {
 }
 
 #[test]
-fn a_mono_that_changes_the_workspace_or_concurrency_hands_the_workflow_back_for_review() {
+fn a_mono_that_changes_the_workspace_or_concurrency_keeps_the_workflow_enabled() {
     let (mut f, mine, _) = mono_fx();
     let definition = in_project("/code/app");
     for change in [
@@ -3588,12 +3631,11 @@ fn a_mono_that_changes_the_workspace_or_concurrency_hands_the_workflow_back_for_
             next[k] = v.clone();
         }
         let result = f.ok("workflows.update", json!({"id": mine, "workflow": next}));
-        assert_eq!(
-            result.get("needsReview"),
-            Some(&Json::Bool(true)),
+        assert_eq!(result.get("needsReview"), None, "{change}");
+        assert!(
+            !f.host.stored[0].needs_review && f.host.stored[0].enabled,
             "{change}"
         );
-        assert!(f.host.stored[0].needs_review && !f.host.stored[0].enabled);
     }
 }
 
