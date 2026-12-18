@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PrecacheStrategy } from "workbox-precaching/PrecacheStrategy.js";
 import { generateURLVariations } from "workbox-precaching/utils/generateURLVariations.js";
-import { LANDING_ROUTES_SHARED_WITH_APP, LANDING_WINDOW_ROUTES } from "../../../worker/src/landingRoutes";
+import { LANDING_ROUTES_SHARED_WITH_APP, LANDING_WINDOW_ROUTES } from "../../../worker/src/landingRoutes.ts";
 import { NAVIGATION_DENYLIST, NAVIGATION_FALLBACK, RUNTIME_CACHE_ROUTES, isWorkerDecidedNavigation, isNeverCached, isShellNavigation, precacheShellUnderFallback, rejectRedirectedPrecache } from "./routing";
 
 const swSource = readFileSync(path.resolve(import.meta.dirname, "../sw.ts"), "utf8");

@@ -1,7 +1,7 @@
 // What the service worker may cache and answer (architecture.md 3.5, security.md). Pure data and
 // predicates, no service worker globals, so a unit test can read it and check-dist can compare it with
 // the built sw.js. sw.ts wires it into Workbox; vite.config.ts uses precacheShellUnderFallback for the precache manifest.
-import { LANDING_ROUTES_SHARED_WITH_APP, LANDING_WINDOW_ROUTES } from "../../../worker/src/landingRoutes";
+import { LANDING_ROUTES_SHARED_WITH_APP, LANDING_WINDOW_ROUTES } from "../../../worker/src/landingRoutes.ts";
 
 /**
  * The URL the shell document is precached under, and that every navigation falls back to. Not `/index.html`: the
