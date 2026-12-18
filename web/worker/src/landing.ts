@@ -10,19 +10,16 @@
 import type { Hono } from "hono";
 import type { AppEnv } from "./http.ts";
 import { readSessionToken } from "./modules/sessions/session.ts";
+import { LANDING_ROUTES_SHARED_WITH_APP, LANDING_WINDOW_ROUTES } from "./landingRoutes.ts";
 
 /** Where the landing build puts its page inside the assets directory (web/landing/build.mjs). */
 export const LANDING_ASSET_PATH = "/landing/";
 /** The privacy policy page, built next to the landing page. */
 export const PRIVACY_ASSET_PATH = "/landing/privacy/";
 
-/**
- * The windows of the landing page that have their own URL (web/landing/src/html/page.mjs WINDOWS, without the Workshop at
- * `/`). The build writes landing/<route>/index.html for each; web/landing/test/build.test.mjs checks the two lists match.
- */
-export const LANDING_WINDOW_ROUTES = ["product", "download", "docs", "changelog", "about", "terminal", "chat", "iphone", "adopt", "trash"] as const;
+export { LANDING_WINDOW_ROUTES } from "./landingRoutes.ts";
 /** Window routes the web app also uses: like `/`, the landing page without a session cookie and the app with one. */
-export const SHARED_WITH_APP = new Set<string>(["terminal"]);
+export const SHARED_WITH_APP: ReadonlySet<string> = new Set(LANDING_ROUTES_SHARED_WITH_APP);
 
 /** True when the request carries a non-empty `__Host-mc_session` cookie (exact name, no validation). */
 export function hasSessionCookie(request: Request): boolean {

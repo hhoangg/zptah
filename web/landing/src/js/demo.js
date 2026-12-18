@@ -1230,7 +1230,8 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
   open('mono:hero');
   return {
     openMono(id, onPhone = false) {
-      const key = `mono:${MONO_NAMES[id] ? id : 'hero'}`;
+      // Own keys only: `?mono=constructor` or `__proto__` must not resolve through the prototype chain.
+      const key = `mono:${Object.hasOwn(MONO_NAMES, id) ? id : 'hero'}`;
       open(key);
       if (ios && onPhone) {
         // Skip the demo sign-in: a deep link lands in the chat, with Back leading to the desktop and its Monos.

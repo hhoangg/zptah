@@ -50,7 +50,7 @@ function syncDock() {
 
 /** Opens (or restores and focuses) a window. `hash` picks a pane inside it (#monos in Product). */
 export function openWin(id, { push = true, focus = true, hash = '', search = '' } = {}) {
-  if (id === 'chat' && phone.matches) id = 'iphone';
+  if (id === 'chat' && phone.matches && wins.has('iphone')) id = 'iphone';
   const w = wins.get(id);
   if (!w) return;
   const wasHidden = w.hidden;
@@ -535,15 +535,17 @@ $('[data-replay]', termWin).addEventListener('click', runTerminal);
 // The demo script loads only when one of its windows opens (or a Mono chat is asked for), so the desktop stays light.
 let demoP = null;
 const loadDemo = () =>
-  (demoP ||= import('./demo.js').then(({ initDemo }) => initDemo({ notify, monos, openWin, isPhone: () => phone.matches, isOpen: (id) => !wins.get(id).hidden })));
+  (demoP ||= import('./demo.js').then(({ initDemo }) => initDemo({ notify, monos, openWin, isPhone: () => phone.matches, isOpen: (id) => wins.has(id) && !wins.get(id).hidden })));
 const CREW_IDS = new Set(['hero', 'tess', 'vio', 'sunny', 'blu', 'moss']);
 /** Opens a chat with a Mono: in the desktop app on a computer, in the iPhone app on a phone. */
 function openChat(id) {
   id = CREW_IDS.has(id) ? id : 'hero';
-  const win = phone.matches ? 'iphone' : 'chat';
+  // Without the iPhone window (SHOW_IPHONE off in content.mjs) a phone gets the desktop app window.
+  const onPhone = phone.matches && wins.has('iphone');
+  const win = onPhone ? 'iphone' : 'chat';
   history.pushState({ app: true }, '', `/${win === 'chat' ? 'chat' : 'iphone'}/${id === 'hero' ? '' : `?mono=${id}`}`);
   openWin(win, { push: false });
-  loadDemo().then((d) => d?.openMono(id, phone.matches));
+  loadDemo().then((d) => d?.openMono(id, onPhone));
 }
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-chat-mono]');
@@ -556,7 +558,7 @@ wins.get('chat').addEventListener('os:open', () => {
   loadDemo().then((d) => id && d?.openMono(id));
 });
 // A deep link (/chat/?mono=sunny on a phone, /iphone/?mono=sunny) opens that Mono's chat in the iPhone app directly.
-wins.get('iphone').addEventListener('os:open', () => {
+wins.get('iphone')?.addEventListener('os:open', () => {
   const id = new URLSearchParams(location.search).get('mono');
   loadDemo().then((d) => id && d?.openMono(id, true));
 });
@@ -609,7 +611,7 @@ $$('[data-trash] tbody tr').forEach((r) => r.addEventListener('click', () => ($$
 // ---- Start ----
 
 monos = initMonos({ reduced, phone, onChat: (id) => openChat(id), wins: () => openOnes() });
-if (!wins.get('chat').hidden || !wins.get('iphone').hidden) loadDemo();
+if (!wins.get('chat').hidden || wins.get('iphone')?.hidden === false) loadDemo();
 $('[data-wake]').addEventListener('click', () => monos.wake());
 
 for (const w of wins.values()) if (!w.hidden) (place(w), raise(w));

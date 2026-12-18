@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from '../build.mjs';
+import { build, starsWanted } from '../build.mjs';
 import { ROUTES, fmtStars, renderPage } from '../src/html/page.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -66,6 +66,7 @@ describe('targets', () => {
   it('prod: relative app links, canonical, no noindex', () => {
     const html = page('prod');
     assert.match(html, /href="\/login"/);
+    assert.match(html, /href="\/register"/);
     assert.doesNotMatch(html, /https:\/\/zptah\.app\/(login|register)/);
     assert.match(html, /<link rel="canonical" href="https:\/\/zptah\.app\/">/);
     assert.doesNotMatch(html, /noindex/);
@@ -82,6 +83,7 @@ describe('targets', () => {
   it('beta: absolute app links, noindex meta, site-root files, noindex header, production CSP', () => {
     const html = page('beta');
     assert.match(html, /href="https:\/\/zptah\.app\/login"/);
+    assert.match(html, /href="https:\/\/zptah\.app\/register"/);
     assert.doesNotMatch(html, /href="\/(login|register)"/);
     assert.match(html, /<meta name="robots" content="noindex, nofollow">/);
     assert.doesNotMatch(html, /rel="canonical"/);
@@ -98,6 +100,7 @@ describe('targets', () => {
     const html = page('prod');
     for (const name of ['og:title', 'og:description', 'og:image', 'og:url', 'twitter:card', 'twitter:image']) assert.ok(html.includes(`"${name}"`), name);
     assert.ok(existsSync(path.join(out.prod, 'landing', 'og.jpg')));
+    assert.ok(existsSync(path.join(out.prod, 'landing', 'og.png')));
   });
 });
 
@@ -134,8 +137,8 @@ describe('window pages on the production site', () => {
     const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
     assert.deepEqual(locs, [...ROUTES, '/privacy'].map((r) => `https://zptah.app${r}`));
   });
-  it('the Worker routes exactly these windows (worker/src/landing.ts LANDING_WINDOW_ROUTES)', () => {
-    const ts = readFileSync(path.join(here, '..', '..', 'worker', 'src', 'landing.ts'), 'utf8');
+  it('the Worker routes exactly these windows (worker/src/landingRoutes.ts LANDING_WINDOW_ROUTES)', () => {
+    const ts = readFileSync(path.join(here, '..', '..', 'worker', 'src', 'landingRoutes.ts'), 'utf8');
     const list = [...ts.match(/LANDING_WINDOW_ROUTES = \[([^\]]*)\]/)[1].matchAll(/"([a-z-]+)"/g)].map((m) => m[1]);
     assert.deepEqual([...list].sort(), windowRoutes.map((r) => r.replaceAll('/', '')).sort());
   });
@@ -157,9 +160,9 @@ describe('zptah OS page', () => {
     assert.match(term, /<link rel="canonical" href="https:\/\/zptah\.app\/terminal\/">/);
     assert.match(html, /Download for Mac/);
   });
-  it('beta and preview write a page per route; the app demos are in the page, with no frame', () => {
+  it('beta writes a page per route; the app demos are in the page, with no frame', () => {
     for (const route of ROUTES.filter((r) => r !== '/')) assert.ok(existsSync(path.join(out.beta, route, 'index.html')), route);
-    const html = renderPage('preview');
+    const html = renderPage('beta');
     assert.doesNotMatch(html, /<iframe|\/demo\//);
     assert.match(html, /<div class="za" data-za>/);
     assert.match(html, /<div class="ios" data-ios>/);
@@ -249,5 +252,64 @@ describe('sources', () => {
     for (const file of walk(root).filter((f) => !f.includes(`${path.sep}dist`) && /\.(mjs|js|css|jsonc|svg)$/.test(f))) {
       assert.doesNotMatch(readFileSync(file, 'utf8'), DASHES, file);
     }
+  });
+});
+
+describe('the contract of the landing (sign-up, boot, motion, the companion story)', () => {
+  it('puts Get started (/register) and the web app sign-in on the page, and Get started in the hero', () => {
+    const html = page('prod');
+    const hero = html.slice(html.indexOf('<section class="hero">'), html.indexOf('</section>', html.indexOf('<section class="hero">')));
+    assert.match(hero, /<a class="btn lg" href="\/register">Get started<\/a>/);
+    assert.match(html, /<a class="btn" href="\/register">Get started<\/a> <a class="btn ghost" href="\/login">Sign in<\/a>/);
+  });
+  it('the boot script marks the page as scripted and sends an installed app at / to /app', () => {
+    const boot = readFileSync(path.join(out.prod, 'landing', 'js', 'boot.js'), 'utf8');
+    assert.match(boot, /classList\.add\('js'\)/);
+    assert.match(boot, /location\.replace\('\/app'\)/);
+  });
+  it('has a reduced-motion rule', () => {
+    assert.match(readFileSync(path.join(out.prod, 'landing', 'os.css'), 'utf8'), /@media \(prefers-reduced-motion: ?reduce\)/);
+  });
+  it('tells the web companion story: end-to-end encrypted, passkey sign-in', () => {
+    const html = page('prod');
+    assert.match(html, /end-to-end encrypted/i);
+    assert.match(html, /passkey/i);
+  });
+});
+
+describe('review fixes: links, copy, network, iPhone', () => {
+  it('links no upstream repository and no MonoCode branding (scripts/check-web-isolation.mjs)', () => {
+    for (const route of ROUTES) {
+      const html = renderPage('prod', 'https://zptah.app', route);
+      assert.doesNotMatch(html, /hardbeat920|MonoCode/i, route);
+    }
+  });
+  it('downloads link the releases page, never releases/latest (native releases are never "latest")', () => {
+    const html = page('prod') + renderPage('prod', 'https://zptah.app', '/download/');
+    assert.match(html, /href="https:\/\/github\.com\/hhoangg\/zptah\/releases"/);
+    assert.doesNotMatch(html, /releases\/latest/);
+  });
+  it('describes the macOS signing as it is', () => {
+    const html = renderPage('prod', 'https://zptah.app', '/download/');
+    assert.match(html, /signed with a stable self-signed certificate, not notarized/);
+    assert.doesNotMatch(html, /ad-hoc/);
+  });
+  it('hardcodes no release version or release notes: the changelog window links GitHub Releases', () => {
+    const html = renderPage('prod', 'https://zptah.app', '/changelog/');
+    assert.match(html, /Read the release notes on GitHub/);
+    assert.doesNotMatch(html, /zptah \d+\.\d+\.\d+/);
+  });
+  it('asks GitHub for stars only on an opt-in build outside CI', () => {
+    assert.equal(starsWanted({}), false);
+    assert.equal(starsWanted({ ZPTAH_LANDING_STARS: '1' }), true);
+    assert.equal(starsWanted({ ZPTAH_LANDING_STARS: '1', CI: 'true' }), false);
+    assert.equal(starsWanted({ CI: 'true' }), false);
+  });
+  it('labels the unreleased iPhone app as coming soon wherever it appears', () => {
+    const html = renderPage('prod', 'https://zptah.app', '/iphone/');
+    assert.match(html, /<title>zptah for iPhone \(coming soon\) - zptah<\/title>/);
+    assert.match(html, /<span class="pill">Coming soon<\/span> In development, not released yet/);
+    assert.match(html, /<span class="tip">iPhone \(soon\)<\/span>/);
+    assert.doesNotMatch(html, />iPhone app</);
   });
 });

@@ -3,7 +3,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PrecacheStrategy } from "workbox-precaching/PrecacheStrategy.js";
 import { generateURLVariations } from "workbox-precaching/utils/generateURLVariations.js";
-import { NAVIGATION_DENYLIST, NAVIGATION_FALLBACK, RUNTIME_CACHE_ROUTES, isNeverCached, isShellNavigation, precacheShellUnderFallback, rejectRedirectedPrecache } from "./routing";
+import { LANDING_ROUTES_SHARED_WITH_APP, LANDING_WINDOW_ROUTES } from "../../../worker/src/landingRoutes";
+import { NAVIGATION_DENYLIST, NAVIGATION_FALLBACK, RUNTIME_CACHE_ROUTES, isWorkerDecidedNavigation, isNeverCached, isShellNavigation, precacheShellUnderFallback, rejectRedirectedPrecache } from "./routing";
 
 const swSource = readFileSync(path.resolve(import.meta.dirname, "../sw.ts"), "utf8");
 
@@ -101,6 +102,23 @@ describe("service worker routing config", () => {
     expect(isShellNavigation(pathname)).toBe(true);
   });
 
+  // The landing's window pages are Worker pages: a visitor who once opened the app must still get them, not the shell.
+  it.each(LANDING_WINDOW_ROUTES.flatMap((route) => [`/${route}`, `/${route}/`, `/${route}/?mono=sunny`, `/${route}?utm=x`]))("never answers the landing window %s with the shell", (target) => {
+    const [pathname = "", search = ""] = target.split(/(?=\?)/);
+    expect(isShellNavigation(pathname, search)).toBe(false);
+  });
+
+  it("covers every window route of the Worker, and only those paths (deeper ones stay app routes)", () => {
+    expect(LANDING_WINDOW_ROUTES).toEqual(expect.arrayContaining(["product", "download", "docs", "changelog", "about", "terminal", "chat", "adopt", "trash"]));
+    for (const pathname of ["/docs/x", "/chat/abc/def", "/terminal/s1", "/products", "/downloads", "/chatty"]) expect(isShellNavigation(pathname), pathname).toBe(true);
+  });
+
+  it("sends `/` and the landing windows the app shares (/terminal) to the network first, and nothing else", () => {
+    expect(LANDING_ROUTES_SHARED_WITH_APP).toEqual(["terminal"]);
+    for (const pathname of ["/", "/terminal", "/terminal/"]) expect(isWorkerDecidedNavigation(pathname), pathname).toBe(true);
+    for (const pathname of ["/docs/", "/app", "/terminal/s1", "/home", "/login"]) expect(isWorkerDecidedNavigation(pathname), pathname).toBe(false);
+  });
+
   it.each(["/api", "/api/me", "/relay", "/relay/x"])("never caches %s", (pathname) => {
     expect(isNeverCached(pathname)).toBe(true);
   });
@@ -116,9 +134,9 @@ describe("service worker routing config", () => {
 });
 
 describe("sw.ts wiring", () => {
-  it("registers exactly two routes: the network-first `/` route and the navigation route with the denylist", () => {
+  it("registers exactly two routes: the network-first route (`/` and /terminal) and the navigation route with the denylist", () => {
     expect(swSource.match(/registerRoute\(/g)).toHaveLength(2);
-    expect(swSource).toContain("isRootNavigation(url.pathname)");
+    expect(swSource).toContain("isWorkerDecidedNavigation(url.pathname)");
     expect(swSource).toContain("new NavigationRoute(");
     expect(swSource).toContain("denylist: [...NAVIGATION_DENYLIST]");
   });

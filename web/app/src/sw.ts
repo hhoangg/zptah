@@ -14,7 +14,7 @@ import { idbPendingStore } from "./sw/pendingTarget";
 import { createPushHandlers } from "./sw/pushHandlers";
 import { resubscribe } from "./sw/resubscribe";
 import { createRootNavigationHandler } from "./sw/rootNavigation";
-import { isRootNavigation, NAVIGATION_DENYLIST, NAVIGATION_FALLBACK, rejectRedirectedPrecache } from "./sw/routing";
+import { isWorkerDecidedNavigation, NAVIGATION_DENYLIST, NAVIGATION_FALLBACK, rejectRedirectedPrecache } from "./sw/routing";
 
 declare const self: ServiceWorkerGlobalScope & { __WB_MANIFEST: Array<string | { url: string; revision: string | null }> };
 
@@ -26,13 +26,14 @@ addPlugins([rejectRedirectedPrecache]);
 // An empty directoryIndex (falsy, and the types do not take null), or Workbox answers a navigation to `/` with the precached index.html before the denylist below
 // is consulted, and a signed-out visitor would get the shell instead of the landing page.
 precacheAndRoute(self.__WB_MANIFEST, { directoryIndex: "" });
-// `/` is denylisted below (the Worker decides landing or app), but an app installed with the old start_url `/` must still
-// open offline: network first, then the precached shell (sw/rootNavigation.ts).
+// `/` and `/terminal` are denylisted below (the Worker decides landing or app from the session cookie), but they must still
+// open offline (an app installed with the old start_url `/`, the app's terminal page): network first, then the precached
+// shell (sw/rootNavigation.ts).
 const rootNavigation = createRootNavigationHandler({
   fetch: (request) => fetch(request),
   matchShell: () => matchPrecache(NAVIGATION_FALLBACK),
 });
-registerRoute(({ request, url }) => request.mode === "navigate" && isRootNavigation(url.pathname), ({ request }) => rootNavigation(request));
+registerRoute(({ request, url }) => request.mode === "navigate" && isWorkerDecidedNavigation(url.pathname), ({ request }) => rootNavigation(request));
 registerRoute(new NavigationRoute(createHandlerBoundToURL(NAVIGATION_FALLBACK), { denylist: [...NAVIGATION_DENYLIST] }));
 
 // --- 2. Update protocol ---

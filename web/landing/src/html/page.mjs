@@ -3,7 +3,7 @@
 // path (WINDOWS[].path); the build writes one copy of the page per path with that window open and its own title and
 // description, so deep links work without script. js/os.js turns the links into a window manager. `renderPage` is pure.
 import { glyphSprite, iosApp, nativeApp, nativeTitlebar } from './native.mjs';
-import { AGENTS, BREW, CHANGELOG, CREW, DOCS, LATEST, PRODUCTS, RELEASES, REPO, doc } from './content.mjs';
+import { AGENTS, BREW, CREW, DOCS, PRODUCTS, RELEASES, REPO, SHOW_IPHONE, doc } from './content.mjs';
 
 export const SITE = 'https://zptah.app';
 export const BETA_SITE = 'https://beta.zptah.app';
@@ -32,7 +32,7 @@ export const WINDOWS = [
   { id: 'about', title: 'About zptah', path: '/about/', icon: 'hero-idle', w: 820, h: 620, x: 30, y: 60, desc: 'The story of zptah, the workshop and the Hero Mono.' },
   { id: 'terminal', title: 'Terminal', path: '/terminal/', icon: 'icon-terminal', w: 680, h: 440, x: 42, y: 90, desc: 'Watch a zptah sandbox build a branch and open a pull request.' },
   { id: 'chat', title: 'zptah', path: '/chat/', icon: 'icon-sessions', w: 1120, h: 700, x: 12, y: 16, desc: 'Try the zptah desktop app: chat with a Mono, watch a session run and approve a command. Demo data only.' },
-  { id: 'iphone', title: 'zptah for iPhone', path: '/iphone/', icon: 'icon-phone', w: 372, h: 780, x: 76, y: 12, desc: 'A preview of the native zptah iPhone app in development: your desktops, Monos, sessions and approvals.' },
+  ...(SHOW_IPHONE ? [{ id: 'iphone', title: 'zptah for iPhone (coming soon)', path: '/iphone/', icon: 'icon-phone', w: 372, h: 780, x: 76, y: 12, desc: 'Coming soon: a preview of the zptah iPhone app, still in development and not released. Demo data only.' }] : []),
   { id: 'adopt', title: 'Mono adoption center', path: '/adopt/', icon: 'crew-yellow', w: 860, h: 600, x: 38, y: 70, desc: 'Meet the zptah crew: Tess, Vio, Sunny, Blu and Moss.' },
   { id: 'trash', title: 'Trash', path: '/trash/', icon: 'icon-trash', w: 640, h: 420, x: 48, y: 110, desc: 'Where old apps go to rest.' },
 ];
@@ -40,10 +40,12 @@ export const ROUTES = WINDOWS.map((w) => w.path);
 const byId = Object.fromEntries(WINDOWS.map((w) => [w.id, w]));
 
 const DESKTOP_LEFT = ['home', 'product', 'docs', 'pricing', 'changelog'];
-const DESKTOP_RIGHT = ['chat', 'iphone', 'terminal', 'adopt', 'about', 'trash'];
-const PHONE_APPS = ['home', 'iphone', 'product', 'docs', 'pricing', 'changelog', 'terminal', 'adopt', 'about', 'trash'];
-const DOCK = ['home', 'chat', 'iphone', 'product', 'terminal', 'docs', 'pricing'];
-const LABEL = { home: 'Workshop', pricing: 'Download', chat: 'zptah app', iphone: 'iPhone app', about: 'About', adopt: 'Adopt a Mono' };
+// SHOW_IPHONE (content.mjs) removes the iPhone window, its page and every entry point at once.
+const shown = (ids) => ids.filter((id) => byId[id]);
+const DESKTOP_RIGHT = shown(['chat', 'iphone', 'terminal', 'adopt', 'about', 'trash']);
+const PHONE_APPS = shown(['home', 'iphone', 'product', 'docs', 'pricing', 'changelog', 'terminal', 'adopt', 'about', 'trash']);
+const DOCK = shown(['home', 'chat', 'iphone', 'product', 'terminal', 'docs', 'pricing']);
+const LABEL = { home: 'Workshop', pricing: 'Download', chat: 'zptah app', iphone: 'iPhone (soon)', about: 'About', adopt: 'Adopt a Mono' };
 const label = (id) => LABEL[id] || byId[id].title;
 
 // ---- Small pieces ----
@@ -89,11 +91,12 @@ function home() {
   return `<div class="page">
 <section class="hero">
   <div class="hero-copy">
-    <p class="eyebrow"><span class="pill new">New</span> ${open('changelog', `zptah ${LATEST}: one-click Mono actions &rarr;`)}</p>
+    <p class="eyebrow"><span class="pill new">New</span> ${open('changelog', 'See what is new in zptah &rarr;')}</p>
     <h1 id="hero-h">Your AI coding agents,<br><span class="hl">one cozy workshop.</span></h1>
     <p class="lede">zptah is a native desktop app that runs Claude Code, Codex, Cursor and ${AGENTS.length - 3} more side by side. Every task gets its own worktree, and a Mono keeps watch so you can step away.</p>
     <div class="ctas">
-      <a class="btn pri lg" href="${RELEASES}/latest" data-celebrate="Download">${svg('apple', 'ic fill')}Download for Mac</a>
+      <a class="btn pri lg" href="${RELEASES}" data-celebrate="Download">${svg('apple', 'ic fill')}Download for Mac</a>
+      <a class="btn lg" href="__REGISTER__">Get started</a>
       ${open('chat', 'Talk to a Mono', 'btn lg')}
     </div>
     <p class="fine">Free and open source. Apple silicon. Also for ${open('pricing', 'Linux and Windows')}.</p>${copyRow}
@@ -160,22 +163,22 @@ function compare() {
 
 function pricing() {
   const plats = [
-    ['apple', 'macOS', 'Apple silicon (arm64)', '.zip, Homebrew cask', RELEASES + '/latest'],
-    ['linux', 'Linux', 'x86_64', 'AppImage, .deb, .rpm', RELEASES + '/latest'],
-    ['win', 'Windows', 'x86_64', 'Installer (.exe)', RELEASES + '/latest'],
+    ['apple', 'macOS', 'Apple silicon (arm64)', '.zip, Homebrew cask', RELEASES],
+    ['linux', 'Linux', 'x86_64', 'AppImage, .deb, .rpm', RELEASES],
+    ['win', 'Windows', 'x86_64', 'Installer (.exe)', RELEASES],
   ];
   const faq = [
     ['Is it really free?', 'Yes. zptah is MIT licensed and does not sell tokens. You bring the agent subscriptions you already have.'],
     ['Do I need an account?', 'Not for the desktop app. The web companion at zptah.app uses a passkey account so your phone can reach your desktop.'],
     ['Which agents work?', `${AGENTS.join(', ')}.`],
-    ['Is my Mac signed?', 'The macOS build is ad-hoc signed, not notarized; Homebrew handles the quarantine for you. Updates are signed.'],
+    ['Is my Mac signed?', 'The macOS build is signed with a stable self-signed certificate, not notarized; Homebrew handles the quarantine for you. Updates are signed.'],
     ['Coming from Monoptah?', 'Settings > Advanced > Import from Monoptah copies conversations, settings, sign-ins and Monos.'],
   ];
   return `<div class="page">
 <h2 class="center">Free. Really.</h2><p class="lede center">zptah is open source. Your only bill is the agents you already use.</p>
 <div class="plans">
-  <div class="plan hi"><p class="plan-n">Desktop app</p><p class="price">$0</p><ul><li>Every supported agent</li><li>Worktrees, sandboxes, cloud</li><li>Monos, habits, workflows</li><li>Signed auto-updates</li></ul><a class="btn pri" href="${RELEASES}/latest" data-celebrate="Download">${svg('down', 'ic')}Download</a></div>
-  <div class="plan"><p class="plan-n">Web companion</p><p class="price">$0</p><ul><li>zptah.app on any phone</li><li>Approvals and Mono chats</li><li>End-to-end encrypted</li><li>Passkey sign-in</li></ul><a class="btn" href="__LOGIN__">Open the web app</a></div>
+  <div class="plan hi"><p class="plan-n">Desktop app</p><p class="price">$0</p><ul><li>Every supported agent</li><li>Worktrees, sandboxes, cloud</li><li>Monos, habits, workflows</li><li>Signed auto-updates</li></ul><a class="btn pri" href="${RELEASES}" data-celebrate="Download">${svg('down', 'ic')}Download</a></div>
+  <div class="plan"><p class="plan-n">Web companion</p><p class="price">$0</p><ul><li>zptah.app on any phone</li><li>Approvals and Mono chats</li><li>End-to-end encrypted</li><li>Passkey sign-in</li></ul><a class="btn" href="__REGISTER__">Get started</a> <a class="btn ghost" href="__LOGIN__">Sign in</a></div>
   <div class="plan"><p class="plan-n">Self-host</p><p class="price">$0<small> + your server</small></p><ul><li>Deploy the web companion yourself</li><li>zptah-host on any SSH box</li><li>Your origin, your passkeys</li><li>MIT, read every line</li></ul>${ext(REPO, 'Source code', 'btn')}</div>
 </div>
 <h3>Platforms</h3>
@@ -183,7 +186,7 @@ function pricing() {
 ${plats.map(([i, n, a, p, h]) => `<tr><th scope="row">${svg(i, 'ic fill')}${n}</th><td>${a}</td><td>${p}</td><td><a class="btn sm" href="${h}" data-celebrate="Download">Download</a></td></tr>`).join('')}
 </tbody></table>
 ${copyRow}
-<p class="fine">Latest: <b>${LATEST}</b> &middot; ${ext(RELEASES, 'All releases')} &middot; ${ext(doc('docs/install.md'), 'Linux install notes')}</p>
+<p class="fine">${ext(RELEASES, 'All releases')} &middot; ${ext(doc('docs/install.md'), 'Linux install notes')}</p>
 <h3>Questions</h3><div class="faq">${faq.map(([q, a]) => `<details><summary>${q}</summary><p>${a}</p></details>`).join('')}</div>
 </div>`;
 }
@@ -202,18 +205,17 @@ ${d.sections.map(([h, p]) => `<h3 id="${d.id}-${slug(h)}">${h}</h3><p>${p}</p>`)
 }
 
 function changelog() {
-  return `<div class="page narrow"><div class="row between"><h2>Changelog</h2><div class="seg sm" role="group" aria-label="Show"><button aria-pressed="true" data-log="all">All</button><button aria-pressed="false" data-log="feat">Features</button><button aria-pressed="false" data-log="fix">Fixes</button></div></div>
-<p class="lede">Release notes of the native app. ${ext(RELEASES, 'Everything on GitHub')}</p>
-<ol class="log">${CHANGELOG.map(
-    (r, i) => `<li><div class="log-meta"><time datetime="${r.date}">${new Date(r.date + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })}</time>${i === 0 ? '<span class="pill new">Latest</span>' : ''}</div><div><h3>zptah ${r.v}</h3><ul>${r.feat.map((f) => `<li data-kind="feat"><span class="tag feat">New</span>${f}</li>`).join('')}${r.fix.map((f) => `<li data-kind="fix"><span class="tag fix">Fix</span>${f}</li>`).join('')}</ul></div></li>`,
-  ).join('')}</ol></div>`;
+  return `<div class="page narrow"><h2>Changelog</h2>
+<p class="lede">Release notes of the native app are written for every release from the pull requests it ships, and published on GitHub with the downloads.</p>
+<p>${ext(RELEASES, 'Read the release notes on GitHub', 'btn pri')}</p>
+<p class="fine">The app also tells you when an update is ready and shows its notes before it installs.</p></div>`;
 }
 
 function about() {
   return `<div class="page narrow">
 <div class="about-hero">${img('hero-idle', 'The Hero Mono, standing with its satchel of tools', 200, 216)}<div><p class="eyebrow">About</p><h2>A workshop, not a chat window</h2><p class="lede">zptah started from a simple itch: running three coding agents at once felt like juggling terminal tabs in the dark.</p></div></div>
 <h3>The story</h3>
-<p>zptah began as Monoptah, a fork of ${ext('https://github.com/hardbeat920/monocode', 'MonoCode')} by hardbeat920, and grew into its own app. The first version was a Tauri app; it was rewritten as a native Rust and GPUI app that starts fast and stays light. Thanks to the upstream author and contributors.</p>
+<p>zptah began as Monoptah, a fork of an open-source upstream project, and grew into its own app. The first version was a Tauri app; it was rewritten as a native Rust and GPUI app that starts fast and stays light. Thanks to the upstream author and contributors.</p>
 <h3>The workshop</h3>
 <p>Think of a workshop with many benches. Each task gets a bench of its own (a worktree), each agent works at one, and nobody borrows tools without asking. You walk around, look over shoulders (the diff view) and say yes or no.</p>
 <h3>The Hero Mono</h3>
@@ -233,7 +235,7 @@ function chat() {
 }
 
 function iphone() {
-  return `<div class="phone-frame"><div class="phone-screen">${iosApp()}</div></div><p class="phone-cap">Preview of the native iPhone app in development. Demo data.</p>`;
+  return `<div class="phone-frame"><div class="phone-screen">${iosApp()}</div></div><p class="phone-cap"><span class="pill">Coming soon</span> In development, not released yet. Demo data.</p>`;
 }
 
 function adopt() {
@@ -270,7 +272,7 @@ function win(w, isOpen, ctx) {
   const kind = w.id === 'chat' ? ' app' : w.id === 'iphone' ? ' phone' : '';
   return `<section class="win${dark}${kind}" id="win-${w.id}" data-win="${w.id}" data-path="${w.path}" role="dialog" aria-labelledby="wt-${w.id}" tabindex="-1" style="--ww:${w.w}px;--wh:${w.h}px;--wx:${w.x}%;--wy:${w.y}px"${isOpen ? '' : ' hidden'}>
 ${w.id === 'chat' ? nativeTitlebar(lights) : `<header class="tb" data-drag>${lights}${toolbar}<a class="home-btn" href="/" data-act="close">${svg('back', 'ic sm')}Home</a></header>`}
-<div class="wb">${BODY[w.id](ctx.demo)}</div><span class="grip" data-resize aria-hidden="true"></span></section>`;
+<div class="wb">${BODY[w.id]()}</div><span class="grip" data-resize aria-hidden="true"></span></section>`;
 }
 
 const iconLink = (id, cls) => `<a class="${cls}" href="${byId[id].path}" data-open="${id}"><span class="ico"><img src="${IMG}/${byId[id].icon}.webp" alt="" width="64" height="64"></span><span class="lbl">${label(id)}</span></a>`;
@@ -334,13 +336,12 @@ function head(target, site, w) {
 }
 
 /**
- * The landing page as an HTML string. `target` is `prod` (relative app links), `beta` or `preview` (absolute, noindex;
- * preview also has the live demo at /demo/). `site` is the origin of the host. `route` is one of ROUTES: the window it
+ * The landing page as an HTML string. `target` is `prod` (relative app links) or `beta` (absolute, noindex). `site` is the origin of the host. `route` is one of ROUTES: the window it
  * opens with (the Workshop is open on every route on a desktop).
  */
 export function renderPage(target = 'prod', site = SITE, route = '/', { stars = null } = {}) {
   const link = appLinks(target);
-  const ctx = { link, demo: target === 'preview' };
+  const ctx = { link };
   const current = WINDOWS.find((w) => w.path === route) || byId.home;
   const opened = new Set(['/', route]);
   const crew = CREW.map((c, i) => `<button class="mono crew" data-mono="${c.id}" data-name="${c.name}" style="--n:${i}" aria-label="${c.name}, the ${c.color} Mono: chat with ${c.name}"><img src="${IMG}/crew-${c.color}.webp" alt="" width="72" height="78" loading="lazy" decoding="async"></button>`).join('');
@@ -358,7 +359,7 @@ ${glyphSprite()}
 <nav class="dicons left" aria-label="Desktop">${DESKTOP_LEFT.map((id) => iconLink(id, 'dicon')).join('')}</nav>
 <nav class="dicons right" aria-label="More on the desktop">${DESKTOP_RIGHT.map((id) => iconLink(id, 'dicon')).join('')}</nav>
 <div class="phone-top" aria-hidden="true"><span data-clock>10:24</span><span class="pt-r">${svg('wifi', 'ic sm')}<span class="bat"><i></i></span></span></div>
-<section class="widget" aria-label="zptah"><div class="w-mono">${img('hero-wave', '', 96, 104, { lazy: false })}</div><div><b>zptah ${LATEST}</b><span>Your AI workshop</span><a class="btn pri sm" href="${RELEASES}/latest" data-celebrate="Download">Download</a></div></section>
+<section class="widget" aria-label="zptah"><div class="w-mono">${img('hero-wave', '', 96, 104, { lazy: false })}</div><div><b>zptah</b><span>Your AI workshop</span><a class="btn pri sm" href="${RELEASES}" data-celebrate="Download">Download</a></div></section>
 <nav class="apps" aria-label="Apps">${PHONE_APPS.map((id) => iconLink(id, 'app')).join('')}</nav>
 ${WINDOWS.map((w) => win(w, opened.has(w.path), ctx)).join('\n')}
 <div class="floor" aria-label="Monos"><button class="mono hero" data-mono="hero" data-name="Hero Mono" data-pose="idle" aria-label="Hero Mono: say hi and chat"><img src="${IMG}/hero-idle.webp" alt="" width="120" height="130" data-pose-img></button>${crew}</div>
@@ -371,7 +372,6 @@ ${WINDOWS.map((w) => win(w, opened.has(w.path), ctx)).join('\n')}
     ...WINDOWS.map((w) => ({ t: w.title, k: 'Window', id: w.id, h: '' })),
     ...PRODUCTS.map((p) => ({ t: p.label, k: 'Product', id: 'product', h: `#${p.id}` })),
     ...DOCS.map((d) => ({ t: d.title, k: 'Docs', id: 'docs', h: `#${d.id}` })),
-    ...CHANGELOG.map((r) => ({ t: `zptah ${r.v}`, k: 'Changelog', id: 'changelog', h: '' })),
   ]
     .map((s) => `<li role="option" data-open="${s.id}" data-hash="${s.h}"><span>${esc(s.t)}</span><small>${s.k}</small></li>`)
     .join('')}</template>
@@ -381,5 +381,5 @@ ${WINDOWS.map((w) => win(w, opened.has(w.path), ctx)).join('\n')}
 </body>
 </html>
 `;
-  return html.replaceAll('__LOGIN__', link.login).replaceAll('__PRIVACY__', link.privacy);
+  return html.replaceAll('__LOGIN__', link.login).replaceAll('__REGISTER__', link.register).replaceAll('__PRIVACY__', link.privacy);
 }

@@ -3,7 +3,12 @@
 
 export const REPO = 'https://github.com/hhoangg/zptah';
 export const RELEASES = `${REPO}/releases`;
-export const LATEST = '0.3.8';
+/**
+ * The iPhone app is in development and not released. While it is, its window is labelled "Coming soon"; set this to
+ * false to remove the window, its page (/iphone/) and every link to it. The Worker's LANDING_WINDOW_ROUTES must match
+ * (web/landing/test/build.test.mjs checks it).
+ */
+export const SHOW_IPHONE = true;
 export const BREW = 'brew install --cask hhoangg/zptah/zptah';
 export const doc = (p) => `${REPO}/blob/main/${p}`;
 
@@ -158,14 +163,3 @@ export const DOCS = [
   },
 ];
 
-/** Release notes, from the native-v* releases on GitHub. */
-export const CHANGELOG = [
-  { v: '0.3.8', date: '2026-12-15', feat: ['One-click Mono actions, runnable from desktop and PWA', 'Per-Mono playbooks and an opt-in nightly check', 'A log of what each Mono changes and who approved it', 'Per-Mono autonomy; deletes and merges ask first', 'Monos can search their past conversations', 'A per-Mono task board you can see and edit'], fix: [] },
-  { v: '0.3.7', date: '2026-12-14', feat: ['Site adapters settings and ten public site reads', 'Context measured against the compact window, plus Compact now', "Set up a Mono's browser and Full access from the phone", 'Slash commands listed from disk, refreshed on change', 'New Projects, Advanced, Editor and terminal settings pages'], fix: [] },
-  { v: '0.3.6', date: '2026-12-07', feat: ['Manage cloud settings from the PWA, without secrets', 'Cloud sessions reconnect when the network returns'], fix: ["The Mono panel opens on the dock's display", "Add to chat works in the Chief's chat", 'Archive and delete cloud sessions without waking the instance'] },
-  { v: '0.3.5', date: '2026-12-05', feat: ['Agent Dock (macOS, beta): Mono seats on the screen edge', 'Lower CPU use while a window is idle', 'Per-project git identity'], fix: ['Retry a failed Mono message after an account or model change', 'Keep the web transcript pinned to the end'] },
-  { v: '0.3.4', date: '2026-12-02', feat: ["Set up a Mono's browser from the web behind a passkey", 'A Mono hears when a session it started waits for input', 'Start sessions on your other desktops', 'Delegated sessions get a completion goal'], fix: [] },
-  { v: '0.3.0', date: '2026-11-26', feat: ['Connect to the zptah Browser extension from the Chrome Web Store', 'Privacy policy linked from sign-in and settings'], fix: ['Every Mermaid diagram type renders in chat'] },
-  { v: '0.2.0', date: '2026-11-26', feat: ['The zptah Browser extension replaces the Playwright MCP backend', 'One viewer for diagrams, visual.flow and Mermaid', 'Hardened runtime for macOS release builds', 'Markdown, visuals and Mermaid on the web companion'], fix: [] },
-  { v: '0.1.1', date: '2026-11-25', feat: [], fix: ['Unpair succeeds when the server says the token is dead'] },
-];

@@ -67,8 +67,18 @@ if (!existsSync(landingIndex)) {
   if (/noindex/.test(landing)) problems.push("landing/index.html is the beta build (noindex): build with --target prod");
   if (!landing.includes('href="/login"') || !landing.includes('href="/register"')) problems.push("landing/index.html lacks the relative /login and /register links");
   if (landing.includes("https://zptah.app/login")) problems.push("landing/index.html has absolute app links (beta target)");
-  for (const file of ["landing.css", "js/main.js", "js/boot.js", "app-icon.png", "og.png"]) {
+  // The zptah OS bundle: its stylesheet and modules, the felt art's social card, the self-hosted font with its licence,
+  // and landing.css (the privacy page).
+  for (const file of ["landing.css", "os.css", "js/os.js", "js/monos.js", "js/demo.js", "js/dom.js", "js/boot.js", "app-icon.png", "og.png", "og.jpg", "fonts/nunito-latin.woff2", "fonts/OFL.txt"]) {
     if (!existsSync(join(landingDir, file))) problems.push(`dist/client/landing/${file} is missing`);
+  }
+  // One page per window the Worker serves (worker/src/landingRoutes.ts), each with that window open.
+  const routes = readFileSync(join(here, "..", "..", "worker", "src", "landingRoutes.ts"), "utf8").match(/LANDING_WINDOW_ROUTES = \[([^\]]*)\]/);
+  if (!routes?.[1]) problems.push("worker/src/landingRoutes.ts has no LANDING_WINDOW_ROUTES");
+  for (const route of routes?.[1] ? [...routes[1].matchAll(/"([a-z-]+)"/g)].map((m) => m[1]) : []) {
+    const page = join(landingDir, String(route), "index.html");
+    if (!existsSync(page)) problems.push(`dist/client/landing/${route}/index.html is missing (the Worker serves /${route}/)`);
+    else if (!readFileSync(page, "utf8").includes(`<meta name="zptah-window" content="${route}">`)) problems.push(`landing/${route}/index.html lacks its zptah-window meta`);
   }
 }
 for (const file of ["robots.txt", "sitemap.xml"]) {
