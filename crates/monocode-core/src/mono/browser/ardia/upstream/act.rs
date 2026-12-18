@@ -280,7 +280,8 @@ impl ArdiaUpstream {
         session: i64,
         f: impl FnOnce(&mut TrustState, &ActConfig) -> R,
     ) -> Option<R> {
-        let act = self.config().act?;
+        let config = self.config();
+        let act = config.act?;
         let mut map = self.trust_map();
         let state = map.entry(session).or_insert_with(|| {
             TrustState::new(GrantBook::stored_or_memory(
@@ -289,6 +290,8 @@ impl ArdiaUpstream {
                 session,
             ))
         });
+        // The user's allowed sites follow the setting: read at every call.
+        state.set_trusted_origins(config.origins.allowed());
         Some(f(state, &act))
     }
 
@@ -316,8 +319,8 @@ impl ArdiaUpstream {
             .unwrap_or_else(|e| e.into_inner())
             .unwrap_or(act.level)
     }
-    pub(super) fn flag_injection(&self, session: i64) {
-        self.with_trust(session, |state, _| state.flag_injection());
+    pub(super) fn flag_injection(&self, session: i64, page: &str) {
+        self.with_trust(session, |state, _| state.flag_injection_from(page));
     }
     /// The conversation ended: its grants and what the gate remembered end, its cards are
     /// withdrawn.

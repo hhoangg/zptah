@@ -1637,8 +1637,8 @@ impl Upstream for ArdiaUpstream {
         self.end_run_cards(session);
         self.controller.turn_ended(&self.turn_key(session));
     }
-    fn injection_found(&self, session: i64) {
-        self.flag_injection(session);
+    fn injection_found(&self, session: i64, page: &str) {
+        self.flag_injection(session, page);
     }
     fn policy_changed(&self, policy: &Policy) {
         *self.level.lock().unwrap_or_else(|e| e.into_inner()) = Some(policy.trust);

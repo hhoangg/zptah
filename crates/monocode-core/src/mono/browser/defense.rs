@@ -30,6 +30,11 @@ const MAX_CONTENT: usize = 300_000;
 /// The most text scanned per read.
 const MAX_SCAN: usize = 300_000;
 const MAX_INTENTS: usize = 12;
+/// How many texts the Mono typed in one turn are remembered, to tell them from the page's own.
+const MAX_OWN_TEXTS: usize = 32;
+/// A typed text shorter than this is never taken out of a page before the scan: it could match
+/// words the page wrote itself.
+const MIN_OWN_TEXT: usize = 12;
 const MAX_FIELD: usize = 200;
 
 fn regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
@@ -373,6 +378,11 @@ fn folded_hits(folded: &str, excerpt_from: &str, prefix: &str, out: &mut Vec<Hit
             });
         }
     }
+}
+
+/// `text` with every run of whitespace turned into one space, trimmed.
+fn collapse_space(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Scans untrusted text for injection patterns. Case, accents, invisible characters and plain
@@ -770,6 +780,10 @@ pub struct Why {
 pub struct Turn {
     /// The user's own request: the one source of intent the page can not write.
     pub request: String,
+    /// Texts the Mono typed into fields this turn, whitespace collapsed. A chat site shows the
+    /// message it was sent: that echo is the Mono's own words, not the page's, so it is taken out
+    /// of a read before the scan.
+    own_texts: Vec<String>,
     pub tainted: bool,
     /// The page text read this turn (bounded), to quote it and to trace a value back to it.
     content: String,
@@ -855,13 +869,40 @@ impl Turn {
             }
             self.content.drain(..cut);
         }
-        let hits = scan(text);
+        let hits = scan(&self.without_own_texts(text));
         for hit in &hits {
             if !self.hits.iter().any(|h| h.rule == hit.rule) {
                 self.hits.push(hit.clone());
             }
         }
         hits
+    }
+
+    /// The Mono typed `text` into a field (`browser_type`, `browser_fill`).
+    pub fn note_typed(&mut self, text: &str) {
+        let text = collapse_space(text);
+        if text.chars().count() >= MIN_OWN_TEXT
+            && self.own_texts.len() < MAX_OWN_TEXTS
+            && !self.own_texts.contains(&text)
+        {
+            self.own_texts.push(text);
+        }
+    }
+
+    /// `text` with every echo of a text the Mono typed this turn taken out (whitespace
+    /// collapsed, which the scan ignores anyway). Only what the page wrote itself is left.
+    fn without_own_texts(&self, text: &str) -> String {
+        if self.own_texts.is_empty() {
+            return text.to_owned();
+        }
+        let mut out = collapse_space(text);
+        // Longest first, so a text that contains a shorter one is taken out whole.
+        let mut own: Vec<&String> = self.own_texts.iter().collect();
+        own.sort_by_key(|t| std::cmp::Reverse(t.len()));
+        for typed in own {
+            out = out.replace(typed.as_str(), " ");
+        }
+        out
     }
 
     /// Adds an intent. `approved` is false for one declared after the read.
