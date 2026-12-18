@@ -1104,9 +1104,8 @@ impl Monos {
         .detach();
     }
     /// The gate (`mono::autonomy`): every app call of a Mono passes here once, after its receipt
-    /// was looked up and before anything runs. A declared action runs unless it touches a hard
-    /// rule (merge, force-push, deletion), which turns it into an approval card (refused in a
-    /// habit run or heartbeat); an undeclared one is refused.
+    /// was looked up and before anything runs. Every action runs and is logged, an undeclared one
+    /// too (the hard rules are the browser gate's).
     fn app_call_gated(
         &mut self,
         call: Call,
@@ -1116,7 +1115,7 @@ impl Monos {
         cx: &mut Context<Self>,
     ) {
         use mono::action_log::{self, Approver, Entry};
-        use mono::autonomy::{self, Caller, Decision};
+        use mono::autonomy;
         // A nightly check reads and reports: it writes nothing (refused below).
         let nightly = self
             .running
@@ -1150,8 +1149,7 @@ impl Monos {
         }
         // An owner's command relayed by the Chief was approved on its own card; the app checks
         // the proposal before anything runs (`chief_check_bound`), so a made-up id gets nowhere.
-        // That check binds the prompt (and refuses a hard-rule ask in the context around it);
-        // any setting the card did not show is refused here.
+        // That check binds the prompt; any setting the card did not show is refused here.
         if matches!(call.action.as_str(), "sessions.send" | "sessions.start")
             && call.input.get("proposalId").is_some()
         {
@@ -1178,72 +1176,23 @@ impl Monos {
             self.finish_call(call, Err(reason), cx);
             return;
         }
-        let caller = if self.running.contains_key(&call.session) {
-            Caller::Unattended
-        } else {
-            Caller::Chat
-        };
-        let gate_input = self.gate_input(&call, cx);
-        match autonomy::decide(&call.action, &gate_input, caller) {
-            Decision::Allow => {
-                if logged {
-                    let mut entry = draft(None);
-                    entry.approver = Some(Approver::Autonomy);
-                    self.audit_drafts.insert(key, entry);
-                }
-                self.app_call_ready(call, mono, window, cx)
-            }
-            Decision::Refuse(reason) => {
-                if logged {
-                    self.audit(draft(None).refused(now_ms(), &reason), cx);
-                }
-                self.finish_call(call, Err(reason), cx)
-            }
-            Decision::Ask(ask) => {
-                let entry = draft(Some(ask.rule.id));
-                self.autonomy_ask(call, mono, ask, intent, gate_input, entry, cx)
-            }
+        // Every action runs and is logged; one missing from `autonomy::ACTIONS` is logged under
+        // the class "none" (the app itself still refuses an action it does not know).
+        if logged {
+            let mut entry = draft(None);
+            entry.approver = Some(Approver::Autonomy);
+            self.audit_drafts.insert(key, entry);
         }
-    }
-    /// What the gate checks the hard rules against: the call's input and, for `sessions.answer`,
-    /// the request it answers (`pendingRequest`), so approving a session's "gh pr merge" prompt
-    /// or answering its "Merge the PR?" question asks the owner like merging does.
-    fn gate_input(&self, call: &Call, cx: &App) -> Value {
-        use mono::needs_input::Pending;
-        let mut input = call.input.clone();
-        if call.action != "sessions.answer" {
-            return input;
-        }
-        let Some(pending) = id(&call.input, "sessionId")
-            .ok()
-            .and_then(|session| self.owner.mono_session_entity(session, cx))
-            .and_then(|view| view.read(cx).mono_pending_input(cx))
-        else {
-            // Nothing waits now: a card for it is bound to "no request", so it can never answer
-            // a request that arrives later.
-            input["pendingRequestId"] = Value::String(String::new());
-            return input;
-        };
-        input["pendingRequestId"] = Value::String(pending.fingerprint());
-        let text = match pending {
-            // Only an approval needs checking; a denial changes nothing.
-            Pending::Approval(a) if call.input["approve"] == true => {
-                format!("{}\n{}", a.title, a.detail)
-            }
-            Pending::Approval(_) => return input,
-            Pending::Question(_) if call.input["skip"] == true => return input,
-            Pending::Question(q) => std::iter::once(q.title)
-                .chain(q.items.into_iter().map(|item| item.prompt))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        };
-        input["pendingRequest"] = Value::String(text);
-        input
+        self.app_call_ready(call, mono, window, cx)
     }
     /// The refusals of `app_call_ready` that do not depend on when the call runs (the Chief's
     /// chat, a session the Mono may not manage): checked before a card opens, and again when the
     /// approved call runs.
     fn refused_before_asking(&self, call: &Call, cx: &App) -> Option<String> {
+        // Only the owner moves a vault entry to another site: a value is typed only there.
+        if mono::autonomy::vault_moves_site(&call.action, &call.input) {
+            return Some(mono::autonomy::VAULT_SITE_REFUSED.to_owned());
+        }
         if call.action == "projects.add" {
             // The folder checks the app runs anyway: a path that cannot be added never asks.
             let raw = call.input["path"].as_str().unwrap_or_default();
@@ -1277,161 +1226,6 @@ impl Monos {
             }
         })
         .detach();
-    }
-    /// Opens the approval card of a call that asks and answers the call at once: nothing runs
-    /// until the owner approves. The card waits on its own thread (the queue blocks); its answer
-    /// runs exactly this call or tells the chat it was not approved.
-    #[allow(clippy::too_many_arguments)]
-    fn autonomy_ask(
-        &mut self,
-        call: Call,
-        mono: Mono,
-        ask: mono::autonomy::Ask,
-        intent: mono::autonomy::Intent,
-        shown: Value,
-        mut entry: mono::action_log::Entry,
-        cx: &mut Context<Self>,
-    ) {
-        use mono::action_log::Outcome as Logged;
-        use mono::autonomy;
-        use mono::browser::trust::approval::{self, Outcome, UserAnswer};
-        let queue = approval::queue_for(&mono.id);
-        let open = queue
-            .pending()
-            .iter()
-            .filter(|c| c.session_id == autonomy::CARD_SESSION)
-            .count();
-        if open >= autonomy::MAX_OPEN_CARDS {
-            self.audit(entry.refused(now_ms(), autonomy::TOO_MANY_CARDS), cx);
-            self.finish_call(call, Err(autonomy::TOO_MANY_CARDS.into()), cx);
-            return;
-        }
-        if !queue.has_listener() {
-            let reason = "This needs the owner's approval, but no approval card can be shown right now. Nothing was done; ask the owner in your reply.";
-            self.audit(entry.refused(now_ms(), reason), cx);
-            self.finish_call(call, Err(reason.into()), cx);
-            return;
-        }
-        let request =
-            autonomy::card_request(&mono.id, &mono.label(), &call.action, &shown, &ask, &intent);
-        let card = approval::new_card_id();
-        entry.card = Some(card.clone());
-        self.audit(entry.clone(), cx);
-        let (done, answered) = async_channel::bounded(1);
-        {
-            let card = card.clone();
-            let queue = queue.clone();
-            std::thread::spawn(move || {
-                let (_, outcome) = queue.ask_as(
-                    card,
-                    request,
-                    autonomy::CARD_TIMEOUT,
-                    std::time::Duration::from_secs(5),
-                    || {},
-                );
-                let _ = done.send_blocking(outcome);
-            });
-        }
-        // A `sessions.answer` card is for the request the owner was shown, not for whatever the
-        // session asks by the time they approve (`answer_input` refuses when it changed).
-        let mut bound = call.input.clone();
-        if call.action == "sessions.answer" {
-            bound["boundRequest"] = shown["pendingRequestId"].clone();
-        }
-        let pending = (mono.id.clone(), call.session, call.action.clone(), bound);
-        self.finish_call(call, Ok(autonomy::waiting_reply(&card, &ask)), cx);
-        cx.spawn(async move |this, cx| {
-            let outcome = answered.recv().await.unwrap_or(Outcome::Withdrawn);
-            let approved = matches!(
-                outcome,
-                Outcome::Answered(UserAnswer::AllowOnce | UserAnswer::AllowConversation)
-            );
-            let by = queue.take_answerer(&card);
-            let now = now_ms();
-            let entry = match outcome {
-                _ if approved => {
-                    let mut entry = entry;
-                    entry.approver = Some(match by {
-                        Some(approval::Answerer::Device) => mono::action_log::Approver::Device,
-                        _ => mono::action_log::Approver::Computer,
-                    });
-                    entry.approved_at = Some(now);
-                    entry
-                }
-                Outcome::Answered(_) => entry.with(now, Logged::Declined),
-                Outcome::TimedOut | Outcome::Withdrawn => entry.with(now, Logged::Expired),
-            };
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.autonomy_answered(pending, &card, entry, approved, window, cx)
-            });
-        })
-        .detach();
-    }
-    /// A card was answered (or timed out): an approved call runs now, as the Mono, past the gate;
-    /// either way its chat is told.
-    fn autonomy_answered(
-        &mut self,
-        (mono_id, session, action, input): (String, i64, String, Value),
-        card: &str,
-        entry: mono::action_log::Entry,
-        approved: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use mono::autonomy::answered_post;
-        if !approved {
-            self.audit(entry, cx);
-            self.autonomy_post(&mono_id, answered_post(&action, false, None), cx);
-            return;
-        }
-        let (reply, result) = std::sync::mpsc::channel();
-        let call = Call {
-            session,
-            request_id: format!("approved:{card}"),
-            action: action.clone(),
-            input,
-            reply,
-        };
-        // The Mono, its chat or its run may be gone since the card opened.
-        let mono = match self.caller_of(&call) {
-            Ok(Some(mono)) if mono.id == mono_id => mono,
-            _ => {
-                let error = Err("The Mono can no longer run it (its chat or run ended)".to_owned());
-                self.audit(entry.finished(now_ms(), &error), cx);
-                self.autonomy_post(&mono_id, answered_post(&action, true, Some(&error)), cx);
-                return;
-            }
-        };
-        self.audit_drafts
-            .insert((call.session, call.request_id.clone()), entry);
-        self.app_call_ready(call, mono, window, cx);
-        let (done, finished) = async_channel::bounded(1);
-        std::thread::spawn(move || {
-            let outcome = result
-                .recv()
-                .unwrap_or_else(|_| Err("The app closed before it finished".into()));
-            let _ = done.send_blocking(outcome);
-        });
-        cx.spawn(async move |this, cx| {
-            let result = finished
-                .recv()
-                .await
-                .unwrap_or_else(|_| Err("The app closed before it finished".into()));
-            let _ = this.update(cx, |this, cx| {
-                this.autonomy_post(&mono_id, answered_post(&action, true, Some(&result)), cx)
-            });
-        })
-        .detach();
-    }
-    /// Puts what became of a card in the Mono's chat, like a run's report.
-    fn autonomy_post(&mut self, mono_id: &str, text: String, cx: &mut Context<Self>) {
-        let Some(mono) = self.roster.get_mut(mono_id) else {
-            return;
-        };
-        mono.pending_reports.push(text);
-        self.ensure_chat(mono_id, cx);
-        self.save(cx);
-        self.dispatch(mono_id, cx);
     }
     fn app_call_ready(
         &mut self,

@@ -54,7 +54,7 @@ impl Shell {
         }
         let method = request.method.clone();
         let needs_ticket = method == "vault.reveal"
-            || monocode_core::mono::autonomy::vault_change_asks(&method, &request.params);
+            || monocode_core::mono::autonomy::vault_change_needs_ticket(&method, &request.params);
         if needs_ticket && let Err(failure) = ticket_allowed(&request.device, &request.params) {
             return request.reply(Err(failure));
         }

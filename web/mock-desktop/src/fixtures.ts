@@ -236,18 +236,8 @@ const mockMonoBoard = () => {
   };
 };
 
-/** The hard rules every Mono keeps (`mono::autonomy::HARD_RULES`), in the desktop's order. */
+/** The two rules the desktop's browser always enforces (`mono::hard_rules`), in the desktop's order. */
 const MOCK_HARD_RULES = [
-  {
-    id: "never-merge",
-    title: "Never merge a pull request.",
-    enforced: "A session prompt, terminal input or Mono message that asks to merge a pull request waits for your approval.",
-  },
-  {
-    id: "no-force-push",
-    title: "Never force-push.",
-    enforced: "A session prompt, terminal input or Mono message that asks to force-push waits for your approval.",
-  },
   {
     id: "payments-ask",
     title: "Payments always ask.",
@@ -255,18 +245,8 @@ const MOCK_HARD_RULES = [
   },
   {
     id: "no-credentials",
-    title: "Never type passwords, one-time codes or recovery codes.",
-    enforced: "In the browser typing into a password, one-time code or recovery code field is refused at every browser level; you do that step yourself. The one exception is a value from the zptah Vault, which `browser_fill_secret` types only into such a field on the entry's own site, without the Mono seeing it.",
-  },
-  {
-    id: "no-deletion",
-    title: "Never delete data without asking.",
-    enforced: "Deleting a session, a cloud workspace, a habit, a workflow or a Today note waits for your approval.",
-  },
-  {
-    id: "vault-changes",
-    title: "Never remove a vault entry or change its site or value without asking.",
-    enforced: "A Mono's vault.remove, or vault.update that changes an entry's site or value, waits for your approval; on the PWA such a change needs a fresh passkey.",
+    title: "Passwords and one-time codes are typed only from the zptah Vault.",
+    enforced: "In the browser a Mono types into a password or one-time code field only with browser_fill_secret, from a vault entry saved for that site, without seeing the value. A password you give a Mono in the chat it saves to the vault first. Any other typing into such a field, or into a recovery code field, is refused at every browser level.",
   },
 ];
 

@@ -117,7 +117,7 @@ impl Outcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Approver {
-    /// Nobody needed to: no hard rule asked.
+    /// Nobody needed to approve it (app actions no longer ask).
     Autonomy,
     /// The owner, on the approval card on the computer.
     Computer,

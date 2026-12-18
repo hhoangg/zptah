@@ -2,7 +2,7 @@
 //! host, no provider): what a look starts, the waker, requests in the file, the startup sweep and
 //! quitting. The file-level cases are in core (`tick_tests`).
 use super::*;
-use crate::monos::tests::{Setup, call_approved, setup};
+use crate::monos::tests::{Setup, call_now, setup};
 use crate::workflows::Workflows;
 use gpui::{Entity, TestAppContext};
 use monocode_core::mono::workflows::{
@@ -647,9 +647,8 @@ fn a_workflow_claimed_but_not_started_yet_counts_as_running(cx: &mut TestAppCont
     let looked = half_a_look(&s, cx);
     assert!(signals.is_running(A), "marked at the claim");
     assert!(runs(&s, A).is_empty());
-    // A removal asks the owner (the hard rule on deletion), who approves it.
     let ask = |request: &str, action: &str, cx: &mut TestAppContext| {
-        call_approved(&s, request, action, json!({"id": A}), cx)
+        call_now(&s, request, action, json!({"id": A}), cx)
     };
     // It cannot be removed from under the run, or called not running. Another run is a free
     // slot of the three, so it is not refused.
