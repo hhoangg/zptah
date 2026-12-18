@@ -276,8 +276,8 @@ fn the_prompt_and_help_describe_workflows() {
         "A project is one of the app's projects: name it with a project input ({{inputs.X}}, preferred, so the workflow can be shared and exported) or by the path or name the app lists it under",
         "show them the steps first",
         "only then save it with workflows.add or workflows.update",
-        "A workflow you add is always saved paused, however clean it is: the user reviews and enables it in Workflows",
-        "pauses it and needs the user's review again",
+        "A workflow you add is saved enabled and runs on its own, each run logged in Workflows; one with issues is saved paused until you fix them",
+        "Changing what an existing workflow does keeps it enabled and needs no new review",
         "workflows.run needs the workflow to be resumed (not paused)",
         "its model is written `<harness>:<id from models.list>`, for Claude without the `claude-` prefix (for example claude:sonnet-5, as in workflows.guide)",
         "workflows.validate flags one it does not",
@@ -345,7 +345,7 @@ fn the_prompt_and_help_describe_workflows() {
             .contains("## Other Monos")
     );
     for needle in [
-        "always saved paused, however clean it is",
+        "saved enabled and runs on its own",
         "needing review",
         "returns at once",
         "<harness>:<id from models.list>\", for Claude without the \"claude-\" prefix, for example \"claude:sonnet-5\" as in workflows.guide",

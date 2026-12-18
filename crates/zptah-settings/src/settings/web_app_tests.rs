@@ -1243,17 +1243,17 @@ fn an_access_change_reads_as_a_relative_time() {
 }
 
 #[gpui::test]
-fn the_remote_action_toggles_render_off_and_emit_the_new_state(cx: &mut TestAppContext) {
+fn the_remote_action_toggles_render_their_defaults_and_emit_the_new_state(cx: &mut TestAppContext) {
     let window = preview(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     assert!(visual.debug_bounds("web-policy-rows").is_none());
     set_web(&window, visual, |ctx| ctx.web = Some(paired()));
     assert!(visual.debug_bounds("web-policy-rows").is_some());
-    // Off by default.
+    // Git push is on by default, the other two are off.
     window
         .update(visual, |preview, _, cx| {
             let ctx = &preview.settings.read(cx).ctx;
-            assert!(!ctx.web_policy.remote_git_push);
+            assert!(ctx.web_policy.remote_git_push, "git push default on");
             assert!(!ctx.web_policy.remote_cloud_start);
             assert!(!ctx.web_policy.remote_approvals, "approvals default off");
         })
@@ -1268,7 +1268,7 @@ fn the_remote_action_toggles_render_off_and_emit_the_new_state(cx: &mut TestAppC
     assert_eq!(
         events(&window, visual),
         [
-            "policy:GitPush:true",
+            "policy:GitPush:false",
             "policy:CloudStart:true",
             "policy:Approvals:true"
         ]

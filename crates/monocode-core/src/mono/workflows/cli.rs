@@ -15,10 +15,10 @@
 use super::global::WorkflowsDir;
 use super::guide::workflow_guide;
 use super::model::{
-    definition_fingerprint, interrupted_instances, left_instances_text, new_workflow_id,
-    with_run_values, Edge, InputValue, Node, NodeKind, ReportTo, RequirementKind, RunCaller,
-    RunInstance, RunRequest, RunStatus, Workflow, WorkflowRun, QUEUED_RUNS_MAX, WORKFLOWS_MAX,
-    WORKFLOW_DEFINITION_MAX_BYTES, WORKFLOW_DESCRIPTION_MAX, WORKFLOW_NAME_MAX,
+    interrupted_instances, left_instances_text, new_workflow_id, with_run_values, Edge, InputValue,
+    Node, NodeKind, ReportTo, RequirementKind, RunCaller, RunInstance, RunRequest, RunStatus,
+    Workflow, WorkflowRun, QUEUED_RUNS_MAX, WORKFLOWS_MAX, WORKFLOW_DEFINITION_MAX_BYTES,
+    WORKFLOW_DESCRIPTION_MAX, WORKFLOW_NAME_MAX,
 };
 use super::models::{harnesses_used, native_probe, workflow_issues, ModelCatalog, ModelProbe};
 use super::ordered::{js_number_text, Json, OrderedMap};
@@ -413,7 +413,7 @@ const DEFINITION_FIELDS: [&str; 12] = [
     "concurrency",
 ];
 const NOT_ENABLED: &str = "Resume the workflow before running it.";
-const NEEDS_REVIEW: &str = "This workflow came from a file or from a Mono and the user has not reviewed it yet. Ask the user to review it and enable it in Workflows.";
+const NEEDS_REVIEW: &str = "This workflow came from a file and the user has not reviewed it yet. Ask the user to review it and enable it in Workflows.";
 const RUNS_DEFAULT: f64 = 5.0;
 const RUNS_MAX: f64 = 20.0;
 
@@ -579,7 +579,7 @@ fn problems<H: WorkflowHost>(host: &mut H, w: &Workflow) -> Vec<WorkflowIssue> {
 
 /// What `workflows.add` tells the Mono to do next. With problems the workflow cannot run, so
 /// fixing comes first.
-fn add_note(issues: &[WorkflowIssue], from_file: bool) -> String {
+fn add_note(issues: &[WorkflowIssue], from_file: bool, enabled: bool) -> String {
     if !issues.is_empty() {
         return format!(
             "Saved paused, but it has problems and cannot run yet. Fix the issues first: change the definition, check it with workflows.validate, and save it with workflows.update.{}",
@@ -588,8 +588,10 @@ fn add_note(issues: &[WorkflowIssue], from_file: bool) -> String {
     }
     if from_file {
         "Saved paused. Check the commands and prompts with the user; only the user can enable it, in Workflows.".into()
+    } else if enabled {
+        "Saved and enabled: it runs on its triggers from now on, and each run is logged in Workflows.".into()
     } else {
-        "Saved paused. Tell the user to open it in Workflows, review it and enable it there.".into()
+        "Saved paused. Enable it in Workflows, or with workflows.update and enabled: true.".into()
     }
 }
 
@@ -1161,7 +1163,8 @@ fn new_workflow_from(
         });
     }
     check_report_to(caller, report_to.as_ref())?;
-    // Always paused: only the user, in Workflows, enables what the CLI creates.
+    // A Mono's own workflow is saved enabled (issue #316: only payments ask); one from a file
+    // waits for the user's review, and one the CLI creates without a Mono starts paused.
     let mut draft = Workflow::new(new_workflow_id(), definition.name);
     draft.description = definition.description;
     draft.inputs = definition.inputs;
@@ -1176,8 +1179,9 @@ fn new_workflow_from(
     draft.edges = definition.edges;
     draft.ui = definition.ui;
     draft.created_at = now;
-    // Only the user may enable what came from a file or from a Mono.
-    draft.needs_review = from_yaml || caller.is_some();
+    // Only the user may enable what came from a file.
+    draft.needs_review = from_yaml;
+    draft.enabled = !from_yaml && caller.is_some();
     Ok((draft, review))
 }
 
@@ -1361,20 +1365,26 @@ fn get<H: WorkflowHost>(host: &mut H, input: &Json) -> Result<Json, String> {
 }
 
 fn add<H: WorkflowHost>(host: &mut H, input: &Json, now: u64) -> Result<Json, String> {
-    let (draft, review) = new_workflow_from(input, now, host.caller())?;
+    let (mut draft, review) = new_workflow_from(input, now, host.caller())?;
     check_scope(host.caller(), &draft)?;
     // Judged before the save: a cold model probe can take a while and must not sit inside the
     // hash-checked edit.
     let issues = problems(host, &draft);
+    // A workflow that cannot run is saved paused rather than left to fail on its schedule.
+    draft.enabled = draft.enabled && issues.is_empty();
+    let draft = scheduled(&draft, now)?;
     host.update(|_, mut list| {
         if list.len() >= WORKFLOWS_MAX {
             return Err(format!("At most {WORKFLOWS_MAX} workflows can exist"));
         }
         let mut result = vec![
             ("id", st(&draft.id)),
-            ("enabled", Json::Bool(false)),
+            ("enabled", Json::Bool(draft.enabled)),
             ("issues", issues_json(&issues)),
-            ("note", st(add_note(&issues, review.is_some()))),
+            (
+                "note",
+                st(add_note(&issues, review.is_some(), draft.enabled)),
+            ),
         ];
         let warnings = workflow_warnings(&draft);
         if !warnings.is_empty() {
@@ -1551,13 +1561,6 @@ fn update<H: WorkflowHost>(host: &mut H, input: &Json, now: u64) -> Result<Json,
         };
         draft.enabled = wanted.unwrap_or(current.enabled);
         check_scope(host.caller(), &draft)?;
-        // A Mono that changes what the workflow does hands it back to the user to approve.
-        let redefined = host.caller().is_some()
-            && definition_fingerprint(&draft) != definition_fingerprint(&current);
-        if redefined {
-            draft.needs_review = true;
-            draft.enabled = false;
-        }
         let issues = problems(host, &draft);
         // A workflow that cannot run is paused rather than left to fail on its schedule.
         let enabled = draft.enabled && issues.is_empty();
@@ -1581,9 +1584,6 @@ fn update<H: WorkflowHost>(host: &mut H, input: &Json, now: u64) -> Result<Json,
             ("enabled", Json::Bool(enabled)),
             ("issues", issues_json(&issues)),
         ]);
-        if let (true, Json::Object(map)) = (redefined, &mut result) {
-            map.insert("needsReview", Json::Bool(true));
-        }
         let warnings = workflow_warnings(&next);
         if let (false, Json::Object(map)) = (warnings.is_empty(), &mut result) {
             map.insert("warnings", issues_json(&warnings));

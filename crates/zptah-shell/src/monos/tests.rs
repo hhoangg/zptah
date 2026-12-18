@@ -5715,13 +5715,14 @@ fn workflow_actions_work_from_the_mono_chat_and_signal_the_runner(cx: &mut TestA
     assert_eq!(listed, json!({"workflows": []}));
     let added = ask("add-1", "workflows.add", workflow_input("Digest"), cx).unwrap();
     let id = added["id"].as_str().unwrap().to_string();
-    assert_eq!(added["enabled"], false);
+    assert_eq!(added["enabled"], true);
     assert_eq!(added["issues"], json!([]));
     // A retry with the same request id returns the same result and adds nothing.
     let retry = ask("add-1", "workflows.add", workflow_input("Digest"), cx).unwrap();
     assert_eq!(retry, added);
     assert_eq!(saved_workflows(&s).len(), 1);
-    assert!(!saved_workflows(&s)[0].enabled);
+    // What a Mono adds on its own project is saved enabled and needs no review.
+    assert!(saved_workflows(&s)[0].enabled && !saved_workflows(&s)[0].needs_review);
     // The guide and the field checks come through the same path.
     let guide = ask("guide-1", "workflows.guide", json!({}), cx).unwrap();
     assert!(guide["guide"].as_str().unwrap().contains("workflow"));
@@ -5729,11 +5730,10 @@ fn workflow_actions_work_from_the_mono_chat_and_signal_the_runner(cx: &mut TestA
     assert_eq!(refused, "workflows.add does not take bogus");
     let refused = ask("shape-1", "workflows.add", json!({"workflow": "x"}), cx).unwrap_err();
     assert_eq!(refused, "workflow must be an object");
-    // What a Mono adds waits for the user, who reviews it in Workflows.
-    let waiting = ask("run-0", "workflows.run", json!({"id": id}), cx).unwrap_err();
-    assert!(waiting.contains("has not reviewed it yet"), "{waiting}");
-    approve_workflow(&s, &id);
-    // run needs a resumed workflow, then only writes its request and wakes the runner.
+    // Paused, it does not run: run needs a resumed workflow,
+    ask("pause-1", "workflows.pause", json!({"id": id}), cx).unwrap();
+    let _ = signals.take_check_now();
+    // then only writes its request and wakes the runner.
     let refused = ask("run-1", "workflows.run", json!({"id": id}), cx).unwrap_err();
     assert_eq!(refused, "Resume the workflow before running it.");
     assert!(!signals.take_check_now());
@@ -5804,18 +5804,7 @@ fn nothing_found(
     }
 }
 
-/// The user reviewing a workflow a Mono added: only the app clears the mark, never the Mono.
-fn approve_workflow(s: &Setup, id: &str) {
-    monocode_core::mono::workflows::store::update_workflows(&s.workflows_dir(), |mut list| {
-        list.iter_mut()
-            .filter(|w| w.id == id)
-            .for_each(|w| w.needs_review = false);
-        Ok((list, ()))
-    })
-    .unwrap();
-}
-
-/// Adds a workflow from the Mono's chat, has the user review it, and returns its id.
+/// Adds a workflow from the Mono's chat (saved enabled) and returns its id.
 fn add_workflow(s: &Setup, request: &str, definition: Value, cx: &mut TestAppContext) -> String {
     let added = call(
         s,
@@ -5827,9 +5816,7 @@ fn add_workflow(s: &Setup, request: &str, definition: Value, cx: &mut TestAppCon
     .try_recv()
     .unwrap()
     .unwrap();
-    let id = added["id"].as_str().unwrap().to_string();
-    approve_workflow(s, &id);
-    id
+    added["id"].as_str().unwrap().to_string()
 }
 
 fn from_chat(s: &Setup, request: &str, action: &str, input: Value, cx: &mut TestAppContext) {
@@ -5933,6 +5920,7 @@ fn a_habit_run_cannot_start_a_paused_or_unreviewed_workflow(cx: &mut TestAppCont
         workflow_input("Digest")["workflow"].clone(),
         cx,
     );
+    from_chat(&s, "pause-0", "workflows.pause", json!({"id": id}), cx);
     let paused = call_from(&s, run, "r1", "workflows.run", json!({"id": id}), cx)
         .try_recv()
         .unwrap();
