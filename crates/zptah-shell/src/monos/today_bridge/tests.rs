@@ -110,29 +110,26 @@ fn the_caller_comes_from_the_session_and_a_heartbeat_is_not_a_habit(cx: &mut Tes
 }
 
 #[gpui::test]
-fn a_run_may_list_and_sync_but_not_hide_tasks_and_workflows_stay_refused(cx: &mut TestAppContext) {
+fn a_run_may_list_sync_and_close_tasks_and_change_workflows_and_habits(cx: &mut TestAppContext) {
     let s = setup(cx);
     let run = fake_run(&s, "h1", cx);
     let listed = call(&s, run, "today.list", json!({}), cx).unwrap();
     assert_eq!(listed["count"], 0);
     let synced = call(&s, run, "today.sync", sync("gh", "gh:1"), cx).unwrap();
     assert_eq!(synced["added"], 1);
-    let refused = call(&s, run, "today.dismiss", json!({"id": "gh:1"}), cx).unwrap_err();
-    assert!(
-        refused.starts_with("A run cannot use today.dismiss"),
-        "{refused}"
+    // It snoozes and completes like the Mono's chat (#316); a done task is not dismissed.
+    let snoozed = call(
+        &s,
+        run,
+        "today.snooze",
+        json!({"id": "gh:1", "until": "2099-01-01"}),
+        cx,
     );
-    assert!(call(&s, run, "today.complete", json!({"id": "gh:1"}), cx).is_err());
-    assert!(
-        call(
-            &s,
-            run,
-            "today.snooze",
-            json!({"id": "gh:1", "until": "2099-01-01"}),
-            cx
-        )
-        .is_err()
-    );
+    assert!(snoozed.is_ok(), "{snoozed:?}");
+    let done = call(&s, run, "today.complete", json!({"id": "gh:1"}), cx);
+    assert!(done.is_ok(), "{done:?}");
+    let again = call(&s, run, "today.dismiss", json!({"id": "gh:1"}), cx).unwrap_err();
+    assert!(!again.starts_with("A run cannot use"), "{again}");
     // It may still note on it and read it back.
     assert!(
         call(
@@ -146,14 +143,15 @@ fn a_run_may_list_and_sync_but_not_hide_tasks_and_workflows_stay_refused(cx: &mu
     );
     let listed = call(&s, run, "today.list", json!({}), cx).unwrap();
     assert_eq!(listed["tasks"][0]["notes"][0]["body"], "seen");
-    assert_eq!(
-        call(&s, run, "workflows.add", json!({}), cx),
-        Err("A habit run can only read and run workflows".into())
-    );
-    assert_eq!(
-        call(&s, run, "habits.run", json!({"id": "h1"}), cx),
-        Err("A habit run cannot schedule more runs".into())
-    );
+    // Workflows and habits are open to a run as to the chat (#316).
+    let added = call(&s, run, "workflows.add", digest_workflow(), cx).unwrap();
+    let listed = call(&s, run, "workflows.list", json!({}), cx).unwrap();
+    assert_eq!(listed["workflows"][0]["id"], added["id"]);
+    let schedule = json!({"kind": "daily", "time": "09:00"});
+    let habit = json!({"name": "Fetch", "instructions": "x", "schedule": schedule});
+    call(&s, run, "habits.add", habit, cx).unwrap();
+    let habits = call(&s, run, "habits.list", json!({}), cx).unwrap();
+    assert!(habits.to_string().contains("Fetch"), "{habits}");
     // The Mono's own conversation is the user's side: it may dismiss.
     assert!(call(&s, s.session, "today.dismiss", json!({"id": "gh:1"}), cx).is_ok());
 }
@@ -396,14 +394,28 @@ fn a_read_leaves_the_revision_alone_and_a_habit_change_wakes_the_roster(cx: &mut
 }
 
 #[gpui::test]
-fn a_heartbeat_cannot_use_any_workflows_action(cx: &mut TestAppContext) {
+fn a_heartbeat_reaches_every_workflows_action(cx: &mut TestAppContext) {
     let s = setup(cx);
     let beat = fake_run(&s, heartbeat::RUN_ID, cx);
+    // With no input most actions fail on their arguments: the call got past the caller checks.
     for action in WORKFLOW_ACTIONS {
-        assert_eq!(
-            call(&s, beat, action, json!({}), cx),
+        let result = call(&s, beat, action, json!({}), cx);
+        assert_ne!(
+            result,
             Err("A heartbeat cannot use workflows".into()),
             "{action}"
         );
     }
+    let added = call(&s, beat, "workflows.add", digest_workflow(), cx).unwrap();
+    let listed = call(&s, beat, "workflows.list", json!({}), cx).unwrap();
+    assert_eq!(listed["workflows"][0]["id"], added["id"]);
+}
+
+/// A minimal valid `workflows.add` input.
+fn digest_workflow() -> Value {
+    json!({"workflow": {
+        "name": "Digest",
+        "nodes": [{"id": "start", "type": "manual"}],
+        "edges": []
+    }})
 }

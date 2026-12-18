@@ -572,9 +572,6 @@ pub fn handle(
                     .map(|s| State::parse(&s).ok_or(STATE_ERROR))
                     .transpose()?
             };
-            if state == Some(State::Dropped) && caller.in_run {
-                return Err("A habit run or heartbeat cannot drop board items: mark it done, or leave it for the Mono's chat".into());
-            }
             let change = if action == "board.done" {
                 Change::Edited {
                     title: None,

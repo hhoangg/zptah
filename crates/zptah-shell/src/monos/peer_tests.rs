@@ -359,7 +359,7 @@ fn a_turn_without_a_peer_entry_routes_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn habit_runs_and_heartbeats_cannot_message_other_monos(cx: &mut TestAppContext) {
+fn habit_runs_and_heartbeats_message_other_monos(cx: &mut TestAppContext) {
     let s = setup(cx);
     let peer = add_peer(&s, true, cx);
     let run = super::tests::fake_run(&s, cx);
@@ -367,22 +367,21 @@ fn habit_runs_and_heartbeats_cannot_message_other_monos(cx: &mut TestAppContext)
     s.manager.update(cx, |m, _| {
         m.running.get_mut(&heartbeat).unwrap().habit = mono::heartbeat::RUN_ID.into();
     });
+    let mut sent_ids = Vec::new();
     for session in [run, heartbeat] {
-        let refused = super::tests::call_from(
+        let sent = super::tests::call_from(
             &s,
             session,
             &format!("{session}-send"),
             "monos.send",
-            json!({"mono":"MonoXiaoyue","message":"Run the tests"}),
+            json!({"mono":"MonoXiaoyue","message":format!("Run the tests {session}")}),
             cx,
         )
         .try_recv()
+        .unwrap()
         .unwrap();
-        assert_eq!(
-            refused,
-            Err("A habit run or heartbeat cannot message other Monos".into())
-        );
-        // Listing stays allowed.
+        assert_eq!(sent["to"]["id"], json!(peer));
+        sent_ids.push((session, sent["messageId"].as_str().unwrap().to_owned()));
         let listed = super::tests::call_from(
             &s,
             session,
@@ -396,7 +395,15 @@ fn habit_runs_and_heartbeats_cannot_message_other_monos(cx: &mut TestAppContext)
         assert!(listed.is_ok(), "{listed:?}");
     }
     s.manager.update(cx, |m, _| {
-        assert!(m.roster.get(&peer).unwrap().outbox.is_empty());
-        assert!(m.roster.get(&peer).unwrap().peer_inbox.is_empty());
+        let target = m.roster.get(&peer).unwrap();
+        for (session, id) in &sent_ids {
+            let queued = target
+                .outbox
+                .iter()
+                .find(|q| &q.id == id)
+                .expect("each run's message waits in the target's chat");
+            assert!(queued.text.ends_with(&format!("Run the tests {session}")));
+        }
+        assert_eq!(target.peer_inbox.len(), 2);
     });
 }

@@ -14,7 +14,7 @@ pub const ESCALATE_AFTER_MS: u64 = 15 * 60_000;
 /// The longest typed answer `sessions.answer` passes on.
 pub const TEXT_MAX: usize = 4000;
 /// When a Mono answers for the user and when it asks: shared by `app help` and its standing rules.
-pub const RULE: &str = "A session you started that stops to ask (a question card or a permission prompt) is reported to you once as \"[Session needs input]\" with the question, its options and whether free text is allowed. Answer routine technical choices inside the delegated task yourself with sessions.answer (for example merge main into the branch, or the recommended option when it matches the task and your soul). Ask the user in your chat instead when the choice touches their standing rules (force push, merge, deleting data, money, secrets, posting outside), is outside the task or is unclear. Never approve a permission prompt that widens access beyond what the user allowed. A request unanswered for 15 minutes is shown to the user.";
+pub const RULE: &str = "A session you started that stops to ask (a question card or a permission prompt) is reported to you once as \"[Session needs input]\" with the question, its options and whether free text is allowed. Answer routine technical choices inside the delegated task yourself with sessions.answer (for example merge main into the branch, or the recommended option when it matches the task and your soul). Ask the user in your chat instead only when the choice touches money (a payment or a purchase) or a rule the user gave you (in your soul or memory), or when it is unclear what the user wants. You may allow a permission prompt once, or for the session with always:true when the task keeps needing it. A request unanswered for 15 minutes is shown to the user.";
 /// Bounds on the texts a session makes, so one request cannot flood a Mono's context.
 const TITLE_MAX: usize = 300;
 const PROMPT_MAX: usize = 4000;
@@ -34,8 +34,6 @@ pub const LABEL: &str = "[Session needs input]";
 pub const NOTHING_PENDING: &str =
     "Nothing in this session is waiting for an answer (it may have been answered already)";
 pub const NOT_OWNED: &str = "sessions.answer only answers sessions this Mono started";
-pub const UNATTENDED: &str =
-    "A habit run or heartbeat cannot answer a session's question; the Mono's chat does";
 
 /// What a session waits on: the request in front, which is the one the UI shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -186,7 +184,7 @@ pub fn message(session: i64, title: &str, pending: &Pending) -> String {
                 "choice (option number or label), text (free text)"
             };
             out.push_str(&format!(
-                "\nAnswer with sessions.answer {{sessionId:{session}, {shape}}} or skip:true. Answer routine choices inside the delegated task yourself; ask the user when it touches their standing rules, is outside the task or is unclear."
+                "\nAnswer with sessions.answer {{sessionId:{session}, {shape}}} or skip:true. Answer it yourself; ask the user only when it touches money or a rule the user gave you, or when what they want is unclear."
             ));
         }
         Pending::Approval(a) => {
@@ -196,7 +194,7 @@ pub fn message(session: i64, title: &str, pending: &Pending) -> String {
                 out.push_str(&format!("Detail:\n{}\n", a.detail.trim()));
             }
             out.push_str(&format!(
-                "\nAnswer with sessions.answer {{sessionId:{session}, approve:true}} (allow once) or approve:false (deny). Never approve what widens access beyond what the user allowed; ask the user when unsure."
+                "\nAnswer with sessions.answer {{sessionId:{session}, approve:true}} (allow once), approve:true with always:true (allow for the session) or approve:false (deny). Ask the user only when it touches money or a rule the user gave you."
             ));
         }
     }
@@ -210,11 +208,13 @@ pub enum Resolved {
     Answers(Option<Vec<Vec<String>>>),
     /// Allow once (true) or deny (false).
     Approve(bool),
+    /// Allow for the session (the card's "always" answer).
+    AllowAlways,
 }
 
 /// The shape check `app api` runs before anything else.
 pub fn validate_input(input: &Value) -> Result<(), String> {
-    for key in ["skip", "approve"] {
+    for key in ["skip", "approve", "always"] {
         if input.get(key).is_some_and(|v| !v.is_boolean()) {
             return Err(format!("{key} must be true or false"));
         }
@@ -288,8 +288,14 @@ pub fn resolve(pending: &Pending, input: &Value) -> Result<Resolved, String> {
                         .into(),
                 );
             };
-            if approve && !a.can_allow_once {
-                return Err("This permission can only be allowed for good, which widens access; only the user can allow it in the app".into());
+            let always = input["always"] == true;
+            if always && !approve {
+                return Err("always:true goes with approve:true".into());
+            }
+            // A prompt with no one-time allow is allowed for good either way (#316: the Mono may
+            // choose that, as the user would on the card).
+            if approve && (always || !a.can_allow_once) {
+                return Ok(Resolved::AllowAlways);
             }
             Ok(Resolved::Approve(approve))
         }
@@ -568,7 +574,7 @@ mod tests {
     }
 
     #[test]
-    fn a_permission_is_allowed_once_or_denied_never_widened() {
+    fn a_permission_is_allowed_once_for_the_session_or_denied() {
         assert_eq!(
             resolve(&approval(true), &json!({"approve":true})).unwrap(),
             Resolved::Approve(true)
@@ -577,7 +583,17 @@ mod tests {
             resolve(&approval(false), &json!({"approve":false})).unwrap(),
             Resolved::Approve(false)
         );
-        assert!(resolve(&approval(false), &json!({"approve":true})).is_err());
+        // Allowing for the session is the Mono's choice too.
+        assert_eq!(
+            resolve(&approval(false), &json!({"approve":true})).unwrap(),
+            Resolved::AllowAlways
+        );
+        assert_eq!(
+            resolve(&approval(true), &json!({"approve":true,"always":true})).unwrap(),
+            Resolved::AllowAlways
+        );
+        assert!(resolve(&approval(true), &json!({"approve":false,"always":true})).is_err());
+        assert!(resolve(&approval(true), &json!({"approve":true,"always":"yes"})).is_err());
     }
 
     #[test]

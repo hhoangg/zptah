@@ -103,11 +103,9 @@ fn an_undeclared_action_is_logged_under_none() {
 }
 
 #[test]
-fn only_the_two_browser_rules_remain_and_old_rows_still_name_theirs() {
-    assert_eq!(
-        HARD_RULES.map(|r| r.id),
-        [PAYMENTS_ASK.id, NO_CREDENTIALS.id]
-    );
+fn payments_are_the_only_hard_rule_and_old_rows_still_name_theirs() {
+    assert_eq!(HARD_RULES.map(|r| r.id), [PAYMENTS_ASK.id]);
+    assert_eq!(rule_by_id("no-credentials"), Some(&NO_CREDENTIALS));
     assert!(NO_CREDENTIALS
         .enforced
         .contains("refused at every browser level"));
@@ -157,7 +155,7 @@ fn a_roster_saved_with_autonomy_settings_still_loads() {
 }
 
 #[test]
-fn the_context_section_names_the_two_hard_rules_only() {
+fn the_context_section_names_the_payment_rule_only() {
     let text = section();
     assert!(text.starts_with("\n\n<autonomy>\n") && text.ends_with("</autonomy>"));
     for rule in HARD_RULES {
@@ -168,6 +166,11 @@ fn the_context_section_names_the_two_hard_rules_only() {
     }
     assert!(text.contains("browser_fill_secret") && text.contains("vault.list"));
     assert!(text.contains("gives you in the chat"), "{text}");
+    assert!(
+        text.contains("Ask the owner only about money and about the rules the owner gave you"),
+        "{text}"
+    );
+    assert!(text.contains("habit runs and heartbeats too"), "{text}");
     assert_eq!(section(), section(), "stable for the context hash");
 }
 

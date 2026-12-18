@@ -650,7 +650,7 @@ describe("edit: heartbeat, messages from other Monos, browser and account", () =
     expect(screen.queryByTestId("mono-hard-rules")).toBeNull();
   });
 
-  it("lists the desktop's two hard rules read only, with how they are enforced", async () => {
+  it("lists the desktop's hard rule read only, with how it is enforced", async () => {
     withSettings({
       browser: BROWSER,
       hardRules: [{ id: "payments-ask", title: "Payments always ask.", enforced: "The browser asks before any payment." }],

@@ -460,73 +460,8 @@ impl Monos {
             })
             .cloned()
             .ok_or("This Mono no longer owns an active app capability")?;
-        // A habit run.
-        let habit_run = self.running.contains_key(&call.session);
-        let heartbeat = self
-            .running
-            .get(&call.session)
-            .is_some_and(|r| r.habit == mono::heartbeat::RUN_ID);
-        if call.action.starts_with("habits.")
-            && !matches!(call.action.as_str(), "habits.list" | "habits.export")
-            && habit_run
-        {
-            return Err("A habit run cannot schedule more runs".into());
-        }
-        // A terminal outlives the turn that started it and can run commands: only the Mono's
-        // own chat drives them, never an unattended or injected context.
-        if call.action.starts_with("terminals.") && (habit_run || heartbeat) {
-            return Err("A habit run or heartbeat cannot use terminals".into());
-        }
-        // The checkpoint is the state of this Mono's own conversation: a habit run or
-        // heartbeat reads untrusted text and must not rewrite what the chat will trust.
-        if call.action == "checkpoint.write" && (habit_run || heartbeat) {
-            return Err("A habit run or heartbeat cannot write the checkpoint".into());
-        }
-        // Restarting the app is only ever the user's request, made in the Mono's own chat.
-        if call.action == "app.update" && (habit_run || heartbeat) {
-            return Err("A habit run or heartbeat cannot update the app".into());
-        }
-        // Adding a project changes what the user sees and works in: only the Mono's own chat.
-        if call.action == "projects.add" && (habit_run || heartbeat) {
-            return Err("A habit run or heartbeat cannot add projects".into());
-        }
-        // Another Mono's chat starts a turn there, in projects this Mono was never given. Habit
-        // runs read untrusted source text, and a heartbeat starts again at depth 0: only the
-        // Mono's own chat sends. Listing the other Monos stays allowed.
-        // A habit run reads untrusted text: only the Mono's chat answers for the user.
-        if call.action == "sessions.answer" && (habit_run || heartbeat) {
-            return Err(mono::needs_input::UNATTENDED.into());
-        }
-        if call.action == "monos.send" && (habit_run || heartbeat) {
-            return Err("A habit run or heartbeat cannot message other Monos".into());
-        }
-        if call.action.starts_with("workflows.") && heartbeat {
-            return Err("A heartbeat cannot use workflows".into());
-        }
-        // A habit run reads workflows and starts them; the Mono's chat changes them.
-        if call.action.starts_with("workflows.")
-            && habit_run
-            && !matches!(
-                call.action.as_str(),
-                "workflows.list" | "workflows.get" | "workflows.runs" | "workflows.run"
-            )
-        {
-            return Err("A habit run can only read and run workflows".into());
-        }
-        // Moving a session between this computer and the cloud pushes a branch and creates or
-        // wakes a workspace: never from an unattended or injected context. Reading the state of
-        // a move stays allowed.
-        if matches!(
-            call.action.as_str(),
-            monocode_core::mono::move_api::MOVE_TO_CLOUD
-                | monocode_core::mono::move_api::MOVE_TO_LOCAL
-                | monocode_core::mono::move_api::CANCEL_MOVE
-        ) && (habit_run || heartbeat)
-        {
-            return Err(
-                "A habit run or heartbeat cannot move sessions to or from the cloud".into(),
-            );
-        }
+        // A habit run or heartbeat may do whatever the Mono's chat may (#316): only a payment
+        // asks, in the browser, and a run that cannot wait for it is denied there.
         Ok(mono)
     }
     /// A session that a Mono must not manage through the app: its own, another Mono's chat, a

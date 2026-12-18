@@ -227,7 +227,7 @@ fn sessions_answer_refuses_what_does_not_fit(cx: &mut TestAppContext) {
     view(&s, id, cx).read_with(cx, |view, cx| {
         assert!(view.mono_pending_input(cx).is_some())
     });
-    // A permission that can only be allowed for good is left to the user.
+    // A permission that can only be allowed for good: the Mono may allow it for the session.
     view(&s, id, cx).update(cx, |view, cx| {
         view.cancel_questions();
         let mut always = approval("always");
@@ -235,8 +235,12 @@ fn sessions_answer_refuses_what_does_not_fit(cx: &mut TestAppContext) {
         view.mobile_test_use_approvals(vec![always]);
         cx.notify();
     });
-    assert!(answer(&s, "widen", json!({"sessionId":id,"approve":true}), cx).is_err());
-    assert!(controls.try_recv().is_err());
+    let reply = answer(&s, "for-good", json!({"sessionId":id,"approve":true}), cx).unwrap();
+    assert_eq!(reply["result"], "approved for the session", "{reply}");
+    assert!(matches!(
+        controls.try_recv().unwrap().decision,
+        Decision::Session
+    ));
 }
 
 #[gpui::test]
@@ -253,7 +257,7 @@ fn the_same_request_id_replays_the_answer_once(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn only_sessions_this_mono_started_and_only_from_its_chat(cx: &mut TestAppContext) {
+fn only_sessions_this_mono_started_and_a_heartbeat_answers_too(cx: &mut TestAppContext) {
     let s = setup(cx);
     // A session the user started.
     let other = locked(&s.store)
@@ -265,7 +269,7 @@ fn only_sessions_this_mono_started_and_only_from_its_chat(cx: &mut TestAppContex
         answer(&s, "user", json!({"sessionId":other,"skip":true}), cx).unwrap_err(),
         needs_input::NOT_OWNED
     );
-    // A heartbeat reads untrusted text: it never answers for the user.
+    // A heartbeat answers like the Mono's chat (#316).
     let (id, controls) = launched(&s, "start", cx);
     ask(&s, id, question("q"), cx);
     s.manager.update(cx, |m, cx| {
@@ -288,8 +292,11 @@ fn only_sessions_this_mono_started_and_only_from_its_chat(cx: &mut TestAppContex
     )
     .try_recv()
     .unwrap();
-    assert_eq!(reply.unwrap_err(), needs_input::UNATTENDED);
-    assert!(controls.try_recv().is_err());
+    assert!(reply.is_ok(), "{reply:?}");
+    assert!(
+        controls.try_recv().is_ok(),
+        "the heartbeat's answer is sent"
+    );
 }
 
 #[gpui::test]

@@ -39,8 +39,7 @@ export function MonoRemoteSettings({ monoId, save }: RemoteSettingsProps) {
 
 /** The rules the browser always enforces for this Mono, as text: neither the Mono nor this device can change them. */
 export function HardRulesGroup({ rules }: { rules: readonly MonoHardRule[] }) {
-  // Today the desktop sends two rules (payments always ask; never type passwords, one-time codes or recovery
-  // codes); the group renders whatever it sends.
+  // Today the desktop sends one rule (payments always ask); the group renders whatever it sends.
   const title = rules.length === 1 ? "Hard rule" : "Hard rules";
   return (
     <Group title={title}>

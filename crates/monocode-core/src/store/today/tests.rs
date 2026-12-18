@@ -653,19 +653,18 @@ fn visible_to_covers_owner_project_and_manual_without_project() {
 }
 
 #[test]
-fn a_run_cannot_complete_snooze_or_dismiss_but_can_update_note_and_sync() {
+fn a_run_can_complete_snooze_dismiss_update_note_and_sync() {
     let store = store();
     let mut run = caller("m1", &[]);
     run.in_run = true;
     sync(&store, &run, "cu", &["a"], t(14, 10, 0));
     let a = by_key(&store, "a").id;
     let actor = Actor::Mono(run.clone());
-    let refused =
-        |r: Result<Task, String>| assert!(r.unwrap_err().contains("not allowed in a run"));
-    refused(store.today_complete(&a, &actor, t(14, 11, 0)));
-    refused(store.today_dismiss(&a, &actor, t(14, 11, 0)));
-    refused(store.today_snooze(&a, "2026-07-20", &actor, t(14, 11, 0)));
-    assert_eq!(by_key(&store, "a").status, Status::Open);
+    let snoozed = store
+        .today_snooze(&a, "2026-07-20", &actor, t(14, 11, 0))
+        .unwrap();
+    assert_eq!(snoozed.status, Status::Snoozed);
+    store.today_reopen(&a, t(14, 11, 0)).unwrap();
     store
         .today_update(
             &a,
@@ -679,10 +678,13 @@ fn a_run_cannot_complete_snooze_or_dismiss_but_can_update_note_and_sync() {
         .unwrap();
     store.today_note(&a, "seen", &actor, t(14, 11, 0)).unwrap();
     sync(&store, &run, "cu", &["a"], t(14, 12, 0));
-    // The same Mono in chat may complete it.
-    let chat = Actor::Mono(caller("m1", &[]));
-    let done = store.today_complete(&a, &chat, t(14, 13, 0)).unwrap();
+    let done = store.today_complete(&a, &actor, t(14, 13, 0)).unwrap();
     assert_eq!(done.status, Status::Done);
+    // A second task, dismissed from the run.
+    sync(&store, &run, "cu", &["a", "b"], t(14, 14, 0));
+    let b = by_key(&store, "b").id;
+    let dismissed = store.today_dismiss(&b, &actor, t(14, 15, 0)).unwrap();
+    assert_eq!(dismissed.status, Status::Dismissed);
 }
 
 #[test]
@@ -2818,7 +2820,7 @@ fn toggling_a_tag_on_respects_the_twenty_tag_limit() {
 fn seed_raw_tags(store: &Store, id: &str, raw: &[&str], now: u64) {
     let raw: Vec<String> = raw.iter().map(|t| t.to_string()).collect();
     store
-        .today_mutate(id, &Actor::User, now, false, |task, _, _| {
+        .today_mutate(id, &Actor::User, now, |task, _, _| {
             task.tags = raw;
             Ok(())
         })

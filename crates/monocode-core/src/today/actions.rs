@@ -156,12 +156,7 @@ fn handle_locked(
             delete_note(store, &task.id, &actor, input, now)
         }
         "today.complete" | "today.snooze" | "today.dismiss" => {
-            // No user is present in a run, and agents never hide a user's tasks.
-            if caller.in_run {
-                return Err(format!(
-                    "A run cannot use {action}: only the user can complete, snooze or dismiss tasks"
-                ));
-            }
+            // A habit run or heartbeat may do this like the Mono's chat (#316).
             let task = resolve(store, caller, input)?;
             let task = match action {
                 "today.complete" => store.today_complete(&task.id, &actor, now)?,
@@ -1399,7 +1394,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_cannot_complete_snooze_or_dismiss() {
+    fn a_run_reaches_complete_snooze_and_dismiss() {
         let (_dir, store) = store();
         let run = run_of(&mono("a", &[]));
         for (action, input) in [
@@ -1407,8 +1402,9 @@ mod tests {
             ("today.snooze", json!({"id": "x", "until": "2099-01-01"})),
             ("today.dismiss", json!({"id": "x"})),
         ] {
+            // No task "x" exists: the run gets the lookup's answer, not a refusal for being a run.
             let error = call(&store, &run, action, input).unwrap_err();
-            assert!(error.starts_with("A run cannot use"), "{action}: {error}");
+            assert!(!error.starts_with("A run cannot use"), "{action}: {error}");
         }
     }
 

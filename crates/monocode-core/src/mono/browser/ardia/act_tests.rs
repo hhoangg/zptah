@@ -1875,7 +1875,7 @@ fn a_vault_entry_is_typed_without_the_mono_seeing_it_and_logged_by_name() {
 }
 
 #[test]
-fn a_vault_value_is_typed_only_into_a_secret_field_of_its_own_site() {
+fn a_vault_value_on_another_site_asks_on_the_computer_and_only_a_secret_field_takes_it() {
     use crate::git_credentials::Secret;
     use crate::mono::vault::{NewEntry, Vault};
     let a = act();
@@ -1896,10 +1896,28 @@ fn a_vault_value_is_typed_only_into_a_secret_field_of_its_own_site() {
             .unwrap();
     }
     a.on_login();
-    // Another site's entry, an entry with no site, and a field that is not a secret type nothing.
+    // Another site's entry and an entry with no site ask first: denied, nothing is typed. The
+    // card is filed as credential entry, so the level never answers it and a phone cannot.
+    a.answer(Some(UserAnswer::Deny));
+    for entry in ["Other", "Nowhere"] {
+        let shown = a.cards().len();
+        let (error, text) = a.call("browser_fill_secret", json!({"ref": "e4", "entry": entry}));
+        assert!(error && text.contains("Denied"), "{entry}: {text}");
+        assert!(!text.contains("fake-vault-value"), "{text}");
+        let cards = a.cards();
+        assert_eq!(cards.len(), shown + 1, "{entry}: asked");
+        let card = cards.last().unwrap();
+        assert!(
+            card.facts.categories.contains(&Category::CredentialEntry),
+            "{entry}: {:?}",
+            card.facts.categories
+        );
+        assert!(!crate::mono::browser::trust::remote::answerable_remotely(
+            card
+        ));
+    }
+    // A field that is not a secret takes nothing, whatever the site.
     for (args, why) in [
-        (json!({"ref": "e4", "entry": "Other"}), "not that site"),
-        (json!({"ref": "e4", "entry": "Nowhere"}), "has no site"),
         (
             json!({"ref": "e6", "entry": "Shop"}),
             "password or one-time code field",
@@ -1915,8 +1933,18 @@ fn a_vault_value_is_typed_only_into_a_secret_field_of_its_own_site() {
     }
     assert!(a.sent().is_empty(), "{:?}", a.sent());
     assert!(a.r.runner.lock().stdin_inputs.is_empty());
-    // A bare site matches it over https, into the one-time code field too.
+    // A bare site matches it over https, into the one-time code field too, without a card.
+    let shown = a.cards().len();
     let (error, text) = a.call("browser_fill_secret", json!({"ref": "e5", "entry": "Shop"}));
     assert!(!error, "{text}");
     assert_eq!(a.sent().len(), 1);
+    assert_eq!(a.cards().len(), shown, "its own site does not ask");
+    // Another site's entry, once the user allows it on the card, is typed there.
+    a.answer(Some(UserAnswer::AllowOnce));
+    let (error, text) = a.call(
+        "browser_fill_secret",
+        json!({"ref": "e4", "entry": "Other"}),
+    );
+    assert!(!error, "{text}");
+    assert_eq!(a.sent().len(), 2);
 }

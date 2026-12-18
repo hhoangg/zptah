@@ -112,17 +112,10 @@ pub(super) struct Plan {
     pub vault_origin: Option<String>,
 }
 
-/// Where a vault value may be typed: on the entry's own site, into a password or one-time code
-/// field whose kind zptah could read.
-fn vault_target_allowed(origin: &str, read: &Read) -> Result<(), String> {
-    if origin.trim().is_empty() {
-        return Err("Not done: this vault entry has no site, so zptah does not know where its value may be typed. Ask the user to add the site to the entry.".into());
-    }
-    if !crate::mono::vault::origin_matches(origin, &read.url) {
-        return Err(format!(
-            "Not done: this vault entry is for {origin}, and this page is not that site."
-        ));
-    }
+/// Where a vault value may be typed: into a password or one-time code field whose kind zptah
+/// could read. On a page that is not the entry's own site (or for an entry with no site) the
+/// judge asks the user first, on the computer only ([`vault_elsewhere`]).
+fn vault_target_allowed(read: &Read) -> Result<(), String> {
     if read.attrs.type_unreadable
         || read.attrs.autocomplete_unreadable
         || fresh::secret_field(&read.name, &read.attrs).is_none()
@@ -130,6 +123,15 @@ fn vault_target_allowed(origin: &str, read: &Read) -> Result<(), String> {
         return Err("Not done: a vault value is only typed into a password or one-time code field, and this is not one (or zptah could not read what kind of field it is). Use the ref of the password field.".into());
     }
     Ok(())
+}
+
+/// Whether a vault fill is for a page that is not the entry's own site (or the entry has no
+/// site): the judge then files it as credential entry, which asks every time, at every level,
+/// and only on the computer.
+pub(super) fn vault_elsewhere(plan: &Plan, url: &str) -> bool {
+    plan.vault_origin.as_deref().is_some_and(|origin| {
+        origin.trim().is_empty() || !crate::mono::vault::origin_matches(origin, url)
+    })
 }
 
 fn build_plan(tool: &str, args: &Value) -> Result<Plan, String> {
@@ -555,6 +557,12 @@ impl ArdiaUpstream {
         plan.args = args.clone();
         plan.summary = format!("fill a field with the vault entry {}", meta.name);
         plan.vault_origin = Some(meta.origin.clone());
+        if meta.origin.trim().is_empty() {
+            plan.summary.push_str(" (saved for no site)");
+        } else {
+            plan.summary
+                .push_str(&format!(" (saved for {})", meta.origin));
+        }
         // Remembered before the fill is sent (it may reach the page even when the reply fails):
         // every later result of this conversation is scrubbed of it.
         self.conv(id, |c| {
@@ -602,8 +610,8 @@ impl ArdiaUpstream {
         }
         self.hold(id)?;
         let read = self.fresh_read(id, &tab, &plan)?;
-        if let Some(origin) = &plan.vault_origin {
-            vault_target_allowed(origin, &read)?;
+        if plan.vault_origin.is_some() {
+            vault_target_allowed(&read)?;
         }
         self.note_key_text(id, &tab, &mut plan);
         let judged = self.evaluate(id, &plan, &read, files.as_deref())?;
@@ -737,8 +745,8 @@ impl ArdiaUpstream {
                 row("the page could not be read again after the user answered");
             })?;
         // A vault fill is held to the entry's site and a secret field on the page read again too.
-        if let Some(origin) = &plan.vault_origin {
-            if let Err(why) = vault_target_allowed(origin, &again) {
+        if plan.vault_origin.is_some() {
+            if let Err(why) = vault_target_allowed(&again) {
                 row("the page changed while the user was asked");
                 return Err(why);
             }
