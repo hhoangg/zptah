@@ -10,11 +10,16 @@
 //    and the revoked screen shows (`raceOpen` only keeps the screen on "requesting" until the POST answered);
 //  - a 409 `conflict` means the grant itself is revoked; a 403 or 404 means this device is unknown to the
 //    server (forgotten): the revoked screen shows and nothing reconnects;
-//  - when the marker says it was requested but the link reports a race `revoked`, one POST re-checks it.
+//  - when the marker says it was requested but the link reports a race `revoked`, one POST re-checks it;
+//  - a first connect can lose a race the other way round: the desktop has not heard of the new device yet, closes
+//    the connection with a BYE before any `state` and the link blocks as `desktop_refused`. When the POST of this
+//    mount just answered `posted` and the link was never pending or ready, `refusedRace` keeps that screen away and
+//    the hook reconnects a few times with a short backoff (`REFUSED_RETRY`). A BYE before `state` is still never a
+//    revoke and wipes nothing; the only effect is the reconnect. After the last attempt the screen shows.
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isApiError } from "@/features/accounts/api";
-import { ensureDevice, getLinkStore, useLinkState, type LinkState } from "@/link";
+import { ensureDevice, getLinkStore, useLinkConnection, useLinkState, type LinkState } from "@/link";
 import { requestGrantAndRefresh } from "./api";
 import { markGrantRequested, wasGrantRequested } from "./storage";
 
@@ -59,6 +64,9 @@ export function requestOnce(queryClient: QueryClient, desktopId: string, deviceI
   return run;
 }
 
+/** Waits before each automatic reconnect of a first-connect `desktop_refused` (one entry per attempt). Mutable for tests only. */
+export const REFUSED_RETRY = { delaysMs: [500, 1_000, 2_000] };
+
 /** The relay's close code for "no grant row" (CloseCodes.REVOKED). */
 const RELAY_REVOKED_CLOSE = 4003;
 
@@ -69,6 +77,11 @@ export interface LazyGrant {
    * pending or ready in this mount). When false, a `revoked` block is final.
    */
   raceOpen: boolean;
+  /**
+   * True while a `desktop_refused` block may still be the first-connect race (the POST of this mount answered `posted`,
+   * the link was never pending or ready, and automatic reconnects are left). The screen is not shown then.
+   */
+  refusedRace: boolean;
   /** Runs the request again after a failure. */
   retry: () => void;
 }
@@ -77,10 +90,12 @@ export interface LazyGrant {
 export function useLazyGrant(desktopId: string): LazyGrant {
   const queryClient = useQueryClient();
   const blocked = useLinkState((state) => state.blocked);
+  const connection = useLinkConnection();
   const closeCode = useLinkState((state) => state.lastError?.closeCode ?? null);
   const [seenLive, setSeenLive] = useState(false);
   const [phase, setPhase] = useState<GrantPhase>("init");
   const [attempt, setAttempt] = useState(0);
+  const [refusedRetries, setRefusedRetries] = useState(0);
   const deviceIdRef = useRef<string | null>(null);
   const alive = useRef(true);
 
@@ -136,6 +151,16 @@ export function useLazyGrant(desktopId: string): LazyGrant {
     if (phase === "known" && blocked === "revoked" && raceOpen && deviceId) void request(deviceId);
   }, [phase, blocked, raceOpen, request]);
 
+  const refusedRace = phase === "posted" && !seenLive && blocked === "desktop_refused" && refusedRetries < REFUSED_RETRY.delaysMs.length;
+  useEffect(() => {
+    if (!refusedRace) return;
+    const timer = setTimeout(() => {
+      setRefusedRetries((count) => count + 1);
+      connection.reconnect();
+    }, REFUSED_RETRY.delaysMs[refusedRetries]);
+    return () => clearTimeout(timer);
+  }, [refusedRace, refusedRetries, connection]);
+
   const retry = useCallback(() => {
     const deviceId = deviceIdRef.current;
     if (deviceId) void request(deviceId);
@@ -145,5 +170,5 @@ export function useLazyGrant(desktopId: string): LazyGrant {
     }
   }, [request]);
 
-  return { phase, raceOpen, retry };
+  return { phase, raceOpen, refusedRace, retry };
 }

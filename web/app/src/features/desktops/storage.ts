@@ -46,9 +46,14 @@ export function noteGrantRevoked(desktopId: string, deviceId: string): void {
   revokedHere.add(`${desktopId}:${deviceId}`);
 }
 
-/** True once after `noteGrantRevoked` for this pair; the connect that reads it asks the server again. */
-export function takeGrantRevoked(desktopId: string, deviceId: string): boolean {
-  return revokedHere.delete(`${desktopId}:${deviceId}`);
+/** True from `noteGrantRevoked` until `clearGrantRevoked`: the next connect must ask the server again. */
+export function wasGrantRevokedHere(desktopId: string, deviceId: string): boolean {
+  return revokedHere.has(`${desktopId}:${deviceId}`);
+}
+
+/** The server answered the re-check (any definite answer): the stale "ok" of this load is replaced. */
+export function clearGrantRevoked(desktopId: string, deviceId: string): void {
+  revokedHere.delete(`${desktopId}:${deviceId}`);
 }
 
 /** Desktop ids, most recently opened first. */

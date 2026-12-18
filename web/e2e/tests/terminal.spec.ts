@@ -21,7 +21,7 @@ import { clearRateLimits, namedInvite, origin } from "../lib/env.ts";
 import { test, expect } from "../lib/fixtures.ts";
 import { TsDesktopPairing, connectDesktop } from "../lib/r12.ts";
 import { testIp } from "../lib/pure.ts";
-import { registerThroughUi, visibleAfterRefusals } from "../lib/w14-ui.ts";
+import { registerThroughUi } from "../lib/w14-ui.ts";
 
 const HANDLE = "terminal";
 const MACHINE = "terminal-mock";
@@ -153,7 +153,7 @@ test.describe("web terminal", () => {
 
     await page.goto(`/d/${desktopId}`);
     const pendingScreen = page.getByRole("alertdialog", { name: "Confirm this device on your desktop" });
-    await visibleAfterRefusals(page, pendingScreen);
+    await expect(pendingScreen).toBeVisible({ timeout: 30_000 });
     let deviceId = "";
     await expect
       .poll(async () => {

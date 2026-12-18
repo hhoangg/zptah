@@ -12,7 +12,7 @@ import { test, expect } from "../lib/fixtures.ts";
 import { probePair } from "../lib/probes.ts";
 import { HeadlessDesktop } from "../lib/r12.ts";
 import { startPairing, type PendingPairing } from "../lib/w14-headless.ts";
-import { registerThroughUi, visibleAfterRefusals } from "../lib/w14-ui.ts";
+import { registerThroughUi } from "../lib/w14-ui.ts";
 
 const HANDLE = "selwiden";
 const MACHINE = "selection-headless";
@@ -60,7 +60,7 @@ test.describe("selection widening from the web", () => {
     });
 
     await page.goto(`/d/${desktopId}`);
-    await visibleAfterRefusals(page, page.getByText(E2E_CATALOG.projectName).first(), 60_000);
+    await expect(page.getByText(E2E_CATALOG.projectName).first()).toBeVisible({ timeout: 60_000 });
 
     const openPicker = async () => {
       await page.goto(`/settings/desktops/${desktopId}`);

@@ -32,25 +32,6 @@ export async function registerThroughUi(page: Page, invite: string, handle: stri
   return codes;
 }
 
-/**
- * Waits until `target` is visible on a desktop page the browser has just connected to for the first time. A fresh
- * device can reach the desktop before the desktop has heard of it; the desktop then closes the connection and the app
- * shows "This desktop did not accept this device" with a "Try again" button (the copy says "It may be busy or
- * restarting. You can try again."). That is the product's answer to a first connect that lost the race, so this does
- * what a person does: press "Try again" until the page shows `target`. The expectation itself stays unchanged.
- */
-export async function visibleAfterRefusals(page: Page, target: Locator, timeout = 30_000): Promise<void> {
-  const refused = page.getByRole("alertdialog", { name: "This desktop did not accept this device" });
-  const deadline = Date.now() + timeout;
-  for (;;) {
-    await target.or(refused).first().waitFor({ state: "visible", timeout: Math.max(deadline - Date.now(), 1) });
-    if (!(await refused.isVisible())) break;
-    await refused.getByRole("button", { name: "Try again" }).click();
-    await refused.waitFor({ state: "hidden", timeout: 10_000 }).catch(() => undefined);
-  }
-  await expect(target).toBeVisible();
-}
-
 /** Stores the appearance the way the app does (`monoptah.appearance`, read by public/theme-init.js on load). */
 export async function setScheme(page: Page, scheme: Scheme): Promise<void> {
   await page.evaluate((scheme) => window.localStorage.setItem("monoptah.appearance", scheme), scheme);

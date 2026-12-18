@@ -11,7 +11,7 @@ import { test, expect } from "../lib/fixtures.ts";
 import { probePair } from "../lib/probes.ts";
 import { HeadlessDesktop } from "../lib/r12.ts";
 import { startPairing, type PendingPairing } from "../lib/w14-headless.ts";
-import { registerThroughUi, visibleAfterRefusals } from "../lib/w14-ui.ts";
+import { registerThroughUi } from "../lib/w14-ui.ts";
 
 const HANDLE = "avalayout";
 const MACHINE = "avatar-headless";
@@ -75,7 +75,7 @@ test.describe("layout switch, desktop avatar and Mono avatar", () => {
 
     await page.goto(`/d/${desktopId}`);
     const pendingScreen = page.getByRole("alertdialog", { name: "Confirm this device on your desktop" });
-    await visibleAfterRefusals(page, pendingScreen);
+    await expect(pendingScreen).toBeVisible({ timeout: 30_000 });
     let deviceId = "";
     await expect
       .poll(async () => {

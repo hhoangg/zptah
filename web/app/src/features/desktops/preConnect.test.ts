@@ -39,6 +39,16 @@ describe("pre-connect grant hook", () => {
     expect(grant.requestOnce).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps asking after a self-revoke until the server gave a definite answer", async () => {
+    markGrantRequested("d1", "dev1");
+    grant.requestOnce.mockResolvedValueOnce("posted").mockResolvedValueOnce("failed").mockResolvedValueOnce("revoked");
+    await hook({ desktopId: "d1", deviceId: "dev1" });
+    noteGrantRevoked("d1", "dev1");
+    expect(await hook({ desktopId: "d1", deviceId: "dev1" })).toBe("ok");
+    expect(await hook({ desktopId: "d1", deviceId: "dev1" })).toBe("denied");
+    expect(grant.requestOnce).toHaveBeenCalledTimes(3);
+  });
+
   it("skips the request on a later reconnect of the same load when the marker is set", async () => {
     markGrantRequested("d1", "dev1");
     grant.requestOnce.mockResolvedValue("posted");
