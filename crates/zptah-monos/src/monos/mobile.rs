@@ -176,7 +176,7 @@ impl Monos {
             "heartbeatMinutes": mono.heartbeat_minutes,
             "heartbeatIntervals": heartbeat::INTERVALS,
             "acceptPeerMessages": mono.accept_peer_messages,
-            // The hard rules every Mono keeps (#316), shown read only.
+            // The two rules every Mono keeps (#316), shown read only.
             "hardRules": mono::autonomy::HARD_RULES.iter().map(|r| json!({"id": r.id, "title": r.title, "enforced": r.enforced})).collect::<Vec<_>>(),
             "nightlyCheck": mono::playbook::nightly_on(&habits),
             "quickActions": mono::quick_actions::to_remote(&mono.quick_actions),

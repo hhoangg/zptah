@@ -7,30 +7,21 @@ What a Mono may do on its own (P2 of
 (`crates/monocode-core/src/mono/browser/ardia/upstream/judge.rs`).
 
 Every Mono acts on its own and reports. #316 removed the autonomy levels (Observe, Propose, Act), the per-class levels
-and the task categories of #290, and the "never widen its own access" rule (adding a project no longer asks). A Mono
-set to Observe or Propose before #316 now acts on its own like every Mono; only the hard rules below still stop it.
-The other hard rules stay until the repository owner decides otherwise in #316.
+and the task categories of #290, and every hard rule of the app's actions: merging a pull request, force-pushing,
+deleting sessions, cloud workspaces, habits, workflows or Today notes, adding a project, and `sessions.answer`
+approving such a prompt no longer ask the owner, and a habit run or heartbeat is no longer refused for them. Two
+rules remain, both enforced by the browser.
 
-## The hard rules
+## The two hard rules
 
-They hold for every Mono, and no setting relaxes them. All are in the Mono's context (`<autonomy>`) and shown read only
-on the desktop (Mono settings > Browser > Hard rules) and the PWA (`mono.profile` `hardRules`).
+They hold for every Mono at every browser level, and no setting relaxes them.
+Both are in the Mono's context (`<autonomy>`) and shown read only on the desktop (Mono settings > Browser > Hard rules)
+and the PWA (`mono.profile` `hardRules`).
 
-1. **Never merge a pull request.** A session prompt or goal, terminal input, Mono message, workflow step or
-   `sessions.answer` approving such a request that asks to merge waits for the owner's approval card
-   (`autonomy::hard_rule`, `rule_in_text`; "do not merge" is not an ask).
-2. **Never force-push.** The same, for a force-push.
-3. **Never delete data without asking.** Deleting a session, a cloud workspace (`cloud.delete`, `sessions.archive` with
-   `cloud: delete`), a habit, a workflow or a Today note waits for the owner's approval card.
-
-   A card runs exactly the call the owner approved, as the Mono, and posts the result in the Mono's chat; a declined or
-   expired card does nothing. A habit run or heartbeat has nobody to ask, so such a call is refused there. A Mono has
-   at most 8 cards open at once. A `sessions.answer` card is bound to the request the owner was shown and refuses one
-   that changed since.
-4. **Payments always ask.** In the browser a payment, a card number, an act on a banking or payment site, or sending a
+1. **Payments always ask.** In the browser a payment, a card number, an act on a banking or payment site, or sending a
    payment page again (reload, back or forward onto the answer of an order, checkout or payment form) opens an
    approval card, even at Full auto.
-5. **Never type passwords, one-time codes or recovery codes.** Typing into a password, one-time code or recovery code
+2. **Never type passwords, one-time codes or recovery codes.** Typing into a password, one-time code or recovery code
    field is refused at every browser level, and the user is told to do it themselves.
 
 ## What else holds
@@ -38,24 +29,25 @@ on the desktop (Mono settings > Browser > Hard rules) and the PWA (`mono.profile
 - **Chief proposals.** A `sessions.send` or `sessions.start` that carries a `proposalId` (an owner command relayed by
   the Chief) runs only what the owner approved on the Chief's card: the prompt must contain the confirmed text
   unchanged, the context around it is at most 4000 bytes, and a `goal`, `target`, `runtimeMode`, `account` or `model`
-  beside it is refused (`autonomy::bound_call_refusal`, `chief::check_bound_send`). The context around the confirmed
-  text may not ask to merge or force-push.
+  beside it is refused (`autonomy::bound_call_refusal`, `chief::check_bound_send`). The context is no longer scanned
+  for merge or force-push asks.
 - **The nightly check** stays read only: the gate refuses every app action of its run that is not a read, its own
   notes included, and the run starts with read-only provider access and without the Mono's browser
   ([`mono-playbook.md`](mono-playbook.md)).
 - **Undeclared actions.** Every app action is declared in `autonomy::ACTIONS` as a read, an own change or a change of
   one class (Coding sessions, Terminals, Cloud workspaces, Projects and folders, Today, Habits, Workflows, Other Monos,
-  App updates, Browser). A test fails for an action the app accepts that is not declared, and the gate refuses an
-  undeclared one. The classes are data for the action log.
-- A call the app refuses anyway (for example `projects.add` with a path that cannot be added) is refused with its
-  reason and logged.
+  App updates, Browser). A test fails for an action the app accepts that is not declared; the gate still lets an
+  undeclared one through and logs it under the class "none" (the app refuses an action it does not know). The classes
+  are data for the action log.
+- A call the app refuses anyway is refused with its reason and logged. `projects.add` still refuses the home folder,
+  system folders and secret folders such as `~/.ssh`, `~/.aws` and `~/Library` (`project_add::resolve`), although it
+  no longer asks.
 
 ## Stored settings
 
 A roster saved with an `autonomy` field (or Mono actions with a `category`, or `quickTurns`) still loads; those fields
 are ignored and dropped on the next save. A paired device that still sends `autonomy` in `mono.update` has it
-ignored. Action log rows written under the removed "never widen its own access" rule keep its id and show its title
-marked "(removed)".
+ignored. Action log rows written under a removed rule keep its id and show its title marked "(removed)".
 
 ## Intent
 
@@ -71,9 +63,10 @@ Every app action of a Mono that changes something writes rows to the Mono's acti
 
 - A row says what was done (the action in words and its target), why and based on what (the call's `intent`), the
   autonomy level it ran at (always Act since #316; older rows keep theirs, and the log shows a level only when it is
-  not Act), the hard rule involved, a short result, and who let it run and when: no approval needed, or the owner on
-  the computer, on a paired device or on a Chief card.
-- Outcomes: waiting for you, done, failed, declined, no answer, refused.
+  not Act), the hard rule involved, a short result, and who let it run and when: no approval needed, or (on rows written before #316) the owner on the computer, on a paired device or on a Chief
+  card.
+- Outcomes: done, failed, refused. Rows written before #316 may also be waiting for you, declined or no answer (the
+  app-action approval cards were removed with the rules that opened them).
 - Never changed, only expired: a trigger aborts every UPDATE, so a row is never rewritten. Rows are kept 180 days and
   at most 5000 per Mono (older ones are deleted as the Mono writes), and a deleted Mono's rows go with it. Terminal
   input is stored only as its length. "Show older" pages back past the first 200 rows. A row is written off the UI

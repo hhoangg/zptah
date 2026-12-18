@@ -1,14 +1,11 @@
-//! The gate at the app's `app_call` choke point: every Mono acts and every change is logged; a
-//! merge, a force-push or a deletion (the hard rules) opens an approval card and runs only when
-//! the owner approves. The autonomy levels were removed (#316): a paired device's old `autonomy`
-//! change is ignored.
+//! The gate at the app's `app_call` choke point: every Mono acts and every change is logged. The
+//! autonomy levels and the app-action hard rules were removed (#316): deletions run at once, and
+//! a paired device's old `autonomy` change is ignored. The two remaining rules are the browser's.
 use super::tests::{Setup, call, setup};
 use super::workflows_ui::tests::click;
 use super::*;
 use gpui::{TestAppContext, VisualTestContext};
 use monocode_core::mono::action_log::Level;
-use monocode_core::mono::autonomy;
-use monocode_core::mono::browser::trust::approval::{self, UserAnswer};
 use serde_json::json;
 
 fn habit() -> serde_json::Value {
@@ -31,9 +28,8 @@ fn added_habit(s: &Setup, name: &str, cx: &mut TestAppContext) -> String {
         .clone()
 }
 
-/// Runs the app until `done` holds: the log is written off the UI thread, a card waits on a
-/// thread of its own.
-pub(super) fn wait_for(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+/// Runs the app until `done` holds: the log is written off the UI thread.
+fn wait_for(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
     for _ in 0..400 {
         cx.run_until_parked();
         if done(cx) {
@@ -42,20 +38,6 @@ pub(super) fn wait_for(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAp
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     panic!("timed out");
-}
-
-fn reports(s: &Setup, cx: &mut TestAppContext) -> Vec<String> {
-    s.manager.read_with(cx, |m, _| {
-        m.roster
-            .get(&s.id)
-            .map(|mono| mono.pending_reports.clone())
-            .unwrap_or_default()
-    })
-}
-
-pub(super) fn chat_saw(s: &Setup, cx: &mut TestAppContext, text: &str) -> bool {
-    reports(s, cx).iter().any(|r| r.contains(text))
-        || super::tests::chat_rows(s).iter().any(|r| r.contains(text))
 }
 
 #[gpui::test]
@@ -115,92 +97,16 @@ fn intent_is_taken_out_before_the_action_reads_its_input(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn a_removal_opens_a_card_and_runs_only_when_the_owner_approves(cx: &mut TestAppContext) {
+fn a_removal_runs_at_once(cx: &mut TestAppContext) {
     let s = setup(cx);
-    cx.executor().allow_parking();
-    let id = added_habit(&s, "rule-add", cx);
-    let mut input = json!({"id": id});
-    input["intent"] = json!({"why":"the digest is no longer needed"});
-    let reply = call(&s, "rule-remove", "habits.remove", input, cx)
-        .try_recv()
-        .unwrap()
-        .unwrap();
-    assert_eq!(reply["status"], "waitingForApproval");
+    let id = added_habit(&s, "rm-add", cx);
     assert!(
-        reply["because"]
-            .as_str()
+        call(&s, "rm-remove", "habits.remove", json!({"id": id}), cx)
+            .try_recv()
             .unwrap()
-            .contains("Never delete data")
+            .is_ok()
     );
-    assert_eq!(habits::load(&s.root, &s.id).unwrap().len(), 1);
-    let card = reply["approvalId"].as_str().unwrap().to_owned();
-    let queue = approval::queue_for(&s.id);
-    wait_for(cx, |_| queue.pending().iter().any(|c| c.id == card));
-    let open = queue.pending().into_iter().find(|c| c.id == card).unwrap();
-    assert_eq!(open.tool, "habits.remove");
-    assert_eq!(open.session_id, autonomy::CARD_SESSION);
-    assert_eq!(
-        open.facts.purpose.as_deref(),
-        Some("the digest is no longer needed")
-    );
-    // The model cannot answer its own card: only the queue's answer (the owner's click) runs it.
-    assert!(queue.answer(&card, UserAnswer::AllowOnce));
-    wait_for(cx, |_| habits::load(&s.root, &s.id).unwrap().is_empty());
-    wait_for(cx, |cx| chat_saw(&s, cx, "Approved: habits.remove"));
-}
-
-#[gpui::test]
-fn a_declined_card_changes_nothing_and_tells_the_chat(cx: &mut TestAppContext) {
-    let s = setup(cx);
-    cx.executor().allow_parking();
-    let id = added_habit(&s, "decline-add", cx);
-    let reply = call(&s, "decline-remove", "habits.remove", json!({"id": id}), cx)
-        .try_recv()
-        .unwrap()
-        .unwrap();
-    let card = reply["approvalId"].as_str().unwrap().to_owned();
-    let queue = approval::queue_for(&s.id);
-    wait_for(cx, |_| queue.pending().iter().any(|c| c.id == card));
-    assert!(queue.answer(&card, UserAnswer::Deny));
-    wait_for(cx, |cx| chat_saw(&s, cx, "Not approved: habits.remove"));
-    assert_eq!(habits::load(&s.root, &s.id).unwrap().len(), 1);
-}
-
-#[gpui::test]
-fn a_mono_cannot_pile_up_approval_cards(cx: &mut TestAppContext) {
-    let s = setup(cx);
-    cx.executor().allow_parking();
-    let id = added_habit(&s, "pile-add", cx);
-    let queue = approval::queue_for(&s.id);
-    let remove = json!({"id": id});
-    for index in 0..autonomy::MAX_OPEN_CARDS {
-        let reply = call(
-            &s,
-            &format!("pile-{index}"),
-            "habits.remove",
-            remove.clone(),
-            cx,
-        )
-        .try_recv()
-        .unwrap()
-        .unwrap();
-        let card = reply["approvalId"].as_str().unwrap().to_owned();
-        wait_for(cx, |_| queue.pending().iter().any(|c| c.id == card));
-    }
-    let error = call(&s, "pile-over", "habits.remove", remove.clone(), cx)
-        .try_recv()
-        .unwrap()
-        .unwrap_err();
-    assert_eq!(error, autonomy::TOO_MANY_CARDS);
-    // Answering one makes room again.
-    let first = queue.pending()[0].id.clone();
-    assert!(queue.answer(&first, UserAnswer::Deny));
-    wait_for(cx, |_| queue.pending().len() < autonomy::MAX_OPEN_CARDS);
-    let reply = call(&s, "pile-room", "habits.remove", remove, cx)
-        .try_recv()
-        .unwrap()
-        .unwrap();
-    assert_eq!(reply["status"], "waitingForApproval");
+    assert!(habits::load(&s.root, &s.id).unwrap().is_empty());
 }
 
 #[gpui::test]
@@ -258,29 +164,17 @@ fn log_rows(s: &Setup) -> Vec<monocode_core::mono::action_log::Entry> {
 }
 
 #[gpui::test]
-fn the_action_log_records_what_why_and_who_approved_and_the_page_filters_it(
-    cx: &mut TestAppContext,
-) {
+fn the_action_log_records_what_and_why_and_the_page_filters_it(cx: &mut TestAppContext) {
     use monocode_core::mono::action_log::{Approver, Outcome};
     let s = setup(cx);
-    cx.executor().allow_parking();
     let id = added_habit(&s, "log-add", cx);
-    let added = log_rows(&s)
-        .into_iter()
-        .find(|e| e.action == "habits.add")
-        .unwrap();
-    assert_eq!(added.approver, Some(Approver::Autonomy));
-    assert_eq!(added.rule, None);
     let input = json!({"id": id, "intent": {"why":"the digest is not read","basedOn":"the user's message"}});
-    let reply = call(&s, "log-remove", "habits.remove", input, cx)
-        .try_recv()
-        .unwrap()
-        .unwrap();
-    let card = reply["approvalId"].as_str().unwrap().to_owned();
-    let queue = approval::queue_for(&s.id);
-    wait_for(cx, |_| queue.pending().iter().any(|c| c.id == card));
-    // Answered from a paired device: the row says so.
-    assert!(queue.answer_from(&card, UserAnswer::AllowOnce, approval::Answerer::Device));
+    assert!(
+        call(&s, "log-remove", "habits.remove", input, cx)
+            .try_recv()
+            .unwrap()
+            .is_ok()
+    );
     wait_for(cx, |_| {
         log_rows(&s)
             .iter()
@@ -291,12 +185,10 @@ fn the_action_log_records_what_why_and_who_approved_and_the_page_filters_it(
         .iter()
         .find(|e| e.outcome == Outcome::Done && e.action == "habits.remove")
         .unwrap();
-    assert_eq!(done.approver, Some(Approver::Device));
-    assert!(done.approved_at.is_some());
+    assert_eq!(done.approver, Some(Approver::Autonomy));
     assert_eq!(done.level, Level::Act);
     assert_eq!(done.class, "habits");
-    assert_eq!(done.rule.as_deref(), Some("no-deletion"));
-    assert_eq!(done.card.as_deref(), Some(card.as_str()));
+    assert_eq!(done.rule, None);
     assert_eq!(done.why.as_deref(), Some("the digest is not read"));
     assert_eq!(done.based_on.as_deref(), Some("the user's message"));
 

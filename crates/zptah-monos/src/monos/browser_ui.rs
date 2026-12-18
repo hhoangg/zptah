@@ -856,7 +856,7 @@ fn hard_rules_card() -> AnyElement {
         .gap_2()
         .child(heading(
             "Hard rules",
-            Some("Every Mono keeps these; no setting changes them."),
+            Some("Every Mono keeps these, at every browser level."),
         ))
         .child(card().py_1().children(rules))
         .into_any_element()

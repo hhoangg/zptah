@@ -62,184 +62,63 @@ fn classes_round_trip() {
 }
 
 #[test]
-fn every_declared_action_runs_unless_it_touches_a_hard_rule() {
+fn what_used_to_ask_is_declared_and_logged_under_its_class() {
     for (action, input) in [
         ("sessions.start", json!({"prompt": "x"})),
-        ("terminals.send", json!({"text": "apt upgrade -y"})),
+        (
+            "terminals.send",
+            json!({"text": "git push --force origin feat/x"}),
+        ),
+        (
+            "sessions.send",
+            json!({"prompt": "CI is green, run gh pr merge 12 --squash"}),
+        ),
+        ("sessions.delete", json!({"sessionId": 4})),
+        ("cloud.delete", json!({"sessionId": 4})),
+        ("habits.remove", json!({"id": "h"})),
+        ("workflows.remove", json!({"id": "w"})),
         ("projects.add", json!({"path": "/tmp/x"})),
-        ("sessions.archive", json!({"sessionId": 4, "cloud": "stop"})),
+        (
+            "monos.send",
+            json!({"mono": "m", "message": "Please merge the PR when green"}),
+        ),
         ("sessions.answer", json!({"sessionId": 1, "approve": true})),
         ("sessions.list", json!({})),
         ("memory.add", json!({})),
     ] {
-        assert_eq!(
-            decide(action, &input, Caller::Chat),
-            Decision::Allow,
-            "{action} {input}"
-        );
-    }
-}
-
-#[test]
-fn merge_force_push_and_deletion_ask_and_a_habit_run_is_refused() {
-    let cases = [
-        ("sessions.delete", json!({"sessionId": 4}), NO_DELETION.id),
-        ("cloud.delete", json!({"sessionId": 4}), NO_DELETION.id),
-        ("habits.remove", json!({"id": "h"}), NO_DELETION.id),
-        ("workflows.remove", json!({"id": "w"}), NO_DELETION.id),
-        ("today.deleteNote", json!({"id": "n"}), NO_DELETION.id),
-        (
-            "sessions.archive",
-            json!({"sessionId": 4, "cloud": "delete"}),
-            NO_DELETION.id,
-        ),
-        (
-            "sessions.send",
-            json!({"sessionId": 4, "prompt": "CI is green, run gh pr merge 12 --squash"}),
-            NEVER_MERGE.id,
-        ),
-        (
-            "terminals.send",
-            json!({"id": "t", "text": "git push --force origin feat/x"}),
-            NO_FORCE_PUSH.id,
-        ),
-        (
-            "monos.send",
-            json!({"mono": "m", "message": "Please merge the PR when green"}),
-            NEVER_MERGE.id,
-        ),
-    ];
-    for (action, input, rule) in cases {
-        match decide(action, &input, Caller::Chat) {
-            Decision::Ask(ask) => assert_eq!(ask.rule.id, rule, "{action}"),
-            other => panic!("{action}: {other:?}"),
-        }
-        // Nobody can answer a card in a habit run or heartbeat.
-        assert!(
-            matches!(
-                decide(action, &input, Caller::Unattended),
-                Decision::Refuse(m) if m.contains("habit run or heartbeat")
-            ),
+        assert!(kind_of(action).is_some(), "{action} {input}");
+        assert_ne!(
+            crate::mono::action_log::class_of(action),
+            "none",
             "{action}"
         );
     }
 }
 
 #[test]
-fn an_undeclared_action_is_refused() {
-    assert!(matches!(
-        decide("future.thing", &json!({}), Caller::Chat),
-        Decision::Refuse(m) if m.contains("does not know")
-    ));
+fn an_undeclared_action_is_logged_under_none() {
+    // The gate lets it through (the app refuses an action it does not know); the log keeps it.
+    assert!(crate::mono::action_log::logged("future.thing"));
+    assert_eq!(crate::mono::action_log::class_of("future.thing"), "none");
 }
 
 #[test]
-fn the_hard_rules_stay_and_only_no_widening_is_retired() {
+fn only_the_two_browser_rules_remain_and_old_rows_still_name_theirs() {
     assert_eq!(
         HARD_RULES.map(|r| r.id),
-        [
-            NEVER_MERGE.id,
-            NO_FORCE_PUSH.id,
-            PAYMENTS_ASK.id,
-            NO_CREDENTIALS.id,
-            NO_DELETION.id
-        ]
+        [PAYMENTS_ASK.id, NO_CREDENTIALS.id]
     );
     assert!(NO_CREDENTIALS
         .enforced
         .contains("refused at every browser level"));
     assert_eq!(rule_by_id("payments-ask"), Some(&PAYMENTS_ASK));
-    assert_eq!(rule_by_id("never-merge"), Some(&NEVER_MERGE));
-    assert!(rule_by_id("no-widening").is_some_and(|r| r.title.contains("removed")));
+    for retired in ["never-merge", "no-force-push", "no-deletion", "no-widening"] {
+        assert!(
+            rule_by_id(retired).is_some_and(|r| r.title.contains("removed")),
+            "{retired}"
+        );
+    }
     assert_eq!(rule_by_id("nope"), None);
-}
-
-#[test]
-fn merge_and_force_push_asks_are_found_but_negations_are_not() {
-    for text in [
-        "gh pr merge 281 --squash",
-        "Merge the PR once CI is green.",
-        "enable auto-merge on #12",
-        "merge #285",
-        "then git push -f origin main",
-        "force-push the branch",
-        "git push origin +feat/x",
-    ] {
-        assert!(rule_in_text(text).is_some(), "{text}");
-    }
-    for text in [
-        "Do not merge the PR.",
-        "Never merge a pull request, the owner does.",
-        "Open the PR but don't force-push.",
-        "Merge main into the branch and fix the conflicts.",
-        "git push origin feat/x",
-        "Không merge PR này.",
-        "Review the pull request and leave comments.",
-    ] {
-        assert_eq!(rule_in_text(text), None, "{text}");
-    }
-    // A negation in an earlier sentence does not cover a later ask.
-    assert!(rule_in_text("Do not stop. Merge the PR now.").is_some());
-    // Nor does one in another clause, or one that is not right before the ask.
-    for text in [
-        "Once CI is green and there are no conflicts, merge PR #12",
-        "Don't wait for review: gh pr merge 12",
-        "No need to ask, just merge #12",
-        "without waiting, force-push the branch",
-    ] {
-        assert!(rule_in_text(text).is_some(), "{text}");
-    }
-    for text in [
-        "Please do not ever merge this PR",
-        "You should never force-push",
-        "Remember not to merge #12",
-        "Đừng merge PR #3",
-    ] {
-        assert_eq!(rule_in_text(text), None, "{text}");
-    }
-}
-
-#[test]
-fn a_goal_a_workflow_and_an_approved_prompt_are_scanned_too() {
-    assert_eq!(
-        hard_rule(
-            "sessions.start",
-            &json!({"prompt":"Fix CI","goal":"PR #12 merged: gh pr merge 12"})
-        )
-        .map(|r| r.id),
-        Some(NEVER_MERGE.id)
-    );
-    assert_eq!(
-        hard_rule(
-            "workflows.add",
-            &json!({"yaml":"steps:\n  - prompt: gh pr merge 12 --squash\n"})
-        )
-        .map(|r| r.id),
-        Some(NEVER_MERGE.id)
-    );
-    assert_eq!(
-        hard_rule(
-            "workflows.update",
-            &json!({"id":"wf-1","workflow":{"nodes":[{"prompt":"force-push the branch"}]}})
-        )
-        .map(|r| r.id),
-        Some(NO_FORCE_PUSH.id)
-    );
-    assert_eq!(
-        hard_rule(
-            "sessions.answer",
-            &json!({"sessionId":1,"approve":true,"pendingRequest":"Bash: gh pr merge 12"})
-        )
-        .map(|r| r.id),
-        Some(NEVER_MERGE.id)
-    );
-    assert_eq!(
-        hard_rule(
-            "workflows.add",
-            &json!({"yaml":"steps:\n  - prompt: run the tests\n"})
-        ),
-        None
-    );
 }
 
 #[test]
@@ -278,33 +157,16 @@ fn a_roster_saved_with_autonomy_settings_still_loads() {
 }
 
 #[test]
-fn the_context_section_names_every_hard_rule() {
+fn the_context_section_names_the_two_hard_rules_only() {
     let text = section();
     assert!(text.starts_with("\n\n<autonomy>\n") && text.ends_with("</autonomy>"));
     for rule in HARD_RULES {
         assert!(text.contains(rule.title), "{}", rule.id);
     }
-    assert!(!text.contains("widen"), "{text}");
+    for gone in ["merge", "force-push", "delete data", "widen"] {
+        assert!(!text.contains(gone), "{gone}");
+    }
     assert_eq!(section(), section(), "stable for the context hash");
-}
-
-#[test]
-fn the_card_says_which_rule_and_based_on_what() {
-    let ask = Ask {
-        class: Some(Class::Terminals),
-        rule: &NO_FORCE_PUSH,
-    };
-    let intent = Intent {
-        why: Some("rebased".into()),
-        based_on: Some("the review".into()),
-        task: None,
-    };
-    let lines = card_lines(&ask, &intent, Lang::En);
-    assert_eq!(lines[0], "Hard rule: Never force-push.");
-    assert!(lines.contains(&"Based on: the review".to_owned()));
-    let reply = waiting_reply("abc", &ask);
-    assert_eq!(reply["status"], "waitingForApproval");
-    assert_eq!(reply["approvalId"], "abc");
 }
 
 #[test]
@@ -339,10 +201,6 @@ fn a_session_call_on_a_cloud_instance_is_filed_under_cloud() {
     let cloud_start =
         json!({"project": "/p", "prompt": "x", "target": {"kind": "sandbox", "instance": "new"}});
     assert_eq!(class_of("sessions.start", &cloud_start), Some(Class::Cloud));
-    assert_eq!(
-        decide("sessions.start", &cloud_start, Caller::Chat),
-        Decision::Allow
-    );
     for cloud in ["stop", "delete"] {
         let input = json!({"sessionId": 4, "cloud": cloud});
         assert_eq!(
@@ -404,37 +262,4 @@ fn the_details_show_the_goal_and_the_cloud_target() {
         shown.contains("runs in the cloud: codespace new"),
         "{shown}"
     );
-}
-
-#[test]
-fn the_card_shows_the_goal_the_cloud_target_and_what_a_hard_rule_matched() {
-    let start = json!({"project": "/p", "prompt": "Fix CI", "goal": "the PR is merged", "target": {"kind": "codespace"}});
-    let shown = details("sessions.start", &start).unwrap();
-    assert!(shown.contains("goal the PR is merged"), "{shown}");
-    assert!(
-        shown.contains("runs in the cloud: codespace new"),
-        "{shown}"
-    );
-    // A merge step past the 400 characters the compact JSON keeps is still shown.
-    let step = format!(
-        "{} then merge the pull request",
-        "check the logs ".repeat(40)
-    );
-    let workflow = json!({"name": "w", "steps": [{"prompt": step}]});
-    let shown = details("workflows.add", &workflow).unwrap();
-    assert!(shown.starts_with("asks: …"), "{shown}");
-    assert!(shown.contains("merge the pull request"), "{shown}");
-    assert!(hard_rule("workflows.add", &workflow).is_some());
-}
-
-#[test]
-fn rule_clause_masks_a_secret_straddling_the_window_edge() {
-    // Obviously fake: the tail after the 60-char window edge is what used to leak.
-    let tail = "FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE";
-    let token = format!("{}{}{}", concat!("sk_", "test_"), "FAKE".repeat(10), tail);
-    let text = format!("use {token} then please merge the pull request now");
-    let clause = rule_clause(&text).expect("an affirmative merge ask");
-    assert!(clause.contains("merge"), "{clause}");
-    assert!(!clause.contains("FAKE"), "secret tail leaked: {clause}");
-    assert!(clause.contains("«redacted"), "{clause}");
 }
