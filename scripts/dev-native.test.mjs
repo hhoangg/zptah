@@ -238,7 +238,7 @@ test("a detached verification app survives its agent launcher being reaped and k
   });
   const helper = join(root, "helper.mjs");
   await writeFile(helper, `
-    import { writeFileSync } from "node:fs";
+    import { renameSync, writeFileSync } from "node:fs";
     import { join } from "node:path";
     const root = process.cwd();
     if (process.argv[2] === "metadata") {
@@ -248,7 +248,12 @@ test("a detached verification app survives its agent launcher being reaped and k
       console.log("verification stdout");
       console.error("verification stderr");
       process.on("SIGTERM", () => setTimeout(() => process.exit(0), 200));
-      setInterval(() => writeFileSync(join(root, "heartbeat"), String(Date.now())), 20);
+      // Written to a temporary file and renamed into place: writeFileSync empties the file
+      // before it writes, so a reader could see "" twice in a row and think the app stopped.
+      setInterval(() => {
+        writeFileSync(join(root, "heartbeat.tmp"), String(Date.now()));
+        renameSync(join(root, "heartbeat.tmp"), join(root, "heartbeat"));
+      }, 20);
       if (process.env.MONOCODE_DEV_RELOAD === "1") {
         process.stdin.once("end", () => process.exit(0));
         process.stdin.resume();
