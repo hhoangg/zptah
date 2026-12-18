@@ -205,7 +205,8 @@
 .win.phone .grip { display: none; }
 .phone-frame { height: min(690px, calc(100vh - 210px)); aspect-ratio: 340 / 690; padding: 11px; border-radius: 54px; background: linear-gradient(145deg, #2c2c2e, #111); box-shadow: 0 0 0 1.5px #3a3a3c, 0 30px 60px -20px rgba(40, 30, 10, 0.55); }
 .phone-screen { width: 100%; height: 100%; border-radius: 44px; overflow: hidden; background: #f2f2f7; position: relative; }
-.phone-cap { margin: 10px 0 0; font-size: 12px; color: var(--ink2); text-align: center; text-shadow: 0 1px 2px #fff; }
+.phone-cap { margin: 10px 0 0; padding: 5px 12px; border-radius: 999px; background: rgba(255, 255, 255, 0.92); box-shadow: 0 2px 8px -2px rgba(40, 30, 10, 0.25); font-size: 12px; color: var(--ink); text-align: center; }
+.phone-cap .pill { margin-right: 4px; }
 .ios { --blue: #007aff; height: 100%; display: flex; flex-direction: column; font: 15px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font); color: #000; background: #f2f2f7; position: relative; }
 .ios-status { display: flex; justify-content: space-between; align-items: center; height: 44px; padding: 0 26px; font-weight: 600; font-size: 14px; flex: none; }
 .ios-island { width: 96px; height: 28px; border-radius: 20px; background: #000; }
@@ -286,7 +287,10 @@
 @media (max-width: 759px) {
   .win.phone { background: #f2f2f7; }
   .win.phone .tb { background: #f2f2f7; height: calc(44px + env(safe-area-inset-top)); border-bottom: 0.5px solid #d1d1d6; }
-  .win.phone .tb-title { display: none; }
+  /* The title says the app is coming soon: keep it on a phone, where the caption under the frame is hidden. */
+  .win.phone .tb-title { min-width: 0; }
+  .win.phone .tb-title img { display: none; }
+  .win.phone .tb-title h2 { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .win.phone .wb { overflow: hidden; display: flex; }
   .phone-frame { width: 100%; height: 100%; aspect-ratio: auto; padding: 0; border-radius: 0; background: none; box-shadow: none; }
   .phone-screen { border-radius: 0; }

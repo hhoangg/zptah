@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { LANDING_WINDOW_ROUTES } from "../../worker/src/landingRoutes.ts";
 import { stripJsonc } from "./headers.ts";
 import { landingPlugin } from "./landing.ts";
 
@@ -13,6 +14,13 @@ describe("wrangler.jsonc routing of the landing page", () => {
 
   it("runs the Worker first for / , /home and /privacy (otherwise the assets layer answers them with the SPA), next to the API and the relay", () => {
     expect(config.assets.run_worker_first).toEqual(expect.arrayContaining(["/", "/home", "/home/", "/privacy", "/privacy/", "/api/*", "/relay/*"]));
+  });
+
+  it("runs the Worker first for every window page of the landing, with and without the trailing slash", () => {
+    // Without it the assets layer answers /docs/, /download/, ... with the SPA (not_found_handling) and the Worker never runs.
+    expect(config.assets.run_worker_first).toEqual(expect.arrayContaining(LANDING_WINDOW_ROUTES.flatMap((route) => [`/${route}`, `/${route}/`])));
+    // Exact paths only: a wildcard would take deeper SPA paths (/docs/x, /terminal/s1) away from the free asset layer.
+    expect(config.assets.run_worker_first.filter((pattern) => LANDING_WINDOW_ROUTES.some((route) => pattern.startsWith(`/${route}`)) && pattern.includes("*"))).toEqual([]);
   });
 
   it("keeps the SPA fallback for every other path", () => {
