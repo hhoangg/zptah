@@ -5715,13 +5715,14 @@ fn workflow_actions_work_from_the_mono_chat_and_signal_the_runner(cx: &mut TestA
     assert_eq!(listed, json!({"workflows": []}));
     let added = ask("add-1", "workflows.add", workflow_input("Digest"), cx).unwrap();
     let id = added["id"].as_str().unwrap().to_string();
-    assert_eq!(added["enabled"], false);
+    assert_eq!(added["enabled"], true);
     assert_eq!(added["issues"], json!([]));
     // A retry with the same request id returns the same result and adds nothing.
     let retry = ask("add-1", "workflows.add", workflow_input("Digest"), cx).unwrap();
     assert_eq!(retry, added);
     assert_eq!(saved_workflows(&s).len(), 1);
-    assert!(!saved_workflows(&s)[0].enabled);
+    // What a Mono adds on its own project is saved enabled and needs no review.
+    assert!(saved_workflows(&s)[0].enabled && !saved_workflows(&s)[0].needs_review);
     // The guide and the field checks come through the same path.
     let guide = ask("guide-1", "workflows.guide", json!({}), cx).unwrap();
     assert!(guide["guide"].as_str().unwrap().contains("workflow"));
@@ -5729,11 +5730,10 @@ fn workflow_actions_work_from_the_mono_chat_and_signal_the_runner(cx: &mut TestA
     assert_eq!(refused, "workflows.add does not take bogus");
     let refused = ask("shape-1", "workflows.add", json!({"workflow": "x"}), cx).unwrap_err();
     assert_eq!(refused, "workflow must be an object");
-    // What a Mono adds waits for the user, who reviews it in Workflows.
-    let waiting = ask("run-0", "workflows.run", json!({"id": id}), cx).unwrap_err();
-    assert!(waiting.contains("has not reviewed it yet"), "{waiting}");
-    approve_workflow(&s, &id);
-    // run needs a resumed workflow, then only writes its request and wakes the runner.
+    // Paused, it does not run: run needs a resumed workflow,
+    ask("pause-1", "workflows.pause", json!({"id": id}), cx).unwrap();
+    let _ = signals.take_check_now();
+    // then only writes its request and wakes the runner.
     let refused = ask("run-1", "workflows.run", json!({"id": id}), cx).unwrap_err();
     assert_eq!(refused, "Resume the workflow before running it.");
     assert!(!signals.take_check_now());
@@ -5786,8 +5786,6 @@ pub(crate) const WORKFLOW_ACTIONS: [&str; 16] = [
     "workflows.runs",
 ];
 
-const HABIT_RUN_REFUSAL: &str = "A habit run can only read and run workflows";
-
 fn nothing_found(
     w: &monocode_core::mono::workflows::model::Workflow,
 ) -> monocode_core::mono::workflows::preflight::Preflight {
@@ -5806,18 +5804,7 @@ fn nothing_found(
     }
 }
 
-/// The user reviewing a workflow a Mono added: only the app clears the mark, never the Mono.
-fn approve_workflow(s: &Setup, id: &str) {
-    monocode_core::mono::workflows::store::update_workflows(&s.workflows_dir(), |mut list| {
-        list.iter_mut()
-            .filter(|w| w.id == id)
-            .for_each(|w| w.needs_review = false);
-        Ok((list, ()))
-    })
-    .unwrap();
-}
-
-/// Adds a workflow from the Mono's chat, has the user review it, and returns its id.
+/// Adds a workflow from the Mono's chat (saved enabled) and returns its id.
 fn add_workflow(s: &Setup, request: &str, definition: Value, cx: &mut TestAppContext) -> String {
     let added = call(
         s,
@@ -5829,9 +5816,7 @@ fn add_workflow(s: &Setup, request: &str, definition: Value, cx: &mut TestAppCon
     .try_recv()
     .unwrap()
     .unwrap();
-    let id = added["id"].as_str().unwrap().to_string();
-    approve_workflow(s, &id);
-    id
+    added["id"].as_str().unwrap().to_string()
 }
 
 fn from_chat(s: &Setup, request: &str, action: &str, input: Value, cx: &mut TestAppContext) {
@@ -5842,7 +5827,7 @@ fn from_chat(s: &Setup, request: &str, action: &str, input: Value, cx: &mut Test
 }
 
 #[gpui::test]
-fn a_habit_run_can_read_and_run_workflows_but_not_change_them(cx: &mut TestAppContext) {
+fn a_habit_run_can_read_and_run_workflows(cx: &mut TestAppContext) {
     let s = setup(cx);
     let run = fake_run(&s, cx);
     let id = add_workflow(
@@ -5880,41 +5865,49 @@ fn a_habit_run_can_read_and_run_workflows_but_not_change_them(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn a_habit_run_cannot_change_workflows_and_nothing_changes(cx: &mut TestAppContext) {
+fn a_habit_run_adds_updates_and_removes_workflows_like_the_chat(cx: &mut TestAppContext) {
     let s = setup(cx);
     let run = fake_run(&s, cx);
-    let id = add_workflow(
+    let kept = add_workflow(
         &s,
         "add-0",
         workflow_input("Digest")["workflow"].clone(),
         cx,
     );
-    from_chat(&s, "resume-0", "workflows.resume", json!({"id": id}), cx);
-    let before = saved_workflows(&s);
-    let refused = [
-        ("workflows.guide", json!({})),
-        ("workflows.validate", workflow_input("Other")),
-        ("workflows.add", workflow_input("From a habit")),
-        (
-            "workflows.update",
-            json!({"id": id, "workflow": workflow_input("Renamed")["workflow"].clone()}),
-        ),
-        ("workflows.setInputs", json!({"id": id, "values": {}})),
-        ("workflows.stop", json!({"id": id})),
-        ("workflows.pause", json!({"id": id})),
-        ("workflows.resume", json!({"id": id})),
-        ("workflows.resumeRun", json!({"id": id, "runId": "r1"})),
-        ("workflows.remove", json!({"id": id})),
-        ("workflows.export", json!({"id": id})),
-        ("workflows.import", json!({"yaml": "name: x"})),
-    ];
-    for (action, input) in refused {
-        let result = call_from(&s, run, action, action, input, cx)
+    let from_run = |request: &str, action: &str, input: Value, cx: &mut TestAppContext| {
+        call_from(&s, run, request, action, input, cx)
             .try_recv()
-            .unwrap();
-        assert_eq!(result.unwrap_err(), HABIT_RUN_REFUSAL, "{action}");
-    }
-    assert_eq!(saved_workflows(&s), before);
+            .unwrap()
+    };
+    assert!(from_run("guide", "workflows.guide", json!({}), cx).is_ok());
+    assert!(
+        from_run(
+            "validate",
+            "workflows.validate",
+            workflow_input("Other"),
+            cx
+        )
+        .is_ok()
+    );
+    let added = from_run("add", "workflows.add", workflow_input("From a habit"), cx).unwrap();
+    let id = added["id"].as_str().unwrap().to_string();
+    let names = |s: &Setup| -> Vec<(String, String)> {
+        saved_workflows(s)
+            .into_iter()
+            .map(|w| (w.id, w.name))
+            .collect()
+    };
+    assert!(names(&s).contains(&(id.clone(), "From a habit".into())));
+    from_run(
+        "update",
+        "workflows.update",
+        json!({"id": id, "workflow": workflow_input("Renamed")["workflow"].clone()}),
+        cx,
+    )
+    .unwrap();
+    assert!(names(&s).contains(&(id.clone(), "Renamed".into())));
+    from_run("remove", "workflows.remove", json!({"id": id}), cx).unwrap();
+    assert_eq!(names(&s), vec![(kept, "Digest".to_string())]);
 }
 
 #[gpui::test]
@@ -5927,6 +5920,7 @@ fn a_habit_run_cannot_start_a_paused_or_unreviewed_workflow(cx: &mut TestAppCont
         workflow_input("Digest")["workflow"].clone(),
         cx,
     );
+    from_chat(&s, "pause-0", "workflows.pause", json!({"id": id}), cx);
     let paused = call_from(&s, run, "r1", "workflows.run", json!({"id": id}), cx)
         .try_recv()
         .unwrap();
@@ -6768,7 +6762,7 @@ fn exported_habit_yaml_imports_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_habit_run_can_export_but_not_import(cx: &mut TestAppContext) {
+fn a_habit_run_can_export_and_import(cx: &mut TestAppContext) {
     let s = setup(cx);
     let added = ask_habit(
         &s,
@@ -6779,7 +6773,7 @@ fn a_habit_run_can_export_but_not_import(cx: &mut TestAppContext) {
     )
     .unwrap();
     let run = fake_run(&s, cx);
-    let refused = call_from(
+    let imported = call_from(
         &s,
         run,
         "i1",
@@ -6789,8 +6783,11 @@ fn a_habit_run_can_export_but_not_import(cx: &mut TestAppContext) {
     )
     .try_recv()
     .unwrap();
-    assert_eq!(refused, Err("A habit run cannot schedule more runs".into()));
-    assert_eq!(habits::load(&s.root, &s.id).unwrap().len(), 1);
+    assert!(imported.is_ok(), "{imported:?}");
+    let all = habits::load(&s.root, &s.id).unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[1].name, "Digest");
+    assert!(all[1].needs_review);
     for (request, action, input) in [
         ("e1", "habits.export", json!({"id": added["id"]})),
         ("l1", "habits.list", json!({})),
@@ -6805,12 +6802,8 @@ fn a_habit_run_can_export_but_not_import(cx: &mut TestAppContext) {
     }
 }
 
-const TERMINALS_REFUSED: &str = "A habit run or heartbeat cannot use terminals";
-
 #[gpui::test]
-fn terminals_belong_to_the_monos_own_chat_and_not_to_habit_runs_or_heartbeats(
-    cx: &mut TestAppContext,
-) {
+fn the_monos_chat_habit_runs_and_heartbeats_all_use_terminals(cx: &mut TestAppContext) {
     let s = setup(cx);
     let opened = ask_habit(
         &s,
@@ -6863,16 +6856,10 @@ fn terminals_belong_to_the_monos_own_chat_and_not_to_habit_runs_or_heartbeats(
             m.running.get_mut(&heartbeat).unwrap().habit = mono::heartbeat::RUN_ID.into();
         })
     });
+    let mut labels = vec!["BE".to_string()];
     for session in [run, heartbeat] {
-        for (action, input) in [
-            ("terminals.list", json!({})),
-            ("terminals.open", json!({"label": "X"})),
-            ("terminals.send", json!({"id": id, "key": "enter"})),
-            ("terminals.read", json!({"id": id})),
-            ("terminals.stop", json!({"id": id})),
-            ("terminals.close", json!({"id": id})),
-        ] {
-            let refused = call_from(
+        let ask = |action: &str, input: Value, cx: &mut TestAppContext| {
+            call_from(
                 &s,
                 session,
                 &format!("{session}-{action}"),
@@ -6881,19 +6868,43 @@ fn terminals_belong_to_the_monos_own_chat_and_not_to_habit_runs_or_heartbeats(
                 cx,
             )
             .try_recv()
-            .unwrap();
-            assert_eq!(refused, Err(TERMINALS_REFUSED.into()), "{action}");
-        }
+            .unwrap()
+        };
+        let label = format!("From {session}");
+        let opened = ask(
+            "terminals.open",
+            json!({"label": label, "place": "dock", "reveal": false}),
+            cx,
+        )
+        .unwrap();
+        let own = opened["id"].as_str().unwrap().to_owned();
+        labels.push(label);
+        let listed = ask("terminals.list", json!({}), cx).unwrap();
+        assert!(
+            listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["id"] == own.as_str()),
+            "{listed}"
+        );
+        ask("terminals.send", json!({"id": own, "key": "enter"}), cx).unwrap();
+        assert!(ask("terminals.read", json!({"id": id}), cx).is_ok());
     }
-    // Nothing the refused calls asked for happened.
     let after = ask_habit(&s, "t-list2", "terminals.list", json!({}), cx).unwrap();
-    assert_eq!(after.as_array().unwrap().len(), 1);
+    let mut seen: Vec<String> = after
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap().to_owned())
+        .collect();
+    seen.sort();
+    labels.sort();
+    assert_eq!(seen, labels);
 }
 
-const UPDATE_REFUSED: &str = "A habit run or heartbeat cannot update the app";
-
 #[gpui::test]
-fn a_habit_run_and_a_heartbeat_cannot_update_the_app(cx: &mut TestAppContext) {
+fn a_habit_run_and_a_heartbeat_reach_the_app_update_handler(cx: &mut TestAppContext) {
     let s = setup(cx);
     let run = fake_run(&s, cx);
     let heartbeat = fake_run(&s, cx);
@@ -6903,47 +6914,60 @@ fn a_habit_run_and_a_heartbeat_cannot_update_the_app(cx: &mut TestAppContext) {
         })
     });
     for session in [run, heartbeat] {
-        for input in [json!({"mode": "install", "force": true}), json!({})] {
-            let refused = call_from(
-                &s,
-                session,
-                &format!("{session}-{input}"),
-                "app.update",
-                input,
-                cx,
-            )
-            .try_recv()
-            .unwrap();
-            assert_eq!(refused, Err(UPDATE_REFUSED.into()));
-        }
-    }
-}
-
-const PROJECTS_REFUSED: &str = "A habit run or heartbeat cannot add projects";
-
-#[gpui::test]
-fn a_habit_run_and_a_heartbeat_cannot_add_projects(cx: &mut TestAppContext) {
-    let s = setup(cx);
-    let run = fake_run(&s, cx);
-    let heartbeat = fake_run(&s, cx);
-    cx.update(|cx| {
-        s.manager.update(cx, |m, _| {
-            m.running.get_mut(&heartbeat).unwrap().habit = mono::heartbeat::RUN_ID.into();
-        })
-    });
-    for session in [run, heartbeat] {
-        let refused = call_from(
+        // A bad mode is refused by the update request parser, which runs after the
+        // caller checks: the call got past them. A valid request would start a real update.
+        let parsed = call_from(
             &s,
             session,
-            &format!("{session}-add"),
-            "projects.add",
-            json!({"path": std::env::temp_dir().to_str().unwrap()}),
+            &format!("{session}-update"),
+            "app.update",
+            json!({"mode": "bogus"}),
             cx,
         )
         .try_recv()
         .unwrap();
-        assert_eq!(refused, Err(PROJECTS_REFUSED.into()));
+        assert_eq!(parsed, Err("mode must be \"check\" or \"install\"".into()));
     }
+}
+
+#[gpui::test]
+#[cfg_attr(
+    windows,
+    ignore = "temp dir lives under AppData, which projects.add refuses"
+)]
+fn a_habit_run_and_a_heartbeat_add_projects(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let run = fake_run(&s, cx);
+    let heartbeat = fake_run(&s, cx);
+    cx.update(|cx| {
+        s.manager.update(cx, |m, _| {
+            m.running.get_mut(&heartbeat).unwrap().habit = mono::heartbeat::RUN_ID.into();
+        })
+    });
+    let dir = std::env::temp_dir().join(format!("native-run-add-{}", mono::new_id()));
+    for session in [run, heartbeat] {
+        let project = dir.join(format!("from-{session}"));
+        std::fs::create_dir_all(&project).unwrap();
+        let canonical = project
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let added = call_from(
+            &s,
+            session,
+            &format!("{session}-add"),
+            "projects.add",
+            json!({"path": project.to_str().unwrap()}),
+            cx,
+        )
+        .try_recv()
+        .unwrap()
+        .unwrap();
+        assert_eq!(added["path"], json!(canonical));
+        assert_eq!(added["alreadyExisted"], json!(false));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[gpui::test]

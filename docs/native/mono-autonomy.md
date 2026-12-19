@@ -10,22 +10,26 @@ What a Mono may do on its own (P2 of
 Every Mono acts on its own and reports. #316 removed the autonomy levels (Observe, Propose, Act), the per-class levels
 and the task categories of #290, and every hard rule of the app's actions: merging a pull request, force-pushing,
 deleting sessions, cloud workspaces, habits, workflows or Today notes, adding a project, and `sessions.answer`
-approving such a prompt no longer ask the owner, and a habit run or heartbeat is no longer refused for them. Two
-rules remain, both enforced by the browser.
+approving such a prompt no longer ask the owner. A habit run or heartbeat may do whatever the Mono's chat may (habits,
+terminals, the checkpoint, app updates, projects, `sessions.answer`, `monos.send`, workflows, cloud moves, dropping
+board items, completing, snoozing or dismissing Today tasks); only the read-only nightly check still writes nothing. A
+Mono may answer a session's permission prompt for the session (`sessions.answer` with `always:true`). The Mono's
+context tells it to ask only about money and about the rules the owner gave it (its soul or memory): any other limit
+is the owner's own rule. One hard rule remains, enforced by the browser.
 
-## The two hard rules
+## The hard rule
 
-They hold for every Mono at every browser level, and no setting relaxes them.
-Both are in the Mono's context (`<autonomy>`) and shown read only on the desktop (Mono settings > Browser > Hard rules)
-and the PWA (`mono.profile` `hardRules`).
+It holds for every Mono at every browser level, and no setting relaxes it. It is in the Mono's context (`<autonomy>`)
+and shown read only on the desktop (Mono settings > Browser > Hard rule) and the PWA (`mono.profile` `hardRules`).
 
 1. **Payments always ask.** In the browser a payment, a card number, an act on a banking or payment site, or sending a
    payment page again (reload, back or forward onto the answer of an order, checkout or payment form) opens an
    approval card, even at Full auto.
-2. **Passwords and one-time codes are typed only from the zptah Vault.** A Mono types into a password or one-time code
-   field only with `browser_fill_secret`, from an entry saved for that site (below). Any other typing into a password,
-   one-time code or recovery code field is refused at every browser level. A password the user gives in the chat the
-   Mono saves with `vault.add` (with its site) and then types from the vault.
+
+Not a rule about what a Mono may do, but a protection of the secrets: **passwords and one-time codes are typed only from
+the zptah Vault.** A Mono types into a password or one-time code field only with `browser_fill_secret` (below), so the
+value never passes through the Mono. Any other typing into a password, one-time code or recovery code field is refused.
+A password the user gives in the chat the Mono saves with `vault.add` (with its site) and then types from the vault.
 
 ## The zptah Vault
 
@@ -38,9 +42,10 @@ One vault for the whole app; every Mono can use every entry.
 - **Monos use values without seeing them.** `app vault.list` answers names, sites, usernames, notes and times only.
   The browser tool `browser_fill_secret {ref, entry}` reads the value inside the app and types it into the field like
   `browser_fill` (same gate, same payment rule); the value is taken out of the answer, the browser trail keeps only a
-  summary with the entry name, and an error that quotes it is scrubbed. It is typed only on the entry's own site (a
-  full origin matches exactly; a bare site matches it and its subdomains over https; an entry with no site is typed
-  nowhere) and only into a password or one-time code field whose kind zptah could read. The value goes to Ardia on
+  summary with the entry name, and an error that quotes it is scrubbed. It is typed only into a password or one-time
+  code field whose kind zptah could read. On the entry's own site (a full origin matches exactly; a bare site matches it
+  and its subdomains over https) it is typed at once; on any other site, or for an entry with no site, the owner is
+  asked first (the card is credential entry: never granted, asked at every level, answered on the computer only). The value goes to Ardia on
   stdin (`ardia browse ... batch --bail`, one JSON line), never as a command-line argument. Once a value was typed in a
   browser conversation, every later tool result of that conversation is scrubbed of it (a snapshot shows
   `[vault value]`) and `browser_screenshot` is refused there. A site must be an http(s) origin (no path, query,

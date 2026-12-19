@@ -236,17 +236,12 @@ const mockMonoBoard = () => {
   };
 };
 
-/** The two rules the desktop's browser always enforces (`mono::hard_rules`), in the desktop's order. */
+/** The one rule the desktop's browser always enforces (`mono::autonomy::HARD_RULES`): payments ask. */
 const MOCK_HARD_RULES = [
   {
     id: "payments-ask",
     title: "Payments always ask.",
     enforced: "In the browser a payment, a card number, an act on a banking or payment site, or sending a payment page again always asks you first, at every browser level.",
-  },
-  {
-    id: "no-credentials",
-    title: "Passwords and one-time codes are typed only from the zptah Vault.",
-    enforced: "In the browser a Mono types into a password or one-time code field only with browser_fill_secret, from a vault entry saved for that site, without seeing the value. A password you give a Mono in the chat it saves to the vault first. Any other typing into such a field, or into a recovery code field, is refused at every browser level.",
   },
 ];
 

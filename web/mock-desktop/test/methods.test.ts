@@ -279,11 +279,10 @@ describe("Mono emoji and reset", () => {
       result: {
         hardRules: [
           { id: "payments-ask", title: "Payments always ask." },
-          { id: "no-credentials", title: "Passwords and one-time codes are typed only from the zptah Vault." },
         ],
       },
     });
-    expect((response as { result: { hardRules: unknown[] } }).result.hardRules).toHaveLength(2);
+    expect((response as { result: { hardRules: unknown[] } }).result.hardRules).toHaveLength(1);
   });
 
   it("the vault lists entries without values and reveals a value only with a ticket", async () => {

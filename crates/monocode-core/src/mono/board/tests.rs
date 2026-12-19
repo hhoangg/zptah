@@ -137,7 +137,7 @@ fn another_mono_cannot_see_or_change_an_item() {
 }
 
 #[test]
-fn a_habit_run_may_add_update_and_close_but_never_drop() {
+fn a_habit_run_may_add_update_and_drop_items() {
     let store = store();
     let id = add(&store, &run("m1"), json!({"title": "from a habit"}));
     assert_eq!(
@@ -152,24 +152,15 @@ fn a_habit_run_may_add_update_and_close_but_never_drop() {
         NOW
     )
     .is_ok());
-    let error = handle(
+    let dropped = handle(
         &store,
         &run("m1"),
         "board.update",
         &json!({"id": id, "state": "dropped"}),
         NOW,
     )
-    .unwrap_err();
-    assert!(error.contains("cannot drop"), "{error}");
-    // The Mono's own chat may drop it.
-    assert!(handle(
-        &store,
-        &mono("m1"),
-        "board.update",
-        &json!({"id": id, "state": "dropped"}),
-        NOW
-    )
-    .is_ok());
+    .unwrap();
+    assert_eq!(dropped["item"]["state"], "dropped");
 }
 
 #[test]

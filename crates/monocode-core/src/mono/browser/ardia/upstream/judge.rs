@@ -212,7 +212,7 @@ impl ArdiaUpstream {
             ));
         }
         // A vault fill was checked before this read (`vault_target_allowed`): it is meant for a
-        // password or one-time code field of the entry's own site.
+        // password or one-time code field.
         let vault = plan.vault_origin.is_some();
         if types && !vault {
             if read.attrs.type_unreadable || read.attrs.autocomplete_unreadable {
@@ -533,6 +533,10 @@ impl ArdiaUpstream {
         }
         // Pasting puts text the gate never sees into the field.
         if key.is_some_and(fresh::is_paste_chord) {
+            declared.insert(Category::CredentialEntry);
+        }
+        // A vault value typed on a page that is not its entry's site asks the user first (#316).
+        if super::act::vault_elsewhere(plan, &read.url) {
             declared.insert(Category::CredentialEntry);
         }
         // A textbox whose kind could not be read, on a sign-in page: asks first.

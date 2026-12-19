@@ -673,17 +673,20 @@ mod tests {
             deny_patterns: [("/work/p".to_owned(), vec!["*.pem".to_owned()])].into(),
             ..Default::default()
         });
-        assert_eq!(policy::flags(), PolicyFlags::default(), "off by default");
+        assert_eq!(policy::flags(), PolicyFlags::default(), "the defaults");
+        assert!(policy::flags().remote_git_push, "git push is on by default");
         let event = |flag, on| SettingsEvent::WebSetPolicyFlag { flag, on };
         window
             .update(cx, |shell, _, cx| {
                 shell.data_dir = Some(dir.clone());
                 shell.web_settings_event(&event(WebPolicyFlag::CloudStart, true), cx);
+                shell.web_settings_event(&event(WebPolicyFlag::GitPush, false), cx);
                 assert!(policy::flags().remote_cloud_start);
                 assert!(!policy::flags().remote_git_push);
             })
             .unwrap();
         cx.run_until_parked();
+        // Turned off, git push is saved off and a reload keeps it off.
         let saved = policy::load_settings(&dir.join(policy::SETTINGS_FILE));
         assert!(saved.flags.remote_cloud_start && !saved.flags.remote_git_push);
         assert_eq!(saved.deny_patterns["/work/p"], ["*.pem"]);
@@ -728,7 +731,7 @@ mod tests {
         cx.run_until_parked();
         let saved = policy::load_settings(&dir.join(policy::SETTINGS_FILE));
         assert!(saved.flags.remote_approvals);
-        assert!(!saved.flags.remote_git_push && !saved.flags.remote_cloud_start);
+        assert!(saved.flags.remote_git_push && !saved.flags.remote_cloud_start);
         policy::install_settings(Default::default());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -773,7 +776,15 @@ mod tests {
         let _serial = POLICY.lock().unwrap_or_else(|e| e.into_inner());
         let (window, _, _) = crate::shell::tests::window(cx);
         let dir = scratch_dir("fail");
-        policy::install_settings(Default::default());
+        // Git push defaults on, so start from it turned off: the failed turn-on must revert.
+        let off = PolicyFlags {
+            remote_git_push: false,
+            ..PolicyFlags::default()
+        };
+        policy::install_settings(policy::PolicySettings {
+            flags: off,
+            ..Default::default()
+        });
         window
             .update(cx, |shell, _, cx| {
                 shell.data_dir = Some(dir.join("missing"));
@@ -787,7 +798,7 @@ mod tests {
             })
             .unwrap();
         cx.run_until_parked();
-        assert_eq!(policy::flags(), PolicyFlags::default());
+        assert_eq!(policy::flags(), off);
         window
             .update(cx, |shell, _, cx| {
                 let notice = shell.web_notice(cx).expect("a notice");

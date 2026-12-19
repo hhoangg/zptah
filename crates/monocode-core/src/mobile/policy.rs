@@ -75,11 +75,14 @@ impl DeviceContext {
 }
 
 /// Desktop toggles that gate parts of the policy. All default to off, except
-/// `show_push_content`, which only picks what a web notification says.
+/// `show_push_content`, which only picks what a web notification says, and
+/// `remote_git_push` (issue #316: only payments always ask, so a remote push is
+/// allowed unless the user turns it off). A saved file without a key reads as
+/// its default; an explicitly saved `false` stays off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PolicyFlags {
-    /// "Remote push in Git".
+    /// "Remote push in Git". Default on.
     pub remote_git_push: bool,
     /// "Remote cloud start".
     pub remote_cloud_start: bool,
@@ -95,14 +98,17 @@ pub struct PolicyFlags {
     // ignored) and the next save leaves it out.
 }
 
+/// The toggles of a fresh install, and of every key a saved file leaves out.
+const DEFAULT_FLAGS: PolicyFlags = PolicyFlags {
+    remote_git_push: true,
+    remote_cloud_start: false,
+    remote_approvals: false,
+    show_push_content: true,
+};
+
 impl Default for PolicyFlags {
     fn default() -> Self {
-        Self {
-            remote_git_push: false,
-            remote_cloud_start: false,
-            remote_approvals: false,
-            show_push_content: true,
-        }
+        DEFAULT_FLAGS
     }
 }
 
@@ -143,12 +149,7 @@ pub struct PolicySettings {
 }
 
 static SETTINGS: RwLock<PolicySettings> = RwLock::new(PolicySettings {
-    flags: PolicyFlags {
-        remote_git_push: false,
-        remote_cloud_start: false,
-        remote_approvals: false,
-        show_push_content: true,
-    },
+    flags: DEFAULT_FLAGS,
     deny_patterns: BTreeMap::new(),
     terminal_devices: BTreeSet::new(),
 });
@@ -1645,6 +1646,14 @@ mod tests {
         show_push_content: true,
     };
 
+    /// Every toggle off, including the ones on by default.
+    const OFF: PolicyFlags = PolicyFlags {
+        remote_git_push: false,
+        remote_cloud_start: false,
+        remote_approvals: false,
+        show_push_content: true,
+    };
+
     fn code(result: Result<(), Denial>) -> Option<Code> {
         result.err().map(|d| d.code)
     }
@@ -1694,7 +1703,7 @@ mod tests {
         assert_eq!(phone.kind, DeviceKind::Phone);
         assert_eq!(phone.permission, Permission::Control);
         assert!(phone.projects.is_none() && phone.monos.is_none());
-        let off = PolicyFlags::default();
+        let off = OFF;
         for entry in METHODS {
             let params = match entry.name {
                 "project.gitAction" => json!({"action": "stage"}),
@@ -1809,7 +1818,7 @@ mod tests {
 
     #[test]
     fn every_method_follows_its_class_per_device() {
-        let off = PolicyFlags::default();
+        let off = OFF;
         let devices = [
             (DeviceKind::Phone, Permission::Read),
             (DeviceKind::Phone, Permission::Control),
@@ -1910,7 +1919,7 @@ mod tests {
 
     #[test]
     fn web_cannot_write_monos_and_git_push_needs_the_toggle() {
-        let off = PolicyFlags::default();
+        let off = OFF;
         let web = ctx(DeviceKind::Web, Permission::Control);
         for method in ["mono.saveFile", "mono.delete"] {
             assert_eq!(call(&web, method, json!({}), &ON), Some(Code::Forbidden));
@@ -1959,7 +1968,7 @@ mod tests {
 
     #[test]
     fn only_a_control_device_may_update_the_desktop_app() {
-        let off = PolicyFlags::default();
+        let off = OFF;
         for kind in [DeviceKind::Web, DeviceKind::Phone] {
             let reader = ctx(kind, Permission::Read);
             let control = ctx(kind, Permission::Control);
@@ -2000,7 +2009,7 @@ mod tests {
 
     #[test]
     fn cloud_toggles_gate_every_device_kind() {
-        let off = PolicyFlags::default();
+        let off = OFF;
         for kind in [DeviceKind::Phone, DeviceKind::Web] {
             let device = ctx(kind, Permission::Control);
             let start = json!({"target": {"kind": "cloud"}});
@@ -2022,7 +2031,7 @@ mod tests {
         let mut device = ctx(DeviceKind::Web, Permission::Control);
         device.projects = Some(vec!["p1".into()]);
         device.monos = Some(vec!["m1".into()]);
-        let off = PolicyFlags::default();
+        let off = OFF;
         let cases = [
             ("project.files", json!({"projectId": "p1"}), None),
             (
@@ -2211,8 +2220,22 @@ mod tests {
 
     #[test]
     fn capabilities_follow_flags_and_the_approvals_gate() {
+        // Git push is on by default; the other toggles are off.
         assert_eq!(
             capabilities_with(&PolicyFlags::default(), false),
+            [
+                "cloud",
+                "gitPush",
+                "mentionedFiles",
+                "mentionedFiles2",
+                "fileTransfer",
+                "slashCommands",
+                "workflows",
+                "hostHealth"
+            ]
+        );
+        assert_eq!(
+            capabilities_with(&OFF, false),
             [
                 "cloud",
                 "mentionedFiles",
@@ -2240,7 +2263,7 @@ mod tests {
         );
         // The gate alone does not list approvals: the desktop toggle is needed too.
         assert_eq!(
-            capabilities_with(&PolicyFlags::default(), true),
+            capabilities_with(&OFF, true),
             [
                 "cloud",
                 "mentionedFiles",
@@ -2253,7 +2276,7 @@ mod tests {
         );
         let toggle = PolicyFlags {
             remote_approvals: true,
-            ..PolicyFlags::default()
+            ..OFF
         };
         assert_eq!(
             capabilities_with(&toggle, false),
@@ -2410,7 +2433,7 @@ mod tests {
             &PolicyFlags::default(),
             REMOTE_APPROVALS_ENABLED
         ));
-        let off = PolicyFlags::default();
+        let off = OFF;
         let on = PolicyFlags {
             remote_approvals: true,
             ..PolicyFlags::default()
@@ -2448,6 +2471,8 @@ mod tests {
             capabilities_with(&on, REMOTE_APPROVALS_ENABLED),
             [
                 "cloud",
+                // Git push is on by default and `on` keeps the other defaults.
+                "gitPush",
                 "approvals",
                 "mentionedFiles",
                 "mentionedFiles2",
@@ -2493,7 +2518,8 @@ mod tests {
         std::fs::write(&path, b"not json").unwrap();
         assert_eq!(load_settings(&path), PolicySettings::default());
         let mut settings = PolicySettings::default();
-        settings.flags.remote_git_push = true;
+        // Git push defaults on, so turning it off is what the round trip must keep.
+        settings.flags.remote_git_push = false;
         settings
             .deny_patterns
             .insert("/p".into(), vec!["*.pem".into()]);
@@ -2506,11 +2532,11 @@ mod tests {
             .count();
         assert_eq!(leftovers, 0);
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("\"remoteGitPush\": true") && text.contains("\"denyPatterns\""));
+        assert!(text.contains("\"remoteGitPush\": false") && text.contains("\"denyPatterns\""));
         let empty = serde_json::to_string(&PolicySettings::default()).unwrap();
         assert_eq!(
             empty,
-            r#"{"remoteGitPush":false,"remoteCloudStart":false,"remoteApprovals":false,"showPushContent":true,"denyPatterns":{}}"#
+            r#"{"remoteGitPush":true,"remoteCloudStart":false,"remoteApprovals":false,"showPushContent":true,"denyPatterns":{}}"#
         );
         // A file saved before the setting existed keeps it on.
         std::fs::write(&path, br#"{"remoteGitPush":true,"denyPatterns":{}}"#).unwrap();
@@ -2614,7 +2640,7 @@ mod tests {
     fn a_web_device_with_control_and_the_toggle_may_use_the_terminal_methods() {
         let control = ctx(DeviceKind::Web, Permission::Control);
         for method in TERMINAL_METHODS {
-            let off = PolicyFlags::default();
+            let off = OFF;
             assert_eq!(
                 code(authorize_full(
                     &control,
@@ -2824,6 +2850,23 @@ mod tests {
             assert!(has(&web_control, name), "{name}");
             assert!(!has(&web_read, name) && !has(&phone, name), "{name}");
         }
+    }
+
+    /// Git push from a remote device is on by default (#316), for a fresh install and for a saved
+    /// file without the key; a user who turned it off keeps it off.
+    #[test]
+    fn git_push_defaults_on_and_a_saved_off_stays_off() {
+        assert!(PolicyFlags::default().remote_git_push);
+        assert!(PolicySettings::default().flags.remote_git_push);
+        assert_eq!(DEFAULT_FLAGS, PolicyFlags::default(), "the startup flags");
+        let absent: PolicySettings = serde_json::from_str(r#"{"remoteCloudStart":true}"#).unwrap();
+        assert!(absent.flags.remote_git_push && absent.flags.remote_cloud_start);
+        let off: PolicySettings = serde_json::from_str(r#"{"remoteGitPush":false}"#).unwrap();
+        assert!(!off.flags.remote_git_push);
+        let saved = serde_json::to_string(&off).unwrap();
+        assert!(saved.contains(r#""remoteGitPush":false"#), "{saved}");
+        let back: PolicySettings = serde_json::from_str(&saved).unwrap();
+        assert!(!back.flags.remote_git_push);
     }
 
     /// A settings file written while "Allow browser setup from the web" existed still reads, with

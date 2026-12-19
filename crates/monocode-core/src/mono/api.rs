@@ -49,7 +49,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "sessions.draft"=>"sessionId prompt project",
         "sessions.pullEvidence"=>"sessionId project path taskId",
         "sessions.stop"=>"sessionId project",
-        "sessions.answer"=>"sessionId project choice text answers skip approve",
+        "sessions.answer"=>"sessionId project choice text answers skip approve always",
         "sessions.archive"=>"sessionId project cloud backup",
         "sessions.delete"=>"sessionId project providerFiles removeWorktree cloud",
         "worktrees.create"=>"branch base existing project",
@@ -196,6 +196,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "answers",
             "skip",
             "approve",
+            "always",
         ]
         .contains(&key.as_str())
             && !value.is_string()

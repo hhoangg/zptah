@@ -1175,9 +1175,7 @@ fn plain_session(s: &Setup, cx: &mut TestAppContext) -> i64 {
 }
 
 #[gpui::test]
-fn a_habit_run_or_heartbeat_cannot_start_or_cancel_a_move_but_can_read_one(
-    cx: &mut TestAppContext,
-) {
+fn a_habit_run_or_heartbeat_may_start_cancel_and_read_a_move(cx: &mut TestAppContext) {
     let (s, gh, host, _guard) = cloud_setup(cx, "Available");
     let target = plain_session(&s, cx);
     let habit = fake_run(&s, cx);
@@ -1201,8 +1199,9 @@ fn a_habit_run_or_heartbeat_cannot_start_or_cancel_a_move_but_can_read_one(
             .try_recv()
             .unwrap()
             .unwrap_err();
+            // The caller is not refused: the call fails later, on the session itself.
             assert!(
-                error.contains("cannot move sessions"),
+                !error.contains("cannot move sessions"),
                 "{label} {action}: {error}"
             );
         }
