@@ -1247,3 +1247,97 @@ fn a_mono_sees_only_peers_launches_as_not_its_own() {
     assert!(for_b.contains(&1) && !for_b.contains(&3) && !for_b.contains(&2));
     assert!(roster.others_launches("missing").len() == 3);
 }
+
+#[test]
+fn new_mono_has_heartbeat_off_and_saved_choices_are_kept() {
+    assert_eq!(Mono::default().heartbeat_minutes, 0);
+    let saved: Mono = serde_json::from_str(r#"{"id":"a","heartbeatMinutes":60}"#).unwrap();
+    assert_eq!(saved.heartbeat_minutes, 60);
+    let off: Mono = serde_json::from_str(r#"{"id":"a","heartbeatMinutes":0}"#).unwrap();
+    assert_eq!(off.heartbeat_minutes, 0);
+    let legacy: Mono = serde_json::from_str(r#"{"id":"a"}"#).unwrap();
+    assert_eq!(legacy.heartbeat_minutes, heartbeat::DEFAULT_MINUTES);
+}
+
+#[test]
+fn existing_monos_heartbeat_is_turned_off_once_and_the_interval_is_remembered() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = Store::open(&temp.path().join("native.sqlite")).unwrap();
+    // A roster saved before the migration: 120, 60, one with no field (reads 30) and one off.
+    db.save_setting(
+        "mono-roster",
+        r#"{"monos":[{"id":"a","heartbeatMinutes":120},{"id":"b"},{"id":"c","heartbeatMinutes":0},{"id":"d","heartbeatMinutes":60}]}"#,
+    )
+    .unwrap();
+    let mut roster = Roster::load(&db).unwrap();
+    for id in ["a", "b", "c", "d"] {
+        assert_eq!(roster.get(id).unwrap().heartbeat_minutes, 0, "{id}");
+    }
+    // The interval each had is kept, and the switch turns back on with it.
+    assert_eq!(roster.get("a").unwrap().heartbeat_on_minutes(), 120);
+    assert_eq!(
+        roster.get("b").unwrap().heartbeat_on_minutes(),
+        heartbeat::DEFAULT_MINUTES
+    );
+    assert_eq!(
+        roster.get("c").unwrap().heartbeat_on_minutes(),
+        heartbeat::DEFAULT_MINUTES
+    );
+    assert_eq!(roster.get("d").unwrap().heartbeat_on_minutes(), 60);
+    // The migration saved the roster and its marker: a load that follows changes nothing.
+    assert!(db.setting("mono-heartbeat-default-off").unwrap().is_some());
+    let mono = roster.get_mut("a").unwrap();
+    let minutes = mono.heartbeat_on_minutes();
+    mono.set_heartbeat_minutes(minutes);
+    assert_eq!(mono.heartbeat_minutes, 120);
+    roster.save(&db).unwrap();
+    let again = Roster::load(&db).unwrap();
+    assert_eq!(again.get("a").unwrap().heartbeat_minutes, 120);
+    assert_eq!(again.get("d").unwrap().heartbeat_minutes, 0);
+    // Turning it off by hand remembers the interval it had.
+    let mut roster = again;
+    roster.get_mut("a").unwrap().set_heartbeat_minutes(15);
+    roster.get_mut("a").unwrap().set_heartbeat_minutes(0);
+    assert_eq!(roster.get("a").unwrap().heartbeat_on_minutes(), 15);
+}
+
+#[test]
+fn the_heartbeat_marker_survives_a_roster_rewritten_by_an_older_build() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = Store::open(&temp.path().join("native.sqlite")).unwrap();
+    db.save_setting(
+        "mono-roster",
+        r#"{"monos":[{"id":"a","heartbeatMinutes":60}]}"#,
+    )
+    .unwrap();
+    Roster::load(&db).unwrap();
+    // An older build knows neither new field and writes the roster back with an interval on.
+    db.save_setting(
+        "mono-roster",
+        r#"{"monos":[{"id":"a","heartbeatMinutes":15}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        Roster::load(&db)
+            .unwrap()
+            .get("a")
+            .unwrap()
+            .heartbeat_minutes,
+        15
+    );
+}
+
+#[test]
+fn a_fresh_install_is_marked_and_a_new_mono_is_left_alone() {
+    let temp = tempfile::tempdir().unwrap();
+    let fresh = Store::open(&temp.path().join("fresh.sqlite")).unwrap();
+    let mut roster = Roster::load(&fresh).unwrap();
+    assert!(fresh
+        .setting("mono-heartbeat-default-off")
+        .unwrap()
+        .is_some());
+    roster.create(vec![]);
+    roster.monos[0].heartbeat_minutes = 30;
+    roster.save(&fresh).unwrap();
+    assert_eq!(Roster::load(&fresh).unwrap().monos[0].heartbeat_minutes, 30);
+}

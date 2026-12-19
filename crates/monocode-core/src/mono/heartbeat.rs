@@ -6,7 +6,11 @@ use crate::{store::Session, transcript::Row};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+/// The interval the heartbeat switch turns on with. A new Mono starts with heartbeats off
+/// ([`NEW_MONO_MINUTES`]); the owner opts in.
 pub const DEFAULT_MINUTES: u32 = 30;
+/// Heartbeat setting of a newly created Mono: zero, off.
+pub const NEW_MONO_MINUTES: u32 = 0;
 pub const INTERVALS: [u32; 4] = [15, 30, 60, 120];
 
 /// `minutes` as a remote device may set it: zero (off) or one of the [`INTERVALS`] the desktop's
