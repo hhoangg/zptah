@@ -51,9 +51,14 @@ pub const COLORS_MONO: [u32; 9] = [
 ];
 pub const DEFAULT_SOUL: &str =
     "# Soul\n\n## Standing instructions\n- (Add anything it should always keep in mind.)\n";
+fn is_zero(minutes: &u32) -> bool {
+    *minutes == 0
+}
 fn legacy_heartbeat_minutes() -> u32 {
     heartbeat::DEFAULT_MINUTES
 }
+/// Setting that records the one-time move to "heartbeat off by default" (see `Roster::load`).
+const HEARTBEAT_OFF_MARKER: &str = "mono-heartbeat-default-off";
 pub fn new_id() -> String {
     format!("{:032x}", rand::random::<u128>())
 }
@@ -100,9 +105,15 @@ pub struct Mono {
     /// has an unseen failure still gets a temporary dock seat until it is handled.
     pub hidden: bool,
     /// Minutes of inactivity before a heartbeat; zero turns heartbeats off.
-    /// A saved Mono without the field predates the switch and keeps heartbeats on.
+    /// A saved Mono without the field predates the switch and reads as 30 minutes; the one-time
+    /// move to "off by default" (see `Roster::load`) then turns it off and remembers that value.
     #[serde(default = "legacy_heartbeat_minutes")]
     pub heartbeat_minutes: u32,
+    /// The interval the heartbeat switch turns back on with: the one the Mono had when it was
+    /// last turned off (by the user or by the one-time move to off). Zero means none is
+    /// remembered and the switch uses `heartbeat::DEFAULT_MINUTES`.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub heartbeat_resume_minutes: u32,
     /// The model and effort for sessions it starts without naming any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subsessions: Option<Subsessions>,
@@ -275,6 +286,7 @@ impl Default for Mono {
             seen_rows: 0,
             hidden: false,
             heartbeat_minutes: heartbeat::NEW_MONO_MINUTES,
+            heartbeat_resume_minutes: 0,
             subsessions: None,
             emoji: emoji::MonoEmoji::default(),
             badge_emoji: None,
@@ -289,6 +301,21 @@ impl Default for Mono {
     }
 }
 impl Mono {
+    /// Set the heartbeat interval. Turning it off (zero) remembers the interval it had, so the
+    /// switch turns back on with it.
+    pub fn set_heartbeat_minutes(&mut self, minutes: u32) {
+        if minutes == 0 && self.heartbeat_minutes > 0 {
+            self.heartbeat_resume_minutes = self.heartbeat_minutes;
+        }
+        self.heartbeat_minutes = minutes;
+    }
+    /// The interval the heartbeat switch turns on with.
+    pub fn heartbeat_on_minutes(&self) -> u32 {
+        match self.heartbeat_resume_minutes {
+            0 => heartbeat::DEFAULT_MINUTES,
+            minutes => minutes,
+        }
+    }
     pub fn label(&self) -> String {
         if !self.name.trim().is_empty() {
             return self.name.clone();
@@ -431,10 +458,6 @@ pub struct Roster {
     /// never count against the Chief's open proposals or history.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peer_commands: Vec<peer_commands::PeerCommand>,
-    /// Set once the one-time move to "heartbeat off by default" has run (see `Roster::load`), so
-    /// an interval a user turns on afterwards is kept.
-    #[serde(default)]
-    pub heartbeat_default_off_applied: bool,
 }
 impl Roster {
     /// Sessions another Mono launched (and this one did not). Monos that share a project all see
@@ -477,13 +500,18 @@ impl Roster {
         for mono in &mut roster.monos {
             mono.normalize();
         }
-        // One time: the heartbeat now defaults to off, for Monos that already exist too. The
-        // marker is saved with the roster, so a later choice of the user is never reset.
-        if !roster.heartbeat_default_off_applied {
+        // One time: the heartbeat now defaults to off, for Monos that already exist too. Each
+        // keeps its interval in `heartbeat_resume_minutes`, so turning the switch back on restores
+        // it. The marker is a setting of its own, not a roster field: an older build rewrites the
+        // roster without fields it does not know, which would run this again after an upgrade.
+        // The roster is saved before the marker, so a failed save runs it again at the next start.
+        if store.setting(HEARTBEAT_OFF_MARKER)?.is_none() {
             for mono in &mut roster.monos {
-                mono.heartbeat_minutes = 0;
+                mono.set_heartbeat_minutes(0);
             }
-            roster.heartbeat_default_off_applied = true;
+            if roster.monos.is_empty() || roster.save(store).is_ok() {
+                let _ = store.save_setting(HEARTBEAT_OFF_MARKER, "1");
+            }
         }
         // No turn is running at a start: peer entries a quit or crash cut off are settled.
         peers::settle_after_restart(&mut roster);

@@ -113,7 +113,7 @@ fn linked_worktree_main(cwd: &str) -> Option<String> {
     let admin = if gitdir.is_absolute() {
         gitdir.to_path_buf()
     } else {
-        std::path::Path::new(cwd).join(gitdir)
+        normalize(&std::path::Path::new(cwd).join(gitdir))
     };
     let worktrees = admin
         .parent()
@@ -122,6 +122,25 @@ fn linked_worktree_main(cwd: &str) -> Option<String> {
         .parent()
         .filter(|p| p.file_name().is_some_and(|n| n == ".git"))?;
     Some(common.parent()?.to_string_lossy().into_owned())
+}
+
+/// `path` without `.` and `..` components, resolved lexically (the folder may be gone, so no
+/// canonicalize): git 2.48 and later can write a relative `gitdir:` such as `../app/.git/worktrees/x`.
+fn normalize(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut out = std::path::PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(component);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// The first saved choice of a project: what the project showed until now, so a change to one
@@ -430,6 +449,18 @@ mod tests {
         // A plain folder keeps its own project.
         assert_eq!(
             prefs.known_notification_project_id(&main_path).as_deref(),
+            Some("repo:app")
+        );
+        // A relative gitdir (git 2.48 `--relative-paths`) resolves to the same project.
+        std::fs::write(
+            worktree.join(".git"),
+            "gitdir: ../../app/.git/worktrees/mc-native-1-2\n",
+        )
+        .unwrap();
+        assert_eq!(
+            prefs
+                .known_notification_project_id(&worktree_path)
+                .as_deref(),
             Some("repo:app")
         );
         let _ = std::fs::remove_dir_all(&root);
