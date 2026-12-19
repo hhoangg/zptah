@@ -24,11 +24,12 @@ use super::commands::{self, Handler, ReadTool};
 use super::controller::{controller, Controller, Readiness};
 use super::runner::{plain_value, web_url, CancelToken, Failure, BROWSE_TIMEOUT};
 use crate::mono::browser::gate::{ActConfig, APPROVAL_TOOL};
+use crate::mono::browser::risk::Category;
 use crate::mono::browser::trust::grants::GrantBook;
 use crate::mono::browser::trust::{BrowserLevel, TrustState};
 use crate::mono::browser::{AuditEntry, MonoBrowserStore};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
@@ -212,10 +213,14 @@ struct Conv {
     /// Per tab: the addresses of the history entries this conversation's acts and flows made by
     /// a form sent with POST (a main document loaded with a write). Background POSTs (analytics,
     /// XHR, beacons) are never recorded. Kept when the tab moves on (back and forward can come
-    /// back to one), dropped when the tab is closed or let go.
-    post_entries: HashMap<String, HashSet<String>>,
-    /// Tabs whose current document came from a POST: a reload may send the form again.
-    on_post: HashSet<String>,
+    /// back to one), dropped when the tab is closed or let go. Each address keeps the risk of
+    /// the form that produced it
+    /// ([`crate::mono::browser::risk::signals::resend_risk`]): a payment form whose answer is a generic page
+    /// (`/submit`, `/process`, `/callback`) still makes its resend a payment.
+    post_entries: HashMap<String, HashMap<String, BTreeSet<Category>>>,
+    /// Tabs whose current document came from a POST: a reload may send the form again. The value
+    /// is the risk of the form that produced it, as in `post_entries`.
+    on_post: HashMap<String, BTreeSet<Category>>,
     /// A card was shown in the call that is running (a repeat would ask again).
     carded: bool,
     /// The address `browser_open` or `browser_navigate` was asked for, while its reply is checked
@@ -1266,8 +1271,8 @@ impl ArdiaUpstream {
         // The page is another document now: it came from a POST only when the move went back to
         // (or reloaded) one the user just approved.
         self.conv(id, |c| {
-            if to_post {
-                c.on_post.insert(tab.clone());
+            if let Some(risk) = to_post {
+                c.on_post.insert(tab.clone(), risk);
             } else {
                 c.on_post.remove(&tab);
             }

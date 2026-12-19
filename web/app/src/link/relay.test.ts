@@ -3,8 +3,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { FrameType, PING_INTERVAL_MS, encodeFrame } from "@monoptah/protocol";
 import {
   RelayConnectError,
+  MAX_BUFFERED_BYTES,
   RelayConnection,
+  SEND_PACE,
   openRelay,
+  paceDelayMs,
   relayUrl,
   type RelaySocket,
   type WebSocketLike,
@@ -22,6 +25,7 @@ class FakeSocket implements RelaySocket {
   ontext: ((text: string) => void) | null = null;
   onclose: ((code: number, reason?: string) => void) | null = null;
   closed = false;
+  bufferedAmount = 0;
   readonly binary: Uint8Array[] = [];
   readonly texts: string[] = [];
   closeCodes: (number | undefined)[] = [];
@@ -86,6 +90,70 @@ describe("RelayConnection", () => {
     relay.close();
     relay.send({ type: FrameType.BYE, channel: 3, deviceId: DEVICE });
     expect(socket.binary).toHaveLength(1);
+  });
+
+  it("paces a burst of large frames under the relay's device quota, in order", () => {
+    vi.useFakeTimers();
+    const socket = new FakeSocket();
+    const sentAt: number[] = [];
+    const send = socket.send.bind(socket);
+    socket.send = (bytes) => {
+      sentAt.push(Date.now());
+      send(bytes);
+    };
+    const relay = new RelayConnection(socket, { pingIntervalMs: 10 * 60_000 });
+    // About 6 MiB: the largest attachment message the composer allows, as full frames.
+    const count = 96;
+    for (let i = 0; i < count; i++) relay.send({ type: FrameType.TRANSPORT, channel: 1, deviceId: DEVICE, body: new Uint8Array(65_535).fill(i) });
+    expect(socket.binary.length).toBeLessThan(count);
+    vi.advanceTimersByTime(paceDelayMs(count * 65_555) + 1_000);
+    expect(socket.binary).toHaveLength(count);
+    expect(socket.binary.map((b) => b[20])).toEqual([...Array(count).keys()]);
+    expect(relay.queuedFrames).toBe(0);
+    // Replay through the worker's rule (web/worker/src/relay/bucket.ts): a 1 MiB/s bucket of 1 MiB, 40 msg/s burst 100.
+    const start = sentAt[0]!;
+    let bytes = 1024 * 1024;
+    let messages = 100;
+    let last = start;
+    for (const [i, at] of sentAt.entries()) {
+      bytes = Math.min(1024 * 1024, bytes + (at - last) * 1024 * 1024 / 1000);
+      messages = Math.min(100, messages + (at - last) * 40 / 1000);
+      last = at;
+      expect(bytes >= socket.binary[i]!.length && messages >= 1, `frame ${i} would be dropped`).toBe(true);
+      bytes -= socket.binary[i]!.length;
+      messages -= 1;
+    }
+    expect(SEND_PACE.bytesPerSecond).toBeLessThan(1024 * 1024);
+  });
+
+  it("counts queued bytes and holds frames while the socket buffer is over its bound", () => {
+    vi.useFakeTimers();
+    const socket = new FakeSocket();
+    const relay = new RelayConnection(socket, { pingIntervalMs: 10 * 60_000 });
+    socket.bufferedAmount = MAX_BUFFERED_BYTES + 1;
+    for (let i = 0; i < 3; i++) relay.send({ type: FrameType.TRANSPORT, channel: 1, deviceId: DEVICE, body: new Uint8Array(65_535) });
+    expect(socket.binary).toHaveLength(0);
+    expect(relay.queuedBytes).toBe(3 * 65_555);
+    vi.advanceTimersByTime(1_000);
+    expect(socket.binary).toHaveLength(0);
+    socket.bufferedAmount = 0;
+    vi.advanceTimersByTime(100);
+    expect(socket.binary).toHaveLength(3);
+    expect(relay.queuedBytes).toBe(0);
+  });
+
+  it("drops queued frames when the connection closes", () => {
+    vi.useFakeTimers();
+    const socket = new FakeSocket();
+    const relay = new RelayConnection(socket);
+    for (let i = 0; i < 40; i++) relay.send({ type: FrameType.TRANSPORT, channel: 1, deviceId: DEVICE, body: new Uint8Array(65_535) });
+    const sent = socket.binary.length;
+    expect(relay.queuedFrames).toBeGreaterThan(0);
+    relay.close();
+    vi.advanceTimersByTime(60_000);
+    expect(socket.binary).toHaveLength(sent);
+    expect(relay.queuedFrames).toBe(0);
+    expect(relay.queuedBytes).toBe(0);
   });
 
   it("reports a close from the other side with its code and reason, once", () => {

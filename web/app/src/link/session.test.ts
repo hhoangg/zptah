@@ -2,8 +2,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FrameType, MAX_REQUEST_BYTES, REQUEST_TIMEOUT_BY_METHOD, REQUEST_TIMEOUT_MS, encodeFrame } from "@monoptah/protocol";
 import { FIXTURE_HANDLERS, InMemoryRelay, LARGE_FILE_PATH, MockDesktop, fingerprint, generateKeyPair, type FrameSocket, type KeyPair } from "@monoptah/mock-desktop";
-import { RelayConnection } from "./relay.ts";
+import { RelayConnection, paceDelayMs } from "./relay.ts";
 import {
+  LARGE_TIMEOUT_COPY,
   LinkRequestError,
   LinkSession,
   LinkSessionError,
@@ -218,6 +219,50 @@ describe("requests", () => {
     const error = await r.s.request("conversation.send", { conversationId: "sess-local-1", text: "hi" }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(LinkRequestError);
     expect(error).toMatchObject({ code: "read_only", message: "This device can only read" });
+  });
+
+  it("gives a paced request its time on the wire and says what to do about the files when it times out", async () => {
+    vi.useFakeTimers();
+    const r = await connected();
+    r.socket.hold = true;
+    const pad = "x".repeat(3 * 1024 * 1024);
+    // At least the pad's own pacing time is added to the 35 s timeout.
+    const minimum = 35_000 + paceDelayMs(pad.length);
+    const promise = r.s.request("workspace.list", { pad } as never).catch((e: unknown) => e);
+    let done = false;
+    void promise.then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(minimum - 1);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await promise).toMatchObject({ name: "LinkRequestError", code: "timeout", message: LARGE_TIMEOUT_COPY });
+  });
+
+  it("adds the bytes already queued ahead of a request to its timeout", async () => {
+    vi.useFakeTimers();
+    const r = await connected();
+    r.socket.hold = true;
+    const pad = "x".repeat(3 * 1024 * 1024);
+    const first = r.s.request("workspace.list", { pad } as never).catch((e: unknown) => e);
+    const queued = r.connection.queuedBytes;
+    expect(queued).toBeGreaterThan(pad.length / 2);
+    // A small request behind the large one: its own bytes need no pacing, the queue ahead of it does.
+    const second = r.s.request("workspace.list").catch((e: unknown) => e);
+    let secondDone = false;
+    void second.then(() => (secondDone = true));
+    await vi.advanceTimersByTimeAsync(35_000 + paceDelayMs(queued) - 1);
+    expect(secondDone).toBe(false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await second).toMatchObject({ code: "timeout", message: LARGE_TIMEOUT_COPY });
+    expect(await first).toMatchObject({ code: "timeout" });
+  });
+
+  it("keeps the plain timeout copy for a request that needs no pacing", async () => {
+    vi.useFakeTimers();
+    const r = await connected();
+    r.socket.hold = true;
+    const promise = r.s.request("workspace.list").catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(await promise).toMatchObject({ code: "timeout", message: "The desktop did not answer in time" });
   });
 
   it("times out after 35 seconds with code timeout, and ignores a late answer", async () => {

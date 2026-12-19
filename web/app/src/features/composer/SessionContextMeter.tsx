@@ -7,7 +7,7 @@ import type { CompactWindow, SessionCard } from "@monoptah/protocol";
 import { useLinkMutation } from "@/data";
 import { isCloudSession, useRefreshSessions } from "@/features/sessions/SessionActionDialogs";
 import { toast } from "@/ui/sonner";
-import { compactBlockedReason, contextMeter } from "./contextMeter";
+import { compactBlockedReason, contextMeter, isMonoConversation } from "./contextMeter";
 import { ContextMeterMenu, type MeterAction } from "./ContextMeterMenu";
 import type { SlashController } from "./slash/useSlashController";
 
@@ -67,6 +67,7 @@ export function SessionContextMeter({ desktopId, sessionId, session, busy, readO
       meter={meter}
       compactReason={compactReason}
       handoffReason={handoffReason}
+      showHandoff={!isMonoConversation(sessionId, session)}
       windowReason={readOnly ? READ_ONLY_REASON : offline ? OFFLINE_REASON : null}
       pending={pending}
       onOpenChange={(open) => {

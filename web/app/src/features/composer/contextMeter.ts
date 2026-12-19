@@ -2,7 +2,7 @@
 // the size where the harness compacts it. Claude Code compacts near 400K tokens on a 1M model, so the meter measures
 // against that point (`contextThreshold`) and shows the model's whole window (`contextWindow`) as the end of the bar.
 // A session the desktop has not opened, or whose harness has not reported its window, has no meter at all.
-import type { CompactWindow, SessionCard } from "@monoptah/protocol";
+import { CHIEF_CONVERSATION_ID, type CompactWindow, type SessionCard } from "@monoptah/protocol";
 
 /** Below this share of the compact point the meter says there is plenty of room. */
 export const ROOMY_BELOW = 0.6;
@@ -90,4 +90,13 @@ export function compactBlockedReason(state: { readOnly: boolean; offline: boolea
   if (!state.supported) return "This desktop cannot compact from the web.";
   if (!state.row) return "Checking whether this session can be compacted…";
   return state.row.available ? null : (state.row.reason ?? "Compacting is not available now.");
+}
+
+/**
+ * A Mono's chat (the Chief too) carries its soul, memory and checkpoint, so "New session with summary" is not offered:
+ * the new session would be a plain one. The card names the Mono of its own sessions; the Mono and Chief chats have
+ * their own conversation ids.
+ */
+export function isMonoConversation(sessionId: string, card: { monoId?: string } | undefined): boolean {
+  return Boolean(card?.monoId) || sessionId === CHIEF_CONVERSATION_ID || sessionId.startsWith("mono:");
 }
