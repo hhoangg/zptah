@@ -1,6 +1,6 @@
 //! The audit trail of a Mono's actions (P2 of `docs/design/long-context-memory.md`): every app
-//! action of a Mono that changes something logs what it did, why, based on what, at which autonomy
-//! level, and who approved it and when. The store never updates a row (a trigger
+//! action of a Mono that changes something logs what it did, why, based on what, the hard rule
+//! that made it ask, and who approved it and when. The store never updates a row (a trigger
 //! on `mono_actions_log`), prunes rows after 180 days or 5000 per Mono, and deletes them with the
 //! Mono. The user reads and filters it on the desktop and the PWA (`mono.actionLog`).
 //!
@@ -8,7 +8,7 @@
 //! catches known token and key shapes, not an arbitrary password. So text a person types into a
 //! terminal is never copied into a row (only its length), and rows are kept for a limited time
 //! ([`MAX_AGE_MS`], [`MAX_ROWS`] per Mono) and deleted with their Mono.
-use super::autonomy::{self, Intent, Kind, Level};
+use super::autonomy::{self, Intent, Kind};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -23,6 +23,43 @@ pub const MAX_ROWS: i64 = 5_000;
 const WHAT_MAX: usize = 600;
 const NOTE_MAX: usize = 500;
 const RESULT_MAX: usize = 300;
+
+/// The autonomy level a row was written at. The levels were removed (#316) and every new row is
+/// `act`; rows written before keep the level they ran at, so the column stays as data.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum Level {
+    Observe,
+    Propose,
+    #[default]
+    Act,
+}
+
+impl Level {
+    pub const ALL: [Level; 3] = [Self::Observe, Self::Propose, Self::Act];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Observe => "observe",
+            Self::Propose => "propose",
+            Self::Act => "act",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.id() == id)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Observe => "Observe",
+            Self::Propose => "Propose",
+            Self::Act => "Act",
+        }
+    }
+}
 
 /// What became of the action.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,7 +117,7 @@ impl Outcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Approver {
-    /// Nobody needed to: its autonomy let it act (Act, or its own notes).
+    /// Nobody needed to approve it (app actions no longer ask).
     Autonomy,
     /// The owner, on the approval card on the computer.
     Computer,
@@ -115,7 +152,7 @@ pub struct Entry {
     /// The class id (`autonomy::Class::id`), `own` for the Mono's own state, `none` for an
     /// undeclared action.
     pub class: String,
-    /// The autonomy level it ran at (`act` for its own notes).
+    /// The autonomy level it ran at: `act` for every row since #316 (see [`Level`]).
     pub level: Level,
     pub outcome: Outcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -167,8 +204,8 @@ pub fn class_of(action: &str) -> &'static str {
 }
 
 impl Entry {
-    /// Records the class the gate held the call by (`autonomy::level_of`), so a session call on
-    /// a cloud instance whose level came from Cloud is filed under Cloud, like its level.
+    /// Records the class the gate filed the call under (`autonomy::class_of`), so a session call
+    /// on a cloud instance is filed under Cloud.
     pub fn held_by(mut self, class: Option<autonomy::Class>) -> Self {
         if let Some(class) = class {
             self.class = class.id().to_owned();
@@ -184,7 +221,6 @@ impl Entry {
         session_id: i64,
         action: &str,
         input: &Value,
-        level: Level,
         intent: &Intent,
         rule: Option<&str>,
     ) -> Self {
@@ -206,7 +242,7 @@ impl Entry {
             session_id,
             action: action.to_owned(),
             class: class_of(action).to_owned(),
-            level,
+            level: Level::Act,
             outcome: Outcome::Waiting,
             approver: None,
             approved_at: None,

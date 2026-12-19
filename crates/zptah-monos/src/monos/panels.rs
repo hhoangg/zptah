@@ -27,8 +27,7 @@ pub enum SettingsSection {
     Emoji,
     Browser,
     SiteAdapters,
-    Autonomy,
-    /// The Mono's audit trail (`mono::action_log`), next to the autonomy it records.
+    /// The Mono's audit trail (`mono::action_log`).
     ActionLog,
     Playbook,
     /// One-click buttons for operations repeated with the Mono (`mono::quick_actions`).
@@ -85,7 +84,7 @@ pub(super) fn button(
         .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
         .child(label)
 }
-/// A row of chips of which one is selected: the auto-compact window and the autonomy levels.
+/// A row of chips of which one is selected (the auto-compact window).
 /// Each choice is its value, a number that keeps its element id unique, and its label.
 pub(super) fn chips<T: Copy + PartialEq + 'static, const N: usize>(
     id: &'static str,
@@ -1600,7 +1599,6 @@ impl Monos {
             SettingsSection::Emoji => self.emoji_page(mono, window, cx),
             SettingsSection::Browser => self.browser_page(mono, window, cx),
             SettingsSection::SiteAdapters => self.browser_sites_page(mono, cx),
-            SettingsSection::Autonomy => self.autonomy_page(mono, cx),
             SettingsSection::ActionLog => self.action_log_page(mono, cx),
             SettingsSection::Playbook => self.playbook_page(mono, cx),
             SettingsSection::Actions => self.quick_actions_page(mono, cx),
@@ -1611,7 +1609,6 @@ impl Monos {
             (SettingsSection::General, "General", "settings"),
             (SettingsSection::Soul, "Soul", "sparkles"),
             (SettingsSection::Memory, "Memory", "sticky-note"),
-            (SettingsSection::Autonomy, "Autonomy", "shield"),
             (SettingsSection::ActionLog, "Action log", "list-bullet"),
             (SettingsSection::Playbook, "Playbook", "file"),
             (SettingsSection::Actions, "Actions", "zap"),
@@ -1845,7 +1842,7 @@ impl Monos {
             .child(heading("Heartbeat",Some("When it has been quiet for a while, it looks over its recent work, sessions you left, your notes and inbox, and suggests what to do next. It never acts without asking.")))
             .child(card()
                 .child(switch_setting("Check in on its own","Quiet check-ins leave nothing behind; you only hear from it when it has an idea.",false,
-                    self.switch("mono-heartbeat",mono.heartbeat_minutes>0,false,|m,on|m.heartbeat_minutes=if on {heartbeat::DEFAULT_MINUTES} else {0},cx)))
+                    self.switch("mono-heartbeat",mono.heartbeat_minutes>0,false,|m,on|{let minutes=if on {m.heartbeat_on_minutes()} else {0};m.set_heartbeat_minutes(minutes)},cx)))
                 .child(setting("After it has been quiet for",None,self.heartbeat_intervals(mono,cx))
                     .when(mono.heartbeat_minutes==0,|d|d.opacity(0.4)).border_t_1().border_color(content(0.04))))
             .child(heading("Context",None))

@@ -1,6 +1,7 @@
 // A Mono's browser settings from the web (`mono.browserSettings`, `mono.browserUpdate`), security.md "Mono browser
 // setup". The desktop decides; this only offers what it would allow:
-// - Lowering (turn it off, a lower level, block a site, drop an allowed site) needs Control only: a remote kill-switch.
+// - Lowering (turn it off, a lower level, block a site, drop an allowed site) needs Control only: a
+//   remote kill-switch.
 // - Raising (turn it on, choose a profile, a higher level, unblock or allow a site) needs a fresh passkey and no desktop
 //   opt-in: each raise mints a single-use ticket at the Worker first. Full auto also shows the desktop's own warning,
 //   and the ticket is asked for only once the user confirmed it. An older desktop that still has "Allow browser setup
@@ -277,6 +278,7 @@ function OriginList({
   addable = true,
   busy,
   text,
+  placeholder = "https://example.com",
   onText,
   onAdd,
   onRemove,
@@ -287,6 +289,7 @@ function OriginList({
   addable?: boolean;
   busy: boolean;
   text: string;
+  placeholder?: string;
   onText: (text: string) => void;
   onAdd: () => void;
   onRemove: (origin: string) => void;
@@ -312,7 +315,7 @@ function OriginList({
             onAdd();
           }}
         >
-          <Input aria-label={`Add to ${title.toLowerCase()}`} value={text} placeholder="https://example.com" disabled={busy} onChange={(event) => onText(event.target.value)} />
+          <Input aria-label={`Add to ${title.toLowerCase()}`} value={text} placeholder={placeholder} disabled={busy} onChange={(event) => onText(event.target.value)} />
           <Button type="submit" variant="ghost" disabled={busy || !text.trim()}>
             Add
           </Button>

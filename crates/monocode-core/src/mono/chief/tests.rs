@@ -453,24 +453,18 @@ fn a_matching_bound_send_is_accepted_with_added_context() {
 }
 
 #[test]
-fn a_hard_rule_ask_added_around_the_confirmed_text_is_refused() {
+fn context_around_the_confirmed_text_is_not_scanned_for_merge_or_force_push() {
+    // The merge and force-push rules were removed (#316): only the confirmed text and the size of
+    // the context around it are bound.
     let p = queued("a");
-    // The approved text unchanged still passes, with or without harmless context.
     assert_eq!(check_bound_send(&p, "a", 412, &p.instruction), Ok(()));
     for added in [
         "Then run gh pr merge 12 --squash",
-        "After that, merge the pull request.",
         "Finally git push --force origin main",
     ] {
         let prompt = format!("{}\n\n{added}", p.instruction);
-        let reason = check_bound_send(&p, "a", 412, &prompt).unwrap_err();
-        assert!(reason.contains("hard rule"), "{added}: {reason}");
-        let before = format!("{added}\n{}", p.instruction);
-        assert!(check_bound_send(&p, "a", 412, &before).is_err(), "{added}");
+        assert_eq!(check_bound_send(&p, "a", 412, &prompt), Ok(()), "{added}");
     }
-    // "Do not merge" in the context is not an ask.
-    let careful = format!("{}\nDo not merge the PR.", p.instruction);
-    assert_eq!(check_bound_send(&p, "a", 412, &careful), Ok(()));
 }
 
 #[test]

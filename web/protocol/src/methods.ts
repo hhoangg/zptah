@@ -537,39 +537,17 @@ export const MonoBrowserStatusSchema = z.looseObject({
 });
 export type MonoBrowserStatus = z.infer<typeof MonoBrowserStatusSchema>;
 
-/** The autonomy levels, lowest first (`mono::autonomy::Level`). */
-export const MONO_AUTONOMY_LEVELS = ["observe", "propose", "act"] as const;
-export const MonoAutonomyLevelSchema = z.enum(MONO_AUTONOMY_LEVELS);
-export type MonoAutonomyLevel = z.infer<typeof MonoAutonomyLevelSchema>;
-/**
- * A Mono's autonomy as `mono.profile` reports it: its level, every class of app action with its level (`own`: set apart
- * from the level), the task categories the user named and the hard rules that hold at every level. A device may only
- * lower it through `mono.update` `autonomy`; a raise is refused by the desktop. A malformed block reads as absent.
- */
-export const MonoAutonomySchema = z.looseObject({
-  level: MonoAutonomyLevelSchema,
-  classes: z.array(z.looseObject({ id: z.string(), label: z.string(), hint: z.string(), level: MonoAutonomyLevelSchema, own: z.boolean() })),
-  tasks: z.array(z.looseObject({ name: z.string(), level: MonoAutonomyLevelSchema })),
-  hardRules: z.array(z.looseObject({ id: z.string(), title: z.string(), enforced: z.string() })),
-  levels: z.array(z.looseObject({ id: MonoAutonomyLevelSchema, label: z.string(), hint: z.string() })),
-});
-export type MonoAutonomy = z.infer<typeof MonoAutonomySchema>;
-
-/**
- * A Mono action (`mono::quick_actions`): a one-click button the user defined on the desktop. `level` is the level its
- * task category caps the turn at (absent without a category); `unavailable` says why it cannot run (its category was
- * removed). Run it with `mono.runAction`.
- */
+/** A Mono action (`mono::quick_actions`): a one-click button the user defined on the desktop. Run it with `mono.runAction`. */
 export const MonoQuickActionSchema = z.looseObject({
   id: z.string(),
   name: z.string(),
   prompt: z.string(),
-  category: z.string().nullable().optional(),
-  level: MonoAutonomyLevelSchema.nullable().optional(),
-  levelLabel: z.string().nullable().optional(),
-  unavailable: z.string().nullable().optional(),
 });
 export type MonoQuickAction = z.infer<typeof MonoQuickActionSchema>;
+
+/** A rule the browser always enforces for every Mono (today only `payments-ask`). Read only. */
+export const MonoHardRuleSchema = z.looseObject({ id: z.string(), title: z.string(), enforced: z.string() });
+export type MonoHardRule = z.infer<typeof MonoHardRuleSchema>;
 
 export const MonoProfileResultSchema = z.looseObject({
   resetFiles: z.object({ label: z.string(), supported: z.boolean(), note: z.string().optional() }).optional().catch(undefined),
@@ -577,12 +555,13 @@ export const MonoProfileResultSchema = z.looseObject({
   heartbeatMinutes: z.number().int().nonnegative().optional().catch(undefined),
   heartbeatIntervals: z.array(z.number().int().positive()).optional().catch(undefined),
   acceptPeerMessages: z.boolean().optional().catch(undefined),
-  autonomy: MonoAutonomySchema.optional().catch(undefined),
   // Whether the opt-in nightly check (a habit with id `nightly-check`) is on. Set on the desktop only.
   nightlyCheck: z.boolean().optional().catch(undefined),
   // The Mono's actions, defined on the desktop. Absent on an older desktop.
   quickActions: z.array(MonoQuickActionSchema).optional().catch(undefined),
   browser: MonoBrowserStatusSchema.optional().catch(undefined),
+  // The hard rules the browser enforces. Absent on an older desktop.
+  hardRules: z.array(MonoHardRuleSchema).optional().catch(undefined),
 });
 export type MonoProfileResult = z.infer<typeof MonoProfileResultSchema>;
 const MonoSubsessions = z.object({
@@ -692,17 +671,20 @@ export const MonoBoardSchema = z.looseObject({
 export type MonoBoardItem = z.infer<typeof MonoBoardItemSchema>;
 
 // A Mono's audit trail (`mono.actionLog`): every action of the Mono that changed something, newest first, with what,
-// why, based on what, the autonomy level and who approved it and when. Rows are append-only on the desktop and masked
+// why, based on what, the level it ran at (rows written before levels were removed carry Observe or Propose; new rows
+// are always Act) and who approved it and when. Rows are append-only on the desktop and masked
 // there (no secrets); the device only reads them.
 export const MONO_ACTION_OUTCOMES = ["done", "failed", "refused", "waiting", "declined", "expired"] as const;
 export const MonoActionOutcomeSchema = z.enum(MONO_ACTION_OUTCOMES);
+/** The level a logged action ran at. */
+export const MonoActionLevelSchema = z.enum(["observe", "propose", "act"]);
 export const MonoActionEntrySchema = z.looseObject({
   seq: z.number().int(),
   at: z.number(),
   action: z.string(),
   class: z.string(),
   classLabel: z.string(),
-  level: MonoAutonomyLevelSchema,
+  level: MonoActionLevelSchema,
   levelLabel: z.string(),
   outcome: MonoActionOutcomeSchema,
   outcomeLabel: z.string(),
@@ -725,6 +707,30 @@ export const MonoActionLogSchema = z.looseObject({
   outcomes: z.array(MonoActionChoiceSchema),
 });
 export type MonoActionEntry = z.infer<typeof MonoActionEntrySchema>;
+
+/**
+ * One entry of the desktop's shared vault (`vault.*`), for every Mono. Never carries the value: only `vault.reveal`
+ * returns one, behind a passkey ticket. The desktop keeps the values encrypted.
+ */
+export const VAULT_MAX_ENTRIES = 500;
+export const VAULT_MAX_VALUE_BYTES = 8192;
+export const VaultEntrySchema = z.looseObject({
+  id: z.string(),
+  name: z.string(),
+  origin: z.string().optional(),
+  username: z.string().optional(),
+  note: z.string().optional(),
+  updatedAt: z.number(),
+});
+export type VaultEntry = z.infer<typeof VaultEntrySchema>;
+const VaultName = z.string().min(1).max(120);
+const VaultValue = z
+  .string()
+  .min(1)
+  .refine((value) => new TextEncoder().encode(value).length <= VAULT_MAX_VALUE_BYTES, { message: `At most ${VAULT_MAX_VALUE_BYTES} bytes` });
+const VaultOrigin = z.string().max(512);
+const VaultUsername = z.string().max(512);
+const VaultNote = z.string().max(2000);
 
 export const METHODS = {
   // The `/` menu (capability `slashCommands`)
@@ -1243,14 +1249,6 @@ export const METHODS = {
       heartbeatMinutes: z.union([z.literal(0), z.literal(15), z.literal(30), z.literal(60), z.literal(120)]).optional(),
       // Whether other Monos may message this one (`monos.send`).
       acceptPeerMessages: z.boolean().optional(),
-      // Lowers the Mono's autonomy (a class set to null follows the level; tasks replace the list). A raise is refused.
-      autonomy: z
-        .object({
-          level: MonoAutonomyLevelSchema.optional(),
-          classes: z.record(z.string(), MonoAutonomyLevelSchema.nullable()).optional(),
-          tasks: z.array(z.object({ name: z.string().min(1).max(40), level: MonoAutonomyLevelSchema })).max(12).optional(),
-        })
-        .optional(),
       addProject: z.string().optional(),
       removeProject: z.string().optional(),
     }),
@@ -1276,6 +1274,51 @@ export const METHODS = {
     result: Json,
   }),
   "mono.delete": method({ class: "denied", transport: "app", params: z.object({ monoId: z.string().min(1) }), result: Json }),
+
+  // The shared vault (one for the whole app, not per Mono). Monos type its values into pages without seeing them. Every
+  // call needs Control; the list never carries a value. `vault.reveal`, `vault.remove` and a `vault.update` that changes
+  // `origin` or `value` also need a single-use passkey `ticket` (scope `vault`, the same ticket flow as a raise of
+  // `mono.browserUpdate`); a phone has none and is refused.
+  "vault.list": method({
+    class: "control",
+    transport: "app",
+    params: Empty,
+    result: z.looseObject({ entries: z.array(VaultEntrySchema).max(VAULT_MAX_ENTRIES) }),
+  }),
+  "vault.add": method({
+    class: "control",
+    transport: "app",
+    params: z.strictObject({ name: VaultName, value: VaultValue, origin: VaultOrigin.optional(), username: VaultUsername.optional(), note: VaultNote.optional() }),
+    result: z.looseObject({ added: VaultEntrySchema }),
+  }),
+  "vault.update": method({
+    class: "control",
+    transport: "app",
+    params: z.strictObject({
+      /** The entry's name or id. */
+      name: VaultName,
+      newName: VaultName.optional(),
+      value: VaultValue.optional(),
+      origin: VaultOrigin.optional(),
+      username: VaultUsername.optional(),
+      note: VaultNote.optional(),
+      /** Needed when `origin` or `value` is set. */
+      ticket: z.string().min(1).max(4096).optional(),
+    }),
+    result: z.looseObject({ updated: VaultEntrySchema }),
+  }),
+  "vault.remove": method({
+    class: "control",
+    transport: "app",
+    params: z.strictObject({ name: VaultName, ticket: z.string().min(1).max(4096).optional() }),
+    result: z.looseObject({ removed: VaultEntrySchema }),
+  }),
+  "vault.reveal": method({
+    class: "control",
+    transport: "app",
+    params: z.strictObject({ name: VaultName, ticket: z.string().min(1).max(4096).optional() }),
+    result: z.looseObject({ value: z.string() }),
+  }),
 
   // The Chief (a special Mono that proposes commands). Send needs Control AND the desktop toggle "Allow Send from the web".
   "chief.profile": method({ class: "read", transport: "app", params: Empty, result: ChiefProfileResultSchema }),

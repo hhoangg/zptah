@@ -34,6 +34,33 @@ export function markGrantRequested(desktopId: string, deviceId: string): void {
   write(grantKey(desktopId, deviceId), "1");
 }
 
+/**
+ * Grants this page revoked itself: the next connect must ask again, because the earlier "ok" of this load is stale.
+ * Only this device's own pre-connect hook clears an entry, so revoking another device (a phone, from Settings) leaves
+ * its entry until the page reloads. That is harmless: the set lives in memory for one page load and gains one short
+ * string per revoke the person confirms with a passkey.
+ */
+const revokedHere = new Set<string>();
+
+/**
+ * Called after this browser revoked a device's grant (`revokeGrant`). Without it a screen opened in the same page load
+ * skips the check, joins the relay of a desktop that has just dropped the device and waits out a handshake that is
+ * never answered (30 s), instead of reading the 409 and showing "Access revoked" at once.
+ */
+export function noteGrantRevoked(desktopId: string, deviceId: string): void {
+  revokedHere.add(`${desktopId}:${deviceId}`);
+}
+
+/** True from `noteGrantRevoked` until `clearGrantRevoked`: the next connect must ask the server again. */
+export function wasGrantRevokedHere(desktopId: string, deviceId: string): boolean {
+  return revokedHere.has(`${desktopId}:${deviceId}`);
+}
+
+/** The server answered the re-check (any definite answer): the stale "ok" of this load is replaced. */
+export function clearGrantRevoked(desktopId: string, deviceId: string): void {
+  revokedHere.delete(`${desktopId}:${deviceId}`);
+}
+
 /** Desktop ids, most recently opened first. */
 export function readLastUsed(): string[] {
   const raw = read(LAST_USED_KEY);

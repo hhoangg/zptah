@@ -176,9 +176,10 @@ impl Monos {
             "heartbeatMinutes": mono.heartbeat_minutes,
             "heartbeatIntervals": heartbeat::INTERVALS,
             "acceptPeerMessages": mono.accept_peer_messages,
-            "autonomy": mono.autonomy.to_remote(),
+            // The two rules every Mono keeps (#316), shown read only.
+            "hardRules": mono::autonomy::HARD_RULES.iter().map(|r| json!({"id": r.id, "title": r.title, "enforced": r.enforced})).collect::<Vec<_>>(),
             "nightlyCheck": mono::playbook::nightly_on(&habits),
-            "quickActions": mono::quick_actions::to_remote(&mono.quick_actions, &mono.autonomy),
+            "quickActions": mono::quick_actions::to_remote(&mono.quick_actions),
             "browser": browser::status::remote_status(mono.browser.as_ref(), &audit),
             "colors": monocode_core::mono::COLORS_MONO.iter().map(|c| format!("#{c:06x}")).collect::<Vec<_>>(),
             "mascots": MASCOTS,
@@ -350,23 +351,6 @@ impl Monos {
             Some(value) => Some(value.as_bool().ok_or(INVALID)?),
             None => None,
         };
-        // Autonomy from a paired device may only go down (a level lowered, a task category added
-        // or lowered); raising it is the computer's alone.
-        let autonomy = match params.get("autonomy") {
-            Some(change) => {
-                let before = &self
-                    .roster
-                    .get(id)
-                    .ok_or("Mono is no longer available")?
-                    .autonomy;
-                let after = before.apply_remote(change)?;
-                if !before.only_lowers(&after) {
-                    return Err(mono::autonomy::RAISE_ON_COMPUTER.into());
-                }
-                Some(after)
-            }
-            None => None,
-        };
         if let Some(account) = params["subsessions"]["account"].as_str() {
             // An account belongs to one provider: the harness named with it, else the Mono's
             // own (from its open chat, else its saved conversation). One of another provider (a
@@ -461,17 +445,12 @@ impl Monos {
         }
         // Last, so an update refused above (a mascot, a colour, a model) leaves them as they were.
         if let Some(minutes) = heartbeat {
-            mono.heartbeat_minutes = minutes;
+            mono.set_heartbeat_minutes(minutes);
         }
         if let Some(on) = peer_messages {
             mono.accept_peer_messages = on;
         }
         mono.normalize();
-        if let Some(after) = autonomy {
-            // Saves, reconfigures the chat and the browser gate.
-            self.set_autonomy(id, |a| *a = after, cx);
-            return Ok(Value::Null);
-        }
         self.configure_chat(id, cx);
         self.save(cx);
         cx.notify();

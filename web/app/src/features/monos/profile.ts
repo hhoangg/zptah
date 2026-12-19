@@ -51,11 +51,6 @@ export interface MonoQuickActionRow {
   id: string;
   name: string;
   prompt: string;
-  /** The task category that caps the run, and its level label ("Propose"); null without one. */
-  category: string | null;
-  levelLabel: string | null;
-  /** Why it cannot run (its category was removed); null when it can. */
-  unavailable: string | null;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
@@ -122,9 +117,6 @@ export function readProfile(value: unknown): MonoProfile | null {
         id: str(action.id),
         name: str(action.name),
         prompt: str(action.prompt),
-        category: typeof action.category === "string" ? action.category : null,
-        levelLabel: typeof action.levelLabel === "string" ? action.levelLabel : null,
-        unavailable: typeof action.unavailable === "string" ? action.unavailable : null,
       })),
   };
 }

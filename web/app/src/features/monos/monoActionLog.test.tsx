@@ -104,6 +104,13 @@ describe("Mono action log", () => {
     expect(metaLine(ENTRIES[0] as never)).not.toContain("approved");
   });
 
+  it("shows the level only on an old Observe or Propose row", () => {
+    const act = { seq: 9, at: AT, action: "habits.add", class: "habits", classLabel: "Habits", level: "act", levelLabel: "Act", outcome: "done", outcomeLabel: "Done", what: "add a habit" };
+    expect(metaLine(act as never)).not.toContain("level");
+    expect(metaLine(act as never)).toContain("Habits");
+    expect(metaLine(ENTRIES[0] as never)).toContain("Observe level");
+  });
+
   it("lists what the Mono changed, why, and on what it based it", async () => {
     mount(`/monos/${MONO}/profile/log`);
     const row = await screen.findByTestId("mono-action-2");

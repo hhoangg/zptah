@@ -37,6 +37,7 @@ import { apiFetch, endpoint, isApiError } from "@/features/accounts/api";
 import { withFreshAuth } from "@/features/accounts/queries";
 import { withRateLimitRetry } from "@/lib/rateLimit";
 import { clearPersistedCache } from "@/data/persist";
+import { noteGrantRevoked } from "./storage";
 import { forgetDesktopLocally } from "@/features/settings/desktopLink";
 import { getLinkConnection, resetLinkConnections } from "@/link";
 import { forgetDeviceKey, getDeviceKeyInfo } from "@/link/keys";
@@ -287,6 +288,7 @@ export async function setRequestedPermission(queryClient: QueryClient, desktopId
 /** Revokes one device's grant on a desktop (fresh route). */
 export async function revokeGrant(queryClient: QueryClient, desktopId: string, deviceId: string): Promise<Grant> {
   const { grant } = await withFreshAuth(() => apiFetch(desktopEndpoints.putGrant, { params: { id: desktopId, deviceId }, body: { state: "revoked" } }));
+  noteGrantRevoked(desktopId, deviceId);
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: desktopKeys.grants(desktopId) }),
     queryClient.invalidateQueries({ queryKey: desktopKeys.list, exact: true }),
@@ -365,6 +367,21 @@ export async function requestMonoResetTicket(desktopId: string, deviceId: string
 export async function requestMonoBrowserTicket(desktopId: string, deviceId: string, monoId: string): Promise<string> {
   const { ticket } = await withFreshAuth(() => apiFetch(desktopEndpoints.monoBrowserTicket, { params: { id: desktopId, deviceId }, body: { monoId } }));
   return ticket;
+}
+
+/**
+ * The scope the vault's reveal ticket is bound to in place of a Mono id: the vault is one for the whole app. The desktop
+ * checks a `vault.reveal` ticket at the Worker with this same scope.
+ */
+export const VAULT_TICKET_SCOPE = "vault";
+
+/**
+ * A single-use ticket (60 s) that proves a fresh passkey re-auth to the desktop before it reveals a vault value
+ * (`vault.reveal`). The same flow and ticket kind as a raise of a Mono's browser (`requestMonoBrowserTicket`), bound to
+ * `VAULT_TICKET_SCOPE`. Each reveal asks for a new one.
+ */
+export async function requestVaultTicket(desktopId: string, deviceId: string): Promise<string> {
+  return requestMonoBrowserTicket(desktopId, deviceId, VAULT_TICKET_SCOPE);
 }
 
 /**

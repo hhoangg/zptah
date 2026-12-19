@@ -299,10 +299,11 @@ fn field_attr_sets(name: &str, attrs: &Attrs) -> Vec<FieldAttrs> {
     sets
 }
 
-/// Why a field must never be typed into, if it must not: by what the page says it is
-/// (`type=password`, `autocomplete` of a password or a one-time code), then by its `name`, `id`,
-/// `placeholder`, label or accessible name (the risk lexicon: password, passcode, PIN, one-time
-/// code, 2FA and their Vietnamese forms). No approval overrides it.
+/// Why a field is a secret one, if it is: by what the page says it is (`type=password`,
+/// `autocomplete` of a password or a one-time code), then by its `name`, `id`, `placeholder`,
+/// label or accessible name (the risk lexicon: password, passcode, PIN, one-time code, 2FA and
+/// their Vietnamese forms). Plain typing into it is refused (no approval overrides it); only a
+/// vault fill (`browser_fill_secret`) may type there, and only into such a field.
 pub fn secret_field(name: &str, attrs: &Attrs) -> Option<&'static str> {
     let ty = attrs.input_type.as_deref().unwrap_or("").to_lowercase();
     let ac = attrs.autocomplete.as_deref().unwrap_or("").to_lowercase();
@@ -312,12 +313,12 @@ pub fn secret_field(name: &str, attrs: &Attrs) -> Option<&'static str> {
         || ac_has("new-password")
         || ac_has("one-time-code")
     {
-        return Some("typing into a password or one-time code field is never allowed");
+        return Some("typing into a password or one-time code field is never allowed, except from the zptah Vault (browser_fill_secret)");
     }
     field_attr_sets(name, attrs)
         .iter()
         .any(|set| matches!(classify_field(set), FieldKind::Password | FieldKind::Otp))
-        .then_some("this field is named like a password or a one-time code, which is never typed")
+        .then_some("this field is named like a password or a one-time code, which is never typed, except from the zptah Vault (browser_fill_secret)")
 }
 
 /// The kind of a field for the classifier (card, ID, bank and the rest; a secret is refused before

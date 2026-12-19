@@ -28,6 +28,7 @@ pub mod peers;
 pub mod playbook;
 pub mod provider_files;
 pub mod quick_actions;
+pub mod vault;
 pub mod work;
 pub mod workflows;
 pub(crate) use desktop::{codex_home, codex_login_check};
@@ -51,6 +52,14 @@ pub const COLORS_MONO: [u32; 9] = [
 ];
 pub const DEFAULT_SOUL: &str =
     "# Soul\n\n## Standing instructions\n- (Add anything it should always keep in mind.)\n";
+fn is_zero(minutes: &u32) -> bool {
+    *minutes == 0
+}
+fn legacy_heartbeat_minutes() -> u32 {
+    heartbeat::DEFAULT_MINUTES
+}
+/// Setting that records the one-time move to "heartbeat off by default" (see `Roster::load`).
+const HEARTBEAT_OFF_MARKER: &str = "mono-heartbeat-default-off";
 pub fn new_id() -> String {
     format!("{:032x}", rand::random::<u128>())
 }
@@ -97,7 +106,15 @@ pub struct Mono {
     /// has an unseen failure still gets a temporary dock seat until it is handled.
     pub hidden: bool,
     /// Minutes of inactivity before a heartbeat; zero turns heartbeats off.
+    /// A saved Mono without the field predates the switch and reads as 30 minutes; the one-time
+    /// move to "off by default" (see `Roster::load`) then turns it off and remembers that value.
+    #[serde(default = "legacy_heartbeat_minutes")]
     pub heartbeat_minutes: u32,
+    /// The interval the heartbeat switch turns back on with: the one the Mono had when it was
+    /// last turned off (by the user or by the one-time move to off). Zero means none is
+    /// remembered and the switch uses `heartbeat::DEFAULT_MINUTES`.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub heartbeat_resume_minutes: u32,
     /// The model and effort for sessions it starts without naming any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subsessions: Option<Subsessions>,
@@ -119,18 +136,10 @@ pub struct Mono {
     /// Where Claude Code compacts this Mono's chat. `None`: the app default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compact_window: Option<crate::context::CompactWindow>,
-    /// How far it may go on its own, per class of app action and per task category the user
-    /// names (`autonomy`). The default is Act, what every Mono did before; the hard rules hold
-    /// at every level.
-    #[serde(skip_serializing_if = "autonomy::Autonomy::is_default")]
-    pub autonomy: autonomy::Autonomy,
     /// One-click buttons the user defined for operations repeated with this Mono
     /// (`quick_actions`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub quick_actions: Vec<quick_actions::QuickAction>,
-    /// The Mono actions queued or running in its chat, with the level that caps each turn.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub quick_turns: Vec<quick_actions::Turn>,
     /// Messages from other Monos queued or being handled, so a reply can go back.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub peer_inbox: Vec<peers::PeerMessage>,
@@ -269,21 +278,35 @@ impl Default for Mono {
             habit_sessions: Vec::new(),
             seen_rows: 0,
             hidden: false,
-            heartbeat_minutes: heartbeat::DEFAULT_MINUTES,
+            heartbeat_minutes: heartbeat::NEW_MONO_MINUTES,
+            heartbeat_resume_minutes: 0,
             subsessions: None,
             emoji: emoji::MonoEmoji::default(),
             badge_emoji: None,
             browser: None,
             accept_peer_messages: true,
             compact_window: None,
-            autonomy: autonomy::Autonomy::default(),
             quick_actions: Vec::new(),
-            quick_turns: Vec::new(),
             peer_inbox: Vec::new(),
         }
     }
 }
 impl Mono {
+    /// Set the heartbeat interval. Turning it off (zero) remembers the interval it had, so the
+    /// switch turns back on with it.
+    pub fn set_heartbeat_minutes(&mut self, minutes: u32) {
+        if minutes == 0 && self.heartbeat_minutes > 0 {
+            self.heartbeat_resume_minutes = self.heartbeat_minutes;
+        }
+        self.heartbeat_minutes = minutes;
+    }
+    /// The interval the heartbeat switch turns on with.
+    pub fn heartbeat_on_minutes(&self) -> u32 {
+        match self.heartbeat_resume_minutes {
+            0 => heartbeat::DEFAULT_MINUTES,
+            minutes => minutes,
+        }
+    }
     pub fn label(&self) -> String {
         if !self.name.trim().is_empty() {
             return self.name.clone();
@@ -467,6 +490,27 @@ impl Roster {
         });
         for mono in &mut roster.monos {
             mono.normalize();
+        }
+        // One time: the heartbeat now defaults to off, for Monos that already exist too. Each
+        // keeps its interval in `heartbeat_resume_minutes`, so turning the switch back on restores
+        // it. The marker is a setting of its own, not a roster field: an older build rewrites the
+        // roster without fields it does not know, which would run this again after an upgrade.
+        // The roster is saved before the marker, so a failed save runs it again at the next start.
+        if store.setting(HEARTBEAT_OFF_MARKER)?.is_none() {
+            for mono in &mut roster.monos {
+                mono.set_heartbeat_minutes(0);
+            }
+            match roster.save(store) {
+                Ok(()) => {
+                    if let Err(error) = store.save_setting(HEARTBEAT_OFF_MARKER, "1") {
+                        // The reset runs again at the next start.
+                        eprintln!("Cannot save the Mono heartbeat marker: {error}");
+                    }
+                }
+                Err(error) => {
+                    eprintln!("Cannot save the Mono roster after the heartbeat move: {error}")
+                }
+            }
         }
         // No turn is running at a start: peer entries a quit or crash cut off are settled.
         peers::settle_after_restart(&mut roster);
@@ -676,7 +720,7 @@ pub fn context(
         playbook = playbook::section(&files.playbook),
         checkpoint = checkpoint::section(&files.checkpoint),
         board = files.board,
-        autonomy = autonomy::section(&mono.autonomy),
+        autonomy = autonomy::section(),
     )
 }
 

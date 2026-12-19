@@ -514,8 +514,8 @@ fn not_selected() -> Failure {
 /// `addPath` and `removePaths` are the host's own fields, never the device's.
 /// `heartbeatMinutes` and `acceptPeerMessages` only tune how often a Mono
 /// wakes up by itself and whether other Monos may message it; neither widens
-/// what a Mono may do (`web/docs/security.md`, G4). `autonomy` may only lower
-/// the Mono's autonomy: the app refuses any raise (`Autonomy::only_lowers`).
+/// what a Mono may do (`web/docs/security.md`, G4). `autonomy` (the levels
+/// removed in #316) is still accepted from an older web app and ignored.
 const MONO_UPDATE_KEYS: [&str; 10] = [
     "monoId",
     "name",
@@ -576,12 +576,6 @@ fn check_mono_fields(method: &str, params: &Value) -> Result<(), Failure> {
         if map
             .get("acceptPeerMessages")
             .is_some_and(|on| !on.is_boolean())
-        {
-            return Err(invalid());
-        }
-        if map
-            .get("autonomy")
-            .is_some_and(|change| !change.is_object())
         {
             return Err(invalid());
         }
@@ -1511,6 +1505,9 @@ impl Shell {
             "mono.emoji" => self.mobile_mono_emoji(request, cx),
             "mono.browserSettings" => self.mobile_browser_settings(request, cx),
             "mono.browserUpdate" => self.mobile_browser_update(request, cx),
+            "vault.list" | "vault.add" | "vault.update" | "vault.remove" | "vault.reveal" => {
+                self.mobile_vault(request, cx)
+            }
             "mono.browserApprovals" | "mono.answerBrowserApproval" => {
                 let answer = crate::mobile::browser_approvals::dispatch(
                     &request.device,
@@ -4142,15 +4139,6 @@ impl Shell {
             detail.push_str(&format!(" acceptPeerMessages={on}"));
             changed = true;
         }
-        // Which parts of the autonomy changed, never names of task categories.
-        if let Some(change) = params["autonomy"].as_object() {
-            let parts: Vec<&str> = ["level", "classes", "tasks"]
-                .into_iter()
-                .filter(|key| change.contains_key(*key))
-                .collect();
-            detail.push_str(&format!(" autonomy={}", parts.join("+")));
-            changed = true;
-        }
         if changed {
             audit::record_lifecycle(
                 audit::Lifecycle::MonoSettingChange,
@@ -4893,6 +4881,7 @@ mod cloud_start_tests;
 #[cfg(test)]
 mod cloud_tests;
 mod slash;
+mod vault;
 mod workflows;
 #[cfg(test)]
 mod workflows_tests;
@@ -6290,8 +6279,8 @@ mod tests {
         };
         let before = read(&window, cx);
         assert!(
-            before.0 > 0 && before.1,
-            "defaults: heartbeat on, peer messages on"
+            before.0 == 0 && before.1,
+            "defaults: heartbeat off, peer messages on"
         );
         let update = |params: Value, cx: &mut gpui::TestAppContext| {
             let params = params.as_object().cloned().map(|mut m| {
@@ -6604,6 +6593,183 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         answer.try_recv().ok()
+    }
+
+    /// Gives the test window a store on disk, so the vault has a database and a key.
+    fn vault_store(window: &gpui::WindowHandle<Shell>, cx: &mut gpui::TestAppContext) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "zptah-mobile-vault-{}-{}",
+            std::process::id(),
+            monocode_core::time::now_ms()
+        ));
+        let store = monocode_core::store::Store::open(&dir.join("store.db")).unwrap();
+        window
+            .update(cx, |shell, _, _| shell.store = Arc::new(Mutex::new(store)))
+            .unwrap();
+        dir
+    }
+
+    #[gpui::test]
+    fn remote_vault_calls_need_control_and_a_reveal_or_re_point_needs_a_web_passkey_ticket(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        const FAKE: &str = "fake-vault-value-123";
+        const NEW_FAKE: &str = "fake-vault-value-456";
+        let (window, _, _) = super::super::tests::window(cx);
+        let dir = vault_store(&window, cx);
+        let code = |answer: Option<Result<Value, Failure>>| {
+            answer
+                .expect("answered")
+                .err()
+                .and_then(|failure| failure.code)
+        };
+        let mut reader = web(None, None);
+        reader.permission = Permission::Read;
+        // A device without Control can neither change nor read the vault.
+        for (method, params) in [
+            ("vault.list", json!({})),
+            ("vault.add", json!({"name": "Shop", "value": FAKE})),
+            ("vault.update", json!({"name": "Shop", "note": "x"})),
+            ("vault.remove", json!({"name": "Shop"})),
+            (
+                "vault.reveal",
+                json!({"name": "Shop", "ticketVerified": true}),
+            ),
+        ] {
+            let answer = browser_call(&window, cx, &reader, method, params);
+            assert_eq!(code(answer).as_deref(), Some("read_only"), "{method}");
+        }
+        // Add: the answer is metadata only.
+        let answer = browser_call(
+            &window,
+            cx,
+            &web(None, None),
+            "vault.add",
+            json!({"name": "Shop", "value": FAKE, "origin": "https://shop.example",
+                   "username": "me@example.test", "note": "test entry"}),
+        );
+        let added = answer.expect("answered").expect("added");
+        assert_eq!(added["added"]["name"], "Shop");
+        assert_eq!(added["added"]["origin"], "https://shop.example");
+        assert!(!added.to_string().contains(FAKE), "{added}");
+        // A phone with Control may add too.
+        let answer = browser_call(
+            &window,
+            cx,
+            &phone(),
+            "vault.add",
+            json!({"name": "Bank", "value": FAKE}),
+        );
+        assert!(answer.expect("answered").is_ok());
+        // List: names, never a value.
+        let answer = browser_call(&window, cx, &web(None, None), "vault.list", json!({}));
+        let listed = answer.expect("answered").expect("listed");
+        let names: Vec<_> = listed["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(names, ["Bank", "Shop"]);
+        assert!(!listed.to_string().contains(FAKE), "{listed}");
+        let notices = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                cx.default_global::<super::super::remote_update::State>()
+                    .notices
+                    .clone()
+            })
+        };
+        // A rename or a note needs no ticket, and the computer is told.
+        let before = notices(cx).len();
+        let answer = browser_call(
+            &window,
+            cx,
+            &phone(),
+            "vault.update",
+            json!({"name": "Shop", "newName": "Store"}),
+        );
+        let updated = answer.expect("answered").expect("renamed");
+        assert_eq!(updated["updated"]["name"], "Store");
+        let all = notices(cx);
+        assert_eq!(all.len(), before + 1);
+        assert!(
+            all.last()
+                .unwrap()
+                .contains("changed the vault entry Store")
+        );
+        // A new site or value, or a removal, needs a web device with a verified ticket: a phone
+        // is refused even if the call claims one, a web device without one too.
+        for (method, params) in [
+            (
+                "vault.update",
+                json!({"name": "Store", "origin": "https://attacker.example"}),
+            ),
+            ("vault.update", json!({"name": "Store", "value": NEW_FAKE})),
+            ("vault.remove", json!({"name": "Store"})),
+        ] {
+            let mut claimed = params.clone();
+            claimed["ticketVerified"] = json!(true);
+            let answer = browser_call(&window, cx, &phone(), method, claimed);
+            assert_eq!(code(answer).as_deref(), Some("forbidden"), "{params}");
+            let answer = browser_call(&window, cx, &web(None, None), method, params.clone());
+            assert_eq!(code(answer).as_deref(), Some("fresh_required"), "{params}");
+        }
+        let answer = browser_call(&window, cx, &web(None, None), "vault.list", json!({}));
+        let listed = answer.expect("answered").expect("listed");
+        assert!(
+            listed.to_string().contains("https://shop.example"),
+            "{listed}"
+        );
+        assert!(!listed.to_string().contains("attacker.example"), "{listed}");
+        // With the host's verified ticket: a new value; the answer still has no value.
+        let answer = browser_call(
+            &window,
+            cx,
+            &web(None, None),
+            "vault.update",
+            json!({"name": "Store", "value": NEW_FAKE, "ticketVerified": true}),
+        );
+        let updated = answer.expect("answered").expect("updated");
+        assert_eq!(updated["updated"]["name"], "Store");
+        assert!(!updated.to_string().contains(NEW_FAKE), "{updated}");
+        // Reveal: a phone has no passkey, refused even if the call claims a verified ticket.
+        let verified = json!({"name": "Store", "ticketVerified": true});
+        let answer = browser_call(&window, cx, &phone(), "vault.reveal", verified.clone());
+        assert_eq!(code(answer).as_deref(), Some("forbidden"));
+        // A web device without a verified ticket: refused.
+        let answer = browser_call(
+            &window,
+            cx,
+            &web(None, None),
+            "vault.reveal",
+            json!({"name": "Store"}),
+        );
+        let refused = answer.expect("answered").unwrap_err();
+        assert_eq!(refused.code.as_deref(), Some("fresh_required"));
+        assert!(!format!("{refused:?}").contains(NEW_FAKE));
+        // A web device with Control and the host's verified ticket gets the value.
+        let before = notices(cx).len();
+        let answer = browser_call(&window, cx, &web(None, None), "vault.reveal", verified);
+        let revealed = answer.expect("answered").expect("revealed");
+        assert_eq!(revealed, json!({"value": NEW_FAKE}));
+        let all = notices(cx);
+        assert_eq!(all.len(), before + 1);
+        assert!(all.last().unwrap().contains("Store"));
+        assert!(!all.last().unwrap().contains(NEW_FAKE));
+        // Remove.
+        let answer = browser_call(
+            &window,
+            cx,
+            &web(None, None),
+            "vault.remove",
+            json!({"name": "Store", "ticketVerified": true}),
+        );
+        let removed = answer.expect("answered").expect("removed");
+        assert_eq!(removed["removed"]["name"], "Store");
+        let answer = browser_call(&window, cx, &web(None, None), "vault.list", json!({}));
+        let listed = answer.expect("answered").expect("listed");
+        assert_eq!(listed["entries"].as_array().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

@@ -21,6 +21,8 @@ mod notification_preferences;
 mod pages;
 mod skill_document;
 #[cfg(test)]
+mod vault_tests;
+#[cfg(test)]
 mod web_app_tests;
 pub mod widgets;
 
@@ -426,6 +428,8 @@ pub struct SettingsView {
     peers_ui: pages::PeersState,
     cloud: pages::CloudState,
     import: pages::ImportState,
+    /// Settings > Vault: its entries, form, confirmation and the one value on show.
+    vault: pages::VaultState,
     /// The emoji library page of the Monos section, once the app has installed the library.
     emoji_library: Option<Entity<crate::emoji_library::EmojiLibraryView>>,
     /// The Chief page, once the app has installed it.
@@ -605,6 +609,7 @@ impl SettingsView {
             peers_ui: pages::PeersState::default(),
             cloud: pages::CloudState::default(),
             import: pages::ImportState::default(),
+            vault: pages::VaultState::default(),
             emoji_library,
             chief: None,
             site_adapters: None,
@@ -634,6 +639,9 @@ impl SettingsView {
         }
         if self.section == Section::Remote {
             self.refresh_cloud(cx);
+        }
+        if self.section == Section::Vault {
+            self.refresh_vault(cx);
         }
         self.refresh_discovery(cx);
     }
@@ -738,6 +746,10 @@ impl SettingsView {
             if self.section == Section::Remote {
                 self.leave_cloud(cx);
             }
+            // A revealed value is hidden as soon as the page is left.
+            if self.section == Section::Vault {
+                self.leave_vault(cx);
+            }
             // An import dialog does not keep running on a page that is not shown.
             if self.section == Section::Monos
                 && let Some(library) = self.emoji_library.clone()
@@ -759,6 +771,9 @@ impl SettingsView {
             }
             if section == Section::Remote {
                 self.refresh_cloud(cx);
+            }
+            if section == Section::Vault {
+                self.refresh_vault(cx);
             }
             self.select_open = None;
             self.recording = None;
@@ -1503,6 +1518,7 @@ impl Render for SettingsView {
             })
             .children(self.management_overlay(window, cx))
             .children(self.docker_removal_overlay(window, cx))
+            .children(self.vault_overlay(window, cx))
             .children(self.notification_overlay(cx))
             .children(self.mcp_overlay(cx))
             .children(self.fix_overlay(window))

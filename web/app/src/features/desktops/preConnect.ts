@@ -9,18 +9,25 @@
 // request is shared with `useLazyGrant` while in flight (`requestOnce`).
 //  - the server says the grant itself is revoked (409): "denied" (the link blocks). A 404 or 403 (a desktop this account
 //    no longer owns, an unknown device) is "ok": the directory read ends it quietly or the relay refuses, as before;
+//  - this page revoked the device itself (`revokeGrant` -> `noteGrantRevoked`): the next connect asks again even though
+//    this load already asked, and reads the 409. A revoke made from another tab or device is not seen here; it still
+//    goes through the relay's close 4003 path;
 //  - the request failed (network, server): "ok", the relay stays the authority and the link carries on as before.
 import type { QueryClient } from "@tanstack/react-query";
 import type { GrantCheck, PreConnectHook } from "@/link";
 import { requestOnce } from "./useLazyGrant";
-import { wasGrantRequested } from "./storage";
+import { clearGrantRevoked, wasGrantRequested, wasGrantRevokedHere } from "./storage";
 
 export function createGrantHook(queryClient: QueryClient): PreConnectHook {
   const askedThisLoad = new Set<string>();
   return async ({ desktopId, deviceId }): Promise<GrantCheck> => {
     const key = `${desktopId}:${deviceId}`;
-    if (wasGrantRequested(desktopId, deviceId) && askedThisLoad.has(key)) return "ok";
+    const stale = wasGrantRevokedHere(desktopId, deviceId);
+    if (!stale && wasGrantRequested(desktopId, deviceId) && askedThisLoad.has(key)) return "ok";
     askedThisLoad.add(key);
-    return (await requestOnce(queryClient, desktopId, deviceId)) === "revoked" ? "denied" : "ok";
+    const outcome = await requestOnce(queryClient, desktopId, deviceId);
+    // The flag stays until the server answered: a failed request (network) must not hide the next check.
+    if (stale && outcome !== "failed") clearGrantRevoked(desktopId, deviceId);
+    return outcome === "revoked" ? "denied" : "ok";
   };
 }

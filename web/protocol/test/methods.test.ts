@@ -346,6 +346,17 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
     params: { confirm: true },
     result: { status: "confirmation_required", runningSessions: [{ id: "s1", title: "Fix bug" }] },
   },
+  "vault.list": {
+    params: {},
+    result: { entries: [{ id: "v1", name: "Staging login", origin: "https://staging.example.com", username: "tester", updatedAt: 1_700_000_000_000 }] },
+  },
+  "vault.add": {
+    params: { name: "Staging login", value: "fake-vault-value-123", origin: "https://staging.example.com", username: "tester", note: "For the release Mono" },
+    result: { added: { id: "v1", name: "Staging login", updatedAt: 1 } },
+  },
+  "vault.update": { params: { name: "v1", newName: "Staging", value: "fake-vault-value-456" }, result: { updated: { id: "v1", name: "Staging", updatedAt: 2 } } },
+  "vault.remove": { params: { name: "Staging" }, result: { removed: { id: "v1", name: "Staging", updatedAt: 2 } } },
+  "vault.reveal": { params: { name: "Staging", ticket: "t1" }, result: { value: "fake-vault-value-456" } },
   "workflows.list": {
     params: {},
     result: {
@@ -795,13 +806,7 @@ describe("mono.update heartbeat, peer messages and account", () => {
   });
   it("still has no key for the browser, access, paths, habits, workflows or the soul", () => {
     const keys = Object.keys(params.shape).sort();
-    // `autonomy` only lowers: the desktop refuses any raise.
-    expect(keys).toEqual(["acceptPeerMessages", "addProject", "autonomy", "color", "heartbeatMinutes", "mascot", "monoId", "name", "removeProject", "subsessions"]);
-  });
-  it("takes an autonomy change of known levels only", () => {
-    expect(params.safeParse({ monoId: "m1", autonomy: { level: "observe", classes: { terminals: "propose", sessions: null }, tasks: [{ name: "VPS", level: "observe" }] } }).success).toBe(true);
-    expect(params.safeParse({ monoId: "m1", autonomy: { level: "full" } }).success).toBe(false);
-    expect(params.safeParse({ monoId: "m1", autonomy: { tasks: [{ name: "", level: "act" }] } }).success).toBe(false);
+    expect(keys).toEqual(["acceptPeerMessages", "addProject", "color", "heartbeatMinutes", "mascot", "monoId", "name", "removeProject", "subsessions"]);
   });
 });
 
@@ -836,6 +841,44 @@ describe("mono.profile settings and browser status", () => {
     // `mono.browserSettings` reads and `mono.browserUpdate` writes, only with a one-time ticket (see their tests).
     const gated = ["mono.browserApprovals", "mono.browserSettings", "mono.browserUpdate"];
     expect(Object.keys(METHODS).filter((name) => /^mono\.(set)?[bB]rowser/.test(name) && !gated.includes(name))).toEqual([]);
+  });
+  it("reads the hard rules, and an older desktop's absence of them", () => {
+    const hardRules = [{ id: "payments-ask", title: "Payments always ask.", enforced: "The browser asks before any payment." }];
+    expect(result.parse({ id: "m1", hardRules, browser }).hardRules).toEqual(hardRules);
+    expect(result.parse({ id: "m1", browser }).hardRules).toBeUndefined();
+    expect(result.parse({ id: "m1", hardRules: "none" }).hardRules).toBeUndefined();
+  });
+});
+
+describe("vault", () => {
+  it("is control only, answered by the app", () => {
+    for (const name of ["vault.list", "vault.add", "vault.update", "vault.remove", "vault.reveal"] as const) {
+      expect(METHODS[name]).toMatchObject({ class: "control", transport: "app" });
+      expect(classify(name, {})).toBe("control");
+    }
+  });
+  it("never carries a value in a listed entry's schema keys", () => {
+    const parsed = METHODS["vault.list"].result.parse({ entries: [{ id: "v1", name: "A", updatedAt: 1 }] });
+    expect(Object.keys(parsed.entries[0] ?? {})).not.toContain("value");
+  });
+  it("checks the name, field and value limits", () => {
+    const add = METHODS["vault.add"].params;
+    expect(add.safeParse({ name: "A", value: "fake-vault-value-123" }).success).toBe(true);
+    expect(add.safeParse({ name: "", value: "x" }).success).toBe(false);
+    expect(add.safeParse({ name: "x".repeat(121), value: "x" }).success).toBe(false);
+    expect(add.safeParse({ name: "A", value: "" }).success).toBe(false);
+    expect(add.safeParse({ name: "A", value: "x".repeat(8192) }).success).toBe(true);
+    expect(add.safeParse({ name: "A", value: "x".repeat(8193) }).success).toBe(false);
+    // 8192 bytes, not characters: 2731 three-byte characters are 8193 bytes.
+    expect(add.safeParse({ name: "A", value: "\u20ac".repeat(2731) }).success).toBe(false);
+    expect(add.safeParse({ name: "A", value: "x", origin: "o".repeat(513) }).success).toBe(false);
+    expect(add.safeParse({ name: "A", value: "x", username: "u".repeat(513) }).success).toBe(false);
+    expect(add.safeParse({ name: "A", value: "x", note: "n".repeat(2001) }).success).toBe(false);
+    expect(add.safeParse({ name: "A", value: "x", extra: true }).success).toBe(false);
+    expect(METHODS["vault.update"].params.safeParse({ name: "A", value: "" }).success).toBe(false);
+    expect(METHODS["vault.reveal"].params.safeParse({ name: "A" }).success).toBe(true);
+    const many = Array.from({ length: 501 }, (_, i) => ({ id: `v${i}`, name: `n${i}`, updatedAt: 1 }));
+    expect(METHODS["vault.list"].result.safeParse({ entries: many }).success).toBe(false);
   });
 });
 
@@ -933,14 +976,14 @@ describe("mono actions", () => {
     expect(params.safeParse({ monoId: "m1", actionId: "x".repeat(65) }).success).toBe(false);
   });
 
-  it("lists the actions in the profile with their level, and ignores a malformed list", () => {
+  it("lists the actions in the profile, and ignores a malformed list", () => {
     const profile = MonoProfileResultSchema.parse({
       quickActions: [
-        { id: "qa1", name: "Review PRs", prompt: "Review", category: "Review fixes", level: "propose", levelLabel: "Propose", unavailable: null },
-        { id: "qa2", name: "Digest", prompt: "Summarize", category: null, level: null, levelLabel: null, unavailable: null },
+        { id: "qa1", name: "Review PRs", prompt: "Review" },
+        { id: "qa2", name: "Digest", prompt: "Summarize" },
       ],
     });
-    expect(profile.quickActions?.map((a) => a.level)).toEqual(["propose", null]);
+    expect(profile.quickActions?.map((a) => a.name)).toEqual(["Review PRs", "Digest"]);
     expect(MonoProfileResultSchema.parse({ quickActions: "nope" }).quickActions).toBeUndefined();
   });
 });

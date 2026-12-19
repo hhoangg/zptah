@@ -13,6 +13,7 @@ pub use cloud_rows::{AppendOutcome, RowAnchor};
 mod automation_cleanup;
 mod host_queue;
 mod mono_action_log;
+pub use mono_action_log::append_mono_action_at;
 mod mono_board;
 mod mono_usage;
 mod monocode_import;
@@ -210,6 +211,8 @@ impl Store {
         conn.execute_batch(crate::git_credentials::GIT_CREDENTIALS_TABLE)
             .map_err(|e| e.to_string())?;
         conn.execute_batch(crate::mono::browser::BROWSER_TABLES)
+            .map_err(|e| e.to_string())?;
+        conn.execute_batch(crate::mono::vault::VAULT_TABLE)
             .map_err(|e| e.to_string())?;
         crate::mono::browser::drop_retired_tables(&conn).map_err(|e| e.to_string())?;
         crate::mono::browser::trust::audit::migrate_audit_columns(&conn)

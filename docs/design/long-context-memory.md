@@ -55,11 +55,15 @@ Some of these ideas (event-sourced entries, confidence marks, recall output desi
 
 ## P2: autonomy, playbooks, actions, audit
 
-Autonomy levels and the audit trail are implemented; see [`docs/native/mono-autonomy.md`](../native/mono-autonomy.md).
+Autonomy levels and the audit trail were implemented; the levels, per-class levels and task categories were then
+removed (#316) and every Mono acts. Only two hard rules remain, both enforced by the browser (payments ask;
+passwords and one-time codes are typed only from the zptah Vault), with the audit trail kept; saved passwords and codes
+live in the shared zptah Vault, which Monos use without seeing values. See
+[`docs/native/mono-autonomy.md`](../native/mono-autonomy.md). The design notes below on levels are history.
 Playbooks and the nightly check are implemented; see [`docs/native/mono-playbook.md`](../native/mono-playbook.md). One
 playbook per Mono (the process it owns) rather than one per habit, and the nightly check also reviews PRs, sessions and
-token use, held at Observe at the gate.
-Mono actions are implemented as user-defined one-click buttons (name, prompt template, task category); see
+token use, and the gate lets only its reads through.
+Mono actions are implemented as user-defined one-click buttons (name, prompt template); see
 [`docs/native/mono-actions.md`](../native/mono-actions.md). Typed, schema-validated commands with card output remain a
 later step.
 The trail is its own table (`mono_actions_log`): a row is never updated, rows older than 180 days or beyond the newest 5000 per Mono are deleted as the Mono writes, and a deleted Mono's rows go with it. Text is masked by pattern only, so what is typed into a terminal is never copied (only its length). Approvals reuse the browser approval queue rather than a

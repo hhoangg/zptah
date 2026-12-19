@@ -463,50 +463,19 @@ pub(crate) fn call(
 ) -> mpsc::Receiver<Result<Value, String>> {
     call_from(s, s.session, request, action, input, cx)
 }
-/// A call that may need the owner's approval (a hard rule, `mono::autonomy`): the owner approves
-/// its card on the computer, and the result of the approved run comes back. A call that does not
-/// ask comes back as it is. Call `cx.executor().allow_parking()` before the call: the card waits
-/// on a thread of its own.
-pub(crate) fn approved(
-    s: &Setup,
-    session: i64,
-    reply: mpsc::Receiver<Result<Value, String>>,
-    cx: &mut TestAppContext,
-) -> Result<Value, String> {
-    use monocode_core::mono::browser::trust::approval::{self, UserAnswer};
-    let first = reply.try_recv().unwrap()?;
-    if first["status"] != "waitingForApproval" {
-        return Ok(first);
-    }
-    let card = first["approvalId"].as_str().unwrap().to_owned();
-    let queue = approval::queue_for(&s.id);
-    let key = (session, format!("approved:{card}"));
-    for _ in 0..4000 {
-        cx.run_until_parked();
-        if queue.pending().iter().any(|c| c.id == card) {
-            assert!(queue.answer(&card, UserAnswer::AllowOnce));
-        }
-        if let Some((_, result)) = s
-            .manager
-            .read_with(cx, |m, _| m.app_results.get(&key).cloned())
-        {
-            return result;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    panic!("the approved call did not finish");
+/// The reply of a call that runs at once (no app action asks the owner since #316).
+pub(crate) fn reply_now(reply: mpsc::Receiver<Result<Value, String>>) -> Result<Value, String> {
+    reply.try_recv().unwrap()
 }
-/// [`call`], approved by the owner when it asks ([`approved`]).
-pub(crate) fn call_approved(
+/// [`call`] and its reply.
+pub(crate) fn call_now(
     s: &Setup,
     request: &str,
     action: &str,
     input: Value,
     cx: &mut TestAppContext,
 ) -> Result<Value, String> {
-    cx.executor().allow_parking();
-    let reply = call(s, request, action, input, cx);
-    approved(s, s.session, reply, cx)
+    reply_now(call(s, request, action, input, cx))
 }
 pub(crate) fn call_from(
     s: &Setup,
@@ -5739,9 +5708,8 @@ fn saved_workflows(s: &Setup) -> Vec<monocode_core::mono::workflows::model::Work
 fn workflow_actions_work_from_the_mono_chat_and_signal_the_runner(cx: &mut TestAppContext) {
     let s = setup(cx);
     let signals = cx.update(|cx| s.manager.read(cx).workflow_signals.clone());
-    // A removal asks the owner (the hard rule on deletion), who approves it.
     let ask = |request: &str, action: &str, input: Value, cx: &mut TestAppContext| {
-        call_approved(&s, request, action, input, cx)
+        call_now(&s, request, action, input, cx)
     };
     let listed = ask("list-0", "workflows.list", json!({}), cx).unwrap();
     assert_eq!(listed, json!({"workflows": []}));
@@ -6181,9 +6149,7 @@ fn delete(
     input: Value,
     cx: &mut TestAppContext,
 ) -> Result<Value, String> {
-    cx.executor().allow_parking();
-    let reply = call_from(s, caller, request, "sessions.delete", input, cx);
-    approved(s, caller, reply, cx)
+    reply_now(call_from(s, caller, request, "sessions.delete", input, cx))
 }
 
 #[gpui::test]
@@ -6355,10 +6321,9 @@ fn archive_with_cloud_stop_or_delete_has_the_same_guard_as_delete(cx: &mut TestA
     }
 }
 
-/// Deleting data asks the owner at every level (the hard rule on deletion), and a habit run has
-/// nobody to ask: it is refused and reports what it would delete instead.
+/// A habit run deletes a session like the chat does: deleting no longer asks the owner (#316).
 #[gpui::test]
-fn a_habit_run_cannot_delete_a_session_it_reports_instead(cx: &mut TestAppContext) {
+fn a_habit_run_deletes_a_session_like_the_chat(cx: &mut TestAppContext) {
     let s = setup(cx);
     let seen = fake_cleanup(
         &s,
@@ -6371,17 +6336,19 @@ fn a_habit_run_cannot_delete_a_session_it_reports_instead(cx: &mut TestAppContex
     );
     let run = fake_run(&s, cx);
     let id = regular_session(&s, "codex", Some(FILES_CODEX_ID), cx);
-    let error = delete(
+    let result = delete(
         &s,
         run,
         "run",
         json!({"sessionId":id,"providerFiles":true}),
         cx,
-    )
-    .unwrap_err();
-    assert!(error.contains("cannot ask for it"), "{error}");
-    assert!(seen.lock().unwrap().is_empty());
-    assert!(stored(&s, id));
+    );
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!stored(&s, id));
+    assert!(
+        !seen.lock().unwrap().is_empty(),
+        "the provider files were cleaned up"
+    );
 }
 
 #[gpui::test]
@@ -6560,43 +6527,19 @@ fn a_move_racing_a_delete_cannot_bring_the_deleted_session_back(cx: &mut TestApp
             .unwrap();
         rx
     };
-    // The delete asks the owner first (the hard rule on deletion). Once it is approved, the
-    // approved delete and the move are both in flight before anything runs.
-    use monocode_core::mono::browser::trust::approval::{self, UserAnswer};
-    cx.executor().allow_parking();
-    let waiting = send("delete", "sessions.delete", json!({"sessionId":one}), cx);
-    cx.run_until_parked();
-    let card = waiting.try_recv().unwrap().unwrap()["approvalId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let queue = approval::queue_for(&s.id);
-    for _ in 0..4000 {
-        if queue.pending().iter().any(|c| c.id == card) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(queue.answer(&card, UserAnswer::AllowOnce));
+    // The delete and the move are both in flight before anything runs.
+    let deleted = send("delete", "sessions.delete", json!({"sessionId":one}), cx);
     let moved = send(
         "move",
         "folders.move",
         json!({"project":s.project,"sessionId":two,"folderId":"f"}),
         cx,
     );
-    let key = (s.session, format!("approved:{card}"));
-    let mut deleted = None;
-    for _ in 0..4000 {
-        cx.run_until_parked();
-        deleted = s
-            .manager
-            .read_with(cx, |m, _| m.app_results.get(&key).cloned());
-        if deleted.is_some() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert_eq!(deleted.unwrap().1.unwrap(), json!({"accepted":true}));
+    cx.run_until_parked();
+    assert_eq!(
+        deleted.try_recv().unwrap().unwrap(),
+        json!({"accepted":true})
+    );
     assert_eq!(moved.try_recv().unwrap().unwrap(), json!({"moved":true}));
     let groups = groups_of(&s, cx);
     assert!(!stored(&s, one));
@@ -7019,11 +6962,11 @@ fn a_mono_adds_and_lists_a_project_and_a_second_add_is_idempotent(cx: &mut TestA
         .to_string_lossy()
         .into_owned();
     let input = json!({"path": project.to_str().unwrap()});
-    // Adding a project widens what the Mono reaches: the owner approves each add (hard rule).
-    let first = call_approved(&s, "p1", "projects.add", input.clone(), cx).unwrap();
+    // Adding a project runs at once (#316 removed the rule that asked).
+    let first = call_now(&s, "p1", "projects.add", input.clone(), cx).unwrap();
     assert_eq!(first["path"], json!(canonical));
     assert_eq!(first["alreadyExisted"], json!(false));
-    let second = call_approved(&s, "p2", "projects.add", input, cx).unwrap();
+    let second = call_now(&s, "p2", "projects.add", input, cx).unwrap();
     assert_eq!(second["alreadyExisted"], json!(true));
     let listed = call(&s, "p3", "projects.list", json!({}), cx);
     cx.run_until_parked();
@@ -7037,7 +6980,7 @@ fn a_mono_adds_and_lists_a_project_and_a_second_add_is_idempotent(cx: &mut TestA
             .count(),
         1
     );
-    assert!(call_approved(&s, "p4", "projects.add", json!({"path": "relative"}), cx).is_err());
+    assert!(call_now(&s, "p4", "projects.add", json!({"path": "relative"}), cx).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

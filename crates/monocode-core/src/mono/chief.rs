@@ -1173,15 +1173,6 @@ fn check_bound(
             "The prompt may add at most {EXTRA_CONTEXT_MAX} bytes of context around the confirmed text"
         ));
     }
-    // The owner approved the confirmed text, not the context around it: an ask there to merge or
-    // force-push would break a hard rule nobody saw.
-    let extra = prompt.replacen(&proposal.instruction, "\n", 1);
-    if let Some(rule) = super::autonomy::rule_in_text(&extra) {
-        return Err(format!(
-            "The context added around the confirmed text asks to break the hard rule \"{}\", which the owner did not approve. Send the confirmed text without it, or ask the owner.",
-            rule.title
-        ));
-    }
     Ok(())
 }
 

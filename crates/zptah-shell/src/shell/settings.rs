@@ -1149,6 +1149,7 @@ mod tests {
             (Section::Mcp, "settings-nav-mcp"),
             (Section::Skills, "settings-nav-skills"),
             (Section::Monos, "settings-nav-monos"),
+            (Section::Vault, "settings-nav-vault"),
             (Section::SiteAdapters, "settings-nav-site-adapters"),
             (Section::TrustedSites, "settings-nav-trusted-sites"),
             (Section::Projects, "settings-nav-projects"),
