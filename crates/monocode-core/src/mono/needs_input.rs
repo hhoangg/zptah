@@ -195,9 +195,15 @@ pub fn message(session: i64, title: &str, pending: &Pending) -> String {
             if !a.detail.trim().is_empty() {
                 out.push_str(&format!("Detail:\n{}\n", a.detail.trim()));
             }
-            out.push_str(&format!(
-                "\nAnswer with sessions.answer {{sessionId:{session}, approve:true}} (allow once), approve:true with always:true (allow for the session) or approve:false (deny). Ask the user only when it touches money or a rule the user gave you."
-            ));
+            if a.can_allow_once {
+                out.push_str(&format!(
+                    "\nAnswer with sessions.answer {{sessionId:{session}, approve:true}} (allow once), approve:true with always:true (allow for the session) or approve:false (deny). Ask the user only when it touches money or a rule the user gave you."
+                ));
+            } else {
+                out.push_str(&format!(
+                    "\nIt cannot be allowed once. Answer with sessions.answer {{sessionId:{session}, approve:true, always:true}} (allow for the session) or approve:false (deny). Ask the user only when it touches money or a rule the user gave you."
+                ));
+            }
         }
     }
     out
