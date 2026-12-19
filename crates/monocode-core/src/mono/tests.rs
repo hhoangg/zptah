@@ -1275,8 +1275,14 @@ fn existing_monos_heartbeat_is_turned_off_once_and_the_interval_is_remembered() 
     }
     // The interval each had is kept, and the switch turns back on with it.
     assert_eq!(roster.get("a").unwrap().heartbeat_on_minutes(), 120);
-    assert_eq!(roster.get("b").unwrap().heartbeat_on_minutes(), heartbeat::DEFAULT_MINUTES);
-    assert_eq!(roster.get("c").unwrap().heartbeat_on_minutes(), heartbeat::DEFAULT_MINUTES);
+    assert_eq!(
+        roster.get("b").unwrap().heartbeat_on_minutes(),
+        heartbeat::DEFAULT_MINUTES
+    );
+    assert_eq!(
+        roster.get("c").unwrap().heartbeat_on_minutes(),
+        heartbeat::DEFAULT_MINUTES
+    );
     assert_eq!(roster.get("d").unwrap().heartbeat_on_minutes(), 60);
     // The migration saved the roster and its marker: a load that follows changes nothing.
     assert!(db.setting("mono-heartbeat-default-off").unwrap().is_some());
@@ -1299,13 +1305,26 @@ fn existing_monos_heartbeat_is_turned_off_once_and_the_interval_is_remembered() 
 fn the_heartbeat_marker_survives_a_roster_rewritten_by_an_older_build() {
     let temp = tempfile::tempdir().unwrap();
     let db = Store::open(&temp.path().join("native.sqlite")).unwrap();
-    db.save_setting("mono-roster", r#"{"monos":[{"id":"a","heartbeatMinutes":60}]}"#)
-        .unwrap();
+    db.save_setting(
+        "mono-roster",
+        r#"{"monos":[{"id":"a","heartbeatMinutes":60}]}"#,
+    )
+    .unwrap();
     Roster::load(&db).unwrap();
     // An older build knows neither new field and writes the roster back with an interval on.
-    db.save_setting("mono-roster", r#"{"monos":[{"id":"a","heartbeatMinutes":15}]}"#)
-        .unwrap();
-    assert_eq!(Roster::load(&db).unwrap().get("a").unwrap().heartbeat_minutes, 15);
+    db.save_setting(
+        "mono-roster",
+        r#"{"monos":[{"id":"a","heartbeatMinutes":15}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        Roster::load(&db)
+            .unwrap()
+            .get("a")
+            .unwrap()
+            .heartbeat_minutes,
+        15
+    );
 }
 
 #[test]
@@ -1313,7 +1332,10 @@ fn a_fresh_install_is_marked_and_a_new_mono_is_left_alone() {
     let temp = tempfile::tempdir().unwrap();
     let fresh = Store::open(&temp.path().join("fresh.sqlite")).unwrap();
     let mut roster = Roster::load(&fresh).unwrap();
-    assert!(fresh.setting("mono-heartbeat-default-off").unwrap().is_some());
+    assert!(fresh
+        .setting("mono-heartbeat-default-off")
+        .unwrap()
+        .is_some());
     roster.create(vec![]);
     roster.monos[0].heartbeat_minutes = 30;
     roster.save(&fresh).unwrap();
