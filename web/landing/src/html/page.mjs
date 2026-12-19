@@ -67,7 +67,7 @@ const PATHS = {
   star: 'M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z',
   wifi: 'M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5h.01',
   gh: 'M9 19c-4 1.3-4-2-6-2.5m12 4.5v-3.5a3 3 0 0 0-.8-2.3c2.8-.3 5.8-1.4 5.8-6.2a4.8 4.8 0 0 0-1.3-3.3 4.5 4.5 0 0 0-.1-3.3s-1-.3-3.4 1.3a11.6 11.6 0 0 0-6 0C6.8 2.4 5.8 2.7 5.8 2.7a4.5 4.5 0 0 0-.1 3.3A4.8 4.8 0 0 0 4.4 9.3c0 4.8 3 5.9 5.8 6.2a3 3 0 0 0-.8 2.3V21',
-  apple: 'M16.4 12.6c0-2.6 2.1-3.8 2.2-3.9a4.8 4.8 0 0 0-3.8-2c-1.6-.2-3.1.9-3.9.9s-2-.9-3.4-.9a5 5 0 0 0-4.2 2.6c-1.8 3.1-.5 7.7 1.3 10.2.9 1.2 1.9 2.6 3.2 2.6s1.8-.8 3.3-.8 2 .8 3.4.8 2.2-1.3 3-2.5a10 10 0 0 0 1.4-2.8 4.3 4.3 0 0 1-2.5-4.2zM13.9 5.1A4.4 4.4 0 0 0 15 1.9a4.5 4.5 0 0 0-2.9 1.5 4.2 4.2 0 0 0-1.1 3.1 3.7 3.7 0 0 0 2.9-1.4z',
+  laptop: 'M5 6h14v9H5zM3 18h18',
   linux: 'M12 3c-2 0-3 1.8-3 4 0 1.5-2.5 4-3 6.5S5 19 8 20h8c3-1 2.5-4 2-6.5S15 8.5 15 7c0-2.2-1-4-3-4z',
   win: 'M3 5.5l7.5-1v7H3zm8.5-1.2L21 3v8.5h-9.5zM3 12.5h7.5v7L3 18.5zm8.5 0H21V21l-9.5-1.3z',
 };
@@ -95,7 +95,7 @@ function home() {
     <h1 id="hero-h">Your AI coding agents,<br><span class="hl">one cozy workshop.</span></h1>
     <p class="lede">zptah is a native desktop app that runs Claude Code, Codex, Cursor and ${AGENTS.length - 3} more side by side. Every task gets its own worktree, and a Mono keeps watch so you can step away.</p>
     <div class="ctas">
-      <a class="btn pri lg" href="${RELEASES}" data-celebrate="Download">${svg('apple', 'ic fill')}Download for Mac</a>
+      <a class="btn pri lg" href="${RELEASES}" data-celebrate="Download">${svg('down', 'ic')}Download for Mac</a>
       <a class="btn lg" href="__REGISTER__">Get started</a>
       ${open('chat', 'Talk to a Mono', 'btn lg')}
     </div>
@@ -163,7 +163,7 @@ function compare() {
 
 function pricing() {
   const plats = [
-    ['apple', 'macOS', 'Apple silicon (arm64)', '.zip, Homebrew cask', RELEASES],
+    ['laptop', 'macOS', 'Apple silicon (arm64)', '.zip, Homebrew cask', RELEASES],
     ['linux', 'Linux', 'x86_64', 'AppImage, .deb, .rpm', RELEASES],
     ['win', 'Windows', 'x86_64', 'Installer (.exe)', RELEASES],
   ];
@@ -183,7 +183,7 @@ function pricing() {
 </div>
 <h3>Platforms</h3>
 <table class="tbl"><thead><tr><th scope="col">Platform</th><th scope="col">Arch</th><th scope="col">Package</th><th scope="col"><span class="sr-only">Download</span></th></tr></thead><tbody>
-${plats.map(([i, n, a, p, h]) => `<tr><th scope="row">${svg(i, 'ic fill')}${n}</th><td>${a}</td><td>${p}</td><td><a class="btn sm" href="${h}" data-celebrate="Download">Download</a></td></tr>`).join('')}
+${plats.map(([i, n, a, p, h]) => `<tr><th scope="row">${svg(i, i === 'laptop' ? 'ic' : 'ic fill')}${n}</th><td>${a}</td><td>${p}</td><td><a class="btn sm" href="${h}" data-celebrate="Download">Download</a></td></tr>`).join('')}
 </tbody></table>
 ${copyRow}
 <p class="fine">${ext(RELEASES, 'All releases')} &middot; ${ext(doc('docs/install.md'), 'Linux install notes')}</p>

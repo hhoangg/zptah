@@ -4,11 +4,11 @@
 export const REPO = 'https://github.com/hhoangg/zptah';
 export const RELEASES = `${REPO}/releases`;
 /**
- * The iPhone app is in development and not released. While it is, its window is labelled "Coming soon"; set this to
- * false to remove the window, its page (/iphone/) and every link to it. The Worker's LANDING_WINDOW_ROUTES must match
- * (web/landing/test/build.test.mjs checks it).
+ * The iPhone app (hhoangg/zptah#212) is not released, so the landing does not show it (owner decision on #327). Set this
+ * to true once it ships to bring back its window (/iphone/), dock, desktop and phone icons and the demo's links to it;
+ * then add "iphone" back to worker/src/landingRoutes.ts and web/wrangler.jsonc run_worker_first (the tests check both).
  */
-export const SHOW_IPHONE = true;
+export const SHOW_IPHONE = false;
 export const BREW = 'brew install --cask hhoangg/zptah/zptah';
 export const doc = (p) => `${REPO}/blob/main/${p}`;
 

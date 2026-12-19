@@ -26,7 +26,7 @@
     // page (assets /landing/) to a request without a session cookie and the SPA to one with it (worker/src/landing.ts).
     // The landing's window pages (worker/src/landingRoutes.ts, with and without the slash) too, or the SPA fallback would
     // answer them; app/vite-plugins/landing.test.ts checks this list covers every route. Everything else is a free asset request.
-    "run_worker_first": ["/api/*", "/relay/*", "/", "/home", "/home/", "/privacy", "/privacy/", "/product", "/product/", "/download", "/download/", "/docs", "/docs/", "/changelog", "/changelog/", "/about", "/about/", "/terminal", "/terminal/", "/chat", "/chat/", "/iphone", "/iphone/", "/adopt", "/adopt/", "/trash", "/trash/"]
+    "run_worker_first": ["/api/*", "/relay/*", "/", "/home", "/home/", "/privacy", "/privacy/", "/product", "/product/", "/download", "/download/", "/docs", "/docs/", "/changelog", "/changelog/", "/about", "/about/", "/terminal", "/terminal/", "/chat", "/chat/", "/adopt", "/adopt/", "/trash", "/trash/"]
   },
 
   "durable_objects": {

@@ -7,7 +7,7 @@
  * The build writes landing/<route>/index.html for each; web/landing/test/build.test.mjs checks the build and this list
  * match, and worker/scripts/ensure-assets.mjs reads it for placeholder assets.
  */
-export const LANDING_WINDOW_ROUTES = ["product", "download", "docs", "changelog", "about", "terminal", "chat", "iphone", "adopt", "trash"] as const;
+export const LANDING_WINDOW_ROUTES = ["product", "download", "docs", "changelog", "about", "terminal", "chat", "adopt", "trash"] as const;
 
 // None of these is a route of the web app (its terminals live under /d/$desktopId/), so every one is a public landing
 // page for everyone, cookie or not. A route the app also needs would have to be taken out of this list.

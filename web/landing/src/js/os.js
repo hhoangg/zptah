@@ -535,7 +535,7 @@ $('[data-replay]', termWin).addEventListener('click', runTerminal);
 // The demo script loads only when one of its windows opens (or a Mono chat is asked for), so the desktop stays light.
 let demoP = null;
 const loadDemo = () =>
-  (demoP ||= import('./demo.js').then(({ initDemo }) => initDemo({ notify, monos, openWin, isPhone: () => phone.matches, isOpen: (id) => wins.has(id) && !wins.get(id).hidden })));
+  (demoP ||= import('./demo.js').then(({ initDemo }) => initDemo({ notify, monos, openWin, hasIphone: wins.has('iphone'), isPhone: () => phone.matches, isOpen: (id) => wins.has(id) && !wins.get(id).hidden })));
 const CREW_IDS = new Set(['hero', 'tess', 'vio', 'sunny', 'blu', 'moss']);
 /** Opens a chat with a Mono: in the desktop app on a computer, in the iPhone app on a phone. */
 function openChat(id) {

@@ -296,6 +296,19 @@
   .phone-screen { border-radius: 0; }
   .phone-cap, .ios-status { display: none; }
   .ios-push { top: 8px; }
+  /* The desktop app on a phone: the chat takes the width, the sidebar opens over it from the titlebar toggle. */
+  .za, .za.no-side { grid-template-columns: minmax(0, 1fr); position: relative; }
+  .za-side { position: absolute; z-index: 5; inset: 0 auto 0 0; width: min(280px, 82%); box-shadow: 8px 0 24px -12px rgba(0, 0, 0, 0.35); }
+  .za.no-side .za-side { display: none; }
+  .za-right { display: none; }
+  .za-status { grid-column: 1; }
+  /* The titlebar must not widen the window past the screen: drop the fixed sidebar width, clip the tabs. */
+  .win.app > .tb, .win.app > .wb { min-width: 0; max-width: 100%; overflow: hidden; }
+  .za-tb-l { width: auto; border-right: 0; padding-right: 0; }
+  .za-tb-l .za-sp { flex: 0; }
+  .za-tabs { flex: 1 1 0; }
+  .za-c-foot { flex-wrap: wrap; row-gap: 6px; }
+  .za-chip { white-space: nowrap; }
 }
 
 /* Right panel lists (Changes, History). */

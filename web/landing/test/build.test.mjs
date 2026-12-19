@@ -165,7 +165,7 @@ describe('zptah OS page', () => {
     const html = renderPage('beta');
     assert.doesNotMatch(html, /<iframe|\/demo\//);
     assert.match(html, /<div class="za" data-za>/);
-    assert.match(html, /<div class="ios" data-ios>/);
+    assert.doesNotMatch(html, /data-ios|iPhone/, 'the unreleased iPhone app is not shown');
     for (const label of ['Read-only', 'Supervised', 'Auto-accept edits', 'Auto', 'Full access', 'Allow once', 'Sign in with passkey']) assert.ok(html.includes(label) || readFileSync(path.join(here, '..', 'src', 'js', 'demo.js'), 'utf8').includes(label), label);
   });
   it('ships every image it references, as WebP, with sizes and lazy loading below the fold', () => {
@@ -305,11 +305,13 @@ describe('review fixes: links, copy, network, iPhone', () => {
     assert.equal(starsWanted({ ZPTAH_LANDING_STARS: '1', CI: 'true' }), false);
     assert.equal(starsWanted({ CI: 'true' }), false);
   });
-  it('labels the unreleased iPhone app as coming soon wherever it appears', () => {
-    const html = renderPage('prod', 'https://zptah.app', '/iphone/');
-    assert.match(html, /<title>zptah for iPhone \(coming soon\) - zptah<\/title>/);
-    assert.match(html, /<span class="pill">Coming soon<\/span> In development, not released yet/);
-    assert.match(html, /<span class="tip">iPhone \(soon\)<\/span>/);
-    assert.doesNotMatch(html, />iPhone app</);
+  it('does not show the unreleased iPhone app anywhere (SHOW_IPHONE off), nor an Apple logo', () => {
+    assert.ok(!ROUTES.includes('/iphone/'));
+    for (const route of ROUTES) {
+      const html = renderPage('prod', 'https://zptah.app', route);
+      assert.doesNotMatch(html, /iPhone|data-ios|icon-phone|coming soon/i, route);
+      assert.doesNotMatch(html, /M16\.4 12\.6c0-2\.6/, `${route}: the Apple logo path`);
+    }
+    assert.match(page('prod'), /<svg[^>]*><path d="M12 4v11m-5-5l5 5 5-5M5 20h14"\/><\/svg>Download for Mac/);
   });
 });

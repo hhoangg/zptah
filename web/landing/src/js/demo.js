@@ -64,8 +64,10 @@ const TASK = {
   ],
 };
 
-export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
+export function initDemo({ notify, monos, openWin, hasIphone = false, isPhone, isOpen }) {
   const app = $('[data-za]');
+  // A phone starts with the sidebar closed (it opens over the chat, see 20-native.css).
+  if (app && isPhone()) app.classList.add('no-side');
   const ios = $('[data-ios]');
   if (!app && !ios) return null;
   const T = $('[data-za-transcript]');
@@ -468,7 +470,7 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
         body = Object.keys(MONO_NAMES).map((id) => row(MONO_NAMES[id], `${(habits[id] || []).length} habit · can start sessions`, el('span', 'za-row', sw(prefs.can[id] !== false, 'set-can', id, `${MONO_NAMES[id]} can start sessions`), A('za-mini', 'goto', `mono:${id}`, 'Open'))));
       else if (prefs.page === 'sandboxes')
         body = [row('Where sessions run', 'Each session gets its own copy of the project', radio('sandbox', ['Worktree', 'Docker', 'Cloud'])), row('Clean up merged worktrees', null, sw(prefs.clean !== false, 'set-toggle', 'clean', 'Clean up merged worktrees'))];
-      else body = [row('iPhone (demo)', 'Paired · approvals and chat on the go', A('za-mini pri', 'open-iphone', null, 'Open iPhone app')), row('Allow approvals from the phone', null, sw(prefs.phone, 'set-toggle', 'phone', 'Allow approvals from the phone')), row('Remote Host', 'Run sessions on another machine', A('za-mini', 'hint', 'Pair a Host with zptah-host in the real app.', 'Add Host'))];
+      else body = [hasIphone ? row('iPhone (demo)', 'Paired · approvals and chat on the go', A('za-mini pri', 'open-iphone', null, 'Open iPhone app')) : row('Phone (web companion)', 'Approvals and Mono chats at zptah.app', A('za-mini', 'hint', 'Open zptah.app on your phone and pair it in the real app.', 'Pair')), row('Allow approvals from the phone', null, sw(prefs.phone, 'set-toggle', 'phone', 'Allow approvals from the phone')), row('Remote Host', 'Run sessions on another machine', A('za-mini', 'hint', 'Pair a Host with zptah-host in the real app.', 'Add Host'))];
       return el('div', 'za-viewpane wide', el('h3', null, 'Settings'), el('div', 'za-settings', nav, el('div', 'za-spage', ...body)));
     },
     newmono() {
@@ -605,7 +607,7 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
       s.status = 'approval';
       setThinking(s, true, 'Waiting for approval');
       render();
-      if (!isPhone()) notify?.('Waiting for approval', `${s.title}: run ${TASK.command}. Approve here or on your phone.`, { icon: 'hero-thinking', onClick: () => openWin('iphone') });
+      if (!isPhone()) notify?.('Waiting for approval', `${s.title}: run ${TASK.command}. Approve here or on your phone.`, { icon: 'hero-thinking', onClick: () => openWin(hasIphone ? 'iphone' : 'chat') });
       allowed = await new Promise((resolve) => ((pending = { convId: s.id, resolve }), render()));
       pending = null;
       setThinking(s, false);
@@ -871,7 +873,7 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
           navigator.clipboard?.writeText(b).catch(() => {});
           return hint(btn, `Copied “${b}”`);
         }
-        case 'conn': return (hint(btn, 'Paired with your iPhone (demo). Approvals reach you there too.'), setTimeout(() => openWin('iphone'), 900));
+        case 'conn': return hasIphone ? (hint(btn, 'Paired with your iPhone (demo). Approvals reach you there too.'), setTimeout(() => openWin('iphone'), 900)) : hint(btn, 'Paired with zptah.app on your phone (demo). Approvals reach you there too.');
         case 'term': return toggleTerm();
         case 'attach': {
           attached = 'screenshot.png';
@@ -974,6 +976,9 @@ export function initDemo({ notify, monos, openWin, isPhone, isOpen }) {
     });
     root.addEventListener('click', (e) => {
       const ac = e.target.closest('[data-za-act]');
+      // On a phone the sidebar lies over the chat: picking an item in it (not a menu or picker) closes it.
+      const pick = isPhone() && e.target.closest('.za-side button:not([aria-haspopup]):not([data-za-menu]), .za-side a');
+      if (pick) (app.classList.add('no-side'), root.classList.add('za-noside'));
       if (ac && !ac.disabled) return act(ac.dataset.zaAct, ac.dataset.arg, ac);
       const mb = e.target.closest('[data-za-menu]');
       if (mb) return toggleMenu(mb);
