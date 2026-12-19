@@ -236,3 +236,95 @@ fn the_action_log_records_what_and_why_and_the_page_filters_it(cx: &mut TestAppC
     assert!(visual.debug_bounds(row(refused.seq)).is_some());
     assert!(visual.debug_bounds(row(done_seq)).is_none());
 }
+
+#[gpui::test]
+fn a_vault_value_is_never_in_a_receipt_and_only_the_owner_moves_an_entry(cx: &mut TestAppContext) {
+    use monocode_core::mono::action_log::Outcome;
+    let s = setup(cx);
+    cx.executor().allow_parking();
+    let input =
+        json!({"name": "Shop", "value": "fake-vault-value-123", "origin": "https://shop.example"});
+    let added = call(&s, "vault-add", "vault.add", input.clone(), cx)
+        .try_recv()
+        .unwrap();
+    assert!(added.is_ok(), "{added:?}");
+    // The receipt kept for a retry holds neither the value nor a hash of the input with it.
+    let key = format!(
+        "mono-app-receipt:{}:{}",
+        s.session,
+        mono::files::content_hash("vault-add")
+    );
+    let receipt = locked(&s.store).unwrap().setting(&key).unwrap().unwrap();
+    assert!(!receipt.contains("fake-vault-value"), "{receipt}");
+    let verifier = mono::files::content_hash(&format!("vault.add:{input}"));
+    assert!(!receipt.contains(&verifier), "{receipt}");
+    // A retry with the same request id still answers the first result.
+    let retry = call(&s, "vault-add", "vault.add", input, cx)
+        .try_recv()
+        .unwrap();
+    assert_eq!(retry, added);
+    // A rename runs at once.
+    let renamed = call(
+        &s,
+        "vault-rename",
+        "vault.update",
+        json!({"name": "Shop", "newName": "Shop login"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_ne!(renamed["status"], "waitingForApproval", "{renamed}");
+    // Moving it to another site is refused: a value is typed only on the site it was saved for.
+    let moved = call(
+        &s,
+        "vault-site",
+        "vault.update",
+        json!({"name": "Shop login", "origin": "https://attacker.example"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap();
+    assert!(
+        moved
+            .as_ref()
+            .is_err_and(|e| e.contains("Only the owner changes the site")),
+        "{moved:?}"
+    );
+    let listed = call(&s, "vault-list", "vault.list", json!({}), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    let text = listed.to_string();
+    assert!(text.contains("https://shop.example"), "{text}");
+    assert!(!text.contains("attacker.example"), "{text}");
+    // A new value and a removal run at once, and the log never holds the value.
+    for (request, action, input) in [
+        (
+            "vault-value",
+            "vault.update",
+            json!({"name": "Shop login", "value": "fake-vault-value-456"}),
+        ),
+        (
+            "vault-remove",
+            "vault.remove",
+            json!({"name": "Shop login"}),
+        ),
+    ] {
+        let reply = call(&s, request, action, input, cx).try_recv().unwrap();
+        assert!(reply.is_ok(), "{action}: {reply:?}");
+    }
+    wait_for(cx, |_| {
+        log_rows(&s)
+            .iter()
+            .any(|e| e.action == "vault.update" && e.outcome == Outcome::Refused)
+    });
+    let rows = log_rows(&s);
+    let logged = serde_json::to_string(&rows).unwrap();
+    assert!(!logged.contains("fake-vault-value"), "{logged}");
+    let listed = call(&s, "vault-list-2", "vault.list", json!({}), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert!(!listed.to_string().contains("Shop login"), "{listed}");
+}

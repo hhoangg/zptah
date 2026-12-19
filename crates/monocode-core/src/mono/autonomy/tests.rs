@@ -166,6 +166,8 @@ fn the_context_section_names_the_two_hard_rules_only() {
     for gone in ["merge", "force-push", "delete data", "widen"] {
         assert!(!text.contains(gone), "{gone}");
     }
+    assert!(text.contains("browser_fill_secret") && text.contains("vault.list"));
+    assert!(text.contains("gives you in the chat"), "{text}");
     assert_eq!(section(), section(), "stable for the context hash");
 }
 
@@ -178,6 +180,14 @@ fn an_action_is_described_in_words_with_its_details() {
     assert_eq!(
         verb("sessions.send", &json!({"sessionId": 7}), Lang::Vi),
         "gửi tin nhắn tới session 7"
+    );
+    assert_eq!(
+        verb("vault.fill", &json!({"name": "Shop login"}), Lang::En),
+        "type the vault entry Shop login into a page"
+    );
+    assert_eq!(
+        verb("vault.add", &json!({"name": "Shop login"}), Lang::En),
+        "add the vault entry Shop login"
     );
     let detail = details(
         "terminals.send",
@@ -262,4 +272,77 @@ fn the_details_show_the_goal_and_the_cloud_target() {
         shown.contains("runs in the cloud: codespace new"),
         "{shown}"
     );
+}
+
+#[test]
+fn a_vault_call_is_logged_by_name_and_never_with_its_value() {
+    let input = json!({
+        "name": "Shop login",
+        "origin": "https://shop.example",
+        "username": "me@example.test",
+        "value": "fake-vault-value-123",
+        "note": "fake-note-value"
+    });
+    for action in ["vault.add", "vault.update", "vault.remove", "vault.fill"] {
+        let row = crate::mono::action_log::Entry::new(
+            1,
+            "m1",
+            1,
+            action,
+            &input,
+            &Intent::default(),
+            None,
+        )
+        .held_by(Some(Class::Vault));
+        let text = serde_json::to_string(&row).unwrap();
+        assert!(text.contains("Shop login"), "{action}: {text}");
+        assert!(!text.contains("fake-vault-value-123"), "{action}: {text}");
+        assert!(!text.contains("fake-note-value"), "{action}: {text}");
+        assert_eq!(row.class, "vault", "{action}");
+    }
+    let shown = details("vault.update", &input).unwrap_or_default();
+    assert!(shown.contains("a new value (hidden)"), "{shown}");
+    assert!(!shown.contains("fake-vault-value"), "{shown}");
+}
+
+#[test]
+fn only_moving_a_vault_entry_to_another_site_is_the_owners() {
+    // A Mono moving an entry could type its value on any site.
+    assert!(vault_moves_site(
+        "vault.update",
+        &json!({"name": "Shop", "origin": "https://attacker.example"})
+    ));
+    // A new value, a rename, a note, a removal and a new entry are the Mono's to do.
+    for (action, input) in [
+        (
+            "vault.update",
+            json!({"name": "Shop", "value": "fake-vault-value-123"}),
+        ),
+        ("vault.update", json!({"name": "Shop", "newName": "Store"})),
+        (
+            "vault.update",
+            json!({"name": "Shop", "note": "x", "origin": null}),
+        ),
+        ("vault.remove", json!({"name": "Shop"})),
+        (
+            "vault.add",
+            json!({"name": "New", "origin": "https://shop.example", "value": "fake-vault-value-123"}),
+        ),
+    ] {
+        assert!(!vault_moves_site(action, &input), "{action} {input}");
+    }
+    // From a paired device, a removal or a new site or value needs a fresh passkey.
+    assert!(vault_change_needs_ticket(
+        "vault.remove",
+        &json!({"name": "Shop"})
+    ));
+    assert!(vault_change_needs_ticket(
+        "vault.update",
+        &json!({"name": "Shop", "value": "fake-vault-value-123"})
+    ));
+    assert!(!vault_change_needs_ticket(
+        "vault.update",
+        &json!({"name": "Shop", "note": "x"})
+    ));
+    assert!(NO_CREDENTIALS.enforced.contains("browser_fill_secret"));
 }

@@ -372,8 +372,21 @@ pub(super) fn id(v: &Value, key: &str) -> Result<i64, String> {
 fn flag(v: &Value, key: &str, default: bool) -> bool {
     v.get(key).and_then(Value::as_bool).unwrap_or(default)
 }
+/// What a retried call is compared with. A vault value never goes into it: the receipt is kept in
+/// the settings table, and an unsalted hash of a short password is a verifier anyone can test
+/// guesses against, so a vault call is fingerprinted with `value` replaced by its length.
 pub(super) fn fingerprint(call: &Call) -> String {
-    files::content_hash(&format!("{}:{}", call.action, call.input))
+    files::content_hash(&format!("{}:{}", call.action, fingerprinted_input(call)))
+}
+fn fingerprinted_input(call: &Call) -> std::borrow::Cow<'_, Value> {
+    match call.input.get("value") {
+        Some(Value::String(value)) if call.action.starts_with("vault.") => {
+            let mut input = call.input.clone();
+            input["value"] = json!({"hiddenLength": value.chars().count()});
+            std::borrow::Cow::Owned(input)
+        }
+        _ => std::borrow::Cow::Borrowed(&call.input),
+    }
 }
 /// What a `sessions.delete` with `providerFiles` answers, and whether the
 /// launches it dismissed must be restored: they must whenever the delete may
@@ -555,6 +568,7 @@ impl Monos {
                 | "terminals.list"
                 | "terminals.read"
                 | "projects.list"
+                | "vault.list"
         ) {
             let _ = call.reply.send(result);
             return;
@@ -1175,6 +1189,10 @@ impl Monos {
     /// chat, a session the Mono may not manage): checked before a card opens, and again when the
     /// approved call runs.
     fn refused_before_asking(&self, call: &Call, cx: &App) -> Option<String> {
+        // Only the owner moves a vault entry to another site: a value is typed only there.
+        if mono::autonomy::vault_moves_site(&call.action, &call.input) {
+            return Some(mono::autonomy::VAULT_SITE_REFUSED.to_owned());
+        }
         if call.action == "projects.add" {
             // The folder checks the app runs anyway: a path that cannot be added never asks.
             let raw = call.input["path"].as_str().unwrap_or_default();
@@ -1911,6 +1929,21 @@ impl Monos {
                         }
                     }
                 }
+            }
+            // The shared vault: metadata in, metadata out; a value goes straight into storage.
+            "vault.list" | "vault.add" | "vault.update" | "vault.remove" => {
+                self.call_work(
+                    call,
+                    target.clone(),
+                    move |store| {
+                        let vault =
+                            monocode_core::mono::vault::Vault::for_store(&*locked(&store)?)?;
+                        let value = monocode_core::mono::vault::call(&vault, &action, &input)?;
+                        Ok((value, Effect::None))
+                    },
+                    cx,
+                );
+                return;
             }
             "soul.read" | "soul.update" | "checkpoint.read" | "checkpoint.write"
             | "playbook.read" | "usage.recent" | "memory.read" | "memory.search" | "memory.add"

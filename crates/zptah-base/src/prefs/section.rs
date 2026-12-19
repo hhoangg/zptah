@@ -20,6 +20,8 @@ pub enum Section {
     Skills,
     Monos,
     Chief,
+    /// The zptah Vault: passwords, codes and other secrets every Mono can use.
+    Vault,
     /// Settings > Browser > Site adapters: which structured site reads (`site_read`) run for all
     /// Monos. A Mono's own page holds only its exceptions.
     #[serde(rename = "site-adapters")]
@@ -108,7 +110,7 @@ impl<'de> Deserialize<'de> for Section {
 
 impl Section {
     /// Every page, in search order.
-    pub const ALL: [Section; 16] = [
+    pub const ALL: [Section; 17] = [
         Section::General,
         Section::Remote,
         Section::Devices,
@@ -123,6 +125,7 @@ impl Section {
         Section::Integrations,
         Section::Projects,
         Section::Chief,
+        Section::Vault,
         Section::SiteAdapters,
         Section::Advanced,
     ];
@@ -173,6 +176,7 @@ impl Section {
             Section::Skills => "skills",
             Section::Monos => "monos",
             Section::Chief => "chief",
+            Section::Vault => "vault",
             Section::SiteAdapters => "site-adapters",
             Section::Integrations => "integrations",
             Section::Projects => "projects",
@@ -197,6 +201,7 @@ impl Section {
             Section::Skills => "Skills",
             Section::Monos => "Monos",
             Section::Chief => "Chief",
+            Section::Vault => "Vault",
             Section::SiteAdapters => "Site adapters",
             Section::Integrations => "Integrations",
             Section::Projects => "Projects",
@@ -232,6 +237,9 @@ impl Section {
             Section::Monos => "The resident agent beside your tabs, and which projects have one.",
             Section::Chief => {
                 "Experimental. An assistant above your Monos that proposes commands for your sessions."
+            }
+            Section::Vault => {
+                "Passwords, codes and other secrets every Mono can use. Monos type them into pages without seeing them; only you can reveal a value."
             }
             Section::SiteAdapters => {
                 "The reads a Mono can make in one call from common sites, for all Monos: which adapters and public channels run, their defaults and their health."
@@ -275,6 +283,9 @@ impl Section {
             Section::Skills => "skill instructions prompt",
             Section::Monos => "mono resident agent mascot claim project title bar emoji library",
             Section::Chief => "chief assistant commands send propose soul memory experimental",
+            Section::Vault => {
+                "vault password passwords secret secrets code codes login credential credentials username otp key"
+            }
             Section::SiteAdapters => {
                 "browser site read adapters structured github hacker news arxiv youtube reddit wikipedia stack overflow npm pypi crates lobsters dev.to bluesky v2ex public channel health check ardia"
             }
@@ -304,6 +315,7 @@ impl Section {
             Section::Skills => "sparkles",
             Section::Monos => "ghost",
             Section::Chief => "sparkles",
+            Section::Vault => "lock",
             Section::SiteAdapters => "globe",
             Section::Integrations => "inbox-hi",
             Section::Projects => "folder-tree",

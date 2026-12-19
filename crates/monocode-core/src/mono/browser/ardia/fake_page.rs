@@ -56,6 +56,9 @@ pub(super) struct El {
     pub name: String,
     /// `type`, `autocomplete`, `href`, `formaction`, `name` ... as `get attr` reads them.
     pub attrs: HashMap<String, String>,
+    /// What a `fill` or `type` put in the field: a snapshot shows it, as a real page's text or
+    /// one-time code field (or a password field shown as text) does.
+    pub value: String,
 }
 impl El {
     pub fn new(r: &str, role: &str, name: &str) -> Self {
@@ -64,6 +67,7 @@ impl El {
             role: role.into(),
             name: name.into(),
             attrs: HashMap::new(),
+            value: String::new(),
         }
     }
     pub fn attr(mut self, key: &str, value: &str) -> Self {
@@ -187,7 +191,10 @@ impl State {
                     .page
                     .elements
                     .iter()
-                    .map(|e| format!("- {} \"{}\" [ref={}]", e.role, e.name, e.r))
+                    .map(|e| match e.value.as_str() {
+                        "" => format!("- {} \"{}\" [ref={}]", e.role, e.name, e.r),
+                        value => format!("- {} \"{}\" [ref={}]: {value}", e.role, e.name, e.r),
+                    })
                     .collect();
                 let origin = self
                     .snapshot_origin
@@ -323,6 +330,15 @@ impl State {
             ) => {
                 self.act_sent
                     .push(cmd.iter().chain(values).map(|s| s.to_string()).collect());
+                if matches!(cmd[0], "fill" | "type") {
+                    let r = target.trim_start_matches('@');
+                    if let (Some(el), Some(text)) = (
+                        self.page.elements.iter_mut().find(|e| e.r == r),
+                        values.get(1),
+                    ) {
+                        el.value = text.to_string();
+                    }
+                }
                 Some(self.act(cmd[0], target, &values[1..]))
             }
             (["press"], [key]) => {

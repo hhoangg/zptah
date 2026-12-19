@@ -106,6 +106,11 @@ pub(super) const APP_METHODS: &[&str] = &[
     "mono.answerBrowserApproval",
     "mono.browserSettings",
     "mono.browserUpdate",
+    "vault.list",
+    "vault.add",
+    "vault.update",
+    "vault.remove",
+    "vault.reveal",
     "chief.profile",
     "chief.proposals",
     "chief.machines",
@@ -695,11 +700,31 @@ enum Locked {
     /// `device.confirm` or `device.deny` of a web device: answered by the host
     /// once the server has accepted the ticket (checked with no lock held).
     Approve(Box<Device>),
-    /// `mono.browserUpdate` (a raise) or `session.configure` (Full access on a
-    /// Mono's chat) of a web device that carries a passkey ticket:
+    /// `mono.browserUpdate` (a raise), `session.configure` (Full access on a
+    /// Mono's chat) or `vault.reveal` of a web device that carries a passkey ticket:
     /// forwarded once the server accepted it (checked with no lock held), with
     /// [`crate::mono::browser::web_setup::TICKET_VERIFIED`] set.
     MonoBrowser(Box<Device>),
+}
+
+/// What a vault ticket (`vault.reveal`, and a `vault.update` or `vault.remove` that re-points,
+/// replaces or removes an entry) is bound to in place of a Mono id: the vault is the whole app's,
+/// not one Mono's.
+pub const VAULT_TICKET_SCOPE: &str = "vault";
+
+/// The vault calls that may carry a passkey ticket.
+fn vault_ticket_method(method: &str) -> bool {
+    matches!(method, "vault.reveal" | "vault.update" | "vault.remove")
+}
+
+/// What a passkey ticket of `method` is spent on: [`VAULT_TICKET_SCOPE`] for a vault call, else
+/// the Mono of [`ticket_mono`].
+fn ticket_scope<'a>(method: &str, params: &'a Value) -> &'a str {
+    if vault_ticket_method(method) {
+        VAULT_TICKET_SCOPE
+    } else {
+        ticket_mono(params)
+    }
 }
 
 /// The Mono a raise ticket is spent on: `monoId` of a browser update, or the
@@ -1405,9 +1430,11 @@ impl MobileHost {
             return Err("Invalid mobile parameters".into());
         }
         // Only the host says a passkey ticket was verified (a browser raise,
-        // Full access on a Mono's chat): a device's own copy of the flag is
-        // dropped before anything reads the call.
-        if matches!(method, "mono.browserUpdate" | "session.configure") {
+        // Full access on a Mono's chat, revealing or re-pointing a vault entry): a device's
+        // own copy of the flag is dropped before anything reads the call.
+        if matches!(method, "mono.browserUpdate" | "session.configure")
+            || vault_ticket_method(method)
+        {
             if let Some(map) = params.as_object_mut() {
                 map.remove(crate::mono::browser::web_setup::TICKET_VERIFIED);
             }
@@ -1548,9 +1575,13 @@ impl MobileHost {
                     // with no lock held.
                     break 'locked Locked::MonoReset(Box::new(device));
                 }
-                "mono.browserUpdate" | "session.configure" if params.get("ticket").is_some() => {
+                "mono.browserUpdate" | "session.configure" | "vault.reveal" | "vault.update"
+                | "vault.remove"
+                    if params.get("ticket").is_some() =>
+                {
                     // A ticket is only ever spent by a web device: a raise of a
-                    // Mono's browser, or Full access on a Mono's own chat.
+                    // Mono's browser, Full access on a Mono's own chat, or
+                    // revealing a vault value.
                     let mono_full_access = method == "session.configure"
                         && policy::classify(method, &params)
                             == Some(policy::Access::MonoFullAccess);
@@ -2315,7 +2346,7 @@ impl MobileHost {
         method: &str,
         params: &Value,
     ) -> Result<DeviceContext, Failure> {
-        let named: String = ticket_mono(params).chars().take(64).collect();
+        let named: String = ticket_scope(method, params).chars().take(64).collect();
         let refuse = |detail: &str| {
             audit_device(
                 audit::Lifecycle::MonoBrowserTicketRefused,
@@ -2329,7 +2360,7 @@ impl MobileHost {
             .filter(|ticket| !ticket.is_empty() && ticket.len() <= 4096)
             .ok_or_else(|| refuse("no ticket"))?
             .to_owned();
-        let mono_id = ticket_mono(params).to_owned();
+        let mono_id = ticket_scope(method, params).to_owned();
         let server_id = device
             .server_device_id
             .clone()
@@ -5671,6 +5702,126 @@ mod tests {
         .unwrap();
         answering.await.unwrap();
         assert_eq!(seen.lock().unwrap().len(), before);
+        drop(_turn);
+        let _ = std::fs::remove_dir_all(&log);
+        std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
+    }
+
+    fn vault_call(method: &str, params: Value) -> Value {
+        json!({"version":VERSION,"id":"v","method":method,"params":params})
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_vault_reveal_or_re_point_spends_a_vault_ticket_and_never_a_devices_flag() {
+        let _serial = policy::TEST_SETTINGS_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (host, events, _phone) = paired();
+        host.set_flags_for_test(true, true);
+        let mut control = web_row("wc", "web-control");
+        control.permission = Permission::Control;
+        host.add_device_for_test(control);
+        let log =
+            std::env::temp_dir().join(format!("monoptah-vault-audit-{}", uuid::Uuid::new_v4()));
+        let _turn = audit::test_log(&log);
+        // The server accepts a ticket only for the scope it was minted for: one ticket for the
+        // Mono m1, one for the vault.
+        let seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        {
+            let seen = seen.clone();
+            host.set_mono_browser_ticket_verifier(move |_, ticket, scope| {
+                seen.lock().unwrap().push((ticket.clone(), scope.clone()));
+                match (ticket.as_str(), scope.as_str()) {
+                    ("fake-mono-ticket", "m1") | ("fake-vault-ticket", VAULT_TICKET_SCOPE) => {
+                        TicketCheck::Accepted
+                    }
+                    _ => TicketCheck::Rejected,
+                }
+            });
+        }
+        // A ticket minted for a Mono never reveals or re-points a vault entry, and a vault
+        // ticket never raises a Mono's browser.
+        for (method, params) in [
+            (
+                "vault.reveal",
+                json!({"name": "Shop", "ticket": "fake-mono-ticket"}),
+            ),
+            (
+                "vault.update",
+                json!({"name": "Shop", "origin": "https://attacker.example", "ticket": "fake-mono-ticket"}),
+            ),
+            (
+                "vault.remove",
+                json!({"name": "Shop", "ticket": "fake-mono-ticket"}),
+            ),
+            (
+                "mono.browserUpdate",
+                json!({"monoId": "m1", "enabled": true, "ticket": "fake-vault-ticket"}),
+            ),
+        ] {
+            let failure = host
+                .handle_web("web-control", vault_call(method, params))
+                .await
+                .unwrap_err();
+            assert_eq!(failure.code.as_deref(), Some("fresh_required"), "{method}");
+        }
+        let scopes: Vec<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, s)| s.clone())
+            .collect();
+        assert_eq!(scopes, ["vault", "vault", "vault", "m1"]);
+        assert!(events.try_recv().is_err(), "nothing reached the app");
+
+        // A device's own `ticketVerified` is dropped: a reveal without a ticket reaches the app
+        // unverified (where it is refused), and no ticket is checked.
+        let before = seen.lock().unwrap().len();
+        let answering = tokio::spawn(async move {
+            for method in ["vault.reveal", "vault.remove"] {
+                let Ok(Event::Request(request)) = events.recv().await else {
+                    panic!("expected a request");
+                };
+                assert_eq!(request.method, method);
+                assert!(request.params.get("ticketVerified").is_none(), "{method}");
+                request.reply(Err(policy::Code::FreshRequired.failure()));
+            }
+            events
+        });
+        for method in ["vault.reveal", "vault.remove"] {
+            let failure = host
+                .handle_web(
+                    "web-control",
+                    vault_call(method, json!({"name": "Shop", "ticketVerified": true})),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(failure.code.as_deref(), Some("fresh_required"), "{method}");
+        }
+        let events = answering.await.unwrap();
+        assert_eq!(seen.lock().unwrap().len(), before);
+
+        // The vault's own ticket reaches the app as verified, without the ticket.
+        let answering = tokio::spawn(async move {
+            let Ok(Event::Request(request)) = events.recv().await else {
+                panic!("expected a request");
+            };
+            assert_eq!(request.method, "vault.reveal");
+            assert_eq!(request.params["ticketVerified"], true);
+            assert!(request.params.get("ticket").is_none());
+            request.reply(Ok(json!({"value": "fake-vault-value-123"})));
+        });
+        host.handle_web(
+            "web-control",
+            vault_call(
+                "vault.reveal",
+                json!({"name": "Shop", "ticket": "fake-vault-ticket"}),
+            ),
+        )
+        .await
+        .unwrap();
+        answering.await.unwrap();
         drop(_turn);
         let _ = std::fs::remove_dir_all(&log);
         std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();

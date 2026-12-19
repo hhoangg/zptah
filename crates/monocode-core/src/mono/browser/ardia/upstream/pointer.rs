@@ -943,6 +943,7 @@ impl ArdiaUpstream {
             summary: summary.clone(),
             uncheck: false,
             newline: false,
+            vault_origin: None,
         };
         // The tab URL and title, the origin rules for the page the action happens on.
         let read = self.fresh_read_rows(id, tab, &plan, true)?;
@@ -1992,6 +1993,7 @@ impl ArdiaUpstream {
             summary: ctx.plan.summary.clone(),
             uncheck: false,
             newline: false,
+            vault_origin: None,
         };
         let judged = self.evaluate_rows(id, &plan, &read, None, true)?;
         let mut ev = judged.ev;

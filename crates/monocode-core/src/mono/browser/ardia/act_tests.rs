@@ -1787,3 +1787,136 @@ fn a_second_card_of_one_call_gets_only_what_is_left_of_the_card_wait() {
     assert!(a.sent().is_empty());
     assert_eq!(a.rows_of("browser_click")[0].decision, "asked_timeout");
 }
+
+// ---- the zptah Vault ----
+
+fn vault_rows(a: &Act) -> Vec<crate::mono::action_log::Entry> {
+    let conn = rusqlite::Connection::open(&a.db).unwrap();
+    let Ok(mut stmt) = conn.prepare("SELECT json FROM mono_actions_log WHERE mono_id = ?1") else {
+        return Vec::new();
+    };
+    stmt.query_map([&a.mono], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|j| serde_json::from_str(&j.unwrap()).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_vault_entry_is_typed_without_the_mono_seeing_it_and_logged_by_name() {
+    use crate::git_credentials::Secret;
+    use crate::mono::vault::{NewEntry, Vault};
+    let a = act();
+    Vault::at(a.db.clone())
+        .add(NewEntry {
+            name: "Shop login".into(),
+            origin: "https://shop.example".into(),
+            username: "me@example.test".into(),
+            note: String::new(),
+            value: Secret::new("fake-vault-value-123".into()),
+        })
+        .unwrap();
+    a.on_login();
+    let (error, text) = a.call(
+        "browser_fill_secret",
+        json!({"ref": "e4", "entry": "shop login"}),
+    );
+    assert!(!error, "{text}");
+    assert!(
+        a.sent()
+            .iter()
+            .any(|args| args.iter().any(|v| v == "fake-vault-value-123")),
+        "the value reached the field"
+    );
+    // The Mono's answer, the browser's trail and the action log never carry the value.
+    assert!(!text.contains("fake-vault-value-123"), "{text}");
+    assert!(
+        a.rows()
+            .iter()
+            .all(|r| !r.summary.contains("fake-vault-value")
+                && !r.reason.contains("fake-vault-value"))
+    );
+    // The value went to Ardia on stdin, never in an argv (any local process can read those).
+    let calls = a.r.runner.lock().calls.clone();
+    let batch: Vec<_> = calls
+        .iter()
+        .filter(|c| c.iter().any(|v| v == "batch"))
+        .collect();
+    assert_eq!(batch.len(), 1, "{calls:?}");
+    assert!(
+        !batch[0].iter().any(|v| v.contains("fake-vault-value")),
+        "{batch:?}"
+    );
+    let inputs = a.r.runner.lock().stdin_inputs.clone();
+    assert!(
+        inputs.iter().any(|i| i.contains("fake-vault-value-123")),
+        "{inputs:?}"
+    );
+    // The page now shows the value (the fake page reflects what was filled, as a one-time code
+    // field or a shown password does), yet a later snapshot never answers it, and no screenshot
+    // is taken in this conversation.
+    let (error, snapshot) = a.call("browser_snapshot", json!({"interactive": true}));
+    assert!(!error, "{snapshot}");
+    assert!(!snapshot.contains("fake-vault-value"), "{snapshot}");
+    assert!(snapshot.contains("[vault value]"), "{snapshot}");
+    let (error, shot) = a.call("browser_screenshot", json!({}));
+    assert!(error && shot.contains("No screenshot"), "{shot}");
+    let rows = vault_rows(&a);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].action, "vault.fill");
+    assert_eq!(rows[0].class, "vault");
+    assert!(rows[0].what.contains("Shop login"), "{}", rows[0].what);
+    let json = serde_json::to_string(&rows).unwrap();
+    assert!(!json.contains("fake-vault-value"), "{json}");
+    // An unknown entry types nothing.
+    let sent = a.sent().len();
+    let (error, text) = a.call("browser_fill_secret", json!({"ref": "e4", "entry": "Nope"}));
+    assert!(error && text.contains("No vault entry"), "{text}");
+    assert_eq!(a.sent().len(), sent);
+}
+
+#[test]
+fn a_vault_value_is_typed_only_into_a_secret_field_of_its_own_site() {
+    use crate::git_credentials::Secret;
+    use crate::mono::vault::{NewEntry, Vault};
+    let a = act();
+    let vault = Vault::at(a.db.clone());
+    for (name, origin) in [
+        ("Other", "https://other.example"),
+        ("Nowhere", ""),
+        ("Shop", "shop.example"),
+    ] {
+        vault
+            .add(NewEntry {
+                name: name.into(),
+                origin: origin.into(),
+                username: String::new(),
+                note: String::new(),
+                value: Secret::new("fake-vault-value-123".into()),
+            })
+            .unwrap();
+    }
+    a.on_login();
+    // Another site's entry, an entry with no site, and a field that is not a secret type nothing.
+    for (args, why) in [
+        (json!({"ref": "e4", "entry": "Other"}), "not that site"),
+        (json!({"ref": "e4", "entry": "Nowhere"}), "has no site"),
+        (
+            json!({"ref": "e6", "entry": "Shop"}),
+            "password or one-time code field",
+        ),
+        (
+            json!({"ref": "e3", "entry": "Shop"}),
+            "password or one-time code field",
+        ),
+    ] {
+        let (error, text) = a.call("browser_fill_secret", args.clone());
+        assert!(error && text.contains(why), "{args}: {text}");
+        assert!(!text.contains("fake-vault-value"), "{text}");
+    }
+    assert!(a.sent().is_empty(), "{:?}", a.sent());
+    assert!(a.r.runner.lock().stdin_inputs.is_empty());
+    // A bare site matches it over https, into the one-time code field too.
+    let (error, text) = a.call("browser_fill_secret", json!({"ref": "e5", "entry": "Shop"}));
+    assert!(!error, "{text}");
+    assert_eq!(a.sent().len(), 1);
+}

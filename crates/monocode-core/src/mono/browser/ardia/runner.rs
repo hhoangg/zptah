@@ -155,6 +155,19 @@ pub trait Runner: Send + Sync {
         }
         self.run(args, timeout)
     }
+    /// [`Runner::run_cancellable`] with `input` written to the process's stdin, which is then
+    /// closed. For values that must never be in the argv, where any local process can read them
+    /// (`ps`): a vault value is sent this way. A runner that cannot send input refuses.
+    fn run_with_input(
+        &self,
+        args: &[String],
+        input: &[u8],
+        timeout: Duration,
+        cancel: &CancelToken,
+    ) -> Result<Output, RunFailure> {
+        let _ = (args, input, timeout, cancel);
+        Err(RunFailure::Spawn("this runner cannot send input".into()))
+    }
     /// Starts `ardia <args>` and reads its stdout as it comes.
     fn watch(&self, args: &[String]) -> Result<Box<dyn LineStream>, RunFailure>;
     /// Where the `ardia` command is, if it is installed.
@@ -275,14 +288,52 @@ impl Runner for ProcessRunner {
         timeout: Duration,
         cancel: &CancelToken,
     ) -> Result<Output, RunFailure> {
+        self.run_process(args, None, timeout, cancel)
+    }
+
+    fn run_with_input(
+        &self,
+        args: &[String],
+        input: &[u8],
+        timeout: Duration,
+        cancel: &CancelToken,
+    ) -> Result<Output, RunFailure> {
+        self.run_process(args, Some(input), timeout, cancel)
+    }
+
+    fn watch(&self, args: &[String]) -> Result<Box<dyn LineStream>, RunFailure> {
+        self.watch_process(args)
+    }
+}
+
+impl ProcessRunner {
+    fn run_process(
+        &self,
+        args: &[String],
+        input: Option<&[u8]>,
+        timeout: Duration,
+        cancel: &CancelToken,
+    ) -> Result<Output, RunFailure> {
         if cancel.is_cancelled() {
             return Err(RunFailure::Cancelled);
         }
         let mut command = self.command(args)?;
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        if input.is_some() {
+            command.stdin(Stdio::piped());
+        }
         let mut child = command
             .spawn()
             .map_err(|e| RunFailure::Spawn(e.to_string()))?;
+        if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+            // Written on a thread so a process that does not read cannot hold the call; the copy
+            // is wiped when the thread ends, and dropping the pipe closes the process's stdin.
+            let data = zeroize::Zeroizing::new(input.to_vec());
+            std::thread::spawn(move || {
+                use std::io::Write;
+                let _ = stdin.write_all(&data);
+            });
+        }
         let out = drain(child.stdout.take(), MAX_OUTPUT);
         let err = drain(child.stderr.take(), 64 * 1024);
         let deadline = Instant::now() + timeout;
@@ -314,7 +365,7 @@ impl Runner for ProcessRunner {
         })
     }
 
-    fn watch(&self, args: &[String]) -> Result<Box<dyn LineStream>, RunFailure> {
+    fn watch_process(&self, args: &[String]) -> Result<Box<dyn LineStream>, RunFailure> {
         let mut command = self.command(args)?;
         command.stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = command
@@ -476,6 +527,54 @@ impl Cli {
         &self.runner
     }
 
+    /// [`Cli::exec`] with `input` on the process's stdin (never in the argv).
+    fn exec_input(
+        &self,
+        args: Vec<String>,
+        input: &[u8],
+        timeout: Duration,
+        cancel: &CancelToken,
+    ) -> Result<Output, Failure> {
+        let Some(timeout) = super::budget::clamp(timeout) else {
+            return Err(Failure::BudgetSpent);
+        };
+        self.runner
+            .run_with_input(&args, input, timeout, cancel)
+            .map_err(|failure| match failure {
+                RunFailure::NotFound => Failure::NotInstalled,
+                RunFailure::TimedOut => Failure::TimedOut,
+                RunFailure::Cancelled => Failure::Cancelled,
+                RunFailure::TooLarge => {
+                    Failure::Malformed("the output was over the size limit".into())
+                }
+                RunFailure::Spawn(why) => Failure::Malformed(why),
+            })
+    }
+
+    /// [`Cli::browse_cancellable`] for a call whose values are secret (a vault value): the
+    /// command goes to `ardia browse --session S --json batch --bail` as one JSON line on stdin,
+    /// `[cmd..., "--", values...]`, so no value is in the argv. The reply of its one command is
+    /// answered like [`Cli::browse`]'s.
+    pub fn browse_secret(
+        &self,
+        session: &str,
+        cmd: &[&str],
+        values: &[&str],
+        timeout: Duration,
+        cancel: &CancelToken,
+    ) -> Result<Value, Failure> {
+        let args = browse_args(session, &["batch", "--bail"], &[]);
+        let line = secret_batch_line(cmd, values);
+        let out = self.exec_input(args, line.as_bytes(), timeout, cancel)?;
+        // `batch --json` answers a bare list, one `{command,success,result|error,code}` per
+        // command, not the `{success,data}` envelope of the other commands.
+        if let Ok(list @ Value::Array(_)) = serde_json::from_str::<Value>(out.stdout.trim()) {
+            return first_batch_reply(list);
+        }
+        let data = parse_browse(&out)?;
+        first_batch_reply(data)
+    }
+
     fn exec(
         &self,
         args: Vec<String>,
@@ -526,39 +625,84 @@ impl Cli {
     ) -> Result<Value, Failure> {
         let args = browse_args(session, cmd, values);
         let out = self.exec(args, timeout, cancel)?;
-        let reply: Option<Value> = serde_json::from_str(out.stdout.trim()).ok();
-        let message = |reply: &Option<Value>| {
-            reply
-                .as_ref()
-                .and_then(|r| r["error"].as_str())
-                .map(str::to_owned)
-                .filter(|m| !m.is_empty())
-                .unwrap_or_else(|| first_line(&out.stderr, &out.stdout))
-        };
-        if out.code == EXIT_UNREACHABLE {
-            return Err(Failure::Unreachable(message(&reply)));
-        }
-        let Some(reply) = reply else {
-            return Err(if out.code == 0 {
-                Failure::Malformed("not JSON".into())
-            } else {
-                Failure::Refused {
-                    code: None,
-                    message: message(&None),
-                    data: Box::new(Value::Null),
-                }
-            });
-        };
-        if out.code == 0 && reply["success"] == true {
-            return Ok(reply["data"].clone());
-        }
-        Err(Failure::Refused {
-            code: reply["code"].as_str().map(str::to_owned),
-            data: Box::new(reply["data"].clone()),
-            message: message(&Some(reply)),
-        })
+        parse_browse(&out)
     }
+}
 
+/// The JSON line of a secret batch call: `[cmd..., "--", values...]`, ending with a newline. The
+/// buffer is wiped when dropped.
+pub fn secret_batch_line(cmd: &[&str], values: &[&str]) -> zeroize::Zeroizing<String> {
+    let mut words: Vec<&str> = cmd.to_vec();
+    if !values.is_empty() {
+        words.push("--");
+        words.extend_from_slice(values);
+    }
+    let mut line = serde_json::to_string(&words).unwrap_or_default();
+    line.push('\n');
+    zeroize::Zeroizing::new(line)
+}
+
+/// The reply of the one command of a batch. `ardia browse --json batch` answers a list with one
+/// item per command, `{command, success, result, error?, code?}` (checked on a real Ardia; the
+/// command is echoed with its values masked). A failed command is a refusal, like a failed
+/// [`Cli::browse`]; any other shape is malformed.
+fn first_batch_reply(data: Value) -> Result<Value, Failure> {
+    let Some(first) = data.as_array().and_then(|list| list.first()) else {
+        return Err(Failure::Malformed("the batch answered no command".into()));
+    };
+    match first.get("success").and_then(Value::as_bool) {
+        Some(true) => Ok(first["result"].clone()),
+        Some(false) => Err(Failure::Refused {
+            code: first["code"].as_str().map(str::to_owned),
+            message: first["error"]
+                .as_str()
+                .filter(|m| !m.is_empty())
+                .unwrap_or("the command failed")
+                .to_owned(),
+            data: Box::new(first["result"].clone()),
+        }),
+        None => Err(Failure::Malformed(
+            "the batch answered a command without success".into(),
+        )),
+    }
+}
+
+/// The `data` of one `ardia browse --json` reply, or why it failed.
+fn parse_browse(out: &Output) -> Result<Value, Failure> {
+    let reply: Option<Value> = serde_json::from_str(out.stdout.trim()).ok();
+    let message = |reply: &Option<Value>| {
+        reply
+            .as_ref()
+            .and_then(|r| r["error"].as_str())
+            .map(str::to_owned)
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| first_line(&out.stderr, &out.stdout))
+    };
+    if out.code == EXIT_UNREACHABLE {
+        return Err(Failure::Unreachable(message(&reply)));
+    }
+    let Some(reply) = reply else {
+        return Err(if out.code == 0 {
+            Failure::Malformed("not JSON".into())
+        } else {
+            Failure::Refused {
+                code: None,
+                message: message(&None),
+                data: Box::new(Value::Null),
+            }
+        });
+    };
+    if out.code == 0 && reply["success"] == true {
+        return Ok(reply["data"].clone());
+    }
+    Err(Failure::Refused {
+        code: reply["code"].as_str().map(str::to_owned),
+        data: Box::new(reply["data"].clone()),
+        message: message(&Some(reply)),
+    })
+}
+
+impl Cli {
     /// `ardia call <method> --params J --json`: the bare result.
     pub fn call(&self, method: &str, params: &Value) -> Result<Value, Failure> {
         self.call_timeout(method, params, QUICK_TIMEOUT)
@@ -688,4 +832,46 @@ pub fn session_params(session: &str, extra: Value) -> Value {
         map.extend(extra.clone());
     }
     params
+}
+
+#[cfg(test)]
+mod secret_tests {
+    use super::*;
+
+    #[test]
+    fn a_secret_call_is_one_json_line_and_its_reply_is_unwrapped() {
+        let line = secret_batch_line(&["fill"], &["@e4", "fake \"vault\" value"]);
+        assert_eq!(
+            line.as_str(),
+            "[\"fill\",\"--\",\"@e4\",\"fake \\\"vault\\\" value\"]\n"
+        );
+        let args = browse_args("s1", &["batch", "--bail"], &[]);
+        assert!(!args.iter().any(|a| a.contains("vault")), "{args:?}");
+
+        // The shape the real `ardia browse --json batch` prints (checked against Ardia).
+        let real = json!([{"command": ["fill", "@e3", "--", "••••"], "success": true,
+            "result": {"filled": "@e3", "sensitive": true}}]);
+        assert_eq!(
+            first_batch_reply(real).unwrap(),
+            json!({"filled": "@e3", "sensitive": true})
+        );
+        let real_fail = json!([{"command": ["fill"], "success": false, "result": null,
+            "error": "Unknown ref: e99", "code": "unknown_ref"}]);
+        assert!(matches!(
+            first_batch_reply(real_fail),
+            Err(Failure::Refused { code: Some(c), .. }) if c == "unknown_ref"
+        ));
+        // Anything else is not guessed at.
+        for other in [
+            json!([]),
+            json!({"results": [{"success": true, "result": 1}]}),
+            json!({"filled": true}),
+            json!([{"result": 1}]),
+        ] {
+            assert!(
+                matches!(first_batch_reply(other.clone()), Err(Failure::Malformed(_))),
+                "{other}"
+            );
+        }
+    }
 }

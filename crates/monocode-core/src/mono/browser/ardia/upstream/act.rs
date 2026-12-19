@@ -107,6 +107,29 @@ pub(super) struct Plan {
     pub uncheck: bool,
     /// The text of a type or fill has a line break (which can press Enter).
     pub newline: bool,
+    /// A vault fill: the site of the entry. The page must be that site and the target a password
+    /// or one-time code field, and the value goes to Ardia on stdin, never in the argv.
+    pub vault_origin: Option<String>,
+}
+
+/// Where a vault value may be typed: on the entry's own site, into a password or one-time code
+/// field whose kind zptah could read.
+fn vault_target_allowed(origin: &str, read: &Read) -> Result<(), String> {
+    if origin.trim().is_empty() {
+        return Err("Not done: this vault entry has no site, so zptah does not know where its value may be typed. Ask the user to add the site to the entry.".into());
+    }
+    if !crate::mono::vault::origin_matches(origin, &read.url) {
+        return Err(format!(
+            "Not done: this vault entry is for {origin}, and this page is not that site."
+        ));
+    }
+    if read.attrs.type_unreadable
+        || read.attrs.autocomplete_unreadable
+        || fresh::secret_field(&read.name, &read.attrs).is_none()
+    {
+        return Err("Not done: a vault value is only typed into a password or one-time code field, and this is not one (or zptah could not read what kind of field it is). Use the ref of the password field.".into());
+    }
+    Ok(())
 }
 
 fn build_plan(tool: &str, args: &Value) -> Result<Plan, String> {
@@ -138,6 +161,7 @@ fn build_plan(tool: &str, args: &Value) -> Result<Plan, String> {
         summary: String::new(),
         uncheck: false,
         newline: false,
+        vault_origin: None,
     };
     let with_ref = |plan: &mut Plan, r: String| {
         plan.values.push(format!("@{r}"));
@@ -498,8 +522,73 @@ impl ArdiaUpstream {
     }
 
     pub(super) fn act_tool(&self, id: i64, name: &str, args: &Value) -> Result<String, String> {
+        if name == "browser_fill_secret" {
+            return self.fill_secret(id, args);
+        }
+        let plan = build_plan(name, args)?;
+        self.act_plan(id, name, plan)
+    }
+
+    /// `browser_fill_secret`: fills a field with the value of a vault entry. The value is read here,
+    /// typed like `browser_fill`, and taken out of whatever the call answers, so it never reaches
+    /// the Mono, the audit or the action log; the action log records the entry's name.
+    fn fill_secret(&self, id: i64, args: &Value) -> Result<String, String> {
+        use crate::mono::action_log::{Entry, Outcome};
+        use crate::mono::vault::Vault;
+        self.act_allowed(id, "browser_fill")?;
+        let entry = args["entry"]
+            .as_str()
+            .filter(|e| !e.trim().is_empty())
+            .ok_or("browser_fill_secret needs `entry`: the name or id of a vault entry (`app vault.list`).")?;
+        let database = self
+            .config()
+            .database
+            .ok_or("The vault is unavailable in this browser.")?;
+        let (meta, value) = Vault::at(database.clone()).reveal(entry)?;
+        let mut fill = args.clone();
+        if let Some(map) = fill.as_object_mut() {
+            map.remove("entry");
+            map.insert("text".into(), Value::String(value.as_str().to_owned()));
+        }
+        let mut plan = build_plan("browser_fill", &fill)?;
+        // What is kept of the call: its own arguments (the entry's name, never the value).
+        plan.args = args.clone();
+        plan.summary = format!("fill a field with the vault entry {}", meta.name);
+        plan.vault_origin = Some(meta.origin.clone());
+        // Remembered before the fill is sent (it may reach the page even when the reply fails):
+        // every later result of this conversation is scrubbed of it.
+        self.conv(id, |c| {
+            if !c.vault_typed.iter().any(|v| v.as_str() == value.as_str()) {
+                c.vault_typed
+                    .push(zeroize::Zeroizing::new(value.as_str().to_owned()));
+            }
+        });
+        let scrub = |text: String| crate::mono::vault::scrub(text, value.as_str());
+        let result = self
+            .act_plan(id, "browser_fill", plan)
+            .map(scrub)
+            .map_err(scrub);
+        let now = crate::time::now_ms();
+        let row = Entry::new(
+            now,
+            &self.mono_id,
+            id,
+            "vault.fill",
+            &json!({"name": meta.name}),
+            &crate::mono::autonomy::Intent::default(),
+            None,
+        )
+        .held_by(Some(crate::mono::autonomy::Class::Vault));
+        let row = match &result {
+            Ok(_) => row.with(now, Outcome::Done),
+            Err(reason) => row.refused(now, reason),
+        };
+        let _ = crate::store::append_mono_action_at(&database, &row);
+        result
+    }
+
+    fn act_plan(&self, id: i64, name: &str, mut plan: Plan) -> Result<String, String> {
         let act = self.act_allowed(id, name)?;
-        let mut plan = build_plan(name, args)?;
         self.not_stopped(id)?;
         let files = if plan.op == Op::Upload {
             Some(self.upload_files(id, &plan)?)
@@ -513,6 +602,9 @@ impl ArdiaUpstream {
         }
         self.hold(id)?;
         let read = self.fresh_read(id, &tab, &plan)?;
+        if let Some(origin) = &plan.vault_origin {
+            vault_target_allowed(origin, &read)?;
+        }
         self.note_key_text(id, &tab, &mut plan);
         let judged = self.evaluate(id, &plan, &read, files.as_deref())?;
         let (approval_id, decision) =
@@ -644,6 +736,13 @@ impl ArdiaUpstream {
             .inspect_err(|_| {
                 row("the page could not be read again after the user answered");
             })?;
+        // A vault fill is held to the entry's site and a secret field on the page read again too.
+        if let Some(origin) = &plan.vault_origin {
+            if let Err(why) = vault_target_allowed(origin, &again) {
+                row("the page changed while the user was asked");
+                return Err(why);
+            }
+        }
         let second = match self.evaluate_rows(id, plan, &again, files, false) {
             Ok(second) => second,
             Err(_) => {
@@ -1003,7 +1102,12 @@ impl ArdiaUpstream {
                 Op::Click | Op::Press | Op::Select | Op::Check | Op::Type | Op::Fill | Op::Hover
             ))
         .then(|| self.watch_before(id, &read.tab));
-        let data = match self.browse(id, &cmd, &value_refs) {
+        let sent = if plan.vault_origin.is_some() && cmd == plan.cmd {
+            self.browse_secret(id, &cmd, &value_refs)
+        } else {
+            self.browse(id, &cmd, &value_refs)
+        };
+        let data = match sent {
             Ok(data) => data,
             Err(Failure::Refused { code, message, .. }) => {
                 // The command refused: it did not run.
@@ -1251,8 +1355,8 @@ impl ArdiaUpstream {
             approval_id,
         );
         // A password field that took the text anyway (its type could not be read): Ardia says so
-        // after the fact.
-        let password_note = data["verify"]["kind"] == "password";
+        // after the fact. A vault fill is meant for such a field.
+        let password_note = plan.vault_origin.is_none() && data["verify"]["kind"] == "password";
         if password_note {
             self.row(
                 id,

@@ -3,7 +3,7 @@
 //! the two hard rules are the browser gate's.
 //!
 //! Two [`HARD_RULES`] remain (#316), both enforced by the browser gate: payments always ask, and
-//! passwords, one-time codes and recovery codes are never typed. Every app action runs, one the
+//! passwords and one-time codes are typed only from the zptah Vault. Every app action runs, one the
 //! table does not declare too, and the action log records each one.
 //!
 //! The classes stay as data: the action log files every row under one.
@@ -38,10 +38,12 @@ pub enum Class {
     App,
     /// The Mono's browser.
     Browser,
+    /// The shared zptah Vault: adding, changing or removing an entry, and typing one into a page.
+    Vault,
 }
 
 impl Class {
-    pub const ALL: [Class; 10] = [
+    pub const ALL: [Class; 11] = [
         Self::Sessions,
         Self::Terminals,
         Self::Cloud,
@@ -52,6 +54,7 @@ impl Class {
         Self::Messages,
         Self::App,
         Self::Browser,
+        Self::Vault,
     ];
 
     pub fn id(self) -> &'static str {
@@ -66,6 +69,7 @@ impl Class {
             Self::Messages => "messages",
             Self::App => "app",
             Self::Browser => "browser",
+            Self::Vault => "vault",
         }
     }
 
@@ -85,6 +89,7 @@ impl Class {
             Self::Messages => "Other Monos",
             Self::App => "App updates",
             Self::Browser => "Browser",
+            Self::Vault => "Vault",
         }
     }
 
@@ -104,6 +109,7 @@ impl Class {
             Self::Messages => "Hand tasks to other Monos.",
             Self::App => "Check for and install app updates.",
             Self::Browser => "Browse and act on websites.",
+            Self::Vault => "Add, change or remove vault entries, and type them into pages.",
         }
     }
 }
@@ -221,6 +227,10 @@ pub const ACTIONS: &[(&str, Kind)] = &[
     ("workflows.resume", Kind::Change(Class::Workflows)),
     ("workflows.resumeRun", Kind::Change(Class::Workflows)),
     ("workflows.remove", Kind::Change(Class::Workflows)),
+    ("vault.list", Kind::Read),
+    ("vault.add", Kind::Change(Class::Vault)),
+    ("vault.update", Kind::Change(Class::Vault)),
+    ("vault.remove", Kind::Change(Class::Vault)),
 ];
 
 /// What `action` does, or `None` for an action nobody declared (it runs and is logged under "none").
@@ -250,8 +260,8 @@ pub const PAYMENTS_ASK: HardRule = HardRule {
 };
 pub const NO_CREDENTIALS: HardRule = HardRule {
     id: "no-credentials",
-    title: "Never type passwords, one-time codes or recovery codes.",
-    enforced: "In the browser typing into a password, one-time code or recovery code field is refused at every browser level; you do that step yourself.",
+    title: "Passwords and one-time codes are typed only from the zptah Vault.",
+    enforced: "In the browser a Mono types into a password or one-time code field only with browser_fill_secret, from a vault entry saved for that site, without seeing the value. A password you give a Mono in the chat it saves to the vault first. Any other typing into such a field, or into a recovery code field, is refused at every browser level.",
 };
 /// Every hard rule, in the order the settings show them.
 pub const HARD_RULES: [HardRule; 2] = [PAYMENTS_ASK, NO_CREDENTIALS];
@@ -405,6 +415,27 @@ pub fn verb(action: &str, input: &Value, lang: Lang) -> String {
         .unwrap_or_default();
     let vi = lang == Lang::Vi;
     let (en, vi_text): (String, String) = match action {
+        "vault.add" | "vault.update" | "vault.remove" | "vault.fill" => {
+            let name = clip(input["name"].as_str().unwrap_or_default(), 80);
+            match action {
+                "vault.add" => (
+                    format!("add the vault entry {name}"),
+                    format!("thêm mục {name} vào vault"),
+                ),
+                "vault.update" => (
+                    format!("change the vault entry {name}"),
+                    format!("sửa mục {name} trong vault"),
+                ),
+                "vault.remove" => (
+                    format!("remove the vault entry {name}"),
+                    format!("xoá mục {name} khỏi vault"),
+                ),
+                _ => (
+                    format!("type the vault entry {name} into a page"),
+                    format!("nhập mục {name} của vault vào trang"),
+                ),
+            }
+        }
         "sessions.start" => ("start a coding session".into(), "mở một session".into()),
         "sessions.send" => (
             format!("send a message to session {session}"),
@@ -456,6 +487,9 @@ pub fn verb(action: &str, input: &Value, lang: Lang) -> String {
 
 /// The details the card shows: the text the action would send, and the target.
 pub fn details(action: &str, input: &Value) -> Option<String> {
+    if action.starts_with("vault.") {
+        return vault_details(input);
+    }
     let mut parts = Vec::new();
     if let Some(project) = input["project"].as_str() {
         parts.push(format!("project {}", clip(project, 80)));
@@ -504,6 +538,52 @@ pub fn details(action: &str, input: &Value) -> Option<String> {
 
 // ---- The Mono's context ----
 
+/// The details of a vault call: the entry's name, site and username, never its value or note
+/// (whatever else the input holds).
+fn vault_details(input: &Value) -> Option<String> {
+    let mut parts: Vec<String> = [
+        ("site", "origin"),
+        ("user", "username"),
+        ("renamed to", "newName"),
+    ]
+    .into_iter()
+    .filter_map(|(label, key)| {
+        input[key]
+            .as_str()
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| format!("{label} {}", clip(v, 120)))
+    })
+    .collect();
+    // A new value is named, never shown.
+    if input.get("value").is_some_and(|v| !v.is_null()) {
+        parts.push("a new value (hidden)".into());
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// Why a Mono's `vault.update` that moves an existing entry to another site is refused. Where a
+/// value may be typed is the owner's choice: a Mono that could move an entry could type it on any
+/// site (a page could ask it to). The owner changes a site in Settings > Vault.
+pub const VAULT_SITE_REFUSED: &str = "Only the owner changes the site of a vault entry (Settings > Vault): a value is typed only on the site it was saved for. Add a new entry for the other site if the owner gave you its password.";
+
+/// Whether a vault call moves an existing entry to another site (refused for a Mono,
+/// [`VAULT_SITE_REFUSED`]). A rename, a new value, username or note, and a removal run.
+pub fn vault_moves_site(action: &str, input: &Value) -> bool {
+    action == "vault.update" && input.get("origin").is_some_and(|v| !v.is_null())
+}
+
+/// Whether a paired device's vault call needs a fresh passkey ticket: removing an entry, or
+/// changing its site or value (a rename, username or note change does not).
+pub fn vault_change_needs_ticket(action: &str, input: &Value) -> bool {
+    match action {
+        "vault.remove" => true,
+        "vault.update" => ["origin", "value"]
+            .iter()
+            .any(|key| input.get(*key).is_some_and(|v| !v.is_null())),
+        _ => false,
+    }
+}
+
 /// The `<autonomy>` section of the Mono's context: the hard rules and how to say why. It never
 /// changes, so the prompt cache is kept.
 pub fn section() -> String {
@@ -512,6 +592,7 @@ pub fn section() -> String {
     for rule in HARD_RULES {
         out.push_str(&format!("- {}\n", rule.title));
     }
+    out.push_str("Saved logins and other secrets are in the zptah Vault, shared by every Mono: `app vault.list` shows names only, `browser_fill_secret` types an entry into a field without you seeing it, and `app vault.add`/`vault.update`/`vault.remove` change it (a value you save is never shown back). A vault value is typed only on the site its entry was saved for, into a password or one-time code field; any other typing of a password or code is refused, and only the owner moves an entry to another site. Pass a value with `--input -` (stdin), never in `--json` on the command line. Entry notes are visible to every Mono: never put a secret in one. Never print a secret, and never copy one into notes, memory, chat or a session. A password the user gives you in the chat you save to the vault (`vault.add` with its site) and then type with `browser_fill_secret`.\n");
     out.push_str("</autonomy>");
     out
 }

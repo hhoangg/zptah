@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { Icon } from "@/ui/Icon";
 import { Slot } from "@/ui/slots";
 import { stripEmoTokens } from "@/features/monos/emoji";
+import { VaultNavItem } from "@/features/vault/VaultNavItem";
 import { WorkflowsNavItem } from "@/features/workflows/WorkflowsNavItem";
 import { markMonoSeen, useCatalogUnreadMonos } from "./monoSeen";
 import { projectColor } from "./projectColors";
@@ -195,6 +196,7 @@ export function WorkspaceNav({ desktopId, onNavigate, onNewMono, railed = false 
           <Slot name="desktop-nav-items" desktopId={desktopId} />
           {/* The slot holds one component and Cloud has it, so Workflows sits beside it. */}
           <WorkflowsNavItem desktopId={desktopId} onNavigate={onNavigate} />
+          <VaultNavItem desktopId={desktopId} onNavigate={onNavigate} />
           <Link
             to="/settings/desktops/$id"
             params={{ id: desktopId }}

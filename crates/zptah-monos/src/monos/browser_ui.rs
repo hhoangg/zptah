@@ -630,10 +630,8 @@ impl Monos {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let setting = mono.browser.clone().unwrap_or_default();
-        let mut sections: Vec<AnyElement> = vec![
-            note("mono-browser-subtitle", SUBTITLE, 0.55).into_any_element(),
-            hard_rules_card(),
-        ];
+        let mut sections: Vec<AnyElement> =
+            vec![note("mono-browser-subtitle", SUBTITLE, 0.55).into_any_element()];
         if let Some(error) = self.browser_ui.error.clone() {
             sections.push(alert("mono-browser-error", error).into_any_element());
         }
@@ -669,6 +667,8 @@ impl Monos {
             sections.extend(self.browser_approval_cards(mono, &setting, cx));
             sections.push(self.browser_audit_card());
         }
+        // Last, so the settings above stay in view: the list is read only.
+        sections.push(hard_rules_card());
         div()
             .id("mono-browser-page")
             .debug_selector(|| "mono-browser-page".into())
@@ -821,8 +821,8 @@ impl Monos {
     }
 }
 
-/// The hard rules every Mono keeps (`mono::autonomy::HARD_RULES`), as text: no setting changes
-/// them.
+/// The hard rules every Mono keeps (`mono::autonomy::HARD_RULES`), as text: no setting changes them.
+/// Saved passwords and codes are in Settings > Vault.
 fn hard_rules_card() -> AnyElement {
     let rules = monocode_core::mono::autonomy::HARD_RULES
         .iter()
