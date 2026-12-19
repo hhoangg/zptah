@@ -37,6 +37,7 @@ import { apiFetch, endpoint, isApiError } from "@/features/accounts/api";
 import { withFreshAuth } from "@/features/accounts/queries";
 import { withRateLimitRetry } from "@/lib/rateLimit";
 import { clearPersistedCache } from "@/data/persist";
+import { noteGrantRevoked } from "./storage";
 import { forgetDesktopLocally } from "@/features/settings/desktopLink";
 import { getLinkConnection, resetLinkConnections } from "@/link";
 import { forgetDeviceKey, getDeviceKeyInfo } from "@/link/keys";
@@ -287,6 +288,7 @@ export async function setRequestedPermission(queryClient: QueryClient, desktopId
 /** Revokes one device's grant on a desktop (fresh route). */
 export async function revokeGrant(queryClient: QueryClient, desktopId: string, deviceId: string): Promise<Grant> {
   const { grant } = await withFreshAuth(() => apiFetch(desktopEndpoints.putGrant, { params: { id: desktopId, deviceId }, body: { state: "revoked" } }));
+  noteGrantRevoked(desktopId, deviceId);
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: desktopKeys.grants(desktopId) }),
     queryClient.invalidateQueries({ queryKey: desktopKeys.list, exact: true }),
