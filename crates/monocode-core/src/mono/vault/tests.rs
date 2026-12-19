@@ -240,6 +240,10 @@ fn a_site_is_saved_as_an_origin_or_a_site_and_a_public_suffix_is_refused() {
         "co.uk",
         "com.vn",
         "github.io",
+        // Shared hosts from the browser's one list, not a second copy (#323).
+        "myshopify.com",
+        "wordpress.com",
+        "vercel.app",
         "shop..example",
         "shop_example",
     ]

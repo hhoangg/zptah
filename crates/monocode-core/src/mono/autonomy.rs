@@ -3,7 +3,7 @@
 //! the two hard rules are the browser gate's.
 //!
 //! Two [`HARD_RULES`] remain (#316), both enforced by the browser gate: payments always ask, and
-//! passwords, one-time codes and recovery codes are never typed. Every app action runs, one the
+//! passwords and one-time codes are typed only from the zptah Vault. Every app action runs, one the
 //! table does not declare too, and the action log records each one.
 //!
 //! The classes stay as data: the action log files every row under one.
