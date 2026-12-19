@@ -3,14 +3,14 @@
 //   - `/home`: always the landing page.
 //   - `/privacy`: the privacy policy of the Mono Browser (Ardia) (landing/privacy/), a plain static page.
 //   - `/product/`, `/docs/`, `/chat/`, ... (LANDING_WINDOW_ROUTES): the landing page with that window open
-//     (landing/<route>/), for everyone. `/terminal` is also an app route, so it follows the rule of `/` below.
+//     (landing/<route>/), for everyone, with or without a session cookie (none of them is an app route).
 //   - `/`: the landing page when the request has no session cookie, the SPA (the assets' index.html) when it has one.
 // Presence check only: the cookie is not validated and D1 is not touched. A stale or forged cookie gets the SPA, whose
 // own auth guard sends it to /login. Both answers vary on the cookie, so no cache may share one with the other.
 import type { Hono } from "hono";
 import type { AppEnv } from "./http.ts";
 import { readSessionToken } from "./modules/sessions/session.ts";
-import { LANDING_ROUTES_SHARED_WITH_APP, LANDING_WINDOW_ROUTES } from "./landingRoutes.ts";
+import { LANDING_WINDOW_ROUTES } from "./landingRoutes.ts";
 
 /** Where the landing build puts its page inside the assets directory (web/landing/build.mjs). */
 export const LANDING_ASSET_PATH = "/landing/";
@@ -18,8 +18,7 @@ export const LANDING_ASSET_PATH = "/landing/";
 export const PRIVACY_ASSET_PATH = "/landing/privacy/";
 
 export { LANDING_WINDOW_ROUTES } from "./landingRoutes.ts";
-/** Window routes the web app also uses: like `/`, the landing page without a session cookie and the app with one. */
-export const SHARED_WITH_APP: ReadonlySet<string> = new Set(LANDING_ROUTES_SHARED_WITH_APP);
+
 
 /** True when the request carries a non-empty `__Host-mc_session` cookie (exact name, no validation). */
 export function hasSessionCookie(request: Request): boolean {
@@ -56,11 +55,8 @@ export function landingRoutes(app: Hono<AppEnv>): void {
   // Public for everyone, cookie or not, so no Vary: Cookie and no no-store.
   app.on("GET", ["/privacy", "/privacy/"], async (c) => fetchPrivacy(c.env, c.req.raw));
   for (const route of LANDING_WINDOW_ROUTES) {
-    app.on("GET", [`/${route}`, `/${route}/`], async (c) => {
-      if (!SHARED_WITH_APP.has(route)) return fetchWindow(c.env, c.req.raw, route);
-      const res = hasSessionCookie(c.req.raw) ? await c.env.ASSETS.fetch(c.req.raw) : await fetchWindow(c.env, c.req.raw, route);
-      return withCookieVariance(res);
-    });
+    // Public for everyone, cookie or not (no window route is an app route), so no Vary: Cookie.
+    app.on("GET", [`/${route}`, `/${route}/`], async (c) => fetchWindow(c.env, c.req.raw, route));
   }
   app.on("GET", "/", async (c) => {
     const res = hasSessionCookie(c.req.raw) ? await c.env.ASSETS.fetch(c.req.raw) : await fetchLanding(c.env, c.req.raw);

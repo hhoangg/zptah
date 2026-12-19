@@ -3,8 +3,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PrecacheStrategy } from "workbox-precaching/PrecacheStrategy.js";
 import { generateURLVariations } from "workbox-precaching/utils/generateURLVariations.js";
-import { LANDING_ROUTES_SHARED_WITH_APP, LANDING_WINDOW_ROUTES } from "../../../worker/src/landingRoutes.ts";
-import { NAVIGATION_DENYLIST, NAVIGATION_FALLBACK, RUNTIME_CACHE_ROUTES, isWorkerDecidedNavigation, isNeverCached, isShellNavigation, precacheShellUnderFallback, rejectRedirectedPrecache } from "./routing";
+import { LANDING_WINDOW_ROUTES } from "../../../worker/src/landingRoutes.ts";
+import { NAVIGATION_DENYLIST, NAVIGATION_FALLBACK, RUNTIME_CACHE_ROUTES, isNeverCached, isShellNavigation, precacheShellUnderFallback, rejectRedirectedPrecache } from "./routing";
 
 const swSource = readFileSync(path.resolve(import.meta.dirname, "../sw.ts"), "utf8");
 
@@ -113,12 +113,6 @@ describe("service worker routing config", () => {
     for (const pathname of ["/docs/x", "/chat/abc/def", "/terminal/s1", "/products", "/downloads", "/chatty"]) expect(isShellNavigation(pathname), pathname).toBe(true);
   });
 
-  it("sends `/` and the landing windows the app shares (/terminal) to the network first, and nothing else", () => {
-    expect(LANDING_ROUTES_SHARED_WITH_APP).toEqual(["terminal"]);
-    for (const pathname of ["/", "/terminal", "/terminal/"]) expect(isWorkerDecidedNavigation(pathname), pathname).toBe(true);
-    for (const pathname of ["/docs/", "/app", "/terminal/s1", "/home", "/login"]) expect(isWorkerDecidedNavigation(pathname), pathname).toBe(false);
-  });
-
   it.each(["/api", "/api/me", "/relay", "/relay/x"])("never caches %s", (pathname) => {
     expect(isNeverCached(pathname)).toBe(true);
   });
@@ -134,9 +128,9 @@ describe("service worker routing config", () => {
 });
 
 describe("sw.ts wiring", () => {
-  it("registers exactly two routes: the network-first route (`/` and /terminal) and the navigation route with the denylist", () => {
+  it("registers exactly two routes: the network-first `/` route and the navigation route with the denylist", () => {
     expect(swSource.match(/registerRoute\(/g)).toHaveLength(2);
-    expect(swSource).toContain("isWorkerDecidedNavigation(url.pathname)");
+    expect(swSource).toContain("isRootNavigation(url.pathname)");
     expect(swSource).toContain("new NavigationRoute(");
     expect(swSource).toContain("denylist: [...NAVIGATION_DENYLIST]");
   });

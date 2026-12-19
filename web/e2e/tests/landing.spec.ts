@@ -1,5 +1,5 @@
 // `/` is the landing page without a session cookie and the app with one; `/home` is always the landing page; the landing's
-// window pages (`/docs/`, `/download/`, ...) are landing pages, `/terminal` like `/`; the installed app's start_url (`/app`)
+// window pages (`/docs/`, `/download/`, `/terminal`, ...) are landing pages for everyone; the installed app's start_url (`/app`)
 // goes to /login when signed out. The Worker decides (web/worker/src/landing.ts).
 import { test, expect } from "../lib/fixtures.ts";
 import { origin } from "../lib/env.ts";
@@ -78,13 +78,16 @@ test.describe("landing page routing", () => {
     await context.close();
   });
 
-  test("/terminal with a session cookie is the app; without one it is the landing's Terminal window", async ({ browser }) => {
+  test("/terminal with a session cookie is still the landing's Terminal window (the app has no /terminal route)", async ({ browser }) => {
     const context = await browser.newContext({ baseURL: origin() });
     await context.addCookies([{ name: "__Host-mc_session", value: "present-but-not-valid", domain: new URL(origin()).hostname, path: "/", httpOnly: true, secure: true }]);
     const page = await context.newPage();
-    await page.goto("/terminal");
-    await expect(page).toHaveURL(/\/login/);
-    await expect(page.locator('meta[name="zptah-window"]')).toHaveCount(0);
+    for (const target of ["/terminal", "/terminal/"]) {
+      await page.goto(target);
+      await expect(page, target).toHaveURL(new RegExp(`${target}$`));
+      await expect(page.locator('meta[name="zptah-window"]'), target).toHaveAttribute("content", "terminal");
+      await expect(page.locator('[data-win="terminal"]'), target).toBeVisible();
+    }
     await context.close();
   });
 
@@ -102,7 +105,7 @@ test.describe("landing page routing", () => {
       await page.goto(target);
       await expect(page.getByRole("heading", { level: 1, name: HEADING }), target).toBeVisible();
     }
-    // The landing's window pages are denylisted from the cached shell; /terminal goes to the Worker first (sw/routing.ts).
+    // The landing's window pages are denylisted from the cached shell (sw/routing.ts).
     for (const [target, win] of [["/docs/", "docs"], ["/download/?ref=y", "download"], ["/chat/?mono=sunny", "chat"], ["/terminal", "terminal"], ["/terminal/", "terminal"]] as const) {
       await page.goto(target);
       await expect(page.locator('meta[name="zptah-window"]'), target).toHaveAttribute("content", win);

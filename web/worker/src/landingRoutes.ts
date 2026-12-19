@@ -9,5 +9,5 @@
  */
 export const LANDING_WINDOW_ROUTES = ["product", "download", "docs", "changelog", "about", "terminal", "chat", "iphone", "adopt", "trash"] as const;
 
-/** Window routes the web app also uses: like `/`, the landing page without a session cookie and the app with one. */
-export const LANDING_ROUTES_SHARED_WITH_APP: readonly string[] = ["terminal"];
+// None of these is a route of the web app (its terminals live under /d/$desktopId/), so every one is a public landing
+// page for everyone, cookie or not. A route the app also needs would have to be taken out of this list.

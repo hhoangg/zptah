@@ -1,7 +1,7 @@
 // What the service worker may cache and answer (architecture.md 3.5, security.md). Pure data and
 // predicates, no service worker globals, so a unit test can read it and check-dist can compare it with
 // the built sw.js. sw.ts wires it into Workbox; vite.config.ts uses precacheShellUnderFallback for the precache manifest.
-import { LANDING_ROUTES_SHARED_WITH_APP, LANDING_WINDOW_ROUTES } from "../../../worker/src/landingRoutes.ts";
+import { LANDING_WINDOW_ROUTES } from "../../../worker/src/landingRoutes.ts";
 
 /**
  * The URL the shell document is precached under, and that every navigation falls back to. Not `/index.html`: the
@@ -41,7 +41,7 @@ export const rejectRedirectedPrecache = {
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
- * The window pages of the landing (`/product`, `/docs/`, ... and `/terminal`), exactly as the Worker routes them: the
+ * The window pages of the landing (`/product`, `/docs/`, `/terminal`, ...), exactly as the Worker routes them: the
  * path with or without a trailing slash, plus any query. Deeper paths (`/docs/x`) are not landing pages. Derived from the
  * Worker's own list (worker/src/landingRoutes.ts), so the Worker, the build and this denylist cannot drift.
  */
@@ -53,8 +53,7 @@ export const LANDING_WINDOW_NAVIGATION = new RegExp(`^/(${LANDING_WINDOW_ROUTES.
  * policy page (`/privacy`, a static page of the Worker, not an SPA route). `/` is the landing page when the request has no session cookie and `/home` always is, and only the Worker can tell: a cached
  * shell must not hide the landing from a signed-out visitor. The installed app starts at `/app` (the manifest), which
  * is cached like every other route. `/landing/` holds the landing's own files. The landing's window pages
- * (LANDING_WINDOW_NAVIGATION) are Worker pages too; `/terminal` among them is the landing without a cookie and the app
- * with one, so like `/` it goes to the network before the shell (isWorkerDecidedNavigation).
+ * (LANDING_WINDOW_NAVIGATION) are public Worker pages too, like `/privacy`.
  */
 export const NAVIGATION_DENYLIST: readonly RegExp[] = [
   /^\/api\//,
@@ -84,14 +83,6 @@ export function isRootNavigation(pathname: string): boolean {
   return pathname === "/";
 }
 
-/**
- * True for the navigations only the Worker can answer, because the answer depends on the session cookie: `/` and the
- * landing windows the app also uses (`/terminal`, `/terminal/`). They go to the network first and fall back to the
- * precached shell offline (rootNavigation.ts).
- */
-export function isWorkerDecidedNavigation(pathname: string): boolean {
-  return isRootNavigation(pathname) || LANDING_ROUTES_SHARED_WITH_APP.some((route) => pathname === `/${route}` || pathname === `/${route}/`);
-}
 
 /** True for paths that must never be served from or written to a cache by the service worker. */
 export function isNeverCached(pathname: string): boolean {

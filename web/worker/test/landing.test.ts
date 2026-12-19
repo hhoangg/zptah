@@ -3,7 +3,7 @@
 // built, the real build otherwise), so the pages are told apart by the `zptah-page` meta that only the landing has.
 import { describe, expect, it } from "vitest";
 import { buildCsp, COMPANION_HEADERS } from "../src/middleware/security.ts";
-import { LANDING_WINDOW_ROUTES, SHARED_WITH_APP } from "../src/landing.ts";
+import { LANDING_WINDOW_ROUTES } from "../src/landing.ts";
 import { call, ORIGIN } from "./helpers.ts";
 
 const HOST = new URL(ORIGIN).host;
@@ -98,9 +98,7 @@ describe("GET /privacy", () => {
 
 describe("the window pages of the landing (/product/, /docs/, ...)", () => {
   const windowOf = async (res: Response) => (await res.text()).match(/<meta name="zptah-window" content="([^"]+)">/)?.[1];
-  const publicRoutes = LANDING_WINDOW_ROUTES.filter((r) => !SHARED_WITH_APP.has(r));
-
-  it.each(publicRoutes)("/%s is the landing page with that window, for everyone, with or without the slash", async (route) => {
+  it.each([...LANDING_WINDOW_ROUTES])("/%s is the landing page with that window, for everyone, with or without the slash", async (route) => {
     for (const path of [`/${route}`, `/${route}/`]) {
       for (const init of [{}, cookie("__Host-mc_session")]) {
         const res = await call(path, init);
@@ -116,18 +114,6 @@ describe("the window pages of the landing (/product/, /docs/, ...)", () => {
     const res = await call("/docs/", { method: "HEAD" });
     expect(res.status).toBe(200);
     expect(await res.text()).toBe("");
-  });
-
-  it.each([...SHARED_WITH_APP])("/%s is the landing window without a session cookie and the app with one", async (route) => {
-    for (const path of [`/${route}`, `/${route}/`]) {
-      const anon = await call(path);
-      expect(await windowOf(anon), path).toBe(route);
-      expect(anon.headers.get("Vary"), path).toMatch(/\bCookie\b/);
-      expect(anon.headers.get("Cache-Control"), path).toBe("no-store");
-      const signedIn = await call(path, cookie("__Host-mc_session"));
-      expect(await kind(signedIn), path).toBe("spa");
-      expect(signedIn.headers.get("Vary"), path).toMatch(/\bCookie\b/);
-    }
   });
 
   it("keeps deeper paths under a window route on the SPA", async () => {
