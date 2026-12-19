@@ -20,7 +20,7 @@ vi.mock("@/link", async (importOriginal) => {
 });
 
 import { LinkStateScreens } from "./LinkStateScreens";
-import { REFUSED_RETRY } from "./useLazyGrant";
+import { REFUSED_RETRY_DELAYS_MS } from "./useLazyGrant";
 import { createFakeServer, desktop, FP_A, FP_B, grant, type FakeServer } from "./testServer";
 import { mountSlot } from "./testSlotMount";
 
@@ -45,8 +45,6 @@ function grantPosts(): Array<{ path: string; body: unknown }> {
 }
 
 beforeEach(() => {
-  // No automatic reconnect of a first-connect `desktop_refused` unless a test asks for it.
-  REFUSED_RETRY.delaysMs = [];
   localStorage.clear();
   resetLinkStore("d1");
   h.ensureDevice.mockResolvedValue({ deviceId: "dev1" });
@@ -350,6 +348,8 @@ describe("blocking screens", () => {
   });
 
   it.each(["revoked", "account_blocked", "key_changed", "desktop_refused", "policy"] as const)("has no trust-the-new-key control on the %s screen", async (blocked) => {
+    // A refusal on a device that asked in an earlier visit shows its screen at once (no first-connect reconnect).
+    if (blocked === "desktop_refused") localStorage.setItem(MARKER, "1");
     server.conflicts.add(`POST ${GRANT_PATH}`);
     setLink({ status: "closed", blocked, revoked: blocked === "revoked" });
     mountSlot(<LinkStateScreens />);
@@ -361,57 +361,93 @@ describe("blocking screens", () => {
 
 describe("first-connect desktop_refused", () => {
   const REFUSED: Partial<LinkState> = { status: "closed", blocked: "desktop_refused", lastError: { code: "bye" } };
+  const TOTAL_MS = REFUSED_RETRY_DELAYS_MS.reduce((sum, delay) => sum + delay, 0);
 
-  it("reconnects with a short backoff instead of showing the screen, and never treats the BYE as a revoke", async () => {
-    REFUSED_RETRY.delaysMs = [5, 5, 5];
-    install();
-    setLink(REFUSED);
-    mountSlot(<LinkStateScreens />);
-    await waitFor(() => expect(h.reconnect).toHaveBeenCalledTimes(1));
-    expect(screen.queryByRole("alertdialog")).toBeNull();
-    // The desktop learned of the device meanwhile: the second connect gets in.
-    setLink({ status: "pending", blocked: null });
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    expect(h.reconnect).toHaveBeenCalledTimes(1);
-    expect(getLinkStore("d1").getState().revoked).toBe(false);
-    expect(await screen.findByRole("alertdialog", { name: "Confirm this device on your desktop" })).toBeInTheDocument();
+  // Fake timers with the real delays: nothing here waits on a wall clock, so a missing or extra reconnect cannot hide
+  // behind a slow runner. Testing Library's `waitFor` cannot be used with them, so the tests advance the clock by hand.
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
-  it("shows the refused screen once the reconnects are used up", async () => {
-    REFUSED_RETRY.delaysMs = [5, 5];
-    install();
+  async function advance(ms: number) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  /** Mounts the screens on a refused first connect and lets the device registration and the grant POST finish. */
+  async function mountRefused() {
     setLink(REFUSED);
     mountSlot(<LinkStateScreens />);
-    for (let attempt = 1; attempt <= 2; attempt += 1) {
-      await waitFor(() => expect(h.reconnect).toHaveBeenCalledTimes(attempt));
+    await advance(0);
+    await advance(0);
+    expect(grantPosts()).toHaveLength(1);
+  }
+
+  it("reconnects with a short backoff instead of showing the screen, and never treats the BYE as a revoke", async () => {
+    install();
+    await mountRefused();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    // Attempt 1 after 500 ms, not before.
+    await advance(REFUSED_RETRY_DELAYS_MS[0]! - 1);
+    expect(h.reconnect).not.toHaveBeenCalled();
+    await advance(1);
+    expect(h.reconnect).toHaveBeenCalledTimes(1);
+    // Refused again: attempt 2 after 1 s.
+    setLink(REFUSED);
+    await advance(REFUSED_RETRY_DELAYS_MS[1]! - 1);
+    expect(h.reconnect).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(h.reconnect).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    // The desktop learned of the device meanwhile: the third connect gets in, and nothing reconnects again.
+    setLink({ status: "pending", blocked: null });
+    await advance(TOTAL_MS * 10);
+    expect(h.reconnect).toHaveBeenCalledTimes(2);
+    expect(getLinkStore("d1").getState().revoked).toBe(false);
+    expect(screen.getByRole("alertdialog", { name: "Confirm this device on your desktop" })).toBeInTheDocument();
+  });
+
+  it("shows the refused screen once the reconnects are used up, and then never reconnects again", async () => {
+    install();
+    await mountRefused();
+    for (const [index, delay] of REFUSED_RETRY_DELAYS_MS.entries()) {
       expect(screen.queryByRole("alertdialog")).toBeNull();
+      await advance(delay);
+      expect(h.reconnect).toHaveBeenCalledTimes(index + 1);
       setLink(REFUSED);
     }
-    await screen.findByRole("alertdialog", { name: "This desktop did not accept this device" });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(h.reconnect).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("alertdialog", { name: "This desktop did not accept this device" })).toBeInTheDocument();
+    await advance(TOTAL_MS * 10);
+    expect(h.reconnect).toHaveBeenCalledTimes(REFUSED_RETRY_DELAYS_MS.length);
   });
 
   it("does not reconnect on its own when the grant was requested in an earlier visit", async () => {
-    REFUSED_RETRY.delaysMs = [5, 5, 5];
     localStorage.setItem(MARKER, "1");
     install();
     setLink(REFUSED);
     mountSlot(<LinkStateScreens />);
-    await screen.findByRole("alertdialog", { name: "This desktop did not accept this device" });
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await advance(0);
+    await advance(0);
+    expect(screen.getByRole("alertdialog", { name: "This desktop did not accept this device" })).toBeInTheDocument();
+    await advance(TOTAL_MS * 10);
     expect(h.reconnect).not.toHaveBeenCalled();
   });
 
   it("does not reconnect on its own once the link was pending or ready in this mount", async () => {
-    REFUSED_RETRY.delaysMs = [5, 5, 5];
     install();
     setLink({ status: "ready", blocked: null });
     mountSlot(<LinkStateScreens />);
-    await waitFor(() => expect(grantPosts()).toHaveLength(1));
+    await advance(0);
+    await advance(0);
+    expect(grantPosts()).toHaveLength(1);
     setLink(REFUSED);
-    await screen.findByRole("alertdialog", { name: "This desktop did not accept this device" });
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await advance(0);
+    expect(screen.getByRole("alertdialog", { name: "This desktop did not accept this device" })).toBeInTheDocument();
+    await advance(TOTAL_MS * 10);
     expect(h.reconnect).not.toHaveBeenCalled();
   });
 });

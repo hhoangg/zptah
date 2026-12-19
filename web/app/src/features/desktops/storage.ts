@@ -34,7 +34,12 @@ export function markGrantRequested(desktopId: string, deviceId: string): void {
   write(grantKey(desktopId, deviceId), "1");
 }
 
-/** Grants this page revoked itself: the next connect must ask again, because the earlier "ok" of this load is stale. */
+/**
+ * Grants this page revoked itself: the next connect must ask again, because the earlier "ok" of this load is stale.
+ * Only this device's own pre-connect hook clears an entry, so revoking another device (a phone, from Settings) leaves
+ * its entry until the page reloads. That is harmless: the set lives in memory for one page load and gains one short
+ * string per revoke the person confirms with a passkey.
+ */
 const revokedHere = new Set<string>();
 
 /**

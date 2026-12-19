@@ -14,7 +14,7 @@
 //  - a first connect can lose a race the other way round: the desktop has not heard of the new device yet, closes
 //    the connection with a BYE before any `state` and the link blocks as `desktop_refused`. When the POST of this
 //    mount just answered `posted` and the link was never pending or ready, `refusedRace` keeps that screen away and
-//    the hook reconnects a few times with a short backoff (`REFUSED_RETRY`). A BYE before `state` is still never a
+//    the hook reconnects a few times with a short backoff (`REFUSED_RETRY_DELAYS_MS`). A BYE before `state` is still never a
 //    revoke and wipes nothing; the only effect is the reconnect. After the last attempt the screen shows.
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -64,8 +64,8 @@ export function requestOnce(queryClient: QueryClient, desktopId: string, deviceI
   return run;
 }
 
-/** Waits before each automatic reconnect of a first-connect `desktop_refused` (one entry per attempt). Mutable for tests only. */
-export const REFUSED_RETRY = { delaysMs: [500, 1_000, 2_000] };
+/** Waits before each automatic reconnect of a first-connect `desktop_refused` (one entry per attempt). Tests use fake timers with these real delays. */
+export const REFUSED_RETRY_DELAYS_MS: readonly number[] = [500, 1_000, 2_000];
 
 /** The relay's close code for "no grant row" (CloseCodes.REVOKED). */
 const RELAY_REVOKED_CLOSE = 4003;
@@ -151,13 +151,13 @@ export function useLazyGrant(desktopId: string): LazyGrant {
     if (phase === "known" && blocked === "revoked" && raceOpen && deviceId) void request(deviceId);
   }, [phase, blocked, raceOpen, request]);
 
-  const refusedRace = phase === "posted" && !seenLive && blocked === "desktop_refused" && refusedRetries < REFUSED_RETRY.delaysMs.length;
+  const refusedRace = phase === "posted" && !seenLive && blocked === "desktop_refused" && refusedRetries < REFUSED_RETRY_DELAYS_MS.length;
   useEffect(() => {
     if (!refusedRace) return;
     const timer = setTimeout(() => {
       setRefusedRetries((count) => count + 1);
       connection.reconnect();
-    }, REFUSED_RETRY.delaysMs[refusedRetries]);
+    }, REFUSED_RETRY_DELAYS_MS[refusedRetries]);
     return () => clearTimeout(timer);
   }, [refusedRace, refusedRetries, connection]);
 
