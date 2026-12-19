@@ -196,6 +196,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "answers",
             "skip",
             "approve",
+            "always",
         ]
         .contains(&key.as_str())
             && !value.is_string()
