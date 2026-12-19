@@ -544,7 +544,11 @@ mod tests {
         let worktree = root.join("wt");
         std::fs::create_dir_all(&admin).unwrap();
         std::fs::create_dir_all(&worktree).unwrap();
-        std::fs::write(worktree.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", admin.display()),
+        )
+        .unwrap();
         let main_path = main.to_string_lossy().into_owned();
         let worktree_path = worktree.to_string_lossy().into_owned();
         let main_project = json!({
@@ -558,13 +562,20 @@ mod tests {
             "paths": [worktree_path]
         }]);
         assert_eq!(
-            listed.known_notification_project_id(&worktree_path).as_deref(),
+            listed
+                .known_notification_project_id(&worktree_path)
+                .as_deref(),
             Some("repo:wt")
         );
         // Not listed, but it has a saved entry of its own: that entry is not orphaned.
         let mut saved = prefs(json!({}));
         saved.notification_projects = json!([main_project.clone()]);
-        saved.set_category(&format!("local:{}", path_key(&worktree_path)), "issues", true, 5);
+        saved.set_category(
+            &format!("local:{}", path_key(&worktree_path)),
+            "issues",
+            true,
+            5,
+        );
         assert_eq!(
             saved.known_notification_project_id(&worktree_path),
             Some(format!("local:{}", path_key(&worktree_path)))
@@ -573,7 +584,9 @@ mod tests {
         let mut neither = prefs(json!({}));
         neither.notification_projects = json!([main_project]);
         assert_eq!(
-            neither.known_notification_project_id(&worktree_path).as_deref(),
+            neither
+                .known_notification_project_id(&worktree_path)
+                .as_deref(),
             Some("repo:app")
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -589,7 +602,12 @@ mod tests {
             Some("/main".to_owned())
         };
         assert_eq!(cache.get("/wt", start, read).as_deref(), Some("/main"));
-        assert_eq!(cache.get("/wt", start + Duration::from_secs(5), read).as_deref(), Some("/main"));
+        assert_eq!(
+            cache
+                .get("/wt", start + Duration::from_secs(5), read)
+                .as_deref(),
+            Some("/main")
+        );
         assert_eq!(reads.get(), 1);
         // A folder with no worktree is remembered too, then looked at again after the interval.
         let none = |_: &str| {
@@ -597,7 +615,10 @@ mod tests {
             None
         };
         assert_eq!(cache.get("/plain", start, none), None);
-        assert_eq!(cache.get("/plain", start + Duration::from_secs(5), none), None);
+        assert_eq!(
+            cache.get("/plain", start + Duration::from_secs(5), none),
+            None
+        );
         assert_eq!(reads.get(), 2);
         cache.get("/wt", start + WORKTREE_CACHE_TTL, read);
         assert_eq!(reads.get(), 3);

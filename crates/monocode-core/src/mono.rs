@@ -506,7 +506,9 @@ impl Roster {
                         eprintln!("Cannot save the Mono heartbeat marker: {error}");
                     }
                 }
-                Err(error) => eprintln!("Cannot save the Mono roster after the heartbeat move: {error}"),
+                Err(error) => {
+                    eprintln!("Cannot save the Mono roster after the heartbeat move: {error}")
+                }
             }
         }
         // No turn is running at a start: peer entries a quit or crash cut off are settled.
