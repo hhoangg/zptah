@@ -189,6 +189,8 @@ pub struct Policy {
     pub blocked_origins: Vec<String>,
     /// When not empty, only these origins may be used (the Mono's allowed list).
     pub allowed_origins: Vec<String>,
+    /// The Mono's trusted sites: fully automatic, only a payment asks (`trusted_sites`).
+    pub trusted_origins: Vec<String>,
     /// `browser_upload` can run: there is a private folder for the copies of uploaded files
     /// ([`ardia::upstream::private_staging_dir`]). Without one the tool is not offered.
     pub uploads: bool,
@@ -203,6 +205,7 @@ impl Policy {
             trust,
             blocked_origins,
             allowed_origins: Vec::new(),
+            trusted_origins: Vec::new(),
             uploads: true,
             site: SiteRules::default(),
         }
@@ -220,6 +223,11 @@ impl Policy {
     /// The same rules with the Mono's allowed origins.
     pub fn with_allowed_origins(mut self, allowed: Vec<String>) -> Self {
         self.allowed_origins = allowed;
+        self
+    }
+    /// The same rules with the Mono's trusted sites.
+    pub fn with_trusted_origins(mut self, trusted: Vec<String>) -> Self {
+        self.trusted_origins = trusted;
         self
     }
     /// The decision for one `tools/call`: the read tools are allowed at every level, the act tools
@@ -495,8 +503,9 @@ pub trait Upstream: Send + Sync {
     }
     /// The run of app session `session` ended (its approval channel was dropped).
     fn run_ended(&self, _session: i64) {}
-    /// A page read in app session `session` carried an injection pattern.
-    fn injection_found(&self, _session: i64) {}
+    /// A page read in app session `session` carried an injection pattern; `page` is the address
+    /// it came from.
+    fn injection_found(&self, _session: i64, _page: &str) {}
     /// The Mono declared an intent (`browser_declare_intent`) in app session `session`; `approved`
     /// is false for one declared after a read that the user did not approve.
     fn intent_declared(&self, _session: i64, _intent: &defense::Intent, _approved: bool) {}
@@ -969,6 +978,14 @@ impl Inner {
     fn call_ardia_tool(&self, route: &str, name: &str, args: Value) -> Value {
         if let Err(reply) = self.authorize(name, &args) {
             return reply;
+        }
+        // What the Mono types is its own text: a page that shows it back (a chat site) is not
+        // judged by it.
+        if matches!(name, "browser_type" | "browser_fill") {
+            if let Some(text) = args["text"].as_str() {
+                let page = self.lock_state().page.clone();
+                self.with_turn(route, |turn| turn.note_typed(&page, text));
+            }
         }
         let result = {
             let _one_at_a_time = match self.take_turn() {

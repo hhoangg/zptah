@@ -20,6 +20,7 @@ pub mod remote;
 pub mod rules;
 
 use super::copy::{ActionDesc, CardFacts};
+use super::gate::origins::origin_of;
 use super::risk::decide::{
     decide, effective, is_risky_act, never_granted, Decision, DecisionInput,
 };
@@ -462,6 +463,12 @@ pub struct TrustState {
     /// Words read from pages in this run, with the domain they came from. Memory only.
     read_tokens: BTreeMap<String, String>,
     injection: bool,
+    /// The origins of the pages an injection pattern was found in this run (`""`: unknown).
+    injection_sources: BTreeSet<String>,
+    /// The user's trusted sites ([`super::trusted_sites`]). A pattern found on one of them does
+    /// not make a step on one of them ask: the user made the site fully automatic, and a chat or
+    /// assistant site answers in sentences that read like instructions.
+    trusted_origins: BTreeSet<String>,
     /// The grant book read once, for a check that evaluates many actions in a row (a flow).
     /// While it is held, [`TrustState::evaluate`] uses it instead of reading the book again.
     grant_snapshot: Option<BTreeMap<String, BTreeSet<Category>>>,
@@ -476,6 +483,8 @@ impl TrustState {
             task_domains: BTreeSet::new(),
             read_tokens: BTreeMap::new(),
             injection: false,
+            injection_sources: BTreeSet::new(),
+            trusted_origins: BTreeSet::new(),
             grant_snapshot: None,
         }
     }
@@ -502,6 +511,7 @@ impl TrustState {
     pub fn begin_run(&mut self, user_message: &str) {
         self.read_tokens.clear();
         self.injection = false;
+        self.injection_sources.clear();
         // A run that was not started by a message the user typed (an automation, another Mono)
         // brings no words of the user's own.
         if !user_message.trim().is_empty() {
@@ -569,7 +579,29 @@ impl TrustState {
     /// An injection pattern was found in a page of this run: every risky act and every text typed
     /// into a field asks.
     pub fn flag_injection(&mut self) {
+        self.flag_injection_from("");
+    }
+
+    /// [`Self::flag_injection`] for a pattern found in a page at `url` (`""`: unknown).
+    pub fn flag_injection_from(&mut self, url: &str) {
         self.injection = true;
+        self.injection_sources
+            .insert(origin_of(url).unwrap_or_default());
+    }
+
+    /// Sets the user's trusted sites ([`super::trusted_sites`]).
+    pub fn set_trusted_origins<'a>(&mut self, origins: impl IntoIterator<Item = &'a String>) {
+        self.trusted_origins = origins.into_iter().cloned().collect();
+    }
+
+    /// Whether the injection flag applies to a step on `url`: always, unless every pattern of the
+    /// run was found on a trusted site and the step is on one of them too.
+    fn injection_applies(&self, url: &str) -> bool {
+        if !self.injection {
+            return false;
+        }
+        let trusted = |url: &str| super::trusted_sites::covers(&self.trusted_origins, url);
+        !(trusted(url) && self.injection_sources.iter().all(|o| trusted(o)))
     }
 
     /// Whether an injection pattern was found in a page of this run.
@@ -594,7 +626,7 @@ impl TrustState {
         action: &HandAction<'_>,
     ) -> HandSignals {
         let mut out = HandSignals::default();
-        if self.injection {
+        if self.injection_applies(url) {
             out.categories.insert(Category::Injection);
         }
         let site = registrable_domain_of(url).unwrap_or_default();
@@ -772,12 +804,11 @@ impl TrustState {
             .any(|c| is_risky_act(*c));
         // After an injection, an address or a field that carries data read elsewhere is a way to
         // send it out, so it asks too.
-        if taint && (risky || self.injection) {
+        let injection = self.injection_applies(on_url);
+        if taint && (risky || injection) {
             gate.insert(Category::Tainted);
         }
-        if self.injection
-            && tier != Tier::Read
-            && (risky || matches!(a.kind, Some(ActionKind::Type(_))))
+        if injection && tier != Tier::Read && (risky || matches!(a.kind, Some(ActionKind::Type(_))))
         {
             gate.insert(Category::Injection);
         }
@@ -889,6 +920,7 @@ impl TrustState {
         self.user_message_ms.clear();
         self.read_tokens.clear();
         self.injection = false;
+        self.injection_sources.clear();
     }
 }
 

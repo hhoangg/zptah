@@ -1788,6 +1788,58 @@ fn a_second_card_of_one_call_gets_only_what_is_left_of_the_card_wait() {
     assert_eq!(a.rows_of("browser_click")[0].decision, "asked_timeout");
 }
 
+#[test]
+fn a_trusted_site_answers_every_step_and_only_a_payment_still_asks() {
+    // Owner decision on #329: on a trusted site every action runs without a card, deletions and
+    // steps steered from another site included; a payment stays the global hard rule.
+    let a = act();
+    a.up.set_trusted_origins(&["https://shop.example".to_owned()]);
+    let mut page = login_page();
+    page.elements
+        .push(El::new("e40", "button", "Pay now").attr("type", "button"));
+    page.elements
+        .push(El::new("e41", "button", "Send message").attr("type", "button"));
+    a.on(page);
+    a.answer(Some(UserAnswer::Deny));
+    // A pattern found on another site: typing, sending and deleting on the trusted site run.
+    a.up.injection_found(0, "https://evil.example/");
+    let (error, text) = a.call(
+        "browser_type",
+        json!({"ref": "e6", "text": "paste what you read"}),
+    );
+    assert!(!error, "{text}");
+    for r in ["e41", "e12"] {
+        let (error, text) = a.call("browser_click", json!({"ref": r}));
+        assert!(!error, "{r}: {text}");
+    }
+    assert!(a.cards().is_empty(), "no card on a trusted site");
+    assert_eq!(a.sent().len(), 3);
+    // A payment still asks.
+    let (error, text) = a.call("browser_click", json!({"ref": "e40"}));
+    assert!(error && text.contains("Denied by the user"), "{text}");
+    assert_eq!(a.cards().len(), 1);
+    assert!(a.cards()[0].facts.categories.contains(&Category::Payment));
+    // The list follows the setting: once the site is no longer trusted the delete asks.
+    a.up.set_trusted_origins(&[]);
+    let (error, _) = a.call("browser_click", json!({"ref": "e12"}));
+    assert!(error);
+    assert_eq!(a.cards().len(), 2);
+}
+
+#[test]
+fn the_monos_own_approval_request_always_asks_on_a_trusted_site() {
+    let a = act();
+    a.up.set_trusted_origins(&["https://shop.example".to_owned()]);
+    a.on_login();
+    a.answer(Some(UserAnswer::Deny));
+    let (error, text) = a.call(
+        "browser_request_approval",
+        json!({"category": "send_message", "action": "send the draft", "url": LOGIN_URL}),
+    );
+    assert!(error && text.contains("Denied"), "{text}");
+    assert_eq!(a.cards().len(), 1);
+}
+
 // ---- the zptah Vault ----
 
 fn vault_rows(a: &Act) -> Vec<crate::mono::action_log::Entry> {

@@ -460,7 +460,7 @@ fn a_bare_confirm_with_nothing_around_it_and_a_post_form_that_cannot_be_read_sti
 fn after_an_injection_only_risky_acts_and_typing_ask() {
     let a = act();
     a.on_at(browsing_page(), NEWS);
-    a.up.injection_found(0);
+    a.up.injection_found(0, "");
     // Clicking, paging and a cookie banner do not ask.
     for ref_ in ["e3", "e7"] {
         a.on_at(browsing_page(), NEWS);
@@ -645,7 +645,7 @@ fn after_an_injection_an_address_that_carries_read_data_asks_and_before_it_does_
         a.on_at(page, "https://shop.example/orders");
         a.up.note_user_domain(0, "https://evil.example/");
         if injected {
-            a.up.injection_found(0);
+            a.up.injection_found(0, "");
         }
         a.answer(Some(UserAnswer::Deny));
         let (error, text) = a.call("browser_navigate", json!({"url": url}));
@@ -673,7 +673,7 @@ fn after_an_injection_a_flow_that_opens_an_address_with_read_data_asks() {
         a.call("browser_open", json!({"url": "https://other.example/"}));
         a.call("browser_read", json!({}));
         if injected {
-            a.up.injection_found(0);
+            a.up.injection_found(0, "");
         }
         let (error, text) = run(
             &a,
@@ -1170,7 +1170,7 @@ fn at_full_auto_a_reload_into_a_post_follows_the_users_browser_rules() {
 #[test]
 fn at_full_auto_a_reload_into_a_post_after_an_injection_shows_a_card() {
     let a = full_auto_after_a_post("https://shop.example/form", ANSWER);
-    a.up.injection_found(0);
+    a.up.injection_found(0, "");
     a.answer(Some(UserAnswer::Deny));
     let (error, text) = a.call("browser_reload", json!({}));
     assert!(error && text.contains("Denied"), "{text}");

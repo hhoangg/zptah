@@ -83,7 +83,7 @@ impl Inner {
         }
         // Reading stays allowed; every write of the run asks (category `injection`).
         let upstream = self.lock_state().upstream.clone();
-        upstream.injection_found(self.session_of(route));
+        upstream.injection_found(self.session_of(route), source.as_deref().unwrap_or(&page));
         Ok(hits)
     }
 

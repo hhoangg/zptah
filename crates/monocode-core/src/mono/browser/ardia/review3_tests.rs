@@ -722,7 +722,7 @@ fn full_auto_still_asks_for_a_risky_step_after_an_injection_on_the_page() {
 
     // The page carried injected instructions: a plain step still needs no card, but the risky
     // click it steers toward is posted as a card, not answered by the level.
-    a.up.injection_found(0);
+    a.up.injection_found(0, "");
     let (error, text) = a.call("browser_click", json!({"ref": "e12"}));
     assert!(!error, "{text}");
     let cards = a.cards();

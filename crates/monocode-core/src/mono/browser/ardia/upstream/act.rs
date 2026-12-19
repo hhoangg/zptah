@@ -51,6 +51,7 @@ use crate::mono::browser::trust::{
     Action as TrustAction, Answer, BrowserLevel, Config as TrustConfig, Evaluation, HandAction,
     Tier,
 };
+use crate::mono::browser::trusted_sites;
 use std::collections::BTreeSet;
 use std::time::Instant;
 /// How often a card's wait renews the holds on the conversation's tabs.
@@ -315,6 +316,8 @@ impl ArdiaUpstream {
                 session,
             ))
         });
+        // The user's trusted sites follow the settings: read at every call.
+        state.set_trusted_origins(&self.trusted_origins());
         Some(f(state, &act))
     }
 
@@ -342,8 +345,48 @@ impl ArdiaUpstream {
             .unwrap_or_else(|e| e.into_inner())
             .unwrap_or(act.level)
     }
-    pub(super) fn flag_injection(&self, session: i64) {
-        self.with_trust(session, |state, _| state.flag_injection());
+    /// Sets this Mono's own trusted sites (from its browser setting).
+    pub fn set_trusted_origins(&self, origins: &[String]) {
+        *self.trusted.lock().unwrap_or_else(|e| e.into_inner()) =
+            crate::mono::browser::trusted_sites::normalize(origins);
+    }
+    /// The trusted sites in force: this Mono's and the ones for all Monos.
+    pub(super) fn trusted_origins(&self) -> Vec<String> {
+        let mut all = self
+            .trusted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for origin in crate::mono::browser::trusted_sites::global() {
+            if !all.contains(&origin) {
+                all.push(origin);
+            }
+        }
+        all
+    }
+    /// Whether the card `facts` (about `categories`) is on a trusted site, every other address it
+    /// acts on is trusted too, and nothing in it still asks there ([`trusted_sites::answers`]).
+    fn trusted_step(&self, facts: &CardFacts, categories: &BTreeSet<Category>) -> bool {
+        let trusted = self.trusted_origins();
+        if !trusted_sites::covers(&trusted, &facts.url)
+            || !facts
+                .touched_urls
+                .iter()
+                .all(|url| trusted_sites::covers(&trusted, url))
+        {
+            return false;
+        }
+        // A flow with a step zptah could not read (a script, an unknown command) is not known to
+        // stay on the trusted site.
+        if matches!(facts.action, ActionDesc::FlowRun { .. })
+            && categories.contains(&Category::Unclear)
+        {
+            return false;
+        }
+        trusted_sites::answers(categories)
+    }
+    pub(super) fn flag_injection(&self, session: i64, page: &str) {
+        self.with_trust(session, |state, _| state.flag_injection_from(page));
     }
     /// The conversation ended: its grants and what the gate remembered end, its cards are
     /// withdrawn.
@@ -998,9 +1041,23 @@ impl ArdiaUpstream {
         } else {
             ev.tier
         };
-        if self
-            .level_now(act)
-            .answers_itself(&ev.categories, &facts, tier)
+        let level = self.level_now(act);
+        if level.answers_itself(&ev.categories, &facts, tier) {
+            return Ok((Answer::AutoAllowed, String::new()));
+        }
+        // A trusted site answers every step itself (see `trusted_sites`, owner decision on #329),
+        // except a payment or a rule of the user, the Mono's own approval request, a flow save
+        // (it writes into the store all Monos share), a tab takeover, and a step that also acts on
+        // an untrusted site (every address of a flow). An always-ask card is answered only for an
+        // upload (the file chooser), whose file checks run regardless.
+        if level != BrowserLevel::ReadOnly
+            && (ev.tier != Tier::Always || ev.categories.contains(&Category::Upload))
+            && tool != APPROVAL_TOOL
+            && !matches!(
+                facts.action,
+                ActionDesc::TabTransfer { .. } | ActionDesc::FlowSave { .. }
+            )
+            && self.trusted_step(&facts, &ev.categories)
         {
             return Ok((Answer::AutoAllowed, String::new()));
         }

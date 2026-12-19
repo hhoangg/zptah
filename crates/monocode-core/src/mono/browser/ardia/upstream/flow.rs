@@ -753,6 +753,11 @@ impl ArdiaUpstream {
             categories,
         );
         facts.url = cls.flow.start_url.clone();
+        // Every address the flow names: it is trusted only when all of them are.
+        facts.touched_urls = model::urls_of(&cls.flow)
+            .into_iter()
+            .map(|(url, _)| url)
+            .collect();
         facts.site_kind = site_category(&cls.flow.start_url);
         facts.purpose = req.purpose.clone();
         let summary = Self::run_summary(req, cls);

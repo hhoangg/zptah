@@ -72,6 +72,9 @@ impl PageHost for Host<'_, '_> {
     fn site_adapters(&self) -> Option<AnyView> {
         self.view.site_adapters.clone()
     }
+    fn trusted_sites(&self) -> Option<AnyView> {
+        self.view.trusted_sites.clone()
+    }
     fn group(
         &self,
         id: Option<&'static str>,

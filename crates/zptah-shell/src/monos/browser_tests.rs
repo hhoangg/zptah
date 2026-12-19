@@ -728,26 +728,36 @@ fn safety_rules_can_be_edited_and_invalid_origins_are_refused(cx: &mut TestAppCo
     // The lists are far below the fold of the test window, so the actions are called directly;
     // the buttons call the same methods.
     page.type_into("browser-blocked-add", "Bank.Example");
-    page.manager(|m, cx| m.browser_add_origin(false, cx));
+    page.manager(|m, cx| m.browser_add_origin(browser_ui::OriginList::Blocked, cx));
     let blocked = page.setting().unwrap().blocked_origins;
     assert_eq!(blocked, ["https://bank.example"]);
 
     page.type_into("browser-blocked-add", "*.wildcard.example");
-    page.manager(|m, cx| m.browser_add_origin(false, cx));
+    page.manager(|m, cx| m.browser_add_origin(browser_ui::OriginList::Blocked, cx));
     assert!(page.ui(|u| u.error().is_some()));
     assert_eq!(page.setting().unwrap().blocked_origins.len(), 1);
 
-    page.manager(|m, cx| m.browser_remove_origin(false, 0, cx));
+    page.manager(|m, cx| m.browser_remove_origin(browser_ui::OriginList::Blocked, 0, cx));
     assert!(page.setting().unwrap().blocked_origins.is_empty());
 
     page.type_into("browser-allowed-add", "https://docs.example/some/page");
-    page.manager(|m, cx| m.browser_add_origin(true, cx));
+    page.manager(|m, cx| m.browser_add_origin(browser_ui::OriginList::Allowed, cx));
     assert_eq!(
         page.setting().unwrap().allowed_origins,
         ["https://docs.example"]
     );
-    page.manager(|m, cx| m.browser_remove_origin(true, 0, cx));
+    page.manager(|m, cx| m.browser_remove_origin(browser_ui::OriginList::Allowed, 0, cx));
     assert!(page.setting().unwrap().allowed_origins.is_empty());
+
+    // Trusted sites are their own list: adding one leaves the allowed list (a restriction) empty.
+    page.type_into("browser-trusted-add", "chatgpt.com");
+    page.manager(|m, cx| m.browser_add_origin(browser_ui::OriginList::Trusted, cx));
+    let setting = page.setting().unwrap();
+    assert_eq!(setting.trusted_origins, ["https://chatgpt.com"]);
+    assert!(setting.allowed_origins.is_empty());
+    assert_eq!(setting.policy().trusted_origins, ["https://chatgpt.com"]);
+    page.manager(|m, cx| m.browser_remove_origin(browser_ui::OriginList::Trusted, 0, cx));
+    assert!(page.setting().unwrap().trusted_origins.is_empty());
 }
 
 #[gpui::test]

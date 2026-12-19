@@ -296,7 +296,7 @@ fn after_an_injection_carrying_a_reads_words_to_another_site_asks() {
         assert!(!error, "{text}");
         a.up.note_user_domain(0, "https://other.example/");
         if injected {
-            a.up.injection_found(0);
+            a.up.injection_found(0, "");
         }
         a.answer(Some(UserAnswer::Deny));
         let (error, text) = a.call(
@@ -331,7 +331,7 @@ fn a_read_whose_arguments_carry_another_sites_words_after_an_injection_is_refuse
         json!({"command": "demo.list", "args": {"query": "rust"}}),
     );
     assert!(!error, "{text}");
-    a.up.injection_found(0);
+    a.up.injection_found(0, "");
     let (error, text) = a.call(
         "site_read",
         json!({"command": "other.list", "args": {"query": "Quokkalicious-launch-notes"}}),
