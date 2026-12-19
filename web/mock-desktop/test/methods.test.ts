@@ -271,7 +271,7 @@ describe("Mono emoji and reset", () => {
     expect(response).toMatchObject({ ok: true, result: { resetFiles: { label: "Claude Code", supported: true } } });
   });
 
-  it("mono.profile lists the payment rule as the only hard rule", async () => {
+  it("mono.profile lists the two hard rules", async () => {
     const s = await setup();
     const response = await s.client.request("mono.profile", { monoId: "mono-example" });
     expect(response).toMatchObject({

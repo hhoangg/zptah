@@ -3,6 +3,12 @@
 use super::Preferences;
 use monocode_core::files::looks_like_project;
 use serde_json::{Value, json};
+#[cfg(not(test))]
+use std::sync::Mutex;
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 pub const CATEGORIES: [(&str, &str); 5] = [
     ("pullRequests", "Pull requests / Merge requests"),
@@ -124,6 +130,55 @@ fn linked_worktree_main(cwd: &str) -> Option<String> {
     Some(common.parent()?.to_string_lossy().into_owned())
 }
 
+/// How long a folder's worktree answer is kept. Short, so a worktree made or removed after the
+/// first look is noticed soon; long enough that a render loop does not read the disk each frame.
+const WORKTREE_CACHE_TTL: Duration = Duration::from_secs(30);
+const WORKTREE_CACHE_MAX: usize = 512;
+
+/// Answers of `linked_worktree_main` per folder, so the render path reads `.git` once per
+/// interval and not on every frame.
+#[derive(Default)]
+struct WorktreeCache {
+    seen: HashMap<String, (Instant, Option<String>)>,
+}
+
+impl WorktreeCache {
+    fn get(
+        &mut self,
+        cwd: &str,
+        now: Instant,
+        read: impl FnOnce(&str) -> Option<String>,
+    ) -> Option<String> {
+        if let Some((at, main)) = self.seen.get(cwd)
+            && now.saturating_duration_since(*at) < WORKTREE_CACHE_TTL
+        {
+            return main.clone();
+        }
+        let main = read(cwd);
+        if self.seen.len() >= WORKTREE_CACHE_MAX {
+            self.seen.clear();
+        }
+        self.seen.insert(cwd.to_owned(), (now, main.clone()));
+        main
+    }
+}
+
+#[cfg(not(test))]
+fn worktree_main(cwd: &str) -> Option<String> {
+    static CACHE: Mutex<Option<WorktreeCache>> = Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache
+        .get_or_insert_with(WorktreeCache::default)
+        .get(cwd, Instant::now(), linked_worktree_main)
+}
+
+/// Tests change the files under a path between lookups, so they read the disk every time; the
+/// cache itself is tested through `WorktreeCache`.
+#[cfg(test)]
+fn worktree_main(cwd: &str) -> Option<String> {
+    linked_worktree_main(cwd)
+}
+
 /// `path` without `.` and `..` components, resolved lexically (the folder may be gone, so no
 /// canonicalize): git 2.48 and later can write a relative `gitdir:` such as `../app/.git/worktrees/x`.
 fn normalize(path: &std::path::Path) -> std::path::PathBuf {
@@ -166,17 +221,27 @@ impl Preferences {
     /// The project a folder belongs to. A linked git worktree (for example an agent's temporary
     /// `mc-native-<id>-<ts>` folder) belongs to the project of its main working copy, so a
     /// choice made for the project also covers the worktrees made from it.
+    ///
+    /// A folder that is itself a known project, or already has a saved entry of its own, keeps
+    /// that project: the user added it, or chose its notifications, as its own.
     pub fn known_notification_project_id(&self, cwd: &str) -> Option<String> {
         if !looks_like_project(cwd) {
             return None;
         }
-        match linked_worktree_main(cwd) {
+        let key = path_key(cwd);
+        if let Some(id) = self.listed_project_id(&key) {
+            return Some(id);
+        }
+        let own = format!("local:{key}");
+        if self.project_notifications[&own].is_object() {
+            return Some(own);
+        }
+        match worktree_main(cwd) {
             Some(main) => self.project_id_of_folder(&main),
-            None => self.project_id_of_folder(cwd),
+            None => Some(own),
         }
     }
-    fn project_id_of_folder(&self, cwd: &str) -> Option<String> {
-        let key = path_key(cwd);
+    fn listed_project_id(&self, key: &str) -> Option<String> {
         self.notification_projects
             .as_array()
             .into_iter()
@@ -191,6 +256,10 @@ impl Preferences {
             })
             .and_then(|project| project["id"].as_str())
             .map(str::to_owned)
+    }
+    fn project_id_of_folder(&self, cwd: &str) -> Option<String> {
+        let key = path_key(cwd);
+        self.listed_project_id(&key)
             .or_else(|| Some(format!("local:{key}")))
     }
     /// None means muted until manually resumed. Time is milliseconds since epoch.
@@ -464,5 +533,94 @@ mod tests {
             Some("repo:app")
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_worktree_that_is_its_own_project_keeps_its_own_entry() {
+        let root = std::env::temp_dir().join(format!("zptah-notify-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let main = root.join("app");
+        let admin = main.join(".git/worktrees/wt");
+        let worktree = root.join("wt");
+        std::fs::create_dir_all(&admin).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", admin.display()),
+        )
+        .unwrap();
+        let main_path = main.to_string_lossy().into_owned();
+        let worktree_path = worktree.to_string_lossy().into_owned();
+        let main_project = json!({
+            "id": "repo:app", "name": "app", "detail": "", "kind": "repository",
+            "paths": [main_path]
+        });
+        // Listed as a project of its own: it keeps that id.
+        let mut listed = prefs(json!({}));
+        listed.notification_projects = json!([main_project.clone(), {
+            "id": "repo:wt", "name": "wt", "detail": "", "kind": "repository",
+            "paths": [worktree_path]
+        }]);
+        assert_eq!(
+            listed
+                .known_notification_project_id(&worktree_path)
+                .as_deref(),
+            Some("repo:wt")
+        );
+        // Not listed, but it has a saved entry of its own: that entry is not orphaned.
+        let mut saved = prefs(json!({}));
+        saved.notification_projects = json!([main_project.clone()]);
+        saved.set_category(
+            &format!("local:{}", path_key(&worktree_path)),
+            "issues",
+            true,
+            5,
+        );
+        assert_eq!(
+            saved.known_notification_project_id(&worktree_path),
+            Some(format!("local:{}", path_key(&worktree_path)))
+        );
+        // Neither: it belongs to the main working copy.
+        let mut neither = prefs(json!({}));
+        neither.notification_projects = json!([main_project]);
+        assert_eq!(
+            neither
+                .known_notification_project_id(&worktree_path)
+                .as_deref(),
+            Some("repo:app")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_worktree_cache_reads_a_folder_once_per_interval() {
+        let mut cache = WorktreeCache::default();
+        let start = Instant::now();
+        let reads = std::cell::Cell::new(0);
+        let read = |_: &str| {
+            reads.set(reads.get() + 1);
+            Some("/main".to_owned())
+        };
+        assert_eq!(cache.get("/wt", start, read).as_deref(), Some("/main"));
+        assert_eq!(
+            cache
+                .get("/wt", start + Duration::from_secs(5), read)
+                .as_deref(),
+            Some("/main")
+        );
+        assert_eq!(reads.get(), 1);
+        // A folder with no worktree is remembered too, then looked at again after the interval.
+        let none = |_: &str| {
+            reads.set(reads.get() + 1);
+            None
+        };
+        assert_eq!(cache.get("/plain", start, none), None);
+        assert_eq!(
+            cache.get("/plain", start + Duration::from_secs(5), none),
+            None
+        );
+        assert_eq!(reads.get(), 2);
+        cache.get("/wt", start + WORKTREE_CACHE_TTL, read);
+        assert_eq!(reads.get(), 3);
     }
 }
