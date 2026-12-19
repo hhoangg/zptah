@@ -227,7 +227,8 @@ fn sessions_answer_refuses_what_does_not_fit(cx: &mut TestAppContext) {
     view(&s, id, cx).read_with(cx, |view, cx| {
         assert!(view.mono_pending_input(cx).is_some())
     });
-    // A permission that can only be allowed for good: the Mono may allow it for the session.
+    // A permission that can only be allowed for good: approve:true alone is refused, and
+    // always:true allows it for the session.
     view(&s, id, cx).update(cx, |view, cx| {
         view.cancel_questions();
         let mut always = approval("always");
@@ -235,7 +236,17 @@ fn sessions_answer_refuses_what_does_not_fit(cx: &mut TestAppContext) {
         view.mobile_test_use_approvals(vec![always]);
         cx.notify();
     });
-    let reply = answer(&s, "for-good", json!({"sessionId":id,"approve":true}), cx).unwrap();
+    assert_eq!(
+        refused(answer(
+            &s,
+            "once",
+            json!({"sessionId":id,"approve":true}),
+            cx
+        )),
+        needs_input::ALLOW_ONCE_UNAVAILABLE
+    );
+    let input = json!({"sessionId":id,"approve":true,"always":true});
+    let reply = answer(&s, "for-good", input, cx).unwrap();
     assert_eq!(reply["result"], "approved for the session", "{reply}");
     assert!(matches!(
         controls.try_recv().unwrap().decision,

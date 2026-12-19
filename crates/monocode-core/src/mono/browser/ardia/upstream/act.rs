@@ -744,7 +744,8 @@ impl ArdiaUpstream {
             .inspect_err(|_| {
                 row("the page could not be read again after the user answered");
             })?;
-        // A vault fill is held to the entry's site and a secret field on the page read again too.
+        // A vault fill still needs a secret field on the page read again (a fill on another site
+        // went through the CredentialEntry card).
         if plan.vault_origin.is_some() {
             if let Err(why) = vault_target_allowed(&again) {
                 row("the page changed while the user was asked");

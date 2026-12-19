@@ -15,6 +15,8 @@ pub const ESCALATE_AFTER_MS: u64 = 15 * 60_000;
 pub const TEXT_MAX: usize = 4000;
 /// When a Mono answers for the user and when it asks: shared by `app help` and its standing rules.
 pub const RULE: &str = "A session you started that stops to ask (a question card or a permission prompt) is reported to you once as \"[Session needs input]\" with the question, its options and whether free text is allowed. Answer routine technical choices inside the delegated task yourself with sessions.answer (for example merge main into the branch, or the recommended option when it matches the task and your soul). Ask the user in your chat instead only when the choice touches money (a payment or a purchase) or a rule the user gave you (in your soul or memory), or when it is unclear what the user wants. You may allow a permission prompt once, or for the session with always:true when the task keeps needing it. A request unanswered for 15 minutes is shown to the user.";
+/// Why approve:true alone is refused for a prompt that has no one-time allow.
+pub const ALLOW_ONCE_UNAVAILABLE: &str = "This prompt cannot be allowed once, only for the session: pass approve:true with always:true to allow it for the session, or approve:false to deny it.";
 /// Bounds on the texts a session makes, so one request cannot flood a Mono's context.
 const TITLE_MAX: usize = 300;
 const PROMPT_MAX: usize = 4000;
@@ -292,10 +294,13 @@ pub fn resolve(pending: &Pending, input: &Value) -> Result<Resolved, String> {
             if always && !approve {
                 return Err("always:true goes with approve:true".into());
             }
-            // A prompt with no one-time allow is allowed for good either way (#316: the Mono may
-            // choose that, as the user would on the card).
-            if approve && (always || !a.can_allow_once) {
+            // Allowing for the session is the Mono's choice (#316), but only when it says so:
+            // approve:true alone is "allow once" and never widens quietly.
+            if approve && always {
                 return Ok(Resolved::AllowAlways);
+            }
+            if approve && !a.can_allow_once {
+                return Err(ALLOW_ONCE_UNAVAILABLE.into());
             }
             Ok(Resolved::Approve(approve))
         }
@@ -583,9 +588,14 @@ mod tests {
             resolve(&approval(false), &json!({"approve":false})).unwrap(),
             Resolved::Approve(false)
         );
-        // Allowing for the session is the Mono's choice too.
+        // A prompt with no one-time allow is never widened by approve:true alone.
         assert_eq!(
-            resolve(&approval(false), &json!({"approve":true})).unwrap(),
+            resolve(&approval(false), &json!({"approve":true})).unwrap_err(),
+            ALLOW_ONCE_UNAVAILABLE
+        );
+        // Allowing for the session is the Mono's choice when it says so.
+        assert_eq!(
+            resolve(&approval(false), &json!({"approve":true,"always":true})).unwrap(),
             Resolved::AllowAlways
         );
         assert_eq!(
