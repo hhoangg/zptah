@@ -340,7 +340,7 @@ impl ArdiaUpstream {
     }
     /// Whether the card `facts` (about `categories`) is on a trusted site, every other address it
     /// acts on is trusted too, and nothing in it still asks there ([`trusted_sites::answers`]).
-    fn trusted_step(&self, id: i64, facts: &CardFacts, categories: &BTreeSet<Category>) -> bool {
+    fn trusted_step(&self, facts: &CardFacts, categories: &BTreeSet<Category>) -> bool {
         let trusted = self.trusted_origins();
         if !trusted_sites::covers(&trusted, &facts.url)
             || !facts
@@ -350,10 +350,14 @@ impl ArdiaUpstream {
         {
             return false;
         }
-        let steered_from_trusted_only = self
-            .with_trust(id, |state, _| state.steered_from_trusted_only())
-            .unwrap_or(false);
-        trusted_sites::answers(categories, steered_from_trusted_only)
+        // A flow with a step zptah could not read (a script, an unknown command) is not known to
+        // stay on the trusted site.
+        if matches!(facts.action, ActionDesc::FlowRun { .. })
+            && categories.contains(&Category::Unclear)
+        {
+            return false;
+        }
+        trusted_sites::answers(categories)
     }
     pub(super) fn flag_injection(&self, session: i64, page: &str) {
         self.with_trust(session, |state, _| state.flag_injection_from(page));
@@ -933,20 +937,19 @@ impl ArdiaUpstream {
         if level.answers_itself(&ev.categories, &facts, tier) {
             return Ok((Answer::AutoAllowed, String::new()));
         }
-        // A trusted site answers an ordinary step itself (see `trusted_sites`). It never answers
-        // an always-ask card (a flow save, the Mono's own approval request, a file chooser), a tab
-        // takeover, a banking or payment site, a step that also acts on an untrusted site (every
-        // address of a flow), the hard categories, or a step a page on another site may be
-        // steering.
+        // A trusted site answers every step itself (see `trusted_sites`, owner decision on #329),
+        // except a payment or a rule of the user, the Mono's own approval request, a flow save
+        // (it writes into the store all Monos share), a tab takeover, and a step that also acts on
+        // an untrusted site (every address of a flow). An always-ask card is answered only for an
+        // upload (the file chooser), whose file checks run regardless.
         if level != BrowserLevel::ReadOnly
-            && ev.tier != Tier::Always
+            && (ev.tier != Tier::Always || ev.categories.contains(&Category::Upload))
             && tool != APPROVAL_TOOL
-            && facts.site_kind.is_none()
             && !matches!(
                 facts.action,
                 ActionDesc::TabTransfer { .. } | ActionDesc::FlowSave { .. }
             )
-            && self.trusted_step(id, &facts, &ev.categories)
+            && self.trusted_step(&facts, &ev.categories)
         {
             return Ok((Answer::AutoAllowed, String::new()));
         }

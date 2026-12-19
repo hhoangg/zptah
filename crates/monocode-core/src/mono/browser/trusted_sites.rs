@@ -1,10 +1,11 @@
-//! Trusted sites: the sites where a Mono's browser is fully automatic for ordinary steps. On a
-//! trusted site the cards about sending, posting, uploading, a blind pointer and a prompt
-//! injection found on a trusted site are answered without asking. These still ask: the categories
-//! of [`still_asks`], a step a page on another site may be steering ([`answers`]), an always-ask
-//! card (flow save, the Mono's own approval request, a file chooser), a flow that also acts on an
-//! untrusted site, and taking over the user's own open tab. Refusals (passwords, one-time codes,
-//! blocked origins, file checks of an upload) still apply.
+//! Trusted sites: the sites where a Mono's browser is fully automatic. On a trusted site every
+//! card is answered without asking, including deleting, account-security changes, banking sites
+//! and steps a page on another site may be steering (owner decision on #329, 2026-12-19). These
+//! still ask: a payment or card number (the global hard rule), a rule the user wrote to be asked,
+//! the Mono's own approval request, saving a flow into the store all Monos share, a flow that
+//! also acts on an untrusted site or has a step zptah cannot read, and taking over the user's own
+//! open tab. Refusals (passwords, one-time codes, blocked origins, file checks of an upload)
+//! still apply.
 //!
 //! This is separate from a Mono's allowed origins, which only restrict where it may go.
 //! There are two lists, joined: one for all Monos on this computer (the settings store,
@@ -17,7 +18,7 @@ use std::sync::RwLock;
 pub const GLOBAL_KEY: &str = "browser-trusted-sites";
 
 /// What the settings show above the lists.
-pub const NOTE: &str = "Trusted sites are fully automatic for ordinary steps: on them zptah approves typing, clicking, sending, posting and uploading itself, with no approval card, also when the site's own text looks like an instruction. These still ask you there: a payment or card number, deleting, password, two-step verification and recovery changes, banking and payment sites, steps zptah cannot read, saving a flow or asking you directly, a flow that also acts on another site, anything a page on another site may be steering, and a browser rule you wrote to be asked. Add only sites you fully trust.";
+pub const NOTE: &str = "Trusted sites are fully automatic: on them zptah approves every browser step itself, with no approval card, including deleting, account-security changes, banking sites and steps that text on another site may be steering. A payment still asks you, and so do a browser rule you wrote to be asked, the Mono asking you directly, saving a flow, and a flow that also acts on a site you did not trust. Add only sites you fully trust: text on any page can steer the Mono there.";
 
 static GLOBAL: RwLock<Vec<String>> = RwLock::new(Vec::new());
 
@@ -60,32 +61,21 @@ pub fn covers<'a>(trusted: impl IntoIterator<Item = &'a String>, url: &str) -> b
     trusted.into_iter().any(|t| bare(t) == origin)
 }
 
-/// The categories that still ask on a trusted site, whatever the level: a payment, a card number
-/// typed into a field (filed as credential entry), deleting, a change to the account's security,
-/// an act on a banking or payment site, a step zptah could not read (a script or unknown flow
-/// step, a form sent again), and a rule the user wrote to be asked.
+/// The categories that still ask on a trusted site: a payment and a card number typed into a
+/// field (filed as credential entry), the global hard rule, and a rule the user wrote to be asked.
+/// Everything else is answered there, also deleting, account security, banking sites and steps a
+/// page on another site may be steering (owner decision on #329, 2026-12-19: the owner accepted
+/// the prompt-injection risk on sites they trust).
 pub fn still_asks(c: Category) -> bool {
     matches!(
         c,
-        Category::Payment
-            | Category::CredentialEntry
-            | Category::Destructive
-            | Category::AccountSecurity
-            | Category::SensitiveSite
-            | Category::Unclear
-            | Category::SoulRule
+        Category::Payment | Category::CredentialEntry | Category::SoulRule
     )
 }
 
 /// Whether a card about `categories` is answered without asking because it is on a trusted site.
-/// `steered_from_trusted_only`: every prompt injection pattern of the run was found on a trusted
-/// site. When one came from anywhere else (or from an unknown page), a step the page may be
-/// steering (`Injection`) or that carries data read elsewhere (`Tainted`) still asks.
-pub fn answers(categories: &BTreeSet<Category>, steered_from_trusted_only: bool) -> bool {
-    categories.iter().all(|c| {
-        !still_asks(*c)
-            && (steered_from_trusted_only || !matches!(c, Category::Injection | Category::Tainted))
-    })
+pub fn answers(categories: &BTreeSet<Category>) -> bool {
+    !categories.iter().any(|c| still_asks(*c))
 }
 
 #[cfg(test)]
@@ -114,37 +104,27 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_steps_are_answered_and_the_hard_asks_still_ask_on_a_trusted_site() {
+    fn every_category_but_a_payment_or_a_user_rule_is_answered_on_a_trusted_site() {
         let set = |cs: &[Category]| cs.iter().copied().collect::<BTreeSet<_>>();
         for c in [
+            Category::Injection,
+            Category::Tainted,
             Category::BlindPointer,
             Category::Upload,
             Category::SendUnnamed,
-            Category::PostPublic,
-            Category::Sharing,
-        ] {
-            assert!(answers(&set(&[c]), false), "{c:?}");
-        }
-        for c in [
-            Category::Payment,
-            Category::CredentialEntry,
             Category::Destructive,
             Category::AccountSecurity,
             Category::SensitiveSite,
             Category::Unclear,
+        ] {
+            assert!(answers(&set(&[c])), "{c:?}");
+        }
+        for c in [
+            Category::Payment,
+            Category::CredentialEntry,
             Category::SoulRule,
         ] {
-            assert!(!answers(&set(&[c]), true), "{c:?}");
-            assert!(!answers(&set(&[c, Category::SendUnnamed]), true), "{c:?}");
-        }
-    }
-
-    #[test]
-    fn injection_and_carried_data_ask_unless_every_pattern_came_from_a_trusted_site() {
-        let set = |cs: &[Category]| cs.iter().copied().collect::<BTreeSet<_>>();
-        for c in [Category::Injection, Category::Tainted] {
-            assert!(answers(&set(&[c]), true), "{c:?}");
-            assert!(!answers(&set(&[c]), false), "{c:?}");
+            assert!(!answers(&set(&[c, Category::Injection])), "{c:?}");
         }
     }
 }
