@@ -122,28 +122,6 @@ pub fn origin_matches(entry_origin: &str, url: &str) -> bool {
         && (host == entry_origin || host.ends_with(&format!(".{entry_origin}")))
 }
 
-/// Public suffixes that many unrelated owners share, besides the multi-label country ones the risk
-/// table knows (`co.uk`, `com.vn` ...): a bare site equal to one of these would match every site
-/// under it.
-const SHARED_SUFFIXES: [&str; 16] = [
-    "github.io",
-    "gitlab.io",
-    "pages.dev",
-    "workers.dev",
-    "vercel.app",
-    "netlify.app",
-    "herokuapp.com",
-    "web.app",
-    "firebaseapp.com",
-    "appspot.com",
-    "blogspot.com",
-    "azurewebsites.net",
-    "cloudfront.net",
-    "amazonaws.com",
-    "onrender.com",
-    "fly.dev",
-];
-
 /// A bare site (`shop.example`): host labels only, at least two of them, and not itself a public
 /// suffix (`com`, `co.uk`, `github.io`), which would match every site under it.
 fn bare_site(site: &str) -> Result<(), String> {
@@ -159,7 +137,7 @@ fn bare_site(site: &str) -> Result<(), String> {
         return Err("The site must be a host name like shop.example, or an origin like https://shop.example.".into());
     }
     let public = labels.len() < 2
-        || SHARED_SUFFIXES.contains(&site)
+        || crate::mono::browser::risk::signals::SHARED_HOSTING.contains(&site)
         || crate::mono::browser::risk::signals::is_registrable_suffix(site);
     if public {
         return Err(format!(

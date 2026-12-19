@@ -432,7 +432,7 @@ const COMMON_TLDS: &[&str] = &["com", "net", "org", "edu", "gov", "info", "biz",
 
 /// Shared-hosting domains that look like a site under a common TLD: anyone can host a page there,
 /// so the name before the suffix says nothing about who runs the page.
-const SHARED_HOSTING: &[&str] = &[
+pub(crate) const SHARED_HOSTING: &[&str] = &[
     "github.io",
     "gitlab.io",
     "blogspot.com",
@@ -462,6 +462,12 @@ const SHARED_HOSTING: &[&str] = &[
     "azurestaticapps.net",
     "tumblr.com",
     "substack.com",
+    "pages.dev",
+    "workers.dev",
+    "vercel.app",
+    "netlify.app",
+    "web.app",
+    "fly.dev",
 ];
 
 /// The site name of a registrable domain a bare name may stand for, or `None` when it may not
