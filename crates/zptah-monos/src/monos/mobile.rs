@@ -445,7 +445,7 @@ impl Monos {
         }
         // Last, so an update refused above (a mascot, a colour, a model) leaves them as they were.
         if let Some(minutes) = heartbeat {
-            mono.heartbeat_minutes = minutes;
+            mono.set_heartbeat_minutes(minutes);
         }
         if let Some(on) = peer_messages {
             mono.accept_peer_messages = on;
