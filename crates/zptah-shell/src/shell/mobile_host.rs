@@ -6290,8 +6290,8 @@ mod tests {
         };
         let before = read(&window, cx);
         assert!(
-            before.0 > 0 && before.1,
-            "defaults: heartbeat on, peer messages on"
+            before.0 == 0 && before.1,
+            "defaults: heartbeat off, peer messages on"
         );
         let update = |params: Value, cx: &mut gpui::TestAppContext| {
             let params = params.as_object().cloned().map(|mut m| {
