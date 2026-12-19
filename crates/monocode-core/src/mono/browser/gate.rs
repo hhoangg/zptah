@@ -1054,7 +1054,8 @@ impl Inner {
         // judged by it.
         if matches!(name, "browser_type" | "browser_fill") {
             if let Some(text) = args["text"].as_str() {
-                self.with_turn(route, |turn| turn.note_typed(text));
+                let page = self.lock_state().page.clone();
+                self.with_turn(route, |turn| turn.note_typed(&page, text));
             }
         }
         let result = {

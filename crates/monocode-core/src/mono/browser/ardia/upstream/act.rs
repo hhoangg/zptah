@@ -338,6 +338,23 @@ impl ArdiaUpstream {
         }
         all
     }
+    /// Whether the card `facts` (about `categories`) is on a trusted site, every other address it
+    /// acts on is trusted too, and nothing in it still asks there ([`trusted_sites::answers`]).
+    fn trusted_step(&self, id: i64, facts: &CardFacts, categories: &BTreeSet<Category>) -> bool {
+        let trusted = self.trusted_origins();
+        if !trusted_sites::covers(&trusted, &facts.url)
+            || !facts
+                .touched_urls
+                .iter()
+                .all(|url| trusted_sites::covers(&trusted, url))
+        {
+            return false;
+        }
+        let steered_from_trusted_only = self
+            .with_trust(id, |state, _| state.steered_from_trusted_only())
+            .unwrap_or(false);
+        trusted_sites::answers(categories, steered_from_trusted_only)
+    }
     pub(super) fn flag_injection(&self, session: i64, page: &str) {
         self.with_trust(session, |state, _| state.flag_injection_from(page));
     }
@@ -916,12 +933,20 @@ impl ArdiaUpstream {
         if level.answers_itself(&ev.categories, &facts, tier) {
             return Ok((Answer::AutoAllowed, String::new()));
         }
-        // A trusted site is fully automatic: every card there is answered without asking, except a
-        // payment, a rule the user wrote and taking over the user's own tab (not about the site).
+        // A trusted site answers an ordinary step itself (see `trusted_sites`). It never answers
+        // an always-ask card (a flow save, the Mono's own approval request, a file chooser), a tab
+        // takeover, a banking or payment site, a step that also acts on an untrusted site (every
+        // address of a flow), the hard categories, or a step a page on another site may be
+        // steering.
         if level != BrowserLevel::ReadOnly
-            && !matches!(facts.action, ActionDesc::TabTransfer { .. })
-            && trusted_sites::covers(&self.trusted_origins(), &facts.url)
-            && trusted_sites::answers(&ev.categories)
+            && ev.tier != Tier::Always
+            && tool != APPROVAL_TOOL
+            && facts.site_kind.is_none()
+            && !matches!(
+                facts.action,
+                ActionDesc::TabTransfer { .. } | ActionDesc::FlowSave { .. }
+            )
+            && self.trusted_step(id, &facts, &ev.categories)
         {
             return Ok((Answer::AutoAllowed, String::new()));
         }

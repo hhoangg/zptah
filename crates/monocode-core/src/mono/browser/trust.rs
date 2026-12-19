@@ -604,6 +604,17 @@ impl TrustState {
         !(trusted(url) && self.injection_sources.iter().all(|o| trusted(o)))
     }
 
+    /// Whether every injection pattern of this run (none counts) was found on a trusted site:
+    /// only then may a trusted site answer a step the page may be steering
+    /// ([`super::trusted_sites::answers`]). A pattern of unknown origin is not trusted.
+    pub fn steered_from_trusted_only(&self) -> bool {
+        !self.injection
+            || self
+                .injection_sources
+                .iter()
+                .all(|o| super::trusted_sites::covers(&self.trusted_origins, o))
+    }
+
     /// Whether an injection pattern was found in a page of this run.
     pub fn injection_flagged(&self) -> bool {
         self.injection

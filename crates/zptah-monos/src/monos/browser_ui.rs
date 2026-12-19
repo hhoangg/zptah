@@ -78,7 +78,7 @@ impl OriginList {
 }
 
 /// The note of a Mono's trusted sites card.
-pub const TRUSTED_NOTE: &str = "Trusted sites (fully automatic): this Mono approves every browser step on these itself, with no approval card. Only a payment still asks you, and a browser rule you wrote to be asked. Sites trusted for all Monos (Settings > Browser > Trusted sites) count too. Add only sites you fully trust.";
+pub const TRUSTED_NOTE: &str = "Trusted sites (fully automatic for ordinary steps): this Mono types, clicks, sends, posts and uploads on these without an approval card, also when the site's own text looks like an instruction. A payment, deleting, account-security changes, banking sites, steps zptah cannot read, saving a flow, a flow that also acts on another site, anything a page on another site may be steering, and your own ask rules still ask. Sites trusted for all Monos (Settings > Browser > Trusted sites) count too. Add only sites you fully trust.";
 
 pub const CHOICES: [BrowserLevel; 3] = [
     BrowserLevel::ReadOnly,

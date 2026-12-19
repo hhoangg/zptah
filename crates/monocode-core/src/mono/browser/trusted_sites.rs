@@ -1,9 +1,10 @@
-//! Trusted sites: the sites where a Mono's browser is fully automatic. On a trusted site zptah
-//! posts no approval card of its own (no injection or page-steered step, blind pointer, form sent
-//! again, data from another site, upload, flow save, banking or account-security heuristics).
-//! Only a payment still asks, and a rule the user wrote to be asked and taking over the user's own
-//! open tab, which are not about the site. Refusals (passwords, one-time codes, blocked origins,
-//! file checks of an upload) still apply.
+//! Trusted sites: the sites where a Mono's browser is fully automatic for ordinary steps. On a
+//! trusted site the cards about sending, posting, uploading, a blind pointer and a prompt
+//! injection found on a trusted site are answered without asking. These still ask: the categories
+//! of [`still_asks`], a step a page on another site may be steering ([`answers`]), an always-ask
+//! card (flow save, the Mono's own approval request, a file chooser), a flow that also acts on an
+//! untrusted site, and taking over the user's own open tab. Refusals (passwords, one-time codes,
+//! blocked origins, file checks of an upload) still apply.
 //!
 //! This is separate from a Mono's allowed origins, which only restrict where it may go.
 //! There are two lists, joined: one for all Monos on this computer (the settings store,
@@ -16,7 +17,7 @@ use std::sync::RwLock;
 pub const GLOBAL_KEY: &str = "browser-trusted-sites";
 
 /// What the settings show above the lists.
-pub const NOTE: &str = "Trusted sites are fully automatic: on them zptah approves every browser step itself, with no approval card. A payment still asks you, and so does a browser rule you wrote to be asked. Add only sites you fully trust: text on a trusted site can steer the Mono without a check.";
+pub const NOTE: &str = "Trusted sites are fully automatic for ordinary steps: on them zptah approves typing, clicking, sending, posting and uploading itself, with no approval card, also when the site's own text looks like an instruction. These still ask you there: a payment or card number, deleting, password, two-step verification and recovery changes, banking and payment sites, steps zptah cannot read, saving a flow or asking you directly, a flow that also acts on another site, anything a page on another site may be steering, and a browser rule you wrote to be asked. Add only sites you fully trust.";
 
 static GLOBAL: RwLock<Vec<String>> = RwLock::new(Vec::new());
 
@@ -59,19 +60,32 @@ pub fn covers<'a>(trusted: impl IntoIterator<Item = &'a String>, url: &str) -> b
     trusted.into_iter().any(|t| bare(t) == origin)
 }
 
-/// The categories that still ask on a trusted site: a payment, and a card number typed into a
-/// field (which the classifier files as credential entry). A rule the user wrote is the user's own
-/// choice, so it asks too.
+/// The categories that still ask on a trusted site, whatever the level: a payment, a card number
+/// typed into a field (filed as credential entry), deleting, a change to the account's security,
+/// an act on a banking or payment site, a step zptah could not read (a script or unknown flow
+/// step, a form sent again), and a rule the user wrote to be asked.
 pub fn still_asks(c: Category) -> bool {
     matches!(
         c,
-        Category::Payment | Category::CredentialEntry | Category::SoulRule
+        Category::Payment
+            | Category::CredentialEntry
+            | Category::Destructive
+            | Category::AccountSecurity
+            | Category::SensitiveSite
+            | Category::Unclear
+            | Category::SoulRule
     )
 }
 
 /// Whether a card about `categories` is answered without asking because it is on a trusted site.
-pub fn answers(categories: &BTreeSet<Category>) -> bool {
-    !categories.iter().any(|c| still_asks(*c))
+/// `steered_from_trusted_only`: every prompt injection pattern of the run was found on a trusted
+/// site. When one came from anywhere else (or from an unknown page), a step the page may be
+/// steering (`Injection`) or that carries data read elsewhere (`Tainted`) still asks.
+pub fn answers(categories: &BTreeSet<Category>, steered_from_trusted_only: bool) -> bool {
+    categories.iter().all(|c| {
+        !still_asks(*c)
+            && (steered_from_trusted_only || !matches!(c, Category::Injection | Category::Tainted))
+    })
 }
 
 #[cfg(test)]
@@ -100,29 +114,37 @@ mod tests {
     }
 
     #[test]
-    fn only_a_payment_or_a_user_rule_still_asks_on_a_trusted_site() {
+    fn ordinary_steps_are_answered_and_the_hard_asks_still_ask_on_a_trusted_site() {
+        let set = |cs: &[Category]| cs.iter().copied().collect::<BTreeSet<_>>();
         for c in [
-            Category::Injection,
-            Category::Tainted,
             Category::BlindPointer,
             Category::Upload,
-            Category::SensitiveSite,
-            Category::AccountSecurity,
-            Category::Unclear,
             Category::SendUnnamed,
-            Category::Destructive,
+            Category::PostPublic,
+            Category::Sharing,
         ] {
-            assert!(answers(&[c].into_iter().collect()), "{c:?}");
+            assert!(answers(&set(&[c]), false), "{c:?}");
         }
         for c in [
             Category::Payment,
             Category::CredentialEntry,
+            Category::Destructive,
+            Category::AccountSecurity,
+            Category::SensitiveSite,
+            Category::Unclear,
             Category::SoulRule,
         ] {
-            assert!(
-                !answers(&[c, Category::Injection].into_iter().collect()),
-                "{c:?}"
-            );
+            assert!(!answers(&set(&[c]), true), "{c:?}");
+            assert!(!answers(&set(&[c, Category::SendUnnamed]), true), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn injection_and_carried_data_ask_unless_every_pattern_came_from_a_trusted_site() {
+        let set = |cs: &[Category]| cs.iter().copied().collect::<BTreeSet<_>>();
+        for c in [Category::Injection, Category::Tainted] {
+            assert!(answers(&set(&[c]), true), "{c:?}");
+            assert!(!answers(&set(&[c]), false), "{c:?}");
         }
     }
 }

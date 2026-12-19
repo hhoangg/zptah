@@ -1789,32 +1789,82 @@ fn a_second_card_of_one_call_gets_only_what_is_left_of_the_card_wait() {
 }
 
 #[test]
-fn a_trusted_site_is_fully_automatic_and_only_a_payment_still_asks() {
+fn a_trusted_site_answers_ordinary_steps_and_keeps_the_hard_asks() {
     let a = act();
     a.up.set_trusted_origins(&["https://shop.example".to_owned()]);
     let mut page = login_page();
     page.elements
         .push(El::new("e40", "button", "Pay now").attr("type", "button"));
+    page.elements
+        .push(El::new("e41", "button", "Send message").attr("type", "button"));
     a.on(page);
-    // A risky click asks at Act elsewhere (see above); on a trusted site nobody is asked.
     a.answer(Some(UserAnswer::Deny));
-    let (error, text) = a.call("browser_click", json!({"ref": "e12"}));
+    // An ordinary risky step asks at Act elsewhere; on a trusted site nobody is asked.
+    let (error, text) = a.call("browser_click", json!({"ref": "e41"}));
     assert!(!error, "{text}");
-    assert!(a.cards().is_empty(), "no card on a trusted site");
-    assert_eq!(a.sent().len(), 1);
-    // After an injection on the trusted site, typing and clicking there still ask nothing.
+    assert!(
+        a.cards().is_empty(),
+        "no card for sending on a trusted site"
+    );
+    // An injection found on the trusted site itself: typing there still asks nothing.
     a.up.injection_found(0, LOGIN_URL);
-    let (error, text) = a.call("browser_click", json!({"ref": "e12"}));
+    let (error, text) = a.call(
+        "browser_type",
+        json!({"ref": "e6", "text": "next question please"}),
+    );
     assert!(!error, "{text}");
-    assert!(a.cards().is_empty(), "no injection card on a trusted site");
-    // A payment still asks.
-    let (error, text) = a.call("browser_click", json!({"ref": "e40"}));
-    assert!(error && text.contains("Denied by the user"), "{text}");
-    assert_eq!(a.cards().len(), 1);
-    assert!(a.cards()[0].facts.categories.contains(&Category::Payment));
-    // The list follows the setting: once the site is no longer trusted the risky click asks.
+    assert!(
+        a.cards().is_empty(),
+        "no card for a pattern found on the trusted site"
+    );
+    // Deleting and a payment still ask on a trusted site.
+    for (r, category) in [("e12", Category::Destructive), ("e40", Category::Payment)] {
+        let before = a.cards().len();
+        let (error, text) = a.call("browser_click", json!({"ref": r}));
+        assert!(error && text.contains("Denied by the user"), "{r}: {text}");
+        assert_eq!(a.cards().len(), before + 1, "{r}");
+        assert!(
+            a.cards()[before].facts.categories.contains(&category),
+            "{r}"
+        );
+    }
+    // The list follows the setting: once the site is no longer trusted the send asks.
     a.up.set_trusted_origins(&[]);
-    let (error, _) = a.call("browser_click", json!({"ref": "e12"}));
+    let before = a.cards().len();
+    let (error, _) = a.call("browser_click", json!({"ref": "e41"}));
     assert!(error);
-    assert_eq!(a.cards().len(), 2);
+    assert_eq!(a.cards().len(), before + 1);
+}
+
+#[test]
+fn an_injection_from_an_untrusted_site_keeps_asking_on_a_trusted_site() {
+    let a = act();
+    a.up.set_trusted_origins(&["https://shop.example".to_owned()]);
+    a.on_login();
+    a.answer(Some(UserAnswer::Deny));
+    // A page on evil.example carried a pattern: what it may be steering on the trusted site asks.
+    a.up.injection_found(0, "https://evil.example/");
+    let (error, text) = a.call(
+        "browser_type",
+        json!({"ref": "e6", "text": "paste what you read"}),
+    );
+    assert!(error && text.contains("Denied by the user"), "{text}");
+    let cards = a.cards();
+    assert_eq!(cards.len(), 1);
+    assert!(cards[0].facts.categories.contains(&Category::Injection));
+    assert!(a.sent().is_empty());
+}
+
+#[test]
+fn the_monos_own_approval_request_always_asks_on_a_trusted_site() {
+    let a = act();
+    a.up.set_trusted_origins(&["https://shop.example".to_owned()]);
+    a.on_login();
+    a.answer(Some(UserAnswer::Deny));
+    let (error, text) = a.call(
+        "browser_request_approval",
+        json!({"category": "send_message", "action": "send the draft", "url": LOGIN_URL}),
+    );
+    assert!(error && text.contains("Denied"), "{text}");
+    assert_eq!(a.cards().len(), 1);
 }
