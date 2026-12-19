@@ -1,0 +1,9 @@
+# Generated or built: never committed.
+/build/
+/dist/
+/.local/
+/App/Generated/
+/Zptah.xcodeproj/
+/core/target/
+/App/Info.plist
+/App/Zptah.entitlements
