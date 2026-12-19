@@ -499,8 +499,14 @@ impl Roster {
             for mono in &mut roster.monos {
                 mono.set_heartbeat_minutes(0);
             }
-            if roster.monos.is_empty() || roster.save(store).is_ok() {
-                let _ = store.save_setting(HEARTBEAT_OFF_MARKER, "1");
+            match roster.save(store) {
+                Ok(()) => {
+                    if let Err(error) = store.save_setting(HEARTBEAT_OFF_MARKER, "1") {
+                        // The reset runs again at the next start.
+                        eprintln!("Cannot save the Mono heartbeat marker: {error}");
+                    }
+                }
+                Err(error) => eprintln!("Cannot save the Mono roster after the heartbeat move: {error}"),
             }
         }
         // No turn is running at a start: peer entries a quit or crash cut off are settled.
