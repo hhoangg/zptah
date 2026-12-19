@@ -1,6 +1,6 @@
 // A Mono's actions in its profile (`quickActions` of `mono.profile`): one-click buttons the user defined on the desktop.
-// Running one (`mono.runAction`, control) sends its prompt to the Mono's chat as the user's message; its task category
-// caps how far the Mono goes on its own during that turn. A read-only device sees them but cannot run them.
+// Running one (`mono.runAction`, control) sends its prompt to the Mono's chat as the user's message. A read-only device
+// sees them but cannot run them.
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { useLinkMutation } from "@/data";
@@ -40,9 +40,7 @@ export function MonoQuickActions({ desktopId, monoId, actions }: { desktopId: st
           <li key={action.id} className="flex min-h-12 items-center gap-3 px-2">
             <div className="flex min-w-0 flex-1 flex-col">
               <span className="truncate text-row">{action.name}</span>
-              <span className="truncate text-meta text-muted-text">
-                {action.unavailable ?? (action.category ? `${action.category} · ${action.levelLabel ?? ""}` : action.prompt)}
-              </span>
+              <span className="truncate text-meta text-muted-text">{action.prompt}</span>
             </div>
             {readOnly ? null : (
               <Button
@@ -51,7 +49,7 @@ export function MonoQuickActions({ desktopId, monoId, actions }: { desktopId: st
                 size="sm"
                 aria-label={`Run ${action.name}`}
                 data-testid={`mono-quick-action-${action.id}`}
-                disabled={run.isPending || action.unavailable !== null}
+                disabled={run.isPending}
                 onClick={() => void start(action)}
               >
                 <Icon name="send" size={16} />

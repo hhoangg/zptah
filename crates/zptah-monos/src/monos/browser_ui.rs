@@ -375,7 +375,6 @@ impl Monos {
         let Some(mono) = self.roster.get_mut(&id) else {
             return;
         };
-        let autonomy = mono.autonomy.clone();
         let setting = mono.browser.get_or_insert_with(MonoBrowser::default);
         let before = setting.clone();
         change(setting);
@@ -385,7 +384,7 @@ impl Monos {
         if before.server_key() != setting.server_key() {
             stop_server(&id, before.ends_sessions_when(setting));
         }
-        browser::server::servers().update_policy(&id, setting.policy_for(&autonomy));
+        browser::server::servers().update_policy(&id, setting.policy());
         self.save(cx);
         self.configure_chat_with(&id, false, cx);
         self.browser_ui.error = None;
@@ -631,8 +630,10 @@ impl Monos {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let setting = mono.browser.clone().unwrap_or_default();
-        let mut sections: Vec<AnyElement> =
-            vec![note("mono-browser-subtitle", SUBTITLE, 0.55).into_any_element()];
+        let mut sections: Vec<AnyElement> = vec![
+            note("mono-browser-subtitle", SUBTITLE, 0.55).into_any_element(),
+            hard_rules_card(),
+        ];
         if let Some(error) = self.browser_ui.error.clone() {
             sections.push(alert("mono-browser-error", error).into_any_element());
         }
@@ -818,4 +819,45 @@ impl Monos {
             let _ = store.delete_mono(id);
         }
     }
+}
+
+/// The hard rules every Mono keeps (`mono::autonomy::HARD_RULES`), as text: no setting changes
+/// them.
+fn hard_rules_card() -> AnyElement {
+    let rules = monocode_core::mono::autonomy::HARD_RULES
+        .iter()
+        .map(|rule| {
+            let id = rule.id;
+            div()
+                .debug_selector(move || format!("mono-hard-rule-{id}"))
+                .px_3()
+                .py_1()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(content(0.85))
+                        .child(rule.title),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(content(0.5))
+                        .child(rule.enforced),
+                )
+        });
+    div()
+        .id("mono-hard-rules")
+        .debug_selector(|| "mono-hard-rules".into())
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(heading(
+            "Hard rules",
+            Some("Every Mono keeps these, at every browser level."),
+        ))
+        .child(card().py_1().children(rules))
+        .into_any_element()
 }

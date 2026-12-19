@@ -1,6 +1,7 @@
 // The action log page `/d/:desktopId/monos/:monoId/profile/log`: the Mono's audit trail (`mono.actionLog`). Every
-// action of the Mono that changed something, newest first: what it did, why and based on what, the autonomy level it
-// ran at, and who approved it and when. Filtered by class and outcome. Read only: the desktop keeps the trail
+// action of the Mono that changed something, newest first: what it did, why and based on what, the level it ran at
+// when it was not Act (only rows written before levels were removed carry Observe or Propose), and who approved it
+// and when. Filtered by class and outcome. Read only: the desktop keeps the trail
 // never changes a row, keeps them 180 days and masks known secret shapes before a row is written.
 import type { MonoActionEntry } from "@monoptah/protocol";
 import { Link } from "@tanstack/react-router";
@@ -18,9 +19,11 @@ function time(at: number): string {
   return new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
-/** The meta line of a row: when, what became of it, at which level, the class and who approved it. */
+/** The meta line of a row: when, what became of it, its level (only an old Observe or Propose row), the class and who approved it. */
 export function metaLine(entry: MonoActionEntry): string {
-  const parts = [time(entry.at), entry.outcomeLabel, `${entry.levelLabel} level`, entry.classLabel];
+  const parts = [time(entry.at), entry.outcomeLabel];
+  if (entry.level !== "act") parts.push(`${entry.levelLabel} level`);
+  parts.push(entry.classLabel);
   if (entry.approverLabel) parts.push(entry.approvedAt ? `approved by ${entry.approverLabel} at ${time(entry.approvedAt)}` : entry.approverLabel);
   return parts.join(" · ");
 }

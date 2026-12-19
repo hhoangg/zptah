@@ -795,13 +795,7 @@ describe("mono.update heartbeat, peer messages and account", () => {
   });
   it("still has no key for the browser, access, paths, habits, workflows or the soul", () => {
     const keys = Object.keys(params.shape).sort();
-    // `autonomy` only lowers: the desktop refuses any raise.
-    expect(keys).toEqual(["acceptPeerMessages", "addProject", "autonomy", "color", "heartbeatMinutes", "mascot", "monoId", "name", "removeProject", "subsessions"]);
-  });
-  it("takes an autonomy change of known levels only", () => {
-    expect(params.safeParse({ monoId: "m1", autonomy: { level: "observe", classes: { terminals: "propose", sessions: null }, tasks: [{ name: "VPS", level: "observe" }] } }).success).toBe(true);
-    expect(params.safeParse({ monoId: "m1", autonomy: { level: "full" } }).success).toBe(false);
-    expect(params.safeParse({ monoId: "m1", autonomy: { tasks: [{ name: "", level: "act" }] } }).success).toBe(false);
+    expect(keys).toEqual(["acceptPeerMessages", "addProject", "color", "heartbeatMinutes", "mascot", "monoId", "name", "removeProject", "subsessions"]);
   });
 });
 
@@ -836,6 +830,15 @@ describe("mono.profile settings and browser status", () => {
     // `mono.browserSettings` reads and `mono.browserUpdate` writes, only with a one-time ticket (see their tests).
     const gated = ["mono.browserApprovals", "mono.browserSettings", "mono.browserUpdate"];
     expect(Object.keys(METHODS).filter((name) => /^mono\.(set)?[bB]rowser/.test(name) && !gated.includes(name))).toEqual([]);
+  });
+  it("reads the hard rules, and an older desktop's absence of them", () => {
+    const hardRules = [
+      { id: "payments-ask", title: "Payments always ask.", enforced: "The browser asks before any payment." },
+      { id: "no-credentials", title: "Never type passwords, one-time codes or recovery codes.", enforced: "The browser refuses those fields." },
+    ];
+    expect(result.parse({ id: "m1", hardRules, browser }).hardRules).toEqual(hardRules);
+    expect(result.parse({ id: "m1", browser }).hardRules).toBeUndefined();
+    expect(result.parse({ id: "m1", hardRules: "none" }).hardRules).toBeUndefined();
   });
 });
 
@@ -933,14 +936,14 @@ describe("mono actions", () => {
     expect(params.safeParse({ monoId: "m1", actionId: "x".repeat(65) }).success).toBe(false);
   });
 
-  it("lists the actions in the profile with their level, and ignores a malformed list", () => {
+  it("lists the actions in the profile, and ignores a malformed list", () => {
     const profile = MonoProfileResultSchema.parse({
       quickActions: [
-        { id: "qa1", name: "Review PRs", prompt: "Review", category: "Review fixes", level: "propose", levelLabel: "Propose", unavailable: null },
-        { id: "qa2", name: "Digest", prompt: "Summarize", category: null, level: null, levelLabel: null, unavailable: null },
+        { id: "qa1", name: "Review PRs", prompt: "Review" },
+        { id: "qa2", name: "Digest", prompt: "Summarize" },
       ],
     });
-    expect(profile.quickActions?.map((a) => a.level)).toEqual(["propose", null]);
+    expect(profile.quickActions?.map((a) => a.name)).toEqual(["Review PRs", "Digest"]);
     expect(MonoProfileResultSchema.parse({ quickActions: "nope" }).quickActions).toBeUndefined();
   });
 });

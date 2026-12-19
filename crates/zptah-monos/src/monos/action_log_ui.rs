@@ -1,6 +1,6 @@
 //! Settings > Action log: the Mono's audit trail (`mono::action_log`). Every action of the Mono
-//! that changes something, newest first: what it did, why and based on what, the autonomy level
-//! it ran at, and who approved it and when. The user filters it by class and outcome; nothing
+//! that changes something, newest first: what it did, why and based on what, the hard rule that
+//! asked, and who approved it and when. The user filters it by class and outcome; nothing
 //! here can change or remove a row. "Show older" reads the page before the oldest row shown, so
 //! every row the store still keeps can be reached.
 use super::*;
@@ -62,14 +62,14 @@ fn time_label(at: u64) -> String {
         .unwrap_or_default()
 }
 
-/// The meta line of a row: when, what became of it, at which level, and who approved it.
+/// The meta line of a row: when, what became of it, its class, and who approved it. A row
+/// written before the levels were removed (#316) at another level than Act still names it.
 pub(super) fn meta_line(entry: &Entry) -> String {
-    let mut parts = vec![
-        time_label(entry.at),
-        entry.outcome.label().to_owned(),
-        format!("{} level", entry.level.label()),
-        mono::action_log::class_label(&entry.class).to_owned(),
-    ];
+    let mut parts = vec![time_label(entry.at), entry.outcome.label().to_owned()];
+    if entry.level != mono::action_log::Level::Act {
+        parts.push(format!("{} level", entry.level.label()));
+    }
+    parts.push(mono::action_log::class_label(&entry.class).to_owned());
     if let Some(approver) = entry.approver {
         parts.push(match entry.approved_at {
             Some(at) => format!("approved by {} at {}", approver.label(), time_label(at)),

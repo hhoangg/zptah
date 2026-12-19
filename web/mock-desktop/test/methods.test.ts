@@ -270,4 +270,19 @@ describe("Mono emoji and reset", () => {
     const response = await s.client.request("mono.profile", { monoId: MONO_EMOJI_FIXTURE_MONO_ID });
     expect(response).toMatchObject({ ok: true, result: { resetFiles: { label: "Claude Code", supported: true } } });
   });
+
+  it("mono.profile lists the two hard rules", async () => {
+    const s = await setup();
+    const response = await s.client.request("mono.profile", { monoId: "mono-example" });
+    expect(response).toMatchObject({
+      ok: true,
+      result: {
+        hardRules: [
+          { id: "payments-ask", title: "Payments always ask." },
+          { id: "no-credentials", title: "Never type passwords, one-time codes or recovery codes." },
+        ],
+      },
+    });
+    expect((response as { result: { hardRules: unknown[] } }).result.hardRules).toHaveLength(2);
+  });
 });

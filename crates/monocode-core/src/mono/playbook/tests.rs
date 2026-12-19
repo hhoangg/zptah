@@ -1,5 +1,5 @@
 use super::*;
-use crate::mono::autonomy::{decide, Caller, Decision, Intent};
+use crate::mono::autonomy::{kind_of, Kind};
 use crate::mono::files;
 use serde_json::json;
 
@@ -56,22 +56,17 @@ fn the_nightly_check_is_off_by_default_and_toggles_one_fixed_habit() {
 }
 
 #[test]
-fn the_nightly_check_reads_but_changes_nothing_whatever_the_mono_allows() {
-    let autonomy = nightly_autonomy();
-    let intent = Intent::default();
+fn the_nightly_check_allows_reads_only() {
+    // The app refuses every nightly app call that is not a read (`zptah-monos` host gate), so
+    // what it reads must be declared a read and what it would change must not be.
     for action in [
         "sessions.send",
         "habits.add",
         "terminals.send",
         "cloud.stop",
+        "board.add",
     ] {
-        assert!(
-            matches!(
-                decide(action, &json!({}), &autonomy, &intent, Caller::Unattended),
-                Decision::Refuse(_)
-            ),
-            "{action}"
-        );
+        assert_ne!(kind_of(action), Some(Kind::Read), "{action}");
     }
     for action in [
         "board.list",
@@ -79,11 +74,7 @@ fn the_nightly_check_reads_but_changes_nothing_whatever_the_mono_allows() {
         "usage.recent",
         "playbook.read",
     ] {
-        assert_eq!(
-            decide(action, &json!({}), &autonomy, &intent, Caller::Unattended),
-            Decision::Allow,
-            "{action}"
-        );
+        assert_eq!(kind_of(action), Some(Kind::Read), "{action}");
     }
 }
 
@@ -157,17 +148,10 @@ fn only_the_nightly_check_runs_without_the_browser() {
     use crate::mono::{browser::MonoBrowser, Roster};
     let mut mono = Roster::default().create(vec!["/p".into()]).clone();
     mono.browser = Some(MonoBrowser::default());
-    mono.autonomy.level = crate::mono::autonomy::Level::Act;
     let nightly = run_mono(NIGHTLY_ID, mono.clone());
     assert!(nightly.browser.is_none());
-    // The prompt names the level the gate holds the run at, not the Mono's own.
-    assert_eq!(
-        nightly.autonomy.level,
-        crate::mono::autonomy::Level::Observe
-    );
     let other = run_mono("morning-digest", mono);
     assert!(other.browser.is_some());
-    assert_eq!(other.autonomy.level, crate::mono::autonomy::Level::Act);
     assert!(run_isolates_mcp(NIGHTLY_ID));
     assert!(!run_isolates_mcp("morning-digest"));
     assert!(!run_isolates_mcp("heartbeat"));

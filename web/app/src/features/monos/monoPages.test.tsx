@@ -647,6 +647,27 @@ describe("edit: heartbeat, messages from other Monos, browser and account", () =
     expect(screen.queryByRole("radiogroup", { name: "Heartbeat" })).toBeNull();
     expect(screen.queryByRole("switch", { name: "Messages from other Monos" })).toBeNull();
     expect(screen.queryByTestId("mono-browser-status")).toBeNull();
+    expect(screen.queryByTestId("mono-hard-rules")).toBeNull();
+  });
+
+  it("lists the desktop's two hard rules read only, with how they are enforced", async () => {
+    withSettings({
+      browser: BROWSER,
+      hardRules: [
+        { id: "payments-ask", title: "Payments always ask.", enforced: "The browser asks before any payment." },
+        { id: "no-credentials", title: "Never type passwords, one-time codes or recovery codes.", enforced: "The browser refuses typing into those fields." },
+      ],
+    });
+    mount(`/monos/${MONO}/profile/edit`, NO_BROWSER_SETUP);
+    const rules = await screen.findByTestId("mono-hard-rules");
+    expect(within(rules).getByText("Payments always ask.")).toBeInTheDocument();
+    expect(within(rules).getByText("The browser asks before any payment.")).toBeInTheDocument();
+    expect(within(rules).getByText("Never type passwords, one-time codes or recovery codes.")).toBeInTheDocument();
+    expect(within(rules).getByText("The browser refuses typing into those fields.")).toBeInTheDocument();
+    expect(rules).toHaveAccessibleName("Hard rules");
+    expect(within(rules).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(rules.closest("section")!).queryAllByRole("button")).toEqual([]);
+    expect(screen.queryByRole("textbox", { name: /password/i })).toBeNull();
   });
 
   it("sets an account for the sessions it starts from the desktop's list, by id", async () => {

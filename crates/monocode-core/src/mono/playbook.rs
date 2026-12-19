@@ -8,8 +8,7 @@
 //! The **nightly check** is an opt-in habit with a fixed id ([`NIGHTLY_ID`]), off by default. It
 //! reviews the board, the PRs and sessions the Mono tracks, and what its sessions cost, against
 //! the playbook, and reports only what needs the user; a quiet run returns `NOTHING_TO_REPORT`.
-//! It runs at Observe whatever the Mono's autonomy (`nightly_autonomy`): it reads and reports.
-use super::autonomy::{Autonomy, Level};
+//! The app refuses every app action of its run that is not a read: it reads and reports.
 use super::habits::{self, Habit, Schedule};
 use crate::agent::AccessMode;
 use serde::Serialize;
@@ -56,7 +55,7 @@ pub const NIGHTLY_INSTRUCTIONS: &str = "Review your work against your playbook (
 
 /// The provider access a habit run starts with. The nightly check reads untrusted PR and session
 /// text, so its own shell and file tools are read only too, not just its app actions (the gate
-/// holds those at Observe). Every other habit keeps full access; a triage run keeps what it has.
+/// refuses every one that is not a read). Every other habit keeps full access; a triage run keeps what it has.
 pub fn run_access(habit_id: &str, triage: bool, inherited: AccessMode) -> AccessMode {
     if habit_id == NIGHTLY_ID {
         AccessMode::ReadOnly
@@ -70,12 +69,11 @@ pub fn run_access(habit_id: &str, triage: bool, inherited: AccessMode) -> Access
 /// The Mono a habit run starts as. The nightly check runs without the Mono's browser: ReadOnly
 /// access only makes the browser gate deny a card, it does not lower the browser's level, so at
 /// "Act for me" or "Full auto" an unattended run that read untrusted text could still click,
-/// type or send. Its autonomy is Observe, as the gate holds it, so the prompt names the level the
-/// run really has. Every other habit keeps the Mono's browser and autonomy.
+/// type or send. The app's gate refuses its every app action that is not a read. Every other habit
+/// keeps the Mono's browser.
 pub fn run_mono(habit_id: &str, mut mono: crate::mono::Mono) -> crate::mono::Mono {
     if habit_id == NIGHTLY_ID {
         mono.browser = None;
-        mono.autonomy = nightly_autonomy();
     }
     mono
 }
@@ -116,14 +114,6 @@ pub fn set_nightly(root: &Path, mono: &str, on: bool, now: u64) -> Result<bool, 
         }
         Ok(nightly_on(all))
     })
-}
-
-/// The autonomy a nightly check runs at: Observe for every change, whatever the Mono's own.
-pub fn nightly_autonomy() -> Autonomy {
-    Autonomy {
-        level: Level::Observe,
-        ..Autonomy::default()
-    }
 }
 
 /// What one session's turns used since a time.

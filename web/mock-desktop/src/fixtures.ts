@@ -236,6 +236,20 @@ const mockMonoBoard = () => {
   };
 };
 
+/** The two rules the desktop's browser always enforces (`mono::hard_rules`), in the desktop's order. */
+const MOCK_HARD_RULES = [
+  {
+    id: "payments-ask",
+    title: "Payments always ask.",
+    enforced: "In the browser a payment, a card number, an act on a banking or payment site, or sending a payment page again always asks you first, at every browser level.",
+  },
+  {
+    id: "no-credentials",
+    title: "Never type passwords, one-time codes or recovery codes.",
+    enforced: "In the browser typing into a password, one-time code or recovery code field is refused at every browser level; you do that step yourself.",
+  },
+];
+
 const mockBrowserSettings = (monoId: string) => ({
   monoId,
   setting: { enabled: false, profileId: "", profileName: "", trust: "act" as const, blockedOrigins: [], allowedOrigins: [] },
@@ -1528,7 +1542,7 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
     return { proposal: ctx.world.cancelChiefProposal(p.proposalId) };
   },
   "mono.document": (p) => ({ id: p.documentId, title: "Example document", kind: "note" }),
-  "mono.profile": (p) => ({ id: p.monoId, name: "Example Mono", ...(p.monoId === MONO_EMOJI_FIXTURE_MONO_ID ? { resetFiles: { label: "Claude Code", supported: true } } : {}) }),
+  "mono.profile": (p) => ({ id: p.monoId, name: "Example Mono", hardRules: MOCK_HARD_RULES, ...(p.monoId === MONO_EMOJI_FIXTURE_MONO_ID ? { resetFiles: { label: "Claude Code", supported: true } } : {}) }),
   // The mock has no open browser card; an answer is acknowledged like the desktop's.
   "mono.browserApprovals": () => ({ cards: [], remoteApprovals: false }),
   "mono.answerBrowserApproval": () => ({ ok: true as const }),
