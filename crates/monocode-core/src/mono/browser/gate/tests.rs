@@ -135,7 +135,7 @@ impl Upstream for FakeUpstream {
     fn session_survives(&self, _: &str) -> bool {
         self.keep_session.load(Ordering::SeqCst)
     }
-    fn injection_found(&self, _: i64) {
+    fn injection_found(&self, _: i64, _: &str) {
         self.injections.fetch_add(1, Ordering::SeqCst);
     }
     fn post(

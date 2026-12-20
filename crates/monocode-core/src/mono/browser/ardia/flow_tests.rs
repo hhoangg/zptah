@@ -1612,7 +1612,7 @@ fn at_full_auto_a_flow_save_that_replaces_a_flow_shows_a_card() {
 #[test]
 fn at_full_auto_a_flow_save_after_an_injection_shows_a_card() {
     let a = full_auto_save_on("https://example.com/", "");
-    a.up.injection_found(0);
+    a.up.injection_found(0, "");
     assert!(denied_save_card(&a, "new-flow").contains(&Category::Injection));
 }
 

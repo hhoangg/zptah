@@ -212,6 +212,9 @@ pub struct CardFacts {
     pub agent_details: Option<String>,
     /// `purpose` of the call: the Mono's claim, shown apart.
     pub purpose: Option<String>,
+    /// Every other address the step acts on besides `url` (each step of a flow). A trusted site
+    /// answers the card only when all of them are trusted too ([`super::trusted_sites`]).
+    pub touched_urls: Vec<String>,
 }
 
 impl CardFacts {
@@ -232,6 +235,7 @@ impl CardFacts {
             agent_action: None,
             agent_details: None,
             purpose: None,
+            touched_urls: Vec::new(),
         }
     }
 }

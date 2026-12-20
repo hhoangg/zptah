@@ -5,6 +5,7 @@
 mod chief;
 mod monos;
 mod site_adapters;
+mod trusted_sites;
 
 use crate::settings_pages::{SettingsPage, SettingsPages};
 use gpui::App;
@@ -25,6 +26,10 @@ pub fn register(cx: &mut App) {
         SettingsPage {
             section: Section::SiteAdapters,
             render: site_adapters::site_adapters_page,
+        },
+        SettingsPage {
+            section: Section::TrustedSites,
+            render: trusted_sites::trusted_sites_page,
         },
     ] {
         SettingsPages::register(cx, page);

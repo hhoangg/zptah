@@ -96,6 +96,7 @@ mod tests {
             ardia_profile_name: "Work".into(),
             blocked_origins: vec!["https://bank.example".into()],
             allowed_origins: vec!["https://a.example".into(), "https://b.example:8443".into()],
+            trusted_origins: vec![],
             trust: BrowserLevel::FullAuto,
             site: Default::default(),
         }

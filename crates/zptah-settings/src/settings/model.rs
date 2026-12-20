@@ -17,7 +17,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 7] = [
         ],
     ),
     ("Monos", &[Section::Monos, Section::Chief, Section::Vault]),
-    ("Browser", &[Section::SiteAdapters]),
+    ("Browser", &[Section::SiteAdapters, Section::TrustedSites]),
     (
         "Workspace & projects",
         &[Section::Editor, Section::Projects],
@@ -962,7 +962,10 @@ mod tests {
             group("Monos"),
             [Section::Monos, Section::Chief, Section::Vault]
         );
-        assert_eq!(group("Browser"), [Section::SiteAdapters]);
+        assert_eq!(
+            group("Browser"),
+            [Section::SiteAdapters, Section::TrustedSites]
+        );
         assert_eq!(
             group("Workspace & projects"),
             [Section::Editor, Section::Projects]

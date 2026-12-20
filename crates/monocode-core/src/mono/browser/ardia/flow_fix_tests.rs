@@ -1100,3 +1100,55 @@ fn a_reload_after_an_act_that_posted_asks_first() {
     let (error, text) = b.call("browser_reload", json!({}));
     assert!(!error && b.cards().is_empty(), "{text}");
 }
+
+// ---- trusted sites ----
+
+/// The task's flow (every step on example.com) plus one step that sends a message on `url`.
+fn send_flow(url: &str) -> Value {
+    with_step(
+        quiet_flow(),
+        step(
+            13,
+            &[
+                "find",
+                "role",
+                "button",
+                "click",
+                "--name",
+                "Send message",
+                "--exact",
+            ],
+            url,
+            "click the \"Send message\" button",
+            "Send message",
+            "button",
+        ),
+    )
+}
+
+#[test]
+fn a_flow_is_answered_by_a_trusted_site_only_when_every_site_it_names_is_trusted() {
+    // Every address of the flow is on the trusted site: no card.
+    let a = flow_act_with(
+        BrowserLevel::Act,
+        no_limits(),
+        send_flow("https://example.com/more"),
+    );
+    a.up.set_trusted_origins(&["https://example.com".to_owned()]);
+    a.answer(Some(UserAnswer::Deny));
+    let (error, text) = run(&a, json!({"name": NAME}));
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty(), "every step is on the trusted site");
+    // One step acts on another site: the trusted start page does not answer for it.
+    let b = flow_act_with(
+        BrowserLevel::Act,
+        no_limits(),
+        send_flow("https://example.net/send"),
+    );
+    b.up.set_trusted_origins(&["https://example.com".to_owned()]);
+    b.answer(Some(UserAnswer::Deny));
+    let (error, text) = run(&b, json!({"name": NAME}));
+    assert!(error && text.contains("Denied"), "{text}");
+    assert_eq!(b.cards().len(), 1);
+    assert!(runs(&b).is_empty());
+}
