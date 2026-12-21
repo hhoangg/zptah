@@ -106,11 +106,17 @@ pub fn type_message_tracked(
     };
     let target = format!("@{composer}");
     *typing = true;
-    driver.type_text(&target, &format!("@{}", handle.trim_start_matches('@')))?;
-    driver.pause(MENTION_WAIT);
-    driver.press(&target, "Tab")?;
     let mut lines = text.split('\n').map(|l| l.trim_end_matches('\r'));
-    driver.type_text(&target, &format!(" {}", lines.next().unwrap_or("")))?;
+    if thread {
+        // Dot answers every message of its owner in its own thread, and the thread composer's
+        // mention list can pick another member for the handle (seen live): no mention there.
+        driver.type_text(&target, lines.next().unwrap_or(""))?;
+    } else {
+        driver.type_text(&target, &format!("@{}", handle.trim_start_matches('@')))?;
+        driver.pause(MENTION_WAIT);
+        driver.press(&target, "Tab")?;
+        driver.type_text(&target, &format!(" {}", lines.next().unwrap_or("")))?;
+    }
     for line in lines {
         driver.press(&target, "Shift+Enter")?;
         if !line.is_empty() {
@@ -118,6 +124,45 @@ pub fn type_message_tracked(
         }
     }
     driver.press(&target, "Enter")
+}
+
+/// The messages typed as the owner in the last [`OWN_ECHO_WINDOW`]: (channel, text key, typed at).
+/// Their own Socket Mode event is not a reply, so the listener drops it (it can arrive before the
+/// send has found and registered the message).
+static OWN_SENDS: std::sync::Mutex<Vec<(String, String, Instant)>> =
+    std::sync::Mutex::new(Vec::new());
+const OWN_ECHO_WINDOW: Duration = Duration::from_secs(90);
+
+/// Notes a message about to be typed as the owner in `channel`.
+pub fn expect_own(channel: &str, typed: &str) {
+    let want: String = letters(typed).chars().take(40).collect();
+    if want.is_empty() {
+        return;
+    }
+    let mut own = OWN_SENDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    own.retain(|(_, _, at)| at.elapsed() < OWN_ECHO_WINDOW);
+    own.push((channel.to_owned(), want, Instant::now()));
+}
+
+/// Whether `msg` is the echo of a message typed as the owner (taken once).
+pub fn take_own(msg: &super::events::Incoming) -> bool {
+    let mut own = OWN_SENDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    own.retain(|(_, _, at)| at.elapsed() < OWN_ECHO_WINDOW);
+    let text = letters(&unescape(&msg.text));
+    match own
+        .iter()
+        .position(|(channel, want, _)| *channel == msg.channel && text.contains(want.as_str()))
+    {
+        Some(at) => {
+            own.remove(at);
+            true
+        }
+        None => false,
+    }
 }
 
 /// Letters and digits only, lower case: Slack rewrites `&`, `<`, links and mentions.
@@ -318,6 +363,19 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_follow_up_is_typed_without_a_mention() {
+        let fake = Fake {
+            refs: vec![json!({"e7": {"role": "textbox", "name": "Reply…"}})],
+            ..Fake::default()
+        };
+        type_message(&fake, "u", true, "@dot-agent", "again").unwrap();
+        let steps = fake.steps.into_inner();
+        assert!(!steps.iter().any(|s| s.contains("dot-agent")), "{steps:?}");
+        assert!(steps.iter().any(|s| s.ends_with("again")), "{steps:?}");
+        assert_eq!(steps.last().map(String::as_str), Some("press @e7 Enter"));
+    }
+
+    #[test]
     fn it_types_a_real_mention_then_the_text_and_sends() {
         let fake = Fake {
             refs: vec![json!({}), composer()],
@@ -420,6 +478,16 @@ mod tests {
             find_posted(&messages, "UOWN", "12.0", "please do X & Y", "UDOT"),
             None
         );
+        // The echo of a message typed as the owner is recognised once, in its channel only.
+        expect_own("C9", "please do X & Y");
+        let echo = |channel: &str| crate::slack::events::Incoming {
+            channel: channel.into(),
+            text: "please do X &amp; Y".into(),
+            ..Default::default()
+        };
+        assert!(!take_own(&echo("C8")));
+        assert!(take_own(&echo("C9")));
+        assert!(!take_own(&echo("C9")));
         // Text with nothing to match on never claims some other message of the owner.
         assert_eq!(find_posted(&messages, "UOWN", "10.0", "👍", "UDOT"), None);
     }

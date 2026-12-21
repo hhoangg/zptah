@@ -192,6 +192,12 @@ async fn session(
         match envelope.kind {
             Kind::Hello => set(Status::Connected),
             Kind::Disconnect(_) => return Ok(()),
+            Kind::Message(message) if super::browser_send::take_own(&message) => {
+                // The owner's own browser send coming back: not a reply.
+                let _ = shared.update(|s| {
+                    s.mark_seen(message.key());
+                });
+            }
             Kind::Message(message) => {
                 if let Ok(Some(owner)) = shared.update(|s| {
                     s.expire((crate::time::now_ms() / 1000) as i64);

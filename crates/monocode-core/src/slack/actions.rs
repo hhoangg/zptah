@@ -260,10 +260,12 @@ fn send_to_dot(
     let client = ctx.client()?;
     let browser_error = match by_browser(ctx, &client, &channel, thread_ts.as_deref(), body, dot) {
         Ok(Typed::Found { ts, mentioned }) => {
+            let follow_up = thread_ts.is_some();
             let thread = thread_ts.unwrap_or_else(|| ts.clone());
             register(ctx, owner, &channel, &ts, &thread, None, None)?;
             let mut answer = json!({"channel": channel, "ts": ts, "threadTs": thread, "via": "browser", "mentioned": mentioned});
-            if !mentioned {
+            // A follow-up in Dot's thread is typed without a mention (Dot answers it anyway).
+            if !mentioned && !follow_up {
                 answer["note"] = json!("Slack did not turn the handle into a mention, so Dot may not answer. Check the message in Slack.");
             }
             return Ok(answer);
@@ -349,6 +351,7 @@ fn by_browser(
     let turn = format!("slack-send-{}", now());
     let call = controller.begin_call(&turn);
     let mut typing = false;
+    browser_send::expect_own(channel, body);
     let typed = browser_send::type_message_tracked(
         &driver,
         &url,
