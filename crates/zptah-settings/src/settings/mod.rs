@@ -430,6 +430,8 @@ pub struct SettingsView {
     import: pages::ImportState,
     /// Settings > Vault: its entries, form, confirmation and the one value on show.
     vault: pages::VaultState,
+    /// Settings > Integrations > Slack: token status, identity, watches and the test result.
+    slack: pages::SlackState,
     /// The emoji library page of the Monos section, once the app has installed the library.
     emoji_library: Option<Entity<crate::emoji_library::EmojiLibraryView>>,
     /// The Chief page, once the app has installed it.
@@ -610,6 +612,7 @@ impl SettingsView {
             cloud: pages::CloudState::default(),
             import: pages::ImportState::default(),
             vault: pages::VaultState::default(),
+            slack: pages::SlackState::default(),
             emoji_library,
             chief: None,
             site_adapters: None,
@@ -642,6 +645,9 @@ impl SettingsView {
         }
         if self.section == Section::Vault {
             self.refresh_vault(cx);
+        }
+        if self.section == Section::Integrations {
+            self.refresh_slack(cx);
         }
         self.refresh_discovery(cx);
     }
@@ -774,6 +780,9 @@ impl SettingsView {
             }
             if section == Section::Vault {
                 self.refresh_vault(cx);
+            }
+            if section == Section::Integrations {
+                self.refresh_slack(cx);
             }
             self.select_open = None;
             self.recording = None;

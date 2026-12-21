@@ -504,6 +504,9 @@ impl Monos {
                 | "terminals.read"
                 | "projects.list"
                 | "vault.list"
+                | "slack.read_thread"
+                | "slack.list_channels"
+                | "slack.wait_reply"
         ) {
             let _ = call.reply.send(result);
             return;
@@ -1864,6 +1867,23 @@ impl Monos {
                         }
                     }
                 }
+            }
+            // Slack: posts as the owner's bot; a reply in the thread comes back to this Mono.
+            "slack.send" | "slack.read_thread" | "slack.list_channels" | "slack.wait_reply" => {
+                let owner = monocode_core::slack::watch::Owner::Mono(mono.id.clone());
+                self.call_work(
+                    call,
+                    target.clone(),
+                    move |store| {
+                        let ctx =
+                            monocode_core::slack::actions::Context::for_store(&*locked(&store)?)?;
+                        let value =
+                            monocode_core::slack::actions::call(&ctx, owner, &action, &input)?;
+                        Ok((value, Effect::None))
+                    },
+                    cx,
+                );
+                return;
             }
             // The shared vault: metadata in, metadata out; a value goes straight into storage.
             "vault.list" | "vault.add" | "vault.update" | "vault.remove" => {

@@ -73,6 +73,10 @@ terminals.read {id,lines?,project?}: {text,truncated,running,exited,exitCode}, t
 terminals.layout {preset:"columns"|"rows"|"grid",ids,reveal?,project?}: arranges 1 to 6 of your terminals (ids from terminals.list or terminals.open, no repeats, all yours, whether they are in the dock, in title tabs or in splits) into ONE title tab named "Logs <project>" and returns {tab,ids}. columns puts them side by side, rows stacks them, grid uses two columns filled left to right; every part gets the same size. Terminals in the dock leave it and become panes; panes from other tabs move in; an existing Logs tab of yours is reused and its other panes become tabs of their own. It never moves the keyboard focus; reveal follows the rules of terminals.open (omitted, it selects the tab only if it is already the visible one). Terminals are not saved: they are gone when the app restarts.
 terminals.stop {id,project?}: sends ctrl-c, then hangs up the foreground job after 3 seconds if it is still running; returns {stopping:true} at once. terminals.close {id,project?}: closes a terminal you opened.
 Sessions (ordinary coding sessions, with or without Operator) may only call terminals.list and terminals.read, read-only and limited to terminals in the session's own project and worktree; every other terminals.* action answers "Only a Mono can open or drive terminals".
+slack.send {channel?,user?,text,threadTs?,mention?}: posts text to Slack as the owner's bot and returns {channel,ts,threadTs}. Give channel (an id like C0123ABCD, from slack.list_channels) or user (a user id like U0123ABCD, for a DM), not both. threadTs replies in that thread. mention is a user id put first as an @mention (for example the Dot agent, which takes work by mention or DM). The thread (and, for a DM, the user) is then watched: when anyone but the bot replies, the reply arrives in this chat as a new turn starting with [Slack], so you need not poll. Every Mono and session may call it.
+slack.read_thread {channel,threadTs,sinceTs?}: {messages:[{ts,text,user?,botId?,name?,ours}]}, the thread's messages (after sinceTs when given), oldest first; ours marks the bot's own.
+slack.list_channels {}: [{id,name,isPrivate,isMember}] the channels the bot can see. Invite the bot to a channel before posting there.
+slack.wait_reply {channel,threadTs,timeoutSec?,sinceTs?}: waits up to timeoutSec (default 120, at most 600) for a reply from someone other than the bot after sinceTs (default: the thread's latest message) and answers {messages,timedOut}. A reply answered here is not delivered again as a turn. Prefer letting the reply arrive as a turn over long waits.
 folders.list {project?}
 folders.move {sessionId,folderId?,newFolderName?,project?}
 notes.list {limit?,offset?}; notes.read {id}; notes.write {id?,title?,body?,tags?}
@@ -422,7 +426,7 @@ pub fn tool_definitions_for(chief: bool) -> Vec<Value> {
     let description = if chief {
         CHIEF_TOOL_DESCRIPTION.to_owned()
     } else {
-        format!("Run a zptah app action: sessions, worktrees, folders, notes, artifacts, soul, memory, habits, chat cards, other Monos (monos.list, monos.send), the shared vault (vault.list, vault.add, vault.update, vault.remove), projects (projects.add, projects.list) and app updates (app.update). Pass the action name and its JSON input. Retry an uncertain mutation with the same requestId and identical input.\n\n{HELP}")
+        format!("Run a zptah app action: sessions, worktrees, folders, notes, artifacts, soul, memory, habits, chat cards, other Monos (monos.list, monos.send), the shared vault (vault.list, vault.add, vault.update, vault.remove), Slack (slack.send, slack.read_thread, slack.list_channels, slack.wait_reply), projects (projects.add, projects.list) and app updates (app.update). Pass the action name and its JSON input. Retry an uncertain mutation with the same requestId and identical input.\n\n{HELP}")
     };
     vec![json!({
         "name": "app",

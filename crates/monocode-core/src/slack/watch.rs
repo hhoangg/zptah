@@ -1,0 +1,340 @@
+//! The persisted Slack state: which threads (and DM users) belong to which session or Mono, the
+//! messages already seen (deduplication by `channel:ts`) and the messages not yet delivered.
+//!
+//! The state lives in `slack.json` next to the native store, written atomically, so watches and
+//! undelivered messages survive a restart.
+use super::events::Incoming;
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+
+/// The most watches kept; the oldest go first.
+pub const MAX_WATCHES: usize = 200;
+/// The most message keys remembered for deduplication.
+pub const MAX_SEEN: usize = 2000;
+/// The most undelivered messages kept per owner.
+pub const MAX_PENDING_PER_OWNER: usize = 50;
+/// A watch older than this (seconds) stops routing replies.
+pub const WATCH_TTL_SECS: i64 = 14 * 24 * 3600;
+
+/// Who a watched thread belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Owner {
+    /// A native agent session, by id.
+    Session(i64),
+    /// A Mono, by id.
+    Mono(String),
+}
+
+impl Owner {
+    pub fn label(&self) -> String {
+        match self {
+            Owner::Session(id) => format!("session {id}"),
+            Owner::Mono(id) => format!("Mono {id}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Watch {
+    pub channel: String,
+    pub thread_ts: String,
+    pub owner: Owner,
+    /// For a DM: the user whose top-level messages in `channel` also belong to the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dm_user: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pending {
+    pub owner: Owner,
+    pub message: Incoming,
+}
+
+/// Our own bot, whose messages are never routed back.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotIdentity {
+    pub user_id: String,
+    #[serde(default)]
+    pub bot_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub team: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct State {
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub watches: Vec<Watch>,
+    #[serde(default)]
+    pub seen: VecDeque<String>,
+    #[serde(default)]
+    pub pending: Vec<Pending>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<BotIdentity>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            watches: Vec::new(),
+            seen: VecDeque::new(),
+            pending: Vec::new(),
+            identity: None,
+        }
+    }
+}
+
+impl State {
+    /// Adds or refreshes a watch. A thread has one owner: the latest sender takes it.
+    pub fn watch(&mut self, watch: Watch) {
+        self.watches
+            .retain(|w| !(w.channel == watch.channel && w.thread_ts == watch.thread_ts));
+        if let Some(user) = &watch.dm_user {
+            // One owner per DM user too, so a DM reply goes to whoever wrote last.
+            self.watches
+                .retain(|w| !(w.channel == watch.channel && w.dm_user.as_ref() == Some(user)));
+        }
+        self.watches.push(watch);
+        if self.watches.len() > MAX_WATCHES {
+            let extra = self.watches.len() - MAX_WATCHES;
+            self.watches.drain(..extra);
+        }
+    }
+
+    /// Drops the watches of an owner (a deleted session or Mono). Returns how many went.
+    pub fn forget(&mut self, owner: &Owner) -> usize {
+        let before = self.watches.len();
+        self.watches.retain(|w| &w.owner != owner);
+        self.pending.retain(|p| &p.owner != owner);
+        before - self.watches.len()
+    }
+
+    /// Drops watches older than [`WATCH_TTL_SECS`].
+    pub fn expire(&mut self, now: i64) {
+        self.watches
+            .retain(|w| now.saturating_sub(w.created_at) < WATCH_TTL_SECS);
+    }
+
+    /// Marks a message seen; `false` when it was seen before.
+    pub fn mark_seen(&mut self, key: String) -> bool {
+        if self.seen.contains(&key) {
+            return false;
+        }
+        self.seen.push_back(key);
+        while self.seen.len() > MAX_SEEN {
+            self.seen.pop_front();
+        }
+        true
+    }
+
+    fn ours(&self, msg: &Incoming) -> bool {
+        let Some(me) = &self.identity else {
+            return false;
+        };
+        (!me.user_id.is_empty() && msg.user == me.user_id)
+            || (!me.bot_id.is_empty() && msg.bot_id.as_deref() == Some(me.bot_id.as_str()))
+    }
+
+    /// The owner of a message, if a watch covers it: a reply in a watched thread, or a top-level
+    /// DM from a watched DM user.
+    pub fn owner_of(&self, msg: &Incoming) -> Option<Owner> {
+        let thread = msg.thread();
+        let by_thread = self
+            .watches
+            .iter()
+            .rev()
+            .find(|w| w.channel == msg.channel && w.thread_ts == thread);
+        let by_dm = || {
+            self.watches.iter().rev().find(|w| {
+                w.channel == msg.channel
+                    && w.dm_user.as_deref().is_some_and(|u| u == msg.user)
+                    && msg.thread_ts.is_none()
+            })
+        };
+        by_thread.or_else(by_dm).map(|w| w.owner.clone())
+    }
+
+    /// Routes an incoming message: `None` when it is ours, already seen or not watched; otherwise
+    /// it is queued as pending for its owner (until [`State::delivered`]) and the owner returned.
+    pub fn route(&mut self, msg: Incoming) -> Option<Owner> {
+        if self.ours(&msg) {
+            // Remember it anyway: our own posts never need routing later.
+            self.mark_seen(msg.key());
+            return None;
+        }
+        let owner = self.owner_of(&msg)?;
+        if !self.mark_seen(msg.key()) {
+            return None;
+        }
+        let queued = self.pending.iter().filter(|p| p.owner == owner).count();
+        if queued >= MAX_PENDING_PER_OWNER {
+            if let Some(at) = self.pending.iter().position(|p| p.owner == owner) {
+                self.pending.remove(at);
+            }
+        }
+        self.pending.push(Pending {
+            owner: owner.clone(),
+            message: msg,
+        });
+        Some(owner)
+    }
+
+    /// The undelivered messages of an owner, oldest first.
+    pub fn pending_for(&self, owner: &Owner) -> Vec<Incoming> {
+        self.pending
+            .iter()
+            .filter(|p| &p.owner == owner)
+            .map(|p| p.message.clone())
+            .collect()
+    }
+
+    /// The owners with undelivered messages.
+    pub fn pending_owners(&self) -> Vec<Owner> {
+        let mut owners: Vec<Owner> = Vec::new();
+        for p in &self.pending {
+            if !owners.contains(&p.owner) {
+                owners.push(p.owner.clone());
+            }
+        }
+        owners
+    }
+
+    /// Removes delivered messages by key.
+    pub fn delivered(&mut self, owner: &Owner, keys: &[String]) {
+        self.pending
+            .retain(|p| !(&p.owner == owner && keys.contains(&p.message.key())));
+    }
+}
+
+/// The text an owner receives as a new turn for its pending messages.
+pub fn turn_text(messages: &[Incoming]) -> String {
+    let mut out = String::from("[Slack] New message");
+    if messages.len() > 1 {
+        out.push('s');
+    }
+    out.push_str(" in a Slack thread you are watching:\n");
+    for msg in messages {
+        let who = if msg.user.is_empty() {
+            msg.bot_id.clone().unwrap_or_else(|| "a bot".into())
+        } else {
+            format!("<@{}>", msg.user)
+        };
+        out.push_str(&format!(
+            "\n- {who} in {} (threadTs {}, ts {}):\n{}\n",
+            msg.channel,
+            msg.thread(),
+            msg.ts,
+            msg.text.trim()
+        ));
+    }
+    let last = messages.last();
+    if let Some(msg) = last {
+        out.push_str(&format!(
+            "\nReply with slack.send {{\"channel\":\"{}\",\"threadTs\":\"{}\",\"text\":...}}, or read the whole thread with slack.read_thread.",
+            msg.channel,
+            msg.thread()
+        ));
+    }
+    out
+}
+
+/// The state file next to the native store.
+pub fn path_in(data_dir: &Path) -> PathBuf {
+    data_dir.join("slack.json")
+}
+
+/// Loads the state; a missing or unreadable file starts empty.
+pub fn load(path: &Path) -> State {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Saves the state atomically.
+pub fn save(path: &Path, state: &State) -> Result<(), String> {
+    let json = serde_json::to_vec_pretty(state).map_err(|e| e.to_string())?;
+    let dir = path.parent().ok_or("The Slack state has no folder.")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("Could not save Slack state: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json).map_err(|e| format!("Could not save Slack state: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("Could not save Slack state: {e}"))
+}
+
+/// The shared, locked state with its file: the listener and the actions both update it.
+#[derive(Clone, Debug)]
+pub struct Shared {
+    path: PathBuf,
+    state: std::sync::Arc<std::sync::Mutex<State>>,
+}
+
+impl Shared {
+    pub fn open(path: PathBuf) -> Self {
+        let state = load(&path);
+        Self {
+            path,
+            state: std::sync::Arc::new(std::sync::Mutex::new(state)),
+        }
+    }
+
+    /// The one shared state of this file in the process, so the listener and every action update
+    /// the same table instead of overwriting each other's saves.
+    pub fn for_path(path: PathBuf) -> Self {
+        static OPEN: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashMap<PathBuf, Shared>>,
+        > = std::sync::OnceLock::new();
+        let mut open = OPEN
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        open.entry(path.clone())
+            .or_insert_with(|| Self::open(path))
+            .clone()
+    }
+
+    /// The shared state next to a native store.
+    pub fn for_store(store: &crate::store::Store) -> Result<Self, String> {
+        let dir = store
+            .data_dir()
+            .ok_or("Slack is unavailable without a data folder.")?;
+        Ok(Self::for_path(path_in(dir)))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// A copy of the state.
+    pub fn snapshot(&self) -> State {
+        self.state.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    /// Runs `change` on the state and saves it.
+    pub fn update<T>(&self, change: impl FnOnce(&mut State) -> T) -> Result<T, String> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "The Slack state is unavailable.")?;
+        let out = change(&mut state);
+        save(&self.path, &state)?;
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests;

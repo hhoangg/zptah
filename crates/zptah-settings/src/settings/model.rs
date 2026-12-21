@@ -477,6 +477,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "api key issues teams connect",
     ),
     (
+        "slack",
+        Section::Integrations,
+        "Slack",
+        "slack bot token socket mode dot chatgpt messages threads watches connect",
+    ),
+    (
         "mono-menu-bar-icon",
         Section::Monos,
         "Menu bar icon",

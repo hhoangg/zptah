@@ -21,6 +21,7 @@ mod projects;
 mod providers;
 mod registered;
 mod skills;
+pub(super) mod slack;
 pub(super) mod vault;
 mod web_activity;
 pub(super) mod web_app;
@@ -35,6 +36,7 @@ pub(super) use desktop_peers::PeersState;
 pub(super) use import::ImportState;
 pub use keybindings::command_shortcut;
 pub(super) use mobile::MobileState;
+pub(super) use slack::SlackState;
 pub(super) use vault::VaultState;
 pub(super) use web_app::WebAppState;
 

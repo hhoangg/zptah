@@ -126,6 +126,7 @@ impl SettingsView {
                 ),
             );
         }
+        page.push(self.slack_group(cx));
         page
     }
 }

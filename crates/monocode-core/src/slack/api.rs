@@ -1,0 +1,292 @@
+//! The Slack Web API calls the integration makes, over HTTPS with the bot or app token as a bearer
+//! header. Errors carry Slack's error code, never the token.
+use super::watch::BotIdentity;
+use crate::git_credentials::Secret;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+const BASE: &str = "https://slack.com/api";
+const TIMEOUT: Duration = Duration::from_secs(20);
+/// The most text one `slack.send` posts (Slack's own limit is about 40k characters).
+pub const MAX_TEXT: usize = 12_000;
+
+/// A Web API client for one token.
+pub struct Client {
+    token: Secret,
+    base: String,
+}
+
+impl Client {
+    pub fn new(token: Secret) -> Self {
+        Self {
+            token,
+            base: BASE.to_owned(),
+        }
+    }
+
+    /// A client against another base URL (tests).
+    pub fn with_base(token: Secret, base: impl Into<String>) -> Self {
+        Self {
+            token,
+            base: base.into(),
+        }
+    }
+
+    /// Calls `method` with a JSON body (`post`) or form query (`get`) and returns the answer when
+    /// Slack says `ok`.
+    fn call(&self, method: &str, body: Value, post: bool) -> Result<Value, String> {
+        let agent = ureq::AgentBuilder::new().timeout(TIMEOUT).build();
+        let url = format!("{}/{method}", self.base);
+        let auth = format!("Bearer {}", self.token.as_str());
+        let response = if post {
+            agent
+                .post(&url)
+                .set("Authorization", &auth)
+                .set("Content-Type", "application/json; charset=utf-8")
+                .send_string(&body.to_string())
+        } else {
+            let mut request = agent.get(&url).set("Authorization", &auth);
+            if let Some(fields) = body.as_object() {
+                for (key, value) in fields {
+                    let value = match value {
+                        Value::String(text) => text.clone(),
+                        other => other.to_string(),
+                    };
+                    request = request.query(key, &value);
+                }
+            }
+            request.call()
+        };
+        let response = match response {
+            Ok(response) => response,
+            Err(ureq::Error::Status(429, response)) => {
+                let wait = response.header("Retry-After").unwrap_or("a few");
+                return Err(format!(
+                    "Slack is rate limiting {method}; try again in {wait} seconds."
+                ));
+            }
+            Err(ureq::Error::Status(code, _)) => {
+                return Err(format!("Slack answered {method} with HTTP {code}."));
+            }
+            Err(ureq::Error::Transport(error)) => {
+                return Err(super::redact(&format!("Could not reach Slack: {error}")));
+            }
+        };
+        let value: Value = response
+            .into_string()
+            .ok()
+            .and_then(|body| serde_json::from_str(&body).ok())
+            .ok_or_else(|| format!("Slack sent an unreadable answer to {method}."))?;
+        check(method, value)
+    }
+
+    pub fn auth_test(&self) -> Result<BotIdentity, String> {
+        let value = self.call("auth.test", json!({}), true)?;
+        Ok(identity(&value))
+    }
+
+    /// Opens (or finds) the DM channel with a user.
+    pub fn open_dm(&self, user: &str) -> Result<String, String> {
+        let value = self.call("conversations.open", json!({ "users": user }), true)?;
+        value
+            .pointer("/channel/id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| "Slack did not open a DM channel.".to_owned())
+    }
+
+    pub fn post_message(
+        &self,
+        channel: &str,
+        text: &str,
+        thread_ts: Option<&str>,
+    ) -> Result<(String, String), String> {
+        let mut body = json!({ "channel": channel, "text": text, "unfurl_links": false });
+        if let Some(thread) = thread_ts {
+            body["thread_ts"] = json!(thread);
+        }
+        let value = self.call("chat.postMessage", body, true)?;
+        let channel = value["channel"].as_str().unwrap_or(channel).to_owned();
+        let ts = value["ts"]
+            .as_str()
+            .ok_or("Slack did not return the message ts.")?
+            .to_owned();
+        Ok((channel, ts))
+    }
+
+    /// The messages of a thread, oldest first, the parent included.
+    pub fn replies(&self, channel: &str, thread_ts: &str) -> Result<Vec<Value>, String> {
+        let value = self.call(
+            "conversations.replies",
+            json!({ "channel": channel, "ts": thread_ts, "limit": 200 }),
+            false,
+        )?;
+        Ok(value["messages"].as_array().cloned().unwrap_or_default())
+    }
+
+    /// The channels the bot can see (public and private it is in), up to `max`.
+    pub fn list_channels(&self, max: usize) -> Result<Vec<Value>, String> {
+        let mut out = Vec::new();
+        let mut cursor = String::new();
+        loop {
+            let mut query = json!({
+                "types": "public_channel,private_channel",
+                "exclude_archived": true,
+                "limit": 200,
+            });
+            if !cursor.is_empty() {
+                query["cursor"] = json!(cursor);
+            }
+            let value = self.call("conversations.list", query, false)?;
+            for channel in value["channels"].as_array().into_iter().flatten() {
+                out.push(json!({
+                    "id": channel["id"],
+                    "name": channel["name"],
+                    "isPrivate": channel["is_private"],
+                    "isMember": channel["is_member"],
+                }));
+            }
+            cursor = value
+                .pointer("/response_metadata/next_cursor")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            if cursor.is_empty() || out.len() >= max {
+                out.truncate(max);
+                return Ok(out);
+            }
+        }
+    }
+
+    /// The Socket Mode WebSocket URL (app-level token).
+    pub fn connections_open(&self) -> Result<Secret, String> {
+        let value = self.call("apps.connections.open", json!({}), true)?;
+        value["url"]
+            .as_str()
+            .map(|url| Secret::new(url.to_owned()))
+            .ok_or_else(|| "Slack did not return a Socket Mode URL.".to_owned())
+    }
+}
+
+/// Slack's answer when `ok`, otherwise its error code as a readable message.
+pub fn check(method: &str, value: Value) -> Result<Value, String> {
+    if value["ok"].as_bool() == Some(true) {
+        return Ok(value);
+    }
+    let code = value["error"].as_str().unwrap_or("unknown_error");
+    let hint = match code {
+        "invalid_auth" | "not_authed" | "token_revoked" | "account_inactive" => {
+            " Check the Slack tokens in the vault."
+        }
+        "missing_scope" => {
+            " Add the missing scope to the Slack app (see docs/integrations/slack.md)."
+        }
+        "not_in_channel" | "channel_not_found" => " Invite the bot to the channel first.",
+        "ratelimited" => " Slack is rate limiting; try again shortly.",
+        _ => "",
+    };
+    let needed = value["needed"]
+        .as_str()
+        .map(|s| format!(" (needs {s})"))
+        .unwrap_or_default();
+    Err(format!("Slack {method} failed: {code}{needed}.{hint}"))
+}
+
+/// The bot identity in an `auth.test` answer.
+pub fn identity(value: &Value) -> BotIdentity {
+    let text = |key: &str| value[key].as_str().unwrap_or_default().to_owned();
+    BotIdentity {
+        user_id: text("user_id"),
+        bot_id: text("bot_id"),
+        name: text("user"),
+        team: text("team"),
+    }
+}
+
+/// A thread message as answered to a Mono or session: who, what, when; nothing else.
+pub fn thread_message(message: &Value) -> Value {
+    let mut out = json!({
+        "ts": message["ts"],
+        "text": message["text"],
+    });
+    if let Some(user) = message["user"].as_str() {
+        out["user"] = json!(user);
+    }
+    if let Some(bot) = message["bot_id"].as_str() {
+        out["botId"] = json!(bot);
+    }
+    if let Some(name) = message
+        .pointer("/bot_profile/name")
+        .or_else(|| message.get("username"))
+        .and_then(Value::as_str)
+    {
+        out["name"] = json!(name);
+    }
+    out
+}
+
+/// Slack timestamps compare as decimal numbers (`seconds.micros`).
+pub fn ts_after(ts: &str, since: &str) -> bool {
+    let parse = |t: &str| -> (u64, u64) {
+        let (s, f) = t.split_once('.').unwrap_or((t, "0"));
+        let f = format!("{f:0<6}");
+        (s.parse().unwrap_or(0), f[..6].parse().unwrap_or(0))
+    };
+    parse(ts) > parse(since)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_name_the_code_and_a_hint() {
+        let err = check(
+            "chat.postMessage",
+            json!({"ok":false,"error":"not_in_channel"}),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            "Slack chat.postMessage failed: not_in_channel. Invite the bot to the channel first."
+        );
+        let err = check(
+            "conversations.list",
+            json!({"ok":false,"error":"missing_scope","needed":"channels:read"}),
+        )
+        .unwrap_err();
+        assert!(err.contains("missing_scope (needs channels:read)"));
+        assert!(check("x", json!({"ok":true,"a":1})).is_ok());
+    }
+
+    #[test]
+    fn identity_and_thread_messages() {
+        let me = identity(
+            &json!({"ok":true,"user_id":"UBOT","bot_id":"BBOT","user":"zptah","team":"Acme"}),
+        );
+        assert_eq!(me.user_id, "UBOT");
+        assert_eq!(me.name, "zptah");
+        let msg = thread_message(&json!({"ts":"1.2","text":"hi","bot_id":"B1",
+            "bot_profile":{"name":"Dot"},"blocks":[{"big":"data"}]}));
+        assert_eq!(
+            msg,
+            json!({"ts":"1.2","text":"hi","botId":"B1","name":"Dot"})
+        );
+    }
+
+    #[test]
+    fn timestamps_compare_numerically() {
+        assert!(ts_after("1700000000.000200", "1700000000.000100"));
+        assert!(!ts_after("1700000000.000100", "1700000000.000100"));
+        assert!(ts_after("1700000001.0", "1700000000.999999"));
+        assert!(ts_after("10.5", "9.9"));
+    }
+
+    #[test]
+    fn an_unreachable_slack_does_not_echo_the_token() {
+        let fake = concat!("xo", "xb-", "FAKE-123");
+        let client = Client::with_base(Secret::new(fake.into()), "http://127.0.0.1:9");
+        let err = client.auth_test().unwrap_err();
+        assert!(!err.contains(fake), "{err}");
+    }
+}
