@@ -173,13 +173,16 @@ impl Drop for Flight<'_> {
     }
 }
 
-/// The error of a call while Ardia stays down after a restart.
+/// The error of a call while Ardia stays down (not restarted, or not back after a restart).
 fn down_error(why: &Readiness) -> String {
     format!(
-        "Ardia is not responding: {} zptah restarted it and it is still not answering, so the user was notified. Do not retry the browser now; use another way if there is one (for example Slack), or tell the user.",
+        "Ardia is not responding: {} The user was notified and can restart it. Do not retry the browser now; use another way if there is one (for example Slack), or tell the user.",
         why.problem()
     )
 }
+
+/// A dead browse service while other Monos' calls run: Ardia is not restarted under them.
+const BUSY_ELSEWHERE: &str = "Ardia's browse commands are not answering for this conversation, and other browser calls are running, so zptah did not restart Ardia. Try again in a minute, or tell the user if it keeps happening.";
 
 /// Kills the `ardia` process of a call that runs past its limit (by cancelling the turn's token).
 struct Watchdog {
@@ -356,7 +359,18 @@ pub fn staging_name(session: &str) -> String {
 /// The `ardia browse` session name of a conversation: `zptah-<mono>-<conversation>` when it fits
 /// Ardia's `^[A-Za-z0-9._-]{1,64}$`, else `zptah-` and a short hash of it.
 pub fn session_name(mono_id: &str, conversation: i64) -> String {
-    let plain = format!("zptah-{mono_id}-{conversation}");
+    session_name_in("", mono_id, conversation)
+}
+
+/// [`session_name`] of one zptah instance (`instance`: [`Controller::instance`]): another app
+/// sharing the same Ardia (the installed app beside a dev build, with the same Mono ids) gets
+/// other names, so ending, sweeping or resetting a session never reaches its tabs.
+pub fn session_name_in(instance: &str, mono_id: &str, conversation: i64) -> String {
+    let plain = if instance.is_empty() {
+        format!("zptah-{mono_id}-{conversation}")
+    } else {
+        format!("zptah-{instance}-{mono_id}-{conversation}")
+    };
     let fits = plain.len() <= 64
         && plain
             .bytes()
@@ -567,7 +581,7 @@ impl ArdiaUpstream {
         f(self.convs().entry(id).or_default())
     }
     fn session(&self, conversation: i64) -> String {
-        session_name(&self.mono_id, conversation)
+        session_name_in(&self.controller.instance(), &self.mono_id, conversation)
     }
     /// The tabs of this conversation in the Mono's current profile: the only ones it may use.
     fn own_tabs(&self, conversation: i64) -> Vec<String> {
@@ -700,19 +714,33 @@ impl ArdiaUpstream {
         let carded = self.conv(conversation, |c| c.carded);
         if outcome.is_err() && lost && may_repeat(name) && !carded && !watchdog.fired() {
             outcome = self.dispatch(conversation, name, args);
-            // Still unreachable although Ardia was checked again: its browse daemon is dead
-            // while `hello` answers (the 2026-12-21 outage). Restart Ardia and run it once more.
-            let lost_again = self.conv(conversation, |c| std::mem::take(&mut c.lost));
+            // Still unreachable although Ardia was checked again: this session's browse daemon
+            // is dead while `hello` answers (the 2026-12-21 outage). Reset only this session's
+            // daemon and run it once more: the other Monos' sessions keep working.
+            let mut lost_again = self.conv(conversation, |c| std::mem::take(&mut c.lost));
             if outcome.is_err() && lost_again && !watchdog.fired() {
-                let profile = self.config().profile;
-                match self
-                    .controller
-                    .restart(&profile, "Ardia's browse commands stopped answering")
-                {
-                    Ok(_) => outcome = self.dispatch(conversation, name, args),
-                    // This platform can not restart Ardia: the first error stands.
-                    Err(Readiness::NotRunning) => {}
-                    Err(why) => outcome = Err(down_error(&why)),
+                self.controller
+                    .reset_browse_session(&self.session(conversation));
+                outcome = self.dispatch(conversation, name, args);
+                lost_again = self.conv(conversation, |c| std::mem::take(&mut c.lost));
+            }
+            // Still dead: the whole browse service is gone. Restarting Ardia breaks every running
+            // call, so only when no other call runs, and only an Ardia zptah may quit unasked
+            // (otherwise the user is told and chooses Restart Ardia).
+            if outcome.is_err() && lost_again && !watchdog.fired() {
+                if self.controller.others_in_flight() {
+                    outcome = Err(BUSY_ELSEWHERE.into());
+                } else {
+                    let profile = self.config().profile;
+                    match self
+                        .controller
+                        .restart(&profile, "Ardia's browse commands stopped answering")
+                    {
+                        Ok(_) => outcome = self.dispatch(conversation, name, args),
+                        // This platform can not restart Ardia: the first error stands.
+                        Err(Readiness::NotRunning) => {}
+                        Err(why) => outcome = Err(down_error(&why)),
+                    }
                 }
             }
         }

@@ -38,8 +38,11 @@ const MAX_END_ROUNDS: usize = 5;
 mod health;
 pub use health::{
     down_body, restart_in_background, status, take_down_notices, DownNotice, Health, CALL_TIMEOUT,
-    DOWN_TITLE, HEALTH_TIMEOUT, PING_AFTER, READ_CALL_TIMEOUT, STALE_SESSION_MINUTES,
+    CONFIRM_TIMEOUT, DOWN_TITLE, HEALTH_TIMEOUT, PING_AFTER, READ_CALL_TIMEOUT,
+    STALE_SESSION_MINUTES,
 };
+#[cfg(test)]
+pub(crate) use health::restart_once;
 
 // ---- readiness ----
 
@@ -230,6 +233,12 @@ struct Inner {
     notices: Vec<DownNotice>,
     /// The Mono that used the browser last (a web push needs a Mono to open).
     last_mono: Option<String>,
+    /// The app session of the last browser call (the desktop notice follows its project's rules).
+    last_app_session: Option<i64>,
+    /// This zptah instance's tag in Ardia session names (from its data folder), so two apps that
+    /// share one Ardia (the installed app and a dev build) never end each other's sessions.
+    /// Empty until the state file is set (tests).
+    instance: String,
     /// Sessions whose end did not finish (Ardia was gone): their tabs are closed at the next
     /// good check or sweep.
     pending_end: BTreeSet<String>,
@@ -311,6 +320,8 @@ impl Controller {
                 last_restart_ms: None,
                 notices: Vec::new(),
                 last_mono: None,
+                last_app_session: None,
+                instance: String::new(),
                 pending_end: BTreeSet::new(),
                 session_used: HashMap::new(),
                 update_restarted_for: None,
@@ -358,6 +369,7 @@ impl Controller {
             .and_then(|v| serde_json::from_value(v["tabs"].clone()).ok())
             .unwrap_or_default();
         inner.persisted.extend(saved);
+        inner.instance = instance_tag(&path);
         inner.state_file = Some(path);
         inner.cleanup_due = true;
         save_tabs(&inner);
@@ -390,6 +402,11 @@ impl Controller {
     /// about the application, and only `hello` seeing it closed does (`lose_ardia`).
     pub fn note_unreachable(&self) {
         self.lock().epoch += 1;
+    }
+
+    /// This instance's tag in Ardia session names (see `Inner::instance`).
+    pub fn instance(&self) -> String {
+        self.lock().instance.clone()
     }
 
     fn hello(&self) -> Result<LiveInfo, Failure> {
@@ -455,19 +472,18 @@ impl Controller {
                 self.reset_browse_sessions(&self.known_sessions());
                 info
             }
-            // Ardia is running but does not answer a 5 s ping: it is hung (or stopped). Quit it,
-            // force it when it does not go, and start it again (once; see `restart_locked`).
+            // Ardia is running but does not answer a 5 s ping: it may be hung (or stopped).
             Err(Failure::TimedOut) if launch && self.platform.can_launch() => {
-                // One slow answer is not a hang (a heavy page, a wake from sleep): ask again after
-                // a short pause, and never restart while the user is in Ardia.
+                // One slow answer is not a hang (a heavy page, a machine under load, a wake from
+                // sleep): ask again after a short pause, waiting the full 15 s.
                 std::thread::sleep(self.poll_every.min(Duration::from_secs(2)));
-                match self.hello_within(HEALTH_TIMEOUT) {
+                match self.hello_within(CONFIRM_TIMEOUT) {
                     Ok(info) => info,
-                    Err(_) if self.platform.is_active() == Some(true) => {
-                        return Err(Readiness::TimedOut)
-                    }
+                    // Confirmed hung. Only an Ardia zptah may quit unasked is restarted; the
+                    // user's own is reported and left to them (`restart_locked`).
                     Err(_) => self.restart_locked(
-                        "Ardia did not answer two health checks within 5 seconds each",
+                        "Ardia did not answer two health checks (5 s, then 15 s).",
+                        false,
                     )?,
                 }
             }
@@ -1326,6 +1342,13 @@ enum QuitRefused {
 }
 
 /// Writes the tab ids through a temporary file, so a crash never leaves half a file.
+/// A short tag of the instance's state file path (its data folder).
+fn instance_tag(path: &std::path::Path) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(path.to_string_lossy().as_bytes());
+    digest.iter().take(3).map(|b| format!("{b:02x}")).collect()
+}
+
 fn save_tabs(inner: &Inner) {
     let Some(path) = &inner.state_file else {
         return;

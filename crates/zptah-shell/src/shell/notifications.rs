@@ -854,10 +854,30 @@ impl Shell {
     }
 
     /// "Ardia not responding" for each outage the browser backend reported (once per outage),
-    /// with a Restart Ardia action.
+    /// with a Restart Ardia action. It goes through the same gate as a Mono's message: the
+    /// project of the session that used the browser last decides (mute schedule, the Mono
+    /// messages switch), then the usual permission and focus rules. With no session known only
+    /// the global switch applies (there is no project to mute).
     fn show_ardia_down_notices(&mut self, cx: &mut Context<Self>) {
         use monocode_core::mono::browser::ardia;
+        const CATEGORY: &str = "monoMessages";
         for notice in ardia::take_down_notices() {
+            let body = ardia::controller::down_body(&notice.why);
+            let summary = notice
+                .session_id
+                .and_then(|id| self.session_summaries.get(&id).cloned());
+            if let Some(summary) = summary {
+                self.dispatch_notice(
+                    &summary,
+                    CATEGORY,
+                    Target::ArdiaRestart,
+                    Some(ardia::controller::DOWN_TITLE),
+                    &body,
+                    None,
+                    cx,
+                );
+                continue;
+            }
             let prefs = &self.workspace.preferences;
             if cx.is_test() || !prefs.notifications {
                 continue;
@@ -867,7 +887,7 @@ impl Shell {
                 tag: Target::ArdiaRestart.tag(self.notification_state.sequence),
                 title: Some(ardia::controller::DOWN_TITLE.into()),
                 subtitle: String::new(),
-                body: delivery::clip_body(&ardia::controller::down_body(&notice.why)),
+                body: delivery::clip_body(&body),
                 sound: prefs.sounds,
             });
         }
@@ -875,6 +895,7 @@ impl Shell {
 
     fn open_notice_target(&mut self, target: Target, cx: &mut Context<Self>) {
         if target == Target::ArdiaRestart {
+            // A stale banner: `restart_now` checks Ardia first and leaves one that answers alone.
             monocode_core::mono::browser::ardia::restart_in_background();
             return;
         }

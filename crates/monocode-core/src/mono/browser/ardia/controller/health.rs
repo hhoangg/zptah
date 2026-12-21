@@ -9,9 +9,13 @@
 //! * the cleanup of tabs whose session ended or went unused ([`Controller::sweep_stale_sessions`]);
 //! * a restart while idle after Ardia updated itself on disk ([`Controller::update_tick`]).
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// How long the health ping waits for `hello`.
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the second ping waits before a missed first one counts as a hang: a machine under
+/// load or just waking from sleep gets the old 15 s to answer.
+pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(15);
 /// A call pings Ardia first when it was not seen answering for this long.
 pub const PING_AFTER: Duration = Duration::from_secs(30);
 /// The wall-clock limit of one browser tool call: the longest approval wait plus the work budget,
@@ -60,13 +64,20 @@ pub struct DownNotice {
     pub why: String,
     /// The Mono that used the browser last.
     pub mono_id: Option<String>,
+    /// The app session of its last browser call (the desktop notice follows that project's mute
+    /// and category rules). `None`: not known.
+    pub session_id: Option<i64>,
 }
 
 /// The title and body of the notice (desktop and web push).
 pub const DOWN_TITLE: &str = "Ardia not responding";
 pub fn down_body(why: &str) -> String {
-    format!("{why} zptah restarted it, but it is still not answering, so browser tools stop until it is back. Click Restart Ardia to try again.")
+    format!("{why} Browser tools stop until it answers again. Click Restart Ardia to restart it.")
 }
+
+/// Why an automatic restart was not done: the Ardia may be in use by the user.
+pub(super) const NOT_YOURS_TO_QUIT: &str =
+    "zptah did not restart it because you may be using it.";
 
 impl Controller {
     pub fn health(&self) -> Health {
@@ -132,9 +143,11 @@ impl Controller {
                     why: why.clone(),
                 };
                 let mono_id = inner.last_mono.clone();
+                let session_id = inner.last_app_session;
                 inner.notices.push(DownNotice {
                     why: why.clone(),
                     mono_id,
+                    session_id,
                 });
             }
             (new, inner.last_mono.clone())
@@ -206,28 +219,97 @@ impl Controller {
             .session_used
             .insert(session.to_owned(), (now, turn.to_owned()));
         inner.last_mono = Some(mono_id.to_owned());
+        if let Some(id) = crate::mono::browser::gate::RunContext::current()
+            .map(|c| c.session_id)
+            .filter(|id| *id > 0)
+        {
+            inner.last_app_session = Some(id);
+        }
+    }
+
+    /// Whether zptah may quit Ardia without asking: only an Ardia zptah started itself, that the
+    /// user has not taken over, that is still hidden and not in front. Any other Ardia may be the
+    /// user's (a video call in a background window): it is never quit or killed automatically;
+    /// the user is told and chooses Restart Ardia.
+    pub(super) fn may_quit_unasked(&self) -> bool {
+        let ours = {
+            let inner = self.lock();
+            inner.owner == Owner::Zptah && !inner.takeover
+        };
+        ours && self.platform.is_active() != Some(true) && self.platform.is_hidden() != Some(false)
+    }
+
+    /// Other browser calls than the caller's are running.
+    pub(super) fn others_in_flight(&self) -> bool {
+        self.lock().in_flight > 1
+    }
+
+    /// Closes one browse session's daemon (its tabs stay), so its next command starts a fresh
+    /// one: the cure for one dead daemon that leaves every other session alone.
+    pub fn reset_browse_session(&self, session: &str) {
+        self.reset_browse_sessions(&BTreeSet::from([session.to_owned()]));
+    }
+
+    /// Ardia answers `hello` and a browse command: nothing to restart.
+    pub(super) fn answers_fully(&self) -> Option<LiveInfo> {
+        let info = self.hello_within(CONFIRM_TIMEOUT).ok()?;
+        let probe = self.probe_session();
+        let reply = self
+            .cli
+            .browse_timeout(&probe, &["tab", "list"], &[], HEALTH_TIMEOUT);
+        if matches!(reply, Err(Failure::Unreachable(_) | Failure::TimedOut)) {
+            return None;
+        }
+        let _ = self
+            .cli
+            .browse_timeout(&probe, &["close"], &[], HEALTH_TIMEOUT);
+        Some(info)
+    }
+
+    /// The browse session the health checks use (one per zptah instance, never another's).
+    fn probe_session(&self) -> String {
+        let instance = self.instance();
+        if instance.is_empty() {
+            "zptah-health".into()
+        } else {
+            format!("zptah-health-{instance}")
+        }
     }
 
     /// Restarts Ardia for a call whose browse daemon stays unreachable although Ardia answers.
+    /// Automatic: only an Ardia zptah may quit unasked ([`Self::may_quit_unasked`]); any other is
+    /// reported to the user instead.
     pub fn restart(&self, profile: &str, why: &str) -> Result<LiveInfo, Readiness> {
         let _one = self.launch_guard().ok_or(Readiness::TimedOut)?;
         self.static_check(profile)?;
-        self.restart_locked(why)
+        self.restart_locked(why, false)
     }
 
     /// The user's Restart Ardia (the notice's action): no cooldown, and a closed Ardia is started.
+    /// An Ardia that answers (a stale banner) is left alone.
     pub fn restart_now(&self) -> Result<LiveInfo, Readiness> {
         let _one = self.launch_guard().ok_or(Readiness::TimedOut)?;
+        if let Some(info) = self.answers_fully() {
+            eprintln!("[ardia] Restart Ardia: it answers, nothing to restart");
+            self.mark_up();
+            return Ok(info);
+        }
         self.lock().last_restart_ms = None;
-        self.restart_locked("Restart Ardia was chosen")
+        self.restart_locked("Restart Ardia was chosen", true)
     }
 
     /// Quits Ardia (forced when the graceful quit does not end it), starts it again in the
-    /// background, and waits for it to answer. Called with the launch lock held. The Ardia that
-    /// comes back keeps its owner: the user's Ardia stays the user's (never quit when idle).
-    pub(super) fn restart_locked(&self, why: &str) -> Result<LiveInfo, Readiness> {
+    /// background, and waits for it to answer. Called with the launch lock held. `consent`: the
+    /// user asked for it; without it only an Ardia zptah may quit unasked is restarted, any other
+    /// is marked down and the user is told (never quit or killed behind their back). The Ardia
+    /// that comes back keeps its owner: the user's Ardia stays the user's (never quit when idle).
+    pub(super) fn restart_locked(&self, why: &str, consent: bool) -> Result<LiveInfo, Readiness> {
         if !self.platform.can_launch() {
             return Err(Readiness::NotRunning);
+        }
+        if !consent && !self.may_quit_unasked() {
+            self.mark_down(format!("{why}. {NOT_YOURS_TO_QUIT}"));
+            return Err(Readiness::TimedOut);
         }
         let now = self.now();
         let owner_before = {
@@ -342,16 +424,16 @@ impl Controller {
     /// Waits up to `launch_wait` for a browse command (`tab list` in a session of its own, closed
     /// after) to reach the browse daemon.
     fn wait_browse_ready(&self) {
-        const PROBE: &str = "zptah-health";
+        let probe = self.probe_session();
         let started = std::time::Instant::now();
         loop {
             let reply = self
                 .cli
-                .browse_timeout(PROBE, &["tab", "list"], &[], HEALTH_TIMEOUT);
+                .browse_timeout(&probe, &["tab", "list"], &[], HEALTH_TIMEOUT);
             if !matches!(reply, Err(Failure::Unreachable(_) | Failure::TimedOut)) {
                 let _ = self
                     .cli
-                    .browse_timeout(PROBE, &["close"], &[], HEALTH_TIMEOUT);
+                    .browse_timeout(&probe, &["close"], &[], HEALTH_TIMEOUT);
                 return;
             }
             if started.elapsed() >= self.launch_wait {
@@ -428,7 +510,8 @@ impl Controller {
     /// After Ardia updated itself on disk, the old one keeps running until it is restarted (and
     /// its helpers may not match it). When the version on disk differs from the running one and
     /// the browser is idle, Ardia is restarted and checked again. Once per installed version, and
-    /// never while Ardia is the frontmost application (the user is in it). `true`: restarted.
+    /// only an Ardia zptah may quit unasked ([`Self::may_quit_unasked`]): the user's own Ardia is
+    /// never quit for an update (Ardia offers its own relaunch). `true`: restarted.
     pub fn update_tick(&self) -> bool {
         let running = {
             let inner = self.lock();
@@ -452,7 +535,7 @@ impl Controller {
         if installed == running || self.lock().update_restarted_for.as_ref() == Some(&installed) {
             return false;
         }
-        if self.platform.is_active() == Some(true) {
+        if !self.may_quit_unasked() {
             return false;
         }
         let Ok(_one) = self.launch_lock.try_lock() else {
@@ -468,9 +551,10 @@ impl Controller {
             inner.quitting = true;
             inner.last_restart_ms = None;
         }
-        let result = self.restart_locked(&format!(
-            "Ardia {installed} is installed but {running} is still running"
-        ));
+        let result = self.restart_locked(
+            &format!("Ardia {installed} is installed but {running} is still running"),
+            false,
+        );
         self.lock().quitting = false;
         self.quit_done.notify_all();
         match result {
@@ -503,20 +587,34 @@ pub fn take_down_notices() -> Vec<DownNotice> {
         .unwrap_or_default()
 }
 
-/// The notice's Restart Ardia: restarts it on a thread (never on the UI thread).
+/// The notice's Restart Ardia: restarts it on a thread (never on the UI thread). A healthy
+/// Ardia is left alone ([`Controller::restart_now`]).
 pub fn restart_in_background() {
-    use std::sync::atomic::{AtomicBool, Ordering};
     // A second click (or the push action) while one restart runs would kill the Ardia that just
     // came back: one at a time.
     static RUNNING: AtomicBool = AtomicBool::new(false);
-    if RUNNING.swap(true, Ordering::AcqRel) {
-        return;
+    restart_once(controller().clone(), &RUNNING);
+}
+
+/// Starts [`Controller::restart_now`] on a thread unless one runs already (`running`). The flag is
+/// cleared by a guard, also when the restart panics. `None`: one was running.
+pub(crate) fn restart_once(
+    controller: Arc<Controller>,
+    running: &'static AtomicBool,
+) -> Option<std::thread::JoinHandle<()>> {
+    struct Clear(&'static AtomicBool);
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
     }
-    let controller = controller().clone();
-    std::thread::spawn(move || {
+    if running.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    Some(std::thread::spawn(move || {
+        let _clear = Clear(running);
         if let Err(why) = controller.restart_now() {
             eprintln!("[ardia] Restart Ardia failed: {}", why.message());
         }
-        RUNNING.store(false, Ordering::Release);
-    });
+    }))
 }

@@ -11,7 +11,7 @@ use super::upstream::*;
 use crate::mono::browser::gate::{Gate, Origins, Policy, Upstream};
 use crate::mono::browser::BrowserLevel;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -119,6 +119,11 @@ pub(super) struct State {
     /// The browse daemon is dead while Ardia answers `hello`: every browse command exits 2, until
     /// Ardia is started again.
     pub daemon_dead: bool,
+    /// The browse daemons of these sessions are dead (Ardia and the other sessions answer): their
+    /// commands exit 2 until the session is closed (`browse --session S close`).
+    pub dead_sessions: HashSet<String>,
+    /// This many `hello` calls time out, then Ardia answers again (a slow machine).
+    pub slow_hellos: usize,
     /// How many calls are blocked now, and how many were killed by a cancel.
     pub hanging: usize,
     pub killed: usize,
@@ -301,6 +306,21 @@ impl Runner for FakeRunner {
         }
         let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
         if st.up && st.hung {
+            return Err(RunFailure::TimedOut);
+        }
+        if st.up && arg(0) == "browse" && st.dead_sessions.contains(arg(2)) {
+            if arg(4) == "close" {
+                st.dead_sessions.remove(arg(2));
+                return browse_ok(json!({}));
+            }
+            return Ok(Output {
+                code: 2,
+                stdout: DAEMON_GONE.into(),
+                stderr: String::new(),
+            });
+        }
+        if st.up && arg(0) == "call" && arg(1) == "hello" && st.slow_hellos > 0 {
+            st.slow_hellos -= 1;
             return Err(RunFailure::TimedOut);
         }
         if st.up && st.daemon_dead && arg(0) == "browse" {
@@ -755,6 +775,8 @@ pub(super) struct FakePlatform {
     pub can_launch: bool,
     /// Launching brings Ardia up.
     pub launch_works: bool,
+    /// Set during a test: launching stops bringing Ardia up.
+    pub launch_off: std::sync::atomic::AtomicBool,
     /// Launching shows Ardia and brings it to the front (it opened a window).
     pub launch_shows: bool,
     pub hidden: Mutex<Option<bool>>,
@@ -794,6 +816,7 @@ impl FakePlatform {
             installed: true,
             can_launch: true,
             launch_works: true,
+            launch_off: std::sync::atomic::AtomicBool::new(false),
             launch_shows: false,
             hidden: Mutex::new(Some(true)),
             launches: AtomicUsize::new(0),
@@ -820,7 +843,7 @@ impl Platform for FakePlatform {
     }
     fn launch(&self) -> Result<(), String> {
         self.launches.fetch_add(1, Ordering::SeqCst);
-        if self.launch_works {
+        if self.launch_works && !self.launch_off.load(Ordering::SeqCst) {
             let mut st = self.runner.lock();
             st.up = true;
             st.daemon_dead = false;
