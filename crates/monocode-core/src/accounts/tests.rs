@@ -454,3 +454,31 @@ fn resolve_reports_ambiguous_labels_with_their_ids() {
     // An exact id still resolves.
     assert_eq!(resolve(&book, Kind::Claude, &first.id).unwrap(), first.id);
 }
+
+/// Starting a provider process must not touch an account folder that is already private: a
+/// chmod, even to the same mode, is a file-system event on the folder, and Settings watches it
+/// (every `claude mcp list` of the MCP page re-read the page, which ran the next one).
+#[cfg(unix)]
+#[test]
+fn env_leaves_a_private_account_folder_untouched_and_tightens_a_loose_one() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let root = tempfile::tempdir().unwrap();
+    let profile = Profile::new("work-1", root.path());
+    profile.env(Kind::Claude).unwrap();
+    let dir = profile.home(Kind::Claude).unwrap();
+    let changed = |dir: &Path| {
+        let meta = std::fs::metadata(dir).unwrap();
+        (meta.ctime(), meta.ctime_nsec())
+    };
+    let before = changed(&dir);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    for _ in 0..3 {
+        profile.env(Kind::Claude).unwrap();
+    }
+    assert_eq!(changed(&dir), before, "env() changed the folder's inode");
+
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    profile.env(Kind::Claude).unwrap();
+    let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+}

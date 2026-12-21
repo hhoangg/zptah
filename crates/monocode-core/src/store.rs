@@ -92,6 +92,21 @@ fn upsert_rows(
 /// what keeps an old terminal session listed, so a stored one is kept.
 const SAVE_AGENT_SETTINGS: &str = "INSERT INTO native_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=CASE WHEN json_valid(native_settings.value) AND json_type(native_settings.value,'$.surface')='text' THEN json_set(excluded.value,'$.surface',json_extract(native_settings.value,'$.surface')) ELSE excluded.value END";
 
+/// A save of rows in progress; see `Store::plan_write`.
+pub struct WritePlan(Option<shared::TailPlan>);
+impl WritePlan {
+    /// Prepares the new stored text for `rows` (the rows from the plan's start row on), which
+    /// needs no store access.
+    pub fn assemble(&mut self, rows: &[Row]) -> Result<(), String> {
+        if let Some(plan) = &mut self.0 {
+            if !plan.assemble(rows)? {
+                self.0 = None;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Session {
     pub id: i64,
@@ -1006,6 +1021,47 @@ impl Store {
             }
         }
         Ok(Transcript { rows })
+    }
+    /// Step 1 of a save in three steps, which keeps the store lock short for a large history:
+    /// `plan_write` (store held), `WritePlan::assemble` (no lock), `commit_write` (store held).
+    /// The same refusals as `write_rows_with_message` apply. A plan that cannot be landed
+    /// incrementally (or a store without the shared layout) saves the whole way at commit.
+    pub fn plan_write(
+        &self,
+        session: i64,
+        start: usize,
+        message_id: Option<&str>,
+    ) -> Result<WritePlan, String> {
+        if self.remote_session(session)?.is_some() {
+            return Err("Remote transcripts are owned by the host".into());
+        }
+        if self.cloud_location(session)?.is_cloud() {
+            return Err(CLOUD_OWNED.into());
+        }
+        if self.shared.is_some() {
+            return Ok(WritePlan(
+                self.shared_plan_tail(session, start, message_id)?,
+            ));
+        }
+        Ok(WritePlan(None))
+    }
+    /// Step 3: lands what `plan_write` and `assemble` prepared for these same arguments, or
+    /// saves the whole way when the plan went stale (another window or this process wrote
+    /// the session meanwhile), keeping every guard of `write_rows_with_message`.
+    pub fn commit_write(
+        &mut self,
+        plan: WritePlan,
+        session: i64,
+        start: usize,
+        rows: &[Row],
+        message_id: Option<&str>,
+    ) -> Result<(), String> {
+        if let Some(plan) = plan.0 {
+            if self.shared_commit_tail(plan, !rows.is_empty())? {
+                return Ok(());
+            }
+        }
+        self.write_rows_with_message(session, start, rows, message_id)
     }
     pub fn write_rows(&mut self, session: i64, start: usize, rows: &[Row]) -> Result<(), String> {
         self.write_rows_with_message(session, start, rows, None)

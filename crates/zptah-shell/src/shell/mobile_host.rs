@@ -100,6 +100,43 @@ struct MonoPreview {
     text: Value,
 }
 
+/// What the catalog worked out for one quiet session, and what it depended on.
+#[derive(Clone)]
+pub(super) struct CatalogMemo {
+    key: u64,
+    project: String,
+    summary: Session,
+    cloud: Option<cloud::CardView>,
+}
+
+/// A hash of everything a quiet session's catalog entry is built from.
+fn catalog_memo_key(summary: &Session, paths_key: u64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (
+        paths_key,
+        summary.id,
+        &summary.title,
+        &summary.provider,
+        &summary.cwd,
+    )
+        .hash(&mut hasher);
+    (
+        &summary.provider_id,
+        summary.has_messages,
+        summary.updated_at,
+        summary.archived,
+        summary.pinned,
+    )
+        .hash(&mut hasher);
+    if summary.work_item.is_some() {
+        serde_json::to_string(&summary.work_item)
+            .unwrap_or_default()
+            .hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 struct CatalogEntry {
     id: i64,
     project: String,
@@ -652,6 +689,7 @@ impl Shell {
         if let Some(dir) = path.parent() {
             policy::install_settings(policy::load_settings(&dir.join(policy::SETTINGS_FILE)));
             audit::init(dir);
+            monocode_core::mobile::relay_log::init(dir);
         }
         let (host, events) = match MobileHost::open(path) {
             Ok(opened) => opened,
@@ -816,6 +854,18 @@ impl Shell {
                     .filter(|id| !listed.contains(id)),
             );
         }
+        let paths_key = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            paths.hash(&mut hasher);
+            hasher.finish()
+        };
+        {
+            let mut memos = self.catalog_memos.borrow_mut();
+            if memos.len() > self.session_summaries.len() + 16 {
+                memos.retain(|id, _| self.session_summaries.contains_key(id));
+            }
+        }
         ids.iter()
             .filter(|id| {
                 !self.sidebar_hidden_sessions.contains(id)
@@ -845,6 +895,31 @@ impl Shell {
                 {
                     return None;
                 }
+                // A session nobody has open, and that is neither cloud nor remote, answers
+                // from its last entry until its summary or the project list changes: a catalog
+                // tick then does the work only for what changed.
+                let memo_key = (!self.sessions.contains_key(&id)
+                    && !self.cloud_marks.contains_key(&id)
+                    && !summary
+                        .cwd
+                        .starts_with(monocode_core::remote::REMOTE_PATH_PREFIX))
+                .then(|| catalog_memo_key(summary, paths_key));
+                if let Some(memo) = memo_key.and_then(|key| {
+                    self.catalog_memos
+                        .borrow()
+                        .get(&id)
+                        .filter(|memo| memo.key == key)
+                        .cloned()
+                }) {
+                    return Some(CatalogEntry {
+                        id,
+                        project: memo.project,
+                        summary: memo.summary,
+                        live: None,
+                        cloud: memo.cloud,
+                    });
+                }
+                self.catalog_rebuilds.set(self.catalog_rebuilds.get() + 1);
                 let key = monocode_core::files::path_key(&summary.cwd);
                 let rail = paths
                     .iter()
@@ -875,6 +950,17 @@ impl Shell {
                         context: Some(view.mobile_context(cx)),
                     }
                 });
+                if let (Some(key), None) = (memo_key, &live) {
+                    self.catalog_memos.borrow_mut().insert(
+                        id,
+                        CatalogMemo {
+                            key,
+                            project: project.clone(),
+                            summary: summary.clone(),
+                            cloud: cloud.clone(),
+                        },
+                    );
+                }
                 Some(CatalogEntry {
                     id,
                     project,
