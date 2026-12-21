@@ -495,6 +495,17 @@ mod tests {
             "e2": {"role": "option", "name": "Dot"}
         });
         assert_eq!(find_mention(&twins, "dot"), None);
+        // The live list: Dot is an app, offered with a suffix.
+        let live = json!({
+            "e194": {"role": "listbox", "name": "Users"},
+            "e195": {"role": "option", "name": "kimdat546-mono (APP)"},
+            "e196": {"role": "option", "name": "kimdat546_mono"}
+        });
+        assert_eq!(
+            find_mention(&live, "kimdat546-mono").as_deref(),
+            Some("e195")
+        );
+        assert_eq!(find_mention(&live, "kimdat546mono"), None);
         let fake = Fake {
             refs: vec![composer(), member_list()],
             ..Fake::default()

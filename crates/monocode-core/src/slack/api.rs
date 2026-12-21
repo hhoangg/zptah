@@ -134,25 +134,10 @@ impl Client {
         Ok(value["messages"].as_array().cloned().unwrap_or_default())
     }
 
-    /// The handle a user is mentioned by in the Slack client (`display_name`, else `name`).
+    /// The name a user is offered under in the Slack client's member list (see [`shown_name`]).
     pub fn user_handle(&self, user: &str) -> Result<String, String> {
         let value = self.call("users.info", json!({ "user": user }), false)?;
-        let display = value
-            .pointer("/user/profile/display_name")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let handle = if display.is_empty() {
-            value
-                .pointer("/user/name")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-        } else {
-            display
-        };
-        if handle.is_empty() {
-            return Err("Slack did not name that user.".into());
-        }
-        Ok(handle.to_owned())
+        shown_name(&value["user"]).ok_or_else(|| "Slack did not name that user.".into())
     }
 
     /// The channels the bot can see (public and private it is in), up to `max`.
@@ -267,6 +252,25 @@ pub fn ts_after(ts: &str, since: &str) -> bool {
     parse(ts) > parse(since)
 }
 
+/// The name Slack shows for a user (`users.info` `user`), as its member list offers it:
+/// `display_name`, else `real_name`, else the username. Seen live: Dot's username is
+/// `kimdat546mono` but Slack lists it as `kimdat546-mono (APP)`, next to a member
+/// `kimdat546_mono`, so typing the username never matched Dot exactly.
+pub fn shown_name(user: &Value) -> Option<String> {
+    [
+        user.pointer("/profile/display_name"),
+        user.pointer("/profile/real_name"),
+        user.get("real_name"),
+        user.get("name"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(Value::as_str)
+    .map(str::trim)
+    .find(|name| !name.is_empty())
+    .map(str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,5 +324,19 @@ mod tests {
         let client = Client::with_base(Secret::new(fake.into()), "http://127.0.0.1:9");
         let err = client.auth_test().unwrap_err();
         assert!(!err.contains(fake), "{err}");
+    }
+
+    #[test]
+    fn the_shown_name_is_what_the_member_list_offers() {
+        let dot = serde_json::json!({"name": "kimdat546mono", "real_name": "kimdat546-mono",
+            "profile": {"display_name": "", "real_name": "kimdat546-mono"}});
+        assert_eq!(shown_name(&dot).as_deref(), Some("kimdat546-mono"));
+        let person = serde_json::json!({"name": "dat", "profile": {"display_name": "Dat K"}});
+        assert_eq!(shown_name(&person).as_deref(), Some("Dat K"));
+        assert_eq!(
+            shown_name(&serde_json::json!({"name": "only"})).as_deref(),
+            Some("only")
+        );
+        assert_eq!(shown_name(&serde_json::json!({})), None);
     }
 }
