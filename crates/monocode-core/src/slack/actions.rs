@@ -399,7 +399,10 @@ fn by_browser(
     } else {
         state.owner_user_id
     };
-    let handle = client.user_handle(&dot.user_id)?;
+    let (handle, dot_bot) = client.user_names(&dot.user_id)?;
+    if state.dot_bot_id != dot_bot {
+        ctx.shared.update(|s| s.dot_bot_id = dot_bot.clone())?;
+    }
     // A follow-up in Dot's thread carries no mention of Dot: a typed `@handle` opens Slack's
     // member list, whose first fuzzy match may be someone else.
     let cleaned;

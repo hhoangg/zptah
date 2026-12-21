@@ -136,8 +136,20 @@ impl Client {
 
     /// The name a user is offered under in the Slack client's member list (see [`shown_name`]).
     pub fn user_handle(&self, user: &str) -> Result<String, String> {
+        Ok(self.user_names(user)?.0)
+    }
+
+    /// A user's shown name and, for an app's bot user such as Dot, its `bot_id` (empty
+    /// otherwise): an app's Socket Mode events can name only the bot, not the user.
+    pub fn user_names(&self, user: &str) -> Result<(String, String), String> {
         let value = self.call("users.info", json!({ "user": user }), false)?;
-        shown_name(&value["user"]).ok_or_else(|| "Slack did not name that user.".into())
+        let name = shown_name(&value["user"]).ok_or("Slack did not name that user.")?;
+        let bot = value
+            .pointer("/user/profile/bot_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        Ok((name, bot))
     }
 
     /// The channels the bot can see (public and private it is in), up to `max`.

@@ -76,6 +76,19 @@ fn our_own_messages_are_never_routed() {
     let mut dot_reply = msg("C1", "UDOT", "15.0", Some("10.0"));
     dot_reply.bot_id = Some("BDOT".into());
     assert_eq!(s.route(dot_reply), Some(Owner::Mono("m1".into())));
+    // An app event can name only the bot: Dot's, once learned, is trusted; any other is not.
+    let mut bot_only = msg("C1", "", "16.0", Some("10.0"));
+    bot_only.bot_id = Some("BDOT".into());
+    assert_eq!(s.route(bot_only.clone()), None);
+    s.dot_bot_id = "BDOT".into();
+    assert_eq!(s.route(bot_only), Some(Owner::Mono("m1".into())));
+    let mut other_bot_only = msg("C1", "", "17.0", Some("10.0"));
+    other_bot_only.bot_id = Some("BOTHER".into());
+    assert_eq!(s.route(other_bot_only), None);
+    // Dot's bot id under another user's id is not Dot.
+    let mut posing = msg("C1", "UOTHER", "18.0", Some("10.0"));
+    posing.bot_id = Some("BDOT".into());
+    assert_eq!(s.route(posing), None);
 }
 
 #[test]

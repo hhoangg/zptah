@@ -208,6 +208,10 @@ pub struct State {
     /// The owner's Slack user id (from the user token), whose posts are found after a browser send.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub owner_user_id: String,
+    /// Dot's `bot_id` (Dot is a Slack app), learned from `users.info` on a send to Dot: its
+    /// Socket Mode events can carry only the bot, not Dot's user id.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dot_bot_id: String,
 }
 
 fn yes() -> bool {
@@ -224,6 +228,7 @@ impl Default for State {
             identity: None,
             dot: DotConfig::default(),
             owner_user_id: String::new(),
+            dot_bot_id: String::new(),
         }
     }
 }
@@ -305,13 +310,22 @@ impl State {
     /// never routed: whoever can post in a thread must not be able to steer an agent that runs
     /// terminals, the vault and the browser.
     pub fn trusted_sender(&self, msg: &Incoming) -> bool {
-        if msg.user.is_empty() {
-            return false;
-        }
         if !self.dot.user_id.is_empty() && msg.user == self.dot.user_id {
             return true;
         }
-        msg.bot_id.is_none() && !self.owner_user_id.is_empty() && msg.user == self.owner_user_id
+        // Dot's app posting with only its bot id. The bot id is learned for Dot's user id only,
+        // so it cannot name another bot; it only counts while that user is still Dot.
+        if !self.dot.user_id.is_empty()
+            && !self.dot_bot_id.is_empty()
+            && msg.bot_id.as_deref() == Some(self.dot_bot_id.as_str())
+            && (msg.user.is_empty() || msg.user == self.dot.user_id)
+        {
+            return true;
+        }
+        !msg.user.is_empty()
+            && msg.bot_id.is_none()
+            && !self.owner_user_id.is_empty()
+            && msg.user == self.owner_user_id
     }
 
     /// Routes an incoming message: `None` when it is ours, from an untrusted sender, already seen
@@ -329,6 +343,17 @@ impl State {
             return None;
         }
         if !self.trusted_sender(&msg) {
+            if self.owner_of(&msg).is_some() {
+                // No text or ids: enough to see why a reply did not arrive.
+                eprintln!(
+                    "[slack] ignored a message in a watched thread from an untrusted sender ({})",
+                    if msg.bot_id.is_some() {
+                        "a bot"
+                    } else {
+                        "a member"
+                    }
+                );
+            }
             return None;
         }
         let owner = self.owner_of(&msg)?;
