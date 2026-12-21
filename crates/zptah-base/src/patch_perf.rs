@@ -86,6 +86,68 @@ pub fn parse(site: Site, text: &str) -> serde_json::Result<ToolCall> {
     serde_json::from_str(text)
 }
 
+/// A parsed tool row with its panel, shared by every rebuild that sees the same text.
+#[derive(Clone)]
+pub struct Parsed {
+    pub call: std::sync::Arc<ToolCall>,
+    pub panel: Option<Panel>,
+}
+
+#[derive(Default)]
+struct ParseCache {
+    entries: std::collections::HashMap<(usize, u64), Parsed>,
+    order: std::collections::VecDeque<((usize, u64), usize)>,
+    bytes: usize,
+}
+
+const CACHE_BYTES: usize = 64 * 1024 * 1024;
+const CACHE_ENTRIES: usize = 20_000;
+
+thread_local! {
+    static PARSED: std::cell::RefCell<ParseCache> = std::cell::RefCell::new(ParseCache::default());
+}
+
+fn text_key(text: &str) -> (usize, u64) {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    (text.len(), hasher.finish())
+}
+
+/// `parse` plus `panel` for a tool row, remembered by its text. A streaming
+/// update rebuilds the turn it lands in; without this every tool row of that
+/// turn was parsed again (JSON of its whole input and output) on every update,
+/// which froze the window on a turn with thousands of calls. Only a real parse
+/// counts toward the perf counters. The cache is per thread: the UI thread.
+pub fn parse_cached(site: Site, text: &str) -> serde_json::Result<Parsed> {
+    let key = text_key(text);
+    if let Some(hit) = PARSED.with(|cache| cache.borrow().entries.get(&key).cloned()) {
+        return Ok(hit);
+    }
+    let call = parse(site, text)?;
+    let panel = panel(site, &call);
+    let parsed = Parsed {
+        call: std::sync::Arc::new(call),
+        panel,
+    };
+    PARSED.with(|cache| {
+        let cache = &mut *cache.borrow_mut();
+        if cache.entries.insert(key, parsed.clone()).is_none() {
+            cache.order.push_back((key, text.len()));
+            cache.bytes += text.len();
+        }
+        while cache.bytes > CACHE_BYTES || cache.entries.len() > CACHE_ENTRIES {
+            let Some((old, bytes)) = cache.order.pop_front() else {
+                break;
+            };
+            if cache.entries.remove(&old).is_some() {
+                cache.bytes = cache.bytes.saturating_sub(bytes);
+            }
+        }
+    });
+    Ok(parsed)
+}
+
 pub fn panel(site: Site, call: &ToolCall) -> Option<Panel> {
     if call.panel.is_none() {
         record(|patch| {

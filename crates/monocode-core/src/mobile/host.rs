@@ -137,8 +137,10 @@ pub(super) const APP_METHODS: &[&str] = &[
     "workflows.list",
     "workflows.runs",
 ];
-/// Under the phone's own wait, so it hears why rather than timing out.
-const REPLY_WAIT: Duration = Duration::from_secs(25);
+/// Under the phone's own wait, so it hears why rather than timing out. The web client gives up after 35 s counted from
+/// its own send, and the relay and the host's queue take part of that, so the host answers (a result or a clear error)
+/// well before.
+const REPLY_WAIT: Duration = Duration::from_secs(20);
 /// `file.prepare` hashes the file and uploads it before it answers (the upload alone may take 4 minutes), so it waits longer.
 const LONG_REPLY_WAIT: Duration = Duration::from_secs(5 * 60 + 30);
 /// `file.prepare` calls one device may have in flight, and all devices together. They are outside [`MAX_PENDING`]: a
@@ -229,6 +231,20 @@ impl Drop for PrepareSlot {
         if let Some(watchdog) = self.watchdog.take() {
             watchdog.abort();
         }
+    }
+}
+
+/// What a caller hears when the app has not answered in time. A `conversation.send` may still be delivered
+/// when the app catches up, so it is told so instead of a bare "did not answer", under the code the web
+/// already shows as "try again in a moment".
+fn reply_timeout(method: &str) -> Failure {
+    if method == "conversation.send" {
+        Failure::coded(
+            policy::Code::Busy.as_str(),
+            "The desktop is busy and has not confirmed this message yet. It may still arrive; check the conversation before sending it again.",
+        )
+    } else {
+        Failure::from("Desktop did not answer")
     }
 }
 
@@ -1698,7 +1714,7 @@ impl MobileHost {
         let response = if sent {
             tokio::time::timeout(reply_wait(method), receive)
                 .await
-                .map_err(|_| Failure::from("Desktop did not answer"))
+                .map_err(|_| reply_timeout(method))
                 .and_then(|reply| reply.map_err(|_| Failure::from("Desktop is unavailable")))
         } else {
             Err(Failure::from("Desktop is unavailable"))
@@ -4285,6 +4301,38 @@ mod tests {
             assert_eq!(result["sessionId"], "s");
         }
         answering.await.unwrap();
+    }
+
+    /// The web client gives up 35 s after it sends. A `conversation.send` the app has not
+    /// answered must get the host's own clear, coded answer well before that, and say the
+    /// message may still arrive, instead of the web timing out into "Not sent".
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_conversation_send_gets_a_clear_error_before_the_web_gives_up() {
+        const WEB_TIMEOUT: Duration = Duration::from_millis(35_000);
+        let (host, _events, _phone) = paired();
+        host.set_flags_for_test(true, true);
+        let mut control = web_row("send-owner", "web-send-owner");
+        control.permission = Permission::Control;
+        host.add_device_for_test(control);
+        let started = tokio::time::Instant::now();
+        let failure = host
+            .handle_web("web-send-owner", json!({"version":VERSION,"id":"s1","method":"conversation.send","params":{"conversationId":"s","text":"hi"}}))
+            .await
+            .unwrap_err();
+        assert!(REPLY_WAIT + Duration::from_secs(10) <= WEB_TIMEOUT);
+        assert!(started.elapsed() <= REPLY_WAIT, "{:?}", started.elapsed());
+        assert_eq!(failure.code.as_deref(), Some("busy"));
+        assert!(
+            failure.error.contains("may still arrive"),
+            "{}",
+            failure.error
+        );
+        // Every other method keeps the plain wording.
+        let failure = host
+            .handle_web("web-send-owner", json!({"version":VERSION,"id":"c2","method":"session.cancel","params":{"conversationId":"s"}}))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.error, "Desktop did not answer");
     }
 
     #[tokio::test]

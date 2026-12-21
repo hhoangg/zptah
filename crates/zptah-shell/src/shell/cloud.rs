@@ -1043,21 +1043,60 @@ impl Shell {
                     .copied()
                     .unwrap_or(CloudState::Unknown),
             });
-        let store = locked(&self.store).ok();
-        let start = binding
-            .as_ref()
-            .and_then(|_| monocode_core::cloud_sessions::start_record(store.as_deref()?, id));
-        let remote_machine = binding.is_none()
-            && monocode_core::remote::parse_remote_path(&cwd).is_some_and(|path| {
-                !monocode_core::store::is_pending_cloud_environment(&path.environment_id)
-                    && !store.as_deref().is_some_and(|store| {
-                        store
-                            .remote_session(id)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|remote| remote.project.cloud().is_some())
-                    })
-            });
+        // This runs on the main thread for every session of every catalog build.
+        // A local session needs nothing from the store, and the other reads only
+        // peek: a store busy with a save must never stall the window. A read that
+        // finds it busy answers from what it saw last time.
+        let remote_path = binding
+            .is_none()
+            .then(|| monocode_core::remote::parse_remote_path(&cwd))
+            .flatten();
+        let needs_store = binding.is_some() || remote_path.is_some();
+        let store = needs_store.then(|| self.store.try_lock());
+        // `None`: the store is busy right now. A poisoned store is unavailable for good, which
+        // is what `locked` reports everywhere else, so it is not "busy" and nothing is cached.
+        let (store, busy) = match store {
+            Some(Ok(guard)) => (Some(guard), false),
+            Some(Err(std::sync::TryLockError::WouldBlock)) => (None, true),
+            Some(Err(std::sync::TryLockError::Poisoned(_))) | None => (None, false),
+        };
+        let start = binding.as_ref().and_then(|_| {
+            if busy {
+                // The start card (Starting, steps, error) keeps what it showed.
+                return self.start_seen.borrow().get(&id).cloned().flatten();
+            }
+            let start = monocode_core::cloud_sessions::start_record(store.as_deref()?, id);
+            self.start_seen.borrow_mut().insert(id, start.clone());
+            start
+        });
+        let remote_machine = match remote_path {
+            None => false,
+            Some(path)
+                if monocode_core::store::is_pending_cloud_environment(&path.environment_id) =>
+            {
+                false
+            }
+            Some(_) => {
+                let known = store.as_deref().map(|store| {
+                    store
+                        .remote_session(id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|remote| remote.project.cloud().is_some())
+                });
+                let mut seen = self.remote_cloud_seen.borrow_mut();
+                let cloud = match known {
+                    Some(cloud) => {
+                        seen.insert(id, cloud);
+                        cloud
+                    }
+                    // Busy and never seen: say nothing this time rather than guess.
+                    None if busy => *seen.get(&id)?,
+                    None => false,
+                };
+                !cloud
+            }
+        };
         Some(crate::mobile::cloud::Facts {
             cwd,
             binding,
