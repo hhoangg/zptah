@@ -18,27 +18,37 @@ const REASON_CHARS: usize = 200;
 
 static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// Starts writing into `dir`. Until this runs, lines only go to stderr.
+/// Starts writing into `dir`. Until this runs, `log` lines only go to stderr.
 pub fn init(dir: &Path) {
     if let Ok(mut current) = DIR.lock() {
         *current = Some(dir.to_path_buf());
     }
 }
 
-/// One line: a timestamp, `what` and a capped, single-line `detail`. Also printed
-/// to stderr, as before.
+/// One line: a timestamp, `what` and a capped, single-line `detail`, in the file and on
+/// stderr (as before). Never call it from a path that must not block on stderr.
 pub fn log(what: &str, detail: &str) {
+    let line = record(what, detail);
+    eprintln!("{}", line.trim_end());
+}
+
+/// Like `log`, for the file only. State changes use it: the headless host holds the
+/// stderr lock for its whole run, so printing there from the link thread would block it.
+pub fn log_file_only(what: &str, detail: &str) {
+    record(what, detail);
+}
+
+fn record(what: &str, detail: &str) -> String {
     let detail: String = clean(detail)
         .chars()
         .take(REASON_CHARS)
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     let line = format!("{} web link: {what} {detail}", crate::time::now_ms());
-    eprintln!("{}", line.trim_end());
-    let Some(dir) = DIR.lock().ok().and_then(|dir| dir.clone()) else {
-        return;
-    };
-    write_line(&dir, &line);
+    if let Some(dir) = DIR.lock().ok().and_then(|dir| dir.clone()) {
+        write_line(&dir, &line);
+    }
+    line
 }
 
 /// `detail` without URL queries and fragments (they can carry tokens) and without words that
@@ -112,6 +122,21 @@ mod tests {
             "[redacted] [redacted] [redacted] failed"
         );
         assert_eq!(clean("token: abc123 done"), "[redacted] [redacted] done");
+    }
+
+    #[test]
+    fn a_state_line_never_waits_for_stderr() {
+        let (done, finished) = std::sync::mpsc::channel();
+        // The headless host holds this lock for its whole run.
+        let held = std::io::stderr().lock();
+        let writer = std::thread::spawn(move || {
+            log_file_only("state Connected", "");
+            done.send(()).unwrap();
+        });
+        let returned = finished.recv_timeout(std::time::Duration::from_secs(30));
+        drop(held);
+        writer.join().unwrap();
+        assert!(returned.is_ok(), "a state line blocked on the stderr lock");
     }
 
     #[test]
