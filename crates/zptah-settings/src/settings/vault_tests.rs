@@ -265,7 +265,10 @@ fn copy_puts_the_value_on_the_clipboard_and_clears_it_after_30_seconds(cx: &mut 
     cx.executor()
         .advance_clock(CLIPBOARD_CLEAR_AFTER + std::time::Duration::from_secs(1));
     cx.run_until_parked();
-    assert_eq!(clipboard_text(cx).as_deref(), Some(""), "cleared");
+    assert!(
+        matches!(clipboard_text(cx).as_deref(), None | Some("")),
+        "cleared (an empty clipboard reads back as None on some platforms)"
+    );
     // Something copied since is left alone.
     click(visual, "settings-vault-copy-0");
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("fake-other-text".into()));
