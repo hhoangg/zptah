@@ -365,6 +365,7 @@ impl Shell {
                         for target in platform::drain_clicks() {
                             this.open_notice_target(target, cx);
                         }
+                        this.show_ardia_down_notices(cx);
                         this.poll_reminders(cx);
                         this.poll_linked_activity(cx);
                         // Scheduled mutes expire without a preference change;
@@ -785,7 +786,7 @@ impl Shell {
     ) {
         let now = monocode_core::time::now_ms();
         let occurred = match target {
-            Target::Session(_) => now,
+            Target::Session(_) | Target::ArdiaRestart => now,
             Target::Reminder { due_at, .. } => due_at,
         };
         let prefs = &self.workspace.preferences;
@@ -852,7 +853,31 @@ impl Shell {
         .detach();
     }
 
+    /// "Ardia not responding" for each outage the browser backend reported (once per outage),
+    /// with a Restart Ardia action.
+    fn show_ardia_down_notices(&mut self, cx: &mut Context<Self>) {
+        use monocode_core::mono::browser::ardia;
+        for notice in ardia::take_down_notices() {
+            let prefs = &self.workspace.preferences;
+            if cx.is_test() || !prefs.notifications {
+                continue;
+            }
+            self.notification_state.sequence = self.notification_state.sequence.wrapping_add(1);
+            let _ = platform::show(platform::Notification {
+                tag: Target::ArdiaRestart.tag(self.notification_state.sequence),
+                title: Some(ardia::controller::DOWN_TITLE.into()),
+                subtitle: String::new(),
+                body: delivery::clip_body(&ardia::controller::down_body(&notice.why)),
+                sound: prefs.sounds,
+            });
+        }
+    }
+
     fn open_notice_target(&mut self, target: Target, cx: &mut Context<Self>) {
+        if target == Target::ArdiaRestart {
+            monocode_core::mono::browser::ardia::restart_in_background();
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let _ = this.update_in(cx, |this, window, cx| {
                 let id = match target {
@@ -861,6 +886,7 @@ impl Shell {
                         this.clear_notification_reminder(session_id, due_at, cx);
                         session_id
                     }
+                    Target::ArdiaRestart => return,
                 };
                 this.close_settings(window, cx);
                 // A step's session is not opened in a tab: its run page shows it.

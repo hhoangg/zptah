@@ -21,7 +21,7 @@ use super::super::gate::origins::{load_failed, refusal_text as tabs_origin_refus
 use super::super::gate::{audit_url, Origins, Policy, RunContext, Upstream};
 use super::budget;
 use super::commands::{self, Handler, ReadTool};
-use super::controller::{controller, Controller, Readiness};
+use super::controller::{controller, Controller, Readiness, CALL_TIMEOUT, READ_CALL_TIMEOUT};
 use super::runner::{plain_value, web_url, CancelToken, Failure, BROWSE_TIMEOUT};
 use crate::mono::browser::gate::{ActConfig, APPROVAL_TOOL};
 use crate::mono::browser::risk::Category;
@@ -173,6 +173,59 @@ impl Drop for Flight<'_> {
     }
 }
 
+/// The error of a call while Ardia stays down after a restart.
+fn down_error(why: &Readiness) -> String {
+    format!(
+        "Ardia is not responding: {} zptah restarted it and it is still not answering, so the user was notified. Do not retry the browser now; use another way if there is one (for example Slack), or tell the user.",
+        why.problem()
+    )
+}
+
+/// Kills the `ardia` process of a call that runs past its limit (by cancelling the turn's token).
+struct Watchdog {
+    done: Option<std::sync::mpsc::Sender<()>>,
+    fired: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl Watchdog {
+    fn start(cancel: CancelToken, limit: Duration) -> Self {
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = fired.clone();
+        let thread = std::thread::spawn(move || {
+            if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(limit) {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                cancel.cancel();
+                eprintln!("[ardia] a browser call ran past its limit and was stopped");
+            }
+        });
+        Self {
+            done: Some(done),
+            fired,
+            thread: Some(thread),
+        }
+    }
+    fn fired(&self) -> bool {
+        self.fired.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    /// Stops the watch; `true` when it fired.
+    fn finish(mut self) -> bool {
+        self.stop();
+        self.fired()
+    }
+    fn stop(&mut self) {
+        drop(self.done.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 /// What a stopped turn is told for every further call.
 pub const STOPPED: &str = "The user stopped the browser. Do not use it again in this turn; tell the user you stopped, and wait for their next message.";
 
@@ -265,6 +318,9 @@ pub struct ArdiaUpstream {
     /// The Mono's own trusted sites (`MonoBrowser::trusted_origins`), set with the policy. The
     /// list for all Monos is read live ([`crate::mono::browser::trusted_sites::global`]).
     trusted: Mutex<Vec<String>>,
+    /// Tests: a shorter wall-clock limit for every call than [`CALL_TIMEOUT`].
+    #[cfg(test)]
+    call_limit: Mutex<Option<Duration>>,
 }
 
 /// The newest modification time of a path and, for a folder, of everything inside it (links are
@@ -385,6 +441,8 @@ impl ArdiaUpstream {
             sites: Mutex::new(site::SiteSetup::default()),
             site_rules: Mutex::new(Default::default()),
             trusted: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            call_limit: Mutex::new(None),
         });
         let mut all = registry().lock().unwrap_or_else(|e| e.into_inner());
         all.retain(|w| w.strong_count() > 0);
@@ -488,6 +546,11 @@ impl ArdiaUpstream {
         self.config().staging_dir
     }
     /// The controller this upstream runs on.
+    /// Tests: every call of this upstream ends after `limit`.
+    #[cfg(test)]
+    pub(super) fn set_call_limit(&self, limit: Duration) {
+        *self.call_limit.lock().unwrap() = Some(limit);
+    }
     pub fn controller(&self) -> &Arc<Controller> {
         &self.controller
     }
@@ -605,11 +668,27 @@ impl ArdiaUpstream {
         }
         let _busy = self.controller.begin_call(&self.turn_key(conversation));
         let _flight = Flight::start(self, conversation);
-        self.conv(conversation, |c| {
+        self.controller.touch_session(
+            &self.session(conversation),
+            &self.turn_key(conversation),
+            &self.mono_id,
+        );
+        let cancel = self.conv(conversation, |c| {
             c.lost = false;
             c.carded = false;
             c.active = true;
+            c.cancel.clone()
         });
+        // One hung call never blocks the Mono: past its limit the `ardia` process it waits on is
+        // killed (through the turn's cancel token) and the call ends with a clear error.
+        let limit = if may_repeat(name) {
+            READ_CALL_TIMEOUT
+        } else {
+            CALL_TIMEOUT
+        };
+        #[cfg(test)]
+        let limit = self.call_limit.lock().unwrap().unwrap_or(limit);
+        let watchdog = Watchdog::start(cancel, limit);
         let mut outcome = self.dispatch(conversation, name, args);
         // The one place that decides whether a call is repeated: when Ardia went away during a
         // call that only reads or moves the view, check again (which starts Ardia where zptah
@@ -619,8 +698,39 @@ impl ArdiaUpstream {
         let lost = self.conv(conversation, |c| std::mem::take(&mut c.lost));
         // A call that already showed the user a card is not repeated: the repeat would ask again.
         let carded = self.conv(conversation, |c| c.carded);
-        if outcome.is_err() && lost && may_repeat(name) && !carded {
+        if outcome.is_err() && lost && may_repeat(name) && !carded && !watchdog.fired() {
             outcome = self.dispatch(conversation, name, args);
+            // Still unreachable although Ardia was checked again: its browse daemon is dead
+            // while `hello` answers (the 2026-12-21 outage). Restart Ardia and run it once more.
+            let lost_again = self.conv(conversation, |c| std::mem::take(&mut c.lost));
+            if outcome.is_err() && lost_again && !watchdog.fired() {
+                let profile = self.config().profile;
+                match self
+                    .controller
+                    .restart(&profile, "Ardia's browse commands stopped answering")
+                {
+                    Ok(_) => outcome = self.dispatch(conversation, name, args),
+                    // This platform can not restart Ardia: the first error stands.
+                    Err(Readiness::NotRunning) => {}
+                    Err(why) => outcome = Err(down_error(&why)),
+                }
+            }
+        }
+        if watchdog.finish() {
+            // The killed process left the token cancelled: the rest of the turn needs a new one
+            // (a Stop by the user keeps the cancelled one).
+            self.conv(conversation, |c| {
+                if !c.stopped {
+                    c.cancel = CancelToken::new();
+                }
+            });
+            self.controller.note_slow();
+            outcome = Err(format!(
+                "{name} did not finish within {} minutes, so zptah stopped it. Ardia may be stuck: the next browser call checks it and restarts it if needed. Try again, or tell the user if it keeps happening.",
+                limit.as_secs() / 60
+            ));
+        } else if outcome.is_ok() {
+            self.controller.note_ok();
         }
         // A vault value typed earlier in this conversation never comes back in a later result
         // (a page read, a snapshot of form values, an eval, the console, a flow's output).
@@ -704,12 +814,23 @@ impl ArdiaUpstream {
     fn ready(&self, id: i64) -> Result<(), String> {
         let config = self.config();
         let epoch = self.controller.epoch();
-        if self.conv(id, |c| c.checked) == Some(epoch) {
+        // The health ping: when Ardia was not seen answering lately, a 5 s `hello` first. A ping
+        // that fails sends the call through the live checks, which launch or restart Ardia.
+        if self.conv(id, |c| c.checked) == Some(epoch)
+            && (!self.controller.needs_ping() || self.controller.ping())
+        {
             return Ok(());
         }
         self.controller
             .ensure_live(&config.profile)
-            .map_err(|why| why.message())?;
+            .map_err(|why| match why {
+                Readiness::DidntStart | Readiness::TimedOut
+                    if self.controller.health().is_down() =>
+                {
+                    down_error(&why)
+                }
+                why => why.message(),
+            })?;
         let epoch = self.controller.epoch();
         self.conv(id, |c| c.checked = Some(epoch));
         Ok(())
@@ -737,6 +858,11 @@ impl ArdiaUpstream {
                 _ => message,
             },
             Failure::Cancelled => STOPPED.into(),
+            Failure::TimedOut => {
+                // The next call pings Ardia first, and restarts it when it is hung.
+                self.controller.note_slow();
+                Failure::TimedOut.text()
+            }
             Failure::ControlOff => Readiness::ControlOff.message(),
             other => other.text(),
         }

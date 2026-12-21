@@ -114,6 +114,11 @@ pub(super) struct State {
     pub broken: HashMap<String, &'static str>,
     /// A command that blocks until its call is cancelled (matched on the joined argv).
     pub hang_on: Option<String>,
+    /// Ardia is hung (stopped): every command times out, and a graceful quit does nothing.
+    pub hung: bool,
+    /// The browse daemon is dead while Ardia answers `hello`: every browse command exits 2, until
+    /// Ardia is started again.
+    pub daemon_dead: bool,
     /// How many calls are blocked now, and how many were killed by a cancel.
     pub hanging: usize,
     pub killed: usize,
@@ -295,6 +300,16 @@ impl Runner for FakeRunner {
             st.on_run = Some(hook);
         }
         let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
+        if st.up && st.hung {
+            return Err(RunFailure::TimedOut);
+        }
+        if st.up && st.daemon_dead && arg(0) == "browse" {
+            return Ok(Output {
+                code: 2,
+                stdout: DAEMON_GONE.into(),
+                stderr: String::new(),
+            });
+        }
         if !st.up {
             return Ok(Output {
                 code: 2,
@@ -756,6 +771,9 @@ pub(super) struct FakePlatform {
     pub quit_gate: Option<QuitGate>,
     /// The application in front (the user's own at first).
     pub front: Mutex<Option<super::platform::AppId>>,
+    pub forced_quits: AtomicUsize,
+    /// What `installed_version` reports (the Ardia on disk).
+    pub installed_version: Mutex<Option<String>>,
     /// Ardia is the active application.
     pub active: Mutex<bool>,
     pub hides: AtomicUsize,
@@ -785,6 +803,8 @@ impl FakePlatform {
             stays_up: false,
             quit_gate: None,
             front: Mutex::new(Some(USER_APP)),
+            forced_quits: AtomicUsize::new(0),
+            installed_version: Mutex::new(None),
             active: Mutex::new(false),
             hides: AtomicUsize::new(0),
             activations: Mutex::new(Vec::new()),
@@ -801,7 +821,9 @@ impl Platform for FakePlatform {
     fn launch(&self) -> Result<(), String> {
         self.launches.fetch_add(1, Ordering::SeqCst);
         if self.launch_works {
-            self.runner.lock().up = true;
+            let mut st = self.runner.lock();
+            st.up = true;
+            st.daemon_dead = false;
         }
         if self.launch_shows {
             self.ardia_comes_forward();
@@ -820,10 +842,22 @@ impl Platform for FakePlatform {
                 .ok();
         }
         self.quits.fetch_add(1, Ordering::SeqCst);
-        if !self.stays_up {
+        // A hung Ardia ignores the graceful quit.
+        let hung = self.runner.lock().hung;
+        if !self.stays_up && !hung {
             self.runner.lock().up = false;
         }
         Ok(())
+    }
+    fn force_quit(&self) -> Result<(), String> {
+        self.forced_quits.fetch_add(1, Ordering::SeqCst);
+        let mut st = self.runner.lock();
+        st.up = false;
+        st.hung = false;
+        Ok(())
+    }
+    fn installed_version(&self) -> Option<String> {
+        self.installed_version.lock().unwrap().clone()
     }
     fn is_hidden(&self) -> Option<bool> {
         if let Some(hook) = self.on_hidden.lock().unwrap().take() {

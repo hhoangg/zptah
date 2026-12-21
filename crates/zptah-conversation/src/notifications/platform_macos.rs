@@ -22,6 +22,8 @@ use super::{Notification, Permission, Target, resolved};
 
 const CATEGORY: &str = "monocode.session";
 const SHOW: &str = "monocode.session.show";
+const ARDIA_CATEGORY: &str = "zptah.ardia";
+const ARDIA_RESTART: &str = "zptah.ardia.restart";
 static CLICKS: Mutex<VecDeque<Target>> = Mutex::new(VecDeque::new());
 
 define_class!(
@@ -50,6 +52,7 @@ define_class!(
         ) {
             let action = response.actionIdentifier();
             if (action.to_string() == SHOW
+                || action.to_string() == ARDIA_RESTART
                 || action.isEqualToString(unsafe { UNNotificationDefaultActionIdentifier }))
                 && let Some(target) =
                     Target::from_tag(&response.notification().request().identifier().to_string())
@@ -99,7 +102,19 @@ pub fn initialize() -> bool {
                 &NSArray::new(),
                 UNNotificationCategoryOptions::empty(),
             );
-        center.setNotificationCategories(&NSSet::from_retained_slice(&[category]));
+        let restart = UNNotificationAction::actionWithIdentifier_title_options(
+            &NSString::from_str(ARDIA_RESTART),
+            &NSString::from_str("Restart Ardia"),
+            UNNotificationActionOptions::empty(),
+        );
+        let ardia =
+            UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+                &NSString::from_str(ARDIA_CATEGORY),
+                &NSArray::from_retained_slice(&[restart]),
+                &NSArray::new(),
+                UNNotificationCategoryOptions::empty(),
+            );
+        center.setNotificationCategories(&NSSet::from_retained_slice(&[category, ardia]));
     });
     true
 }
@@ -173,7 +188,16 @@ pub fn show(notification: Notification) -> Receiver<Result<(), String>> {
         ));
         content.setSubtitle(&NSString::from_str(&notification.subtitle));
         content.setBody(&NSString::from_str(&notification.body));
-        content.setCategoryIdentifier(&NSString::from_str(CATEGORY));
+        content.setCategoryIdentifier(&NSString::from_str(
+            if notification
+                .tag
+                .starts_with(super::super::delivery::ARDIA_TAG)
+            {
+                ARDIA_CATEGORY
+            } else {
+                CATEGORY
+            },
+        ));
         if notification.sound {
             content.setSound(Some(&UNNotificationSound::defaultSound()));
         }

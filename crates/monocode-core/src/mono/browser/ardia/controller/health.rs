@@ -1,0 +1,426 @@
+//! Keeping Ardia answering, so one hung or half-dead Ardia never blocks a Mono for hours:
+//!
+//! * a short health ping before browser calls ([`HEALTH_TIMEOUT`], when Ardia was not seen
+//!   answering in the last [`PING_AFTER`]);
+//! * a restart (graceful quit, a forced one when that does not end it, then the usual background
+//!   launch) when Ardia is hung or its browse daemon stays unreachable;
+//! * a status callers read ([`status`]) and a notice for the user when Ardia stays down
+//!   ([`take_down_notices`], plus a web push);
+//! * the cleanup of tabs whose session ended or went unused ([`Controller::sweep_stale_sessions`]);
+//! * a restart while idle after Ardia updated itself on disk ([`Controller::update_tick`]).
+use super::*;
+
+/// How long the health ping waits for `hello`.
+pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
+/// A call pings Ardia first when it was not seen answering for this long.
+pub const PING_AFTER: Duration = Duration::from_secs(30);
+/// The wall-clock limit of one browser tool call: the longest approval wait plus the work budget,
+/// with a margin, so a call always ends before the harness gives up on it, whatever it waits for.
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(
+    crate::mono::browser::gate::APPROVAL_TIMEOUT.as_secs()
+        + crate::mono::browser::gate::WORK_BUDGET.as_secs()
+        + 30,
+);
+/// Read tools need no approval card for most of their work: their limit is shorter.
+pub const READ_CALL_TIMEOUT: Duration =
+    Duration::from_secs(crate::mono::browser::gate::APPROVAL_TIMEOUT.as_secs() + 3 * 60);
+/// A session with no browser call for this long (and no turn running) has its tabs closed.
+pub const STALE_SESSION_MINUTES: u64 = 60;
+/// A second automatic restart within this time counts Ardia as down instead.
+pub(super) const RESTART_COOLDOWN_MS: u64 = 60_000;
+/// How long the browser must be unused before an update restart.
+pub(super) const UPDATE_IDLE_MS: u64 = 2 * 60_000;
+
+/// Whether Ardia answers, for the callers that can choose another path (the Slack send path).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Health {
+    /// Not checked yet in this run.
+    Unknown,
+    Up,
+    /// zptah is restarting it right now.
+    Restarting,
+    /// It did not come back after a restart (or could not be started).
+    Down {
+        since_ms: u64,
+        why: String,
+    },
+}
+impl Health {
+    pub fn is_down(&self) -> bool {
+        matches!(self, Self::Down { .. })
+    }
+}
+
+/// An outage to tell the user about on the desktop (once per outage).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownNotice {
+    pub why: String,
+    /// The Mono that used the browser last.
+    pub mono_id: Option<String>,
+}
+
+/// The title and body of the notice (desktop and web push).
+pub const DOWN_TITLE: &str = "Ardia not responding";
+pub fn down_body(why: &str) -> String {
+    format!("{why} zptah restarted it, but it is still not answering, so browser tools stop until it is back. Click Restart Ardia to try again.")
+}
+
+impl Controller {
+    pub fn health(&self) -> Health {
+        self.lock().health.clone()
+    }
+
+    /// The launch lock, waited for at most what the call may still use (a quit holds it for a
+    /// bounded time). `None`: it stayed taken.
+    pub(super) fn launch_guard(&self) -> Option<MutexGuard<'_, ()>> {
+        let limit = match crate::mono::browser::ardia::budget::available() {
+            Some(left) => left.min(QUIT_WAIT + self.launch_wait),
+            None => QUIT_WAIT + self.launch_wait,
+        };
+        let started = std::time::Instant::now();
+        loop {
+            match self.launch_lock.try_lock() {
+                Ok(guard) => return Some(guard),
+                Err(std::sync::TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) => {}
+            }
+            if started.elapsed() >= limit {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    pub(super) fn mark_up(&self) {
+        let mut inner = self.lock();
+        if inner.health.is_down() {
+            eprintln!("[ardia] answering again");
+        }
+        inner.health = Health::Up;
+        inner.last_ok_ms = self.now();
+    }
+
+    /// Ardia is down and zptah restarted it less than [`RESTART_COOLDOWN_MS`] ago.
+    pub(super) fn down_after_recent_restart(&self) -> bool {
+        let now = self.now();
+        let inner = self.lock();
+        inner.health.is_down()
+            && inner
+                .last_restart_ms
+                .is_some_and(|at| now.saturating_sub(at) < RESTART_COOLDOWN_MS)
+    }
+
+    /// A launch did not bring Ardia up.
+    pub(super) fn launch_failed(&self, why: &Readiness) {
+        if matches!(why, Readiness::DidntStart | Readiness::NotInstalled) {
+            self.mark_down(why.problem());
+        }
+    }
+
+    /// Ardia stays down: the status says so and the user is told, once per outage (desktop
+    /// notice through the shell, web push to the PWA for the Mono that used the browser last).
+    pub(super) fn mark_down(&self, why: String) {
+        let (new, mono) = {
+            let mut inner = self.lock();
+            let new = !inner.health.is_down();
+            if new {
+                inner.health = Health::Down {
+                    since_ms: self.now(),
+                    why: why.clone(),
+                };
+                let mono_id = inner.last_mono.clone();
+                inner.notices.push(DownNotice {
+                    why: why.clone(),
+                    mono_id,
+                });
+            }
+            (new, inner.last_mono.clone())
+        };
+        if !new {
+            return;
+        }
+        eprintln!("[ardia] down: {why}");
+        #[cfg(not(test))]
+        if let Some(mono) = mono {
+            let body = down_body(&why);
+            crate::mobile::notify::notify_web(&crate::mobile::notify::WebNotice {
+                category: "monoMessages",
+                session_id: None,
+                mono_id: Some(&mono),
+                project: DOWN_TITLE,
+                title: DOWN_TITLE,
+                preview: Some(&body),
+                control_only: false,
+                whole_workspace_only: false,
+            });
+        }
+        #[cfg(test)]
+        let _ = mono;
+    }
+
+    /// The outages not shown yet.
+    pub fn take_notices(&self) -> Vec<DownNotice> {
+        std::mem::take(&mut self.lock().notices)
+    }
+
+    /// A command took too long: the next call checks Ardia again (the ping finds a hung one).
+    pub fn note_slow(&self) {
+        let mut inner = self.lock();
+        inner.epoch += 1;
+        inner.last_ok_ms = 0;
+    }
+
+    /// A browser command answered.
+    pub fn note_ok(&self) {
+        let now = self.now();
+        self.lock().last_ok_ms = now;
+    }
+
+    /// Whether Ardia was not seen answering for [`PING_AFTER`].
+    pub fn needs_ping(&self) -> bool {
+        let inner = self.lock();
+        self.now().saturating_sub(inner.last_ok_ms) >= PING_AFTER.as_millis() as u64
+    }
+
+    /// The health ping: `hello` within [`HEALTH_TIMEOUT`]. A failed ping makes the next live check
+    /// run (and restart or launch Ardia).
+    pub fn ping(&self) -> bool {
+        let ok = matches!(
+            self.hello_within(HEALTH_TIMEOUT),
+            Ok(_) | Err(Failure::ControlOff)
+        );
+        if !ok {
+            self.lock().epoch += 1;
+        }
+        ok
+    }
+
+    /// A browser call of `turn` in `session` starts (the stale-session sweep and the web push use it).
+    pub fn touch_session(&self, session: &str, turn: &str, mono_id: &str) {
+        let now = self.now();
+        let mut inner = self.lock();
+        inner
+            .session_used
+            .insert(session.to_owned(), (now, turn.to_owned()));
+        inner.last_mono = Some(mono_id.to_owned());
+    }
+
+    /// Restarts Ardia for a call whose browse daemon stays unreachable although Ardia answers.
+    pub fn restart(&self, profile: &str, why: &str) -> Result<LiveInfo, Readiness> {
+        let _one = self.launch_guard().ok_or(Readiness::TimedOut)?;
+        self.static_check(profile)?;
+        self.restart_locked(why)
+    }
+
+    /// The user's Restart Ardia (the notice's action): no cooldown, and a closed Ardia is started.
+    pub fn restart_now(&self) -> Result<LiveInfo, Readiness> {
+        let _one = self.launch_guard().ok_or(Readiness::TimedOut)?;
+        self.lock().last_restart_ms = None;
+        self.restart_locked("Restart Ardia was chosen")
+    }
+
+    /// Quits Ardia (forced when the graceful quit does not end it), starts it again in the
+    /// background, and waits for it to answer. Called with the launch lock held. The Ardia that
+    /// comes back keeps its owner: the user's Ardia stays the user's (never quit when idle).
+    pub(super) fn restart_locked(&self, why: &str) -> Result<LiveInfo, Readiness> {
+        if !self.platform.can_launch() {
+            return Err(Readiness::NotRunning);
+        }
+        let now = self.now();
+        let owner_before = {
+            let mut inner = self.lock();
+            if inner
+                .last_restart_ms
+                .is_some_and(|at| now.saturating_sub(at) < RESTART_COOLDOWN_MS)
+            {
+                drop(inner);
+                self.mark_down(format!("{why}, again right after a restart."));
+                return Err(Readiness::TimedOut);
+            }
+            inner.last_restart_ms = Some(now);
+            inner.health = Health::Restarting;
+            inner.owner
+        };
+        eprintln!("[ardia] restarting: {why}");
+        let _ = self.platform.quit();
+        let mut gone = self.wait_gone();
+        if !gone {
+            eprintln!("[ardia] the quit did not end Ardia; forcing it");
+            if let Err(e) = self.platform.force_quit() {
+                eprintln!("[ardia] could not force Ardia to quit: {e}");
+            }
+            gone = self.wait_gone();
+        }
+        if !gone {
+            self.mark_down(format!("{why}, and Ardia did not quit."));
+            return Err(Readiness::TimedOut);
+        }
+        self.forget_sessions();
+        self.lose_ardia();
+        match self.launch_and_wait() {
+            Ok(info) => {
+                if owner_before == Owner::User {
+                    self.lock().owner = Owner::User;
+                }
+                self.lock().live = Some(info.clone());
+                self.mark_up();
+                eprintln!("[ardia] restarted, version {}", info.version);
+                Ok(info)
+            }
+            Err(e) => {
+                self.mark_down(format!("{why}, and Ardia did not start again."));
+                Err(e)
+            }
+        }
+    }
+
+    /// Waits up to `launch_wait` for `hello` to find Ardia closed.
+    fn wait_gone(&self) -> bool {
+        let started = std::time::Instant::now();
+        loop {
+            if matches!(
+                self.hello_within(HEALTH_TIMEOUT),
+                Err(Failure::Unreachable(_) | Failure::NotInstalled)
+            ) {
+                return true;
+            }
+            if started.elapsed() >= self.launch_wait {
+                return false;
+            }
+            std::thread::sleep(self.poll_every);
+        }
+    }
+
+    /// Ends the sessions whose end did not finish earlier.
+    pub(super) fn finish_pending_ends(&self) {
+        let pending: Vec<String> = self.lock().pending_end.iter().cloned().collect();
+        for session in pending {
+            if self.session_tabs(&session).is_empty() {
+                self.lock().pending_end.remove(&session);
+            } else {
+                self.end_session(&session);
+            }
+        }
+    }
+
+    /// Closes the tabs of sessions that ended without their tabs closing, and of sessions with no
+    /// browser call for [`STALE_SESSION_MINUTES`] and no turn running. Only tabs zptah opened;
+    /// the user's tabs are never in a session. Returns the sessions it ended.
+    pub fn sweep_stale_sessions(&self) -> Vec<String> {
+        let now = self.now();
+        let stale: Vec<String> = {
+            let inner = self.lock();
+            if !inner.up || inner.quitting {
+                return Vec::new();
+            }
+            inner
+                .session_used
+                .iter()
+                .filter(|(session, (used, turn))| {
+                    inner.sessions.contains_key(*session)
+                        && !inner.busy.contains(turn)
+                        && now.saturating_sub(*used) >= STALE_SESSION_MINUTES * 60_000
+                })
+                .map(|(session, _)| session.clone())
+                .chain(inner.pending_end.iter().cloned())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        };
+        for session in &stale {
+            eprintln!("[ardia] closing the tabs of an ended or unused browser session");
+            self.end_session(session);
+            if self.session_tabs(session).is_empty() {
+                self.lock().pending_end.remove(session);
+            }
+        }
+        stale
+    }
+
+    /// After Ardia updated itself on disk, the old one keeps running until it is restarted (and
+    /// its helpers may not match it). When the version on disk differs from the running one and
+    /// the browser is idle, Ardia is restarted and checked again. Once per installed version, and
+    /// never while Ardia is the frontmost application (the user is in it). `true`: restarted.
+    pub fn update_tick(&self) -> bool {
+        let running = {
+            let inner = self.lock();
+            let idle = inner.in_flight == 0
+                && inner.busy.is_empty()
+                && self.now().saturating_sub(inner.last_activity_ms) >= UPDATE_IDLE_MS;
+            if !inner.up || inner.quitting || !idle {
+                return false;
+            }
+            match inner.live.as_ref() {
+                Some(live) if !live.version.is_empty() => live.version.clone(),
+                _ => return false,
+            }
+        };
+        if !self.platform.can_launch() {
+            return false;
+        }
+        let Some(installed) = self.platform.installed_version() else {
+            return false;
+        };
+        if installed == running || self.lock().update_restarted_for.as_ref() == Some(&installed) {
+            return false;
+        }
+        if self.platform.is_active() == Some(true) {
+            return false;
+        }
+        let Ok(_one) = self.launch_lock.try_lock() else {
+            return false;
+        };
+        {
+            let mut inner = self.lock();
+            if inner.in_flight > 0 || !inner.busy.is_empty() {
+                return false;
+            }
+            inner.update_restarted_for = Some(installed.clone());
+            // New calls wait for the restart like they wait for a quit.
+            inner.quitting = true;
+            inner.last_restart_ms = None;
+        }
+        let result = self.restart_locked(&format!(
+            "Ardia {installed} is installed but {running} is still running"
+        ));
+        self.lock().quitting = false;
+        self.quit_done.notify_all();
+        match result {
+            Ok(info) => {
+                if info.version != installed {
+                    eprintln!(
+                        "[ardia] after the update restart Ardia reports {} (installed {installed})",
+                        info.version
+                    );
+                }
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+/// What the app's Ardia is doing (`Unknown` when the browser was not used in this run).
+pub fn status() -> Health {
+    CONTROLLER
+        .get()
+        .map_or(Health::Unknown, |controller| controller.health())
+}
+
+/// The outages the desktop has not shown yet.
+pub fn take_down_notices() -> Vec<DownNotice> {
+    CONTROLLER
+        .get()
+        .map(|controller| controller.take_notices())
+        .unwrap_or_default()
+}
+
+/// The notice's Restart Ardia: restarts it on a thread (never on the UI thread).
+pub fn restart_in_background() {
+    let controller = controller().clone();
+    std::thread::spawn(move || {
+        if let Err(why) = controller.restart_now() {
+            eprintln!("[ardia] Restart Ardia failed: {}", why.message());
+        }
+    });
+}
