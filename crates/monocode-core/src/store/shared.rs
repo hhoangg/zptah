@@ -4,6 +4,10 @@ mod accounts;
 pub(super) mod blocks;
 mod cloud_rows;
 mod edit;
+mod history;
+pub(super) use history::TailPlan;
+#[cfg(test)]
+mod history_tests;
 mod index_search;
 mod recall;
 mod settings;
@@ -33,6 +37,10 @@ pub(super) struct Shared {
     extras: RefCell<BTreeMap<String, String>>,
     extras_db: Option<Connection>,
     snapshots: RefCell<HashMap<i64, HistoryRevision>>,
+    /// The newest blob histories this process wrote, so a save costs the changed tail.
+    history: RefCell<history::HistoryCache>,
+    /// Bumped when this process writes a session's blocks, so a save planned earlier is not landed.
+    generations: RefCell<HashMap<i64, u64>>,
     /// The first block sequence of each indexed Mono's row numbering.
     windows: RefCell<HashMap<i64, i64>>,
     queues: RefCell<HashMap<i64, String>>,
@@ -48,16 +56,25 @@ pub(super) struct Shared {
 struct HistoryRevision([u8; 32]);
 impl HistoryRevision {
     fn of(blocks: &[Value]) -> Self {
-        let mut hash = Self::start(blocks.len());
-        for block in blocks {
-            Self::push(&mut hash, block);
+        let digests: Vec<_> = blocks.iter().map(Self::digest).collect();
+        Self::from_digests(&digests)
+    }
+    /// The revision of a history is a hash over the digest of each block, so a
+    /// save that changes the tail only hashes the blocks it changed.
+    fn from_digests(digests: &[[u8; 32]]) -> Self {
+        let mut hash = Sha256::new();
+        hash.update((digests.len() as u64).to_le_bytes());
+        for digest in digests {
+            hash.update(digest);
         }
         Self(hash.finalize().into())
     }
-    fn start(len: usize) -> Sha256 {
+    fn digest(block: &Value) -> [u8; 32] {
+        #[cfg(test)]
+        history::BLOCKS_HASHED.with(|count| count.set(count.get() + 1));
         let mut hash = Sha256::new();
-        hash.update((len as u64).to_le_bytes());
-        hash
+        Self::push(&mut hash, block);
+        hash.finalize().into()
     }
     fn push(hash: &mut Sha256, block: &Value) {
         fn size(hash: &mut Sha256, len: usize) {
@@ -117,6 +134,30 @@ fn sql<T>(result: rusqlite::Result<T>) -> Result<T, String> {
 }
 fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
     serde_json::from_str(raw).map_err(|e| e.to_string())
+}
+/// One stored block, with the display duplicates of a huge tool input bounded.
+/// Histories written before the bound existed are capped the same way when read,
+/// so they load, project and are saved back small.
+fn parse_block_flagged(raw: &str) -> Result<(Value, bool), String> {
+    let mut block: Value = parse(raw)?;
+    let capped = blocks::cap_block(&mut block);
+    Ok((block, capped))
+}
+/// The blocks of a stored history, and which of them capping changed.
+fn parse_blocks_flagged(raw: &str) -> Result<(Vec<Value>, Vec<bool>), String> {
+    let split: Vec<&serde_json::value::RawValue> =
+        serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    split
+        .iter()
+        .map(|block| parse_block_flagged(block.get()))
+        .collect()
+}
+fn parse_blocks(raw: &str) -> Result<Vec<Value>, String> {
+    let mut blocks: Vec<Value> = parse(raw)?;
+    blocks.iter_mut().for_each(|block| {
+        blocks::cap_block(block);
+    });
+    Ok(blocks)
 }
 /// Desktop app CLI requests name children `app-<caller>-<request>`.
 /// Both parts can contain hyphens, so the longest existing caller wins.
@@ -251,6 +292,7 @@ struct Newest {
     rows: Vec<Row>,
     at: usize,
     blocks: Vec<Value>,
+    capped: Vec<bool>,
 }
 const PREVIEW_MAX_PROMPTS: usize = 4 * super::PAGE_TURNS;
 fn newest_rows(
@@ -263,7 +305,7 @@ fn newest_rows(
     let mut prompts = 0;
     let mut all_prompts = 0;
     for (at, block) in split.iter().enumerate().rev() {
-        let block: Value = serde_json::from_str(block.get()).ok()?;
+        let (block, capped) = parse_block_flagged(block.get()).ok()?;
         let rows = blocks::project(std::slice::from_ref(&block)).ok()?;
         prompts += rows
             .iter()
@@ -280,17 +322,25 @@ fn newest_rows(
             return None;
         }
         seen += rows.len();
-        chunks.push((block, rows));
+        chunks.push((block, rows, capped));
         if prompts >= super::PAGE_TURNS {
             if at == 0 {
                 return None;
             }
             chunks.reverse();
-            let (blocks, rows): (Vec<_>, Vec<_>) = chunks.into_iter().unzip();
+            let mut blocks = Vec::new();
+            let mut all_rows = Vec::new();
+            let mut capped = Vec::new();
+            for (block, rows, flag) in chunks {
+                blocks.push(block);
+                all_rows.extend(rows);
+                capped.push(flag);
+            }
             return Some(Newest {
-                rows: rows.into_iter().flatten().collect(),
+                rows: all_rows,
                 at,
                 blocks,
+                capped,
             });
         }
     }
@@ -390,6 +440,8 @@ impl Store {
                 extras: RefCell::new(extras),
                 extras_db,
                 snapshots: RefCell::new(HashMap::new()),
+                history: RefCell::new(Default::default()),
+                generations: RefCell::new(HashMap::new()),
                 windows: RefCell::new(HashMap::new()),
                 queues: RefCell::new(HashMap::new()),
                 account_source: RefCell::new(None),
@@ -1135,7 +1187,7 @@ impl Store {
                 [original],
                 |r| r.get(0),
             ))?;
-            parse(&raw)
+            parse_blocks(&raw)
         }
     }
     pub(super) fn shared_load(&self, id: i64) -> Result<Transcript, String> {
@@ -1150,16 +1202,11 @@ impl Store {
             ))?;
             let mut records = sql(query.query(params![original, from]))?;
             let mut rows = Vec::new();
-            let mut digest = HistoryRevision::start(0);
-            let mut first = true;
+            let mut digests = Vec::new();
             while let Some(record) = sql(records.next())? {
-                if first {
-                    digest = HistoryRevision::start(sql(record.get::<_, i64>(1))? as usize);
-                    first = false;
-                }
                 let raw: String = sql(record.get(0))?;
                 let block: Value = parse(&raw)?;
-                HistoryRevision::push(&mut digest, &block);
+                digests.push(HistoryRevision::digest(&block));
                 rows.extend(blocks::project(std::slice::from_ref(&block))?);
             }
             self.shared
@@ -1167,9 +1214,11 @@ impl Store {
                 .unwrap()
                 .snapshots
                 .borrow_mut()
-                .insert(id, HistoryRevision(digest.finalize().into()));
+                .insert(id, HistoryRevision::from_digests(&digests));
             return Ok(Transcript { rows });
         }
+        // A plain read (a mobile transcript, a preview) leaves the save cache alone: only an
+        // opened conversation, which `shared_load_for_open` seeds, is going to be written.
         let blocks = self.shared_blocks(id)?;
         let rows = blocks::project(&blocks)?;
         self.shared
@@ -1201,10 +1250,15 @@ impl Store {
         } else {
             None
         };
-        let blocks = match preview.as_mut() {
+        let (blocks, capped, raw, version) = match preview.as_mut() {
             Some(request) => self.shared_blocks_previewing(id, request).ok()?,
-            None => self.shared_blocks(id).ok()?,
+            None => {
+                let (raw, version) = self.shared_read_blob(&original).ok()?;
+                let (blocks, capped) = parse_blocks_flagged(&raw).ok()?;
+                (blocks, capped, raw, version)
+            }
         };
+        let mut counts = Vec::with_capacity(blocks.len());
         let mut rows = Vec::new();
         let mut operator_enabled = false;
         let mut root_turn = None;
@@ -1217,13 +1271,16 @@ impl Store {
             }
             let projected = blocks::project(std::slice::from_ref(block)).ok()?;
             record_turn(block, &projected, rows.len(), &mut root_turn, &mut turns);
+            counts.push(projected.len());
             rows.extend(projected);
         }
+        let revision = self.history_seed(id, &original, &blocks, &counts, &capped, version, &raw);
+        drop(raw);
         self.shared
             .as_ref()?
             .snapshots
             .borrow_mut()
-            .insert(id, HistoryRevision::of(&blocks));
+            .insert(id, revision);
         let settings = self.shared_agent_with(
             id,
             Some(HistoryMetadata {
@@ -1263,33 +1320,49 @@ impl Store {
         &self,
         id: i64,
         request: &mut super::PreviewRequest<'_>,
-    ) -> Result<Vec<Value>, String> {
+    ) -> Result<(Vec<Value>, Vec<bool>, String, i64), String> {
         let original = self.persisted_session_id(id)?;
-        let raw: String = sql(self.conn.query_row(
-            "SELECT blocks_json FROM sessions WHERE id=?1",
-            [original],
-            |r| r.get(0),
-        ))?;
+        let (raw, version) = self.shared_read_blob(&original)?;
+        let (blocks, capped) = Self::previewing_blocks(&raw, request)?;
+        Ok((blocks, capped, raw, version))
+    }
+    fn previewing_blocks(
+        raw: &str,
+        request: &mut super::PreviewRequest<'_>,
+    ) -> Result<(Vec<Value>, Vec<bool>), String> {
         if raw.len() < request.min_bytes {
-            return parse(&raw);
+            return parse_blocks_flagged(raw);
         }
-        let Ok(split) = serde_json::from_str::<Vec<&serde_json::value::RawValue>>(&raw) else {
-            return parse(&raw);
+        let Ok(split) = serde_json::from_str::<Vec<&serde_json::value::RawValue>>(raw) else {
+            return parse_blocks_flagged(raw);
         };
-        let Some(Newest { rows, at, blocks }) = newest_rows(&split, request.rows_after) else {
-            return split.iter().map(|block| parse(block.get())).collect();
+        let Some(Newest {
+            rows,
+            at,
+            blocks,
+            capped,
+        }) = newest_rows(&split, request.rows_after)
+        else {
+            return split
+                .iter()
+                .map(|block| parse_block_flagged(block.get()))
+                .collect();
         };
         (request.send)(rows);
         // The blocks behind the preview are already parsed.
-        let mut older = split[..at]
+        let (mut older, mut flags): (Vec<Value>, Vec<bool>) = split[..at]
             .iter()
-            .map(|block| parse(block.get()))
-            .collect::<Result<Vec<Value>, String>>()?;
+            .map(|block| parse_block_flagged(block.get()))
+            .collect::<Result<Vec<_>, String>>()?
+            .into_iter()
+            .unzip();
         older.extend(blocks);
-        Ok(older)
+        flags.extend(capped);
+        Ok((older, flags))
     }
     pub(super) fn shared_store_blocks(&self, id: i64, blocks: &[Value]) -> Result<(), String> {
         let original = self.persisted_session_id(id)?;
+        self.history_changed(id);
         let (has_user, draft) = if let Some(from) = self.shared_window(id, &original)? {
             self.shared_store_indexed_blocks(&original, from, blocks)?;
             // Blocks before the window count too, and were never read.
@@ -1443,6 +1516,9 @@ impl Store {
         message_id: Option<&str>,
     ) -> Result<(), String> {
         self.shared_writable()?;
+        if self.shared_write_tail(id, start, rows, message_id)? {
+            return Ok(());
+        }
         let tx = sql(self.conn.unchecked_transaction())?;
         let current = self.shared_blocks(id)?;
         if self
@@ -1470,17 +1546,7 @@ impl Store {
         self.shared_store_blocks(id, &next)?;
         let mut next_queue = None;
         if let Some(message) = message_id {
-            let field = self.shared_field("queued_messages_json", "'[]'");
-            let raw: String = sql(self.conn.query_row(
-                &format!("SELECT {field} FROM sessions WHERE id=?1"),
-                [self.persisted_session_id(id)?],
-                |r| r.get(0),
-            ))?;
-            let mut queued: Vec<Value> = parse(&raw)?;
-            queued.retain(|m| m["id"].as_str() != Some(message));
-            let encoded = encode(&queued)?;
-            self.shared_patch(id, &[("queued_messages_json", json!(encoded))])?;
-            next_queue = Some(encoded);
+            next_queue = Some(self.shared_dequeue(id, message)?);
         }
 
         if !rows.is_empty() {
@@ -1503,6 +1569,20 @@ impl Store {
             .insert(id, HistoryRevision::of(&next));
         // The source appRequestId is the durable, transactional receipt.
         Ok(())
+    }
+    /// Drop the delivered `message` from the saved queue; the queue's new encoding.
+    pub(super) fn shared_dequeue(&self, id: i64, message: &str) -> Result<String, String> {
+        let field = self.shared_field("queued_messages_json", "'[]'");
+        let raw: String = sql(self.conn.query_row(
+            &format!("SELECT {field} FROM sessions WHERE id=?1"),
+            [self.persisted_session_id(id)?],
+            |r| r.get(0),
+        ))?;
+        let mut queued: Vec<Value> = parse(&raw)?;
+        queued.retain(|m| m["id"].as_str() != Some(message));
+        let encoded = encode(&queued)?;
+        self.shared_patch(id, &[("queued_messages_json", json!(encoded))])?;
+        Ok(encoded)
     }
     pub(super) fn shared_reset_provider_id_if(
         &self,
@@ -1805,6 +1885,7 @@ impl Store {
             .conn
             .execute("DELETE FROM sessions WHERE id=?1", [original]))?;
         sql(tx.commit())?;
+        self.history_forget(id);
         self.shared
             .as_ref()
             .unwrap()

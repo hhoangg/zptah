@@ -951,3 +951,118 @@ fn a_no_wake_run_only_probes_the_host_and_fails_visibly() {
         Err(NOT_CONNECTED.to_owned())
     );
 }
+
+/// Holds the store lock on another thread until released (or, were the code under test to wait
+/// for the store, until a safety timeout frees it). The handle returns whether it timed out, so
+/// a regression fails an assertion instead of hanging the suite.
+fn hold_store(
+    store: crate::runtime::Database,
+) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<bool>) {
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let handle = std::thread::spawn(move || {
+        let guard = store.lock().unwrap();
+        locked_tx.send(()).unwrap();
+        let timed_out = release_rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .is_err();
+        drop(guard);
+        timed_out
+    });
+    locked_rx.recv().unwrap();
+    (release_tx, handle)
+}
+
+/// The catalog is built on the window's thread every few seconds for every session. A store
+/// busy with a long save must never stall it: a local session needs nothing from the store, and
+/// the sessions that do peek at it answer from what they saw last time, start card included.
+#[gpui::test]
+fn building_the_catalog_never_waits_for_the_store(cx: &mut TestAppContext) {
+    let (window, w) = world(cx);
+    window
+        .update(cx, |shell, _, cx| {
+            let mut record = crate::cloud_start_view::fixtures::record(2);
+            record.session_id = w.codespace;
+            monocode_core::cloud_sessions::startup::save_start_record(
+                &locked(&shell.store).unwrap(),
+                &record,
+            )
+            .unwrap();
+            let web = [w.codespace, w.sandbox, w.stopped, w.remote, w.moved];
+            // What the free store says; this also remembers the answers for a busy store.
+            let free: Vec<_> = web
+                .iter()
+                .map(|&id| shell.mobile_cloud_facts(id).expect("known session"))
+                .collect();
+            assert!(free[0].start.is_some(), "the start record is read");
+            let (release, held) = hold_store(shell.store.clone());
+            let entries = shell.mobile_catalog_sessions(&shell.mobile_projects(cx), cx);
+            assert!(
+                entries.iter().any(|entry| entry.id == w.local),
+                "the local session is listed while the store is busy"
+            );
+            let local = shell
+                .mobile_cloud_facts(w.local)
+                .expect("facts without the store");
+            assert!(local.binding.is_none() && local.start.is_none() && !local.remote_machine);
+            for (&id, free) in web.iter().zip(&free) {
+                let busy = shell
+                    .mobile_cloud_facts(id)
+                    .expect("facts without the store");
+                assert_eq!(busy.binding.is_some(), free.binding.is_some(), "{id}");
+                assert_eq!(busy.remote_machine, free.remote_machine, "{id}");
+                assert_eq!(busy.cwd, free.cwd, "{id}");
+                assert_eq!(
+                    format!("{:?}", busy.start),
+                    format!("{:?}", free.start),
+                    "the start card of {id} keeps what it showed"
+                );
+            }
+            release.send(()).unwrap();
+            assert!(
+                !held.join().unwrap(),
+                "something waited for the store while it was busy"
+            );
+        })
+        .unwrap();
+}
+
+/// A catalog tick does the work only for the sessions whose inputs changed.
+#[gpui::test]
+fn a_catalog_tick_rebuilds_only_the_sessions_that_changed(cx: &mut TestAppContext) {
+    let (window, _) = world(cx);
+    window
+        .update(cx, |shell, _, cx| {
+            let quiet_id = add(shell, PROJECT, None);
+            let paths = shell.mobile_projects(cx);
+            let before = shell.catalog_rebuilds.get();
+            let listed = shell.mobile_catalog_sessions(&paths, cx);
+            let first = shell.catalog_rebuilds.get() - before;
+            assert!(listed.iter().any(|entry| entry.id == quiet_id));
+            // Nothing changed: quiet sessions answer from their last entry.
+            let before = shell.catalog_rebuilds.get();
+            let again = shell.mobile_catalog_sessions(&paths, cx);
+            let second = shell.catalog_rebuilds.get() - before;
+            assert_eq!(again.len(), listed.len());
+            assert!(second < first, "{second} rebuilt again of {first}");
+            // One quiet session changes: exactly one more entry is built.
+            shell
+                .session_summaries
+                .get_mut(&quiet_id)
+                .unwrap()
+                .updated_at += 1;
+            let before = shell.catalog_rebuilds.get();
+            let changed = shell.mobile_catalog_sessions(&paths, cx);
+            assert_eq!(shell.catalog_rebuilds.get() - before, second + 1);
+            assert_eq!(
+                changed
+                    .iter()
+                    .find(|e| e.id == quiet_id)
+                    .unwrap()
+                    .summary
+                    .updated_at,
+                shell.session_summaries[&quiet_id].updated_at
+            );
+        })
+        .unwrap();
+}

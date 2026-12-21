@@ -482,6 +482,10 @@ impl WebLink {
 
     pub(crate) fn set(&self, state: WebState, error: Option<String>) {
         if let Ok(mut guard) = self.shared.state.lock() {
+            if guard.0 != state || guard.1 != error {
+                let reason = error.as_deref().unwrap_or("");
+                super::relay_log::log(&format!("state {:?}", state), reason);
+            }
             *guard = (state, error);
         }
     }
