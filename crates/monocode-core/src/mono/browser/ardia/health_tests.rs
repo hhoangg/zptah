@@ -3,7 +3,6 @@
 //! call, the cleanup of ended and unused sessions, and the restart after an update.
 use super::controller::*;
 use super::tests::*;
-use super::upstream::*;
 use serde_json::json;
 use std::sync::atomic::Ordering;
 use std::time::Duration;

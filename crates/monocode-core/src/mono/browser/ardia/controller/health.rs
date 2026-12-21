@@ -255,14 +255,27 @@ impl Controller {
             self.mark_down(format!("{why}, and Ardia did not quit."));
             return Err(Readiness::TimedOut);
         }
+        // The browse sessions of the old Ardia: their daemons may outlive a forced quit and keep
+        // failing, so each one is closed after the relaunch (the next call starts a fresh one).
+        let old_sessions = self.known_sessions();
         self.forget_sessions();
         self.lose_ardia();
-        match self.launch_and_wait() {
+        // Right after a quit Ardia can take longer than the usual launch wait to answer.
+        let launched = match self.launch_and_wait() {
+            // (measured: a relaunch right after a quit can take more than 20 s): half as long again.
+            Err(Readiness::DidntStart) => self.wait_answer(self.launch_wait + self.launch_wait / 2),
+            other => other,
+        };
+        match launched {
             Ok(info) => {
+                self.reset_browse_sessions(&old_sessions);
                 if owner_before == Owner::User {
                     self.lock().owner = Owner::User;
                 }
                 self.lock().live = Some(info.clone());
+                // `hello` answers before the browse daemon is up (measured after a forced
+                // restart): wait for a light browse command too, so the retried call finds it.
+                self.wait_browse_ready();
                 self.mark_up();
                 eprintln!("[ardia] restarted, version {}", info.version);
                 Ok(info)
@@ -271,6 +284,65 @@ impl Controller {
                 self.mark_down(format!("{why}, and Ardia did not start again."));
                 Err(e)
             }
+        }
+    }
+
+    /// Closes these browse sessions: a daemon left from an Ardia that went away keeps failing
+    /// until it is closed (the next call of the session starts a fresh one).
+    pub(super) fn reset_browse_sessions(&self, sessions: &BTreeSet<String>) {
+        for session in sessions {
+            let _ = self
+                .cli
+                .browse_timeout(session, &["close"], &[], HEALTH_TIMEOUT);
+        }
+    }
+
+    /// The sessions zptah knows (with tabs, or that made a call).
+    pub(super) fn known_sessions(&self) -> BTreeSet<String> {
+        let inner = self.lock();
+        inner
+            .sessions
+            .keys()
+            .chain(inner.session_used.keys())
+            .cloned()
+            .collect()
+    }
+
+    /// Polls `hello` for up to `wait` more.
+    fn wait_answer(&self, wait: Duration) -> Result<LiveInfo, Readiness> {
+        let started = std::time::Instant::now();
+        loop {
+            if let Ok(info) = self.hello_within(HEALTH_TIMEOUT) {
+                self.session_restored();
+                return Ok(info);
+            }
+            if started.elapsed() >= wait {
+                return Err(Readiness::DidntStart);
+            }
+            std::thread::sleep(self.poll_every.max(Duration::from_millis(250)));
+        }
+    }
+
+    /// Waits up to `launch_wait` for a browse command (`tab list` in a session of its own, closed
+    /// after) to reach the browse daemon.
+    fn wait_browse_ready(&self) {
+        const PROBE: &str = "zptah-health";
+        let started = std::time::Instant::now();
+        loop {
+            let reply = self
+                .cli
+                .browse_timeout(PROBE, &["tab", "list"], &[], HEALTH_TIMEOUT);
+            if !matches!(reply, Err(Failure::Unreachable(_) | Failure::TimedOut)) {
+                let _ = self
+                    .cli
+                    .browse_timeout(PROBE, &["close"], &[], HEALTH_TIMEOUT);
+                return;
+            }
+            if started.elapsed() >= self.launch_wait {
+                eprintln!("[ardia] the browse daemon is not answering yet after the restart");
+                return;
+            }
+            std::thread::sleep(self.poll_every.max(Duration::from_millis(250)));
         }
     }
 

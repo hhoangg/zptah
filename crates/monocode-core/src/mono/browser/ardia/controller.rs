@@ -448,8 +448,12 @@ impl Controller {
                 if self.down_after_recent_restart() {
                     return Err(Readiness::DidntStart);
                 }
-                self.launch_and_wait()
-                    .inspect_err(|why| self.launch_failed(why))?
+                let info = self
+                    .launch_and_wait()
+                    .inspect_err(|why| self.launch_failed(why))?;
+                // Browse daemons of the Ardia that went away fail until closed.
+                self.reset_browse_sessions(&self.known_sessions());
+                info
             }
             // Ardia is running but does not answer a 5 s ping: it is hung (or stopped). Quit it,
             // force it when it does not go, and start it again (once; see `restart_locked`).
