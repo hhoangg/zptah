@@ -106,12 +106,21 @@ pub fn watch_key(targets: &[PathBuf]) -> WatchKey {
 fn hits_targets(event: &notify::Result<notify::Event>, targets: &[PathBuf]) -> bool {
     match event {
         Ok(event) => {
+            // A folder on the way to a target matters only when it appears, goes or is
+            // renamed. Its own metadata (permissions, owner, times) changes nothing under
+            // it: `Profile::env` sets the account folder's mode before each provider run,
+            // and reading that as a change re-read Settings after every `claude mcp list`,
+            // which started the next one, so the MCP page reloaded forever.
+            let metadata = matches!(
+                event.kind,
+                notify::EventKind::Modify(notify::event::ModifyKind::Metadata(_))
+            );
             !event.kind.is_access()
                 && event.paths.iter().any(|path| {
                     relevant(path)
-                        && targets
-                            .iter()
-                            .any(|target| path.starts_with(target) || target.starts_with(path))
+                        && targets.iter().any(|target| {
+                            path.starts_with(target) || (!metadata && target.starts_with(path))
+                        })
                 })
         }
         Err(_) => true,
@@ -177,6 +186,20 @@ mod tests {
         )
     }
 
+    fn metadata(path: &str, kind: notify::event::MetadataKind) -> notify::Result<notify::Event> {
+        Ok(notify::Event::new(notify::EventKind::Modify(
+            notify::event::ModifyKind::Metadata(kind),
+        ))
+        .add_path(path.into()))
+    }
+
+    fn created_folder(path: &str) -> notify::Result<notify::Event> {
+        Ok(
+            notify::Event::new(notify::EventKind::Create(notify::event::CreateKind::Folder))
+                .add_path(path.into()),
+        )
+    }
+
     /// The filter is tested on synthetic events: a real FSEvents stream also reports
     /// the creation of the temp directory made just before it opened, at a time the
     /// OS chooses, so "nothing arrives" cannot be asserted on it without a sleep.
@@ -209,6 +232,33 @@ mod tests {
         // A folder on the way to a target (made when the project had no `.claude/`) signals.
         assert!(hit("/home/.claude"));
         assert!(!hit("/home/other"));
+        assert!(super::hits_targets(
+            &created_folder("/home/.claude"),
+            &targets
+        ));
+        // The account folder's mode set again before each provider run (an
+        // ItemChangeOwner / IN_ATTRIB event on the folder itself) is no change.
+        for change in [
+            notify::event::MetadataKind::Any,
+            notify::event::MetadataKind::Ownership,
+            notify::event::MetadataKind::Permissions,
+            notify::event::MetadataKind::WriteTime,
+            notify::event::MetadataKind::Extended,
+        ] {
+            assert!(!super::hits_targets(
+                &metadata("/home/.claude", change),
+                &targets
+            ));
+            assert!(!super::hits_targets(&metadata("/home", change), &targets));
+        }
+        // At or under a target, any change still signals.
+        assert!(super::hits_targets(
+            &metadata(
+                "/home/.claude/settings.json",
+                notify::event::MetadataKind::Any
+            ),
+            &targets
+        ));
         assert!(super::hits_targets(
             &Err(notify::Error::generic("lost")),
             &targets
