@@ -299,15 +299,19 @@ impl State {
     }
 
     /// Whether a message may drive a Mono or session: only Dot (`dot.user_id`) and the owner
-    /// (`owner_user_id`) are trusted senders. Bots (any `bot_id`), other members, Slack Connect
-    /// guests and messages with no user are never routed: whoever can post in a thread must not be
-    /// able to steer an agent that runs terminals, the vault and the browser.
+    /// (`owner_user_id`) are trusted senders. Dot is a Slack app, so its posts carry a `bot_id`
+    /// (seen live): a post is Dot's when its user is Dot's id, bot or not. Every other bot (any
+    /// `bot_id`, `bot_message`), other members, Slack Connect guests and posts with no user are
+    /// never routed: whoever can post in a thread must not be able to steer an agent that runs
+    /// terminals, the vault and the browser.
     pub fn trusted_sender(&self, msg: &Incoming) -> bool {
-        if msg.bot_id.is_some() || msg.user.is_empty() {
+        if msg.user.is_empty() {
             return false;
         }
-        (!self.dot.user_id.is_empty() && msg.user == self.dot.user_id)
-            || (!self.owner_user_id.is_empty() && msg.user == self.owner_user_id)
+        if !self.dot.user_id.is_empty() && msg.user == self.dot.user_id {
+            return true;
+        }
+        msg.bot_id.is_none() && !self.owner_user_id.is_empty() && msg.user == self.owner_user_id
     }
 
     /// Routes an incoming message: `None` when it is ours, from an untrusted sender, already seen

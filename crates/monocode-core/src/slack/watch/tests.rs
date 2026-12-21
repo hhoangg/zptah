@@ -65,13 +65,17 @@ fn our_own_messages_are_never_routed() {
     let mut by_bot_id = msg("C1", "", "12.0", Some("10.0"));
     by_bot_id.bot_id = Some("BBOT".into());
     assert_eq!(s.route(by_bot_id), None);
-    // Another bot is never routed either, even one posting with Dot's user id.
+    // Another bot is never routed, nor a bot posting under the owner's id.
     let mut other_bot = msg("C1", "", "13.0", Some("10.0"));
-    other_bot.bot_id = Some("BDOT".into());
+    other_bot.bot_id = Some("BOTHER".into());
     assert_eq!(s.route(other_bot), None);
-    let mut app_as_dot = msg("C1", "UDOT", "14.0", Some("10.0"));
-    app_as_dot.bot_id = Some("BAPP".into());
-    assert_eq!(s.route(app_as_dot), None);
+    let mut app_as_owner = msg("C1", "UOWN", "14.0", Some("10.0"));
+    app_as_owner.bot_id = Some("BAPP".into());
+    assert_eq!(s.route(app_as_owner), None);
+    // Dot is a Slack app: its reply carries a bot_id and is still Dot's (seen live).
+    let mut dot_reply = msg("C1", "UDOT", "15.0", Some("10.0"));
+    dot_reply.bot_id = Some("BDOT".into());
+    assert_eq!(s.route(dot_reply), Some(Owner::Mono("m1".into())));
 }
 
 #[test]
