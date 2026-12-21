@@ -1,19 +1,24 @@
 //! The `slack.*` app actions a Mono or an agent session calls.
 //!
-//! - `slack.send {channel | user, text, threadTs?, mention?}` posts as the owner's bot and watches
-//!   the thread, so a reply comes back to the caller as a new turn. Answers `{channel, ts, threadTs}`.
+//! - `slack.send {channel | user, text, threadTs?, mention?}` posts and watches the thread, so a
+//!   reply comes back to the caller as a new turn. Answers `{channel, ts, threadTs, via}`. A send
+//!   that mentions or DMs Dot (`slack.config dotUserId`) is typed as the owner in Ardia
+//!   ([`super::browser_send`]); when that fails the bot posts it with `[Mono]` and the watch is slow.
+//! - `slack.config {dotUserId?, dotChannel?, browserProfile?}` sets who Dot is and where.
 //! - `slack.read_thread {channel, threadTs, sinceTs?}` reads a thread.
 //! - `slack.list_channels {}` lists the channels the bot can see.
 //! - `slack.wait_reply {channel, threadTs, timeoutSec?, sinceTs?}` waits (at most 600 s) for a
 //!   reply from someone other than the bot.
 use super::api::{self, Client};
-use super::watch::{Owner, Shared, Watch};
+use super::browser_send;
+use super::watch::{DotConfig, Owner, Shared, Watch, SLOW_WAIT_SECS};
 use crate::mono::vault::Vault;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
-pub const ACTIONS: [&str; 4] = [
+pub const ACTIONS: [&str; 5] = [
     "slack.send",
+    "slack.config",
     "slack.read_thread",
     "slack.list_channels",
     "slack.wait_reply",
@@ -23,6 +28,8 @@ pub const MAX_WAIT_SECS: u64 = 600;
 const DEFAULT_WAIT_SECS: u64 = 120;
 const POLL: Duration = Duration::from_secs(5);
 const MAX_CHANNELS: usize = 500;
+/// How long the message the browser sent is looked for with the API.
+const FIND_POSTED: Duration = Duration::from_secs(15);
 
 pub fn is_action(action: &str) -> bool {
     ACTIONS.contains(&action)
@@ -39,6 +46,7 @@ pub fn fields(action: &str) -> Option<&'static str> {
         "slack.send" => "channel user text threadTs mention",
         "slack.read_thread" => "channel threadTs sinceTs",
         "slack.list_channels" => "",
+        "slack.config" => "dotUserId dotChannel browserProfile",
         "slack.wait_reply" => "channel threadTs timeoutSec sinceTs",
         _ => return None,
     })
@@ -156,6 +164,7 @@ pub fn call(ctx: &Context, owner: Owner, action: &str, input: &Value) -> Result<
             Ok(json!({"channels": ctx.client()?.list_channels(MAX_CHANNELS)?}))
         }
         "slack.wait_reply" => wait_reply(ctx, owner, input),
+        "slack.config" => config(ctx, input),
         _ => Err("Unknown app action. Run app help".into()),
     };
     result.map_err(|e| super::redact(&e))
@@ -166,28 +175,181 @@ fn send(ctx: &Context, owner: Owner, input: &Value) -> Result<Value, String> {
     let user = id(input, "user")?;
     let thread_ts = ts(input, "threadTs")?;
     let mention = id(input, "mention")?;
-    let body = required(text(input, "text")?, "text")?;
-    let body = message_text(&body, mention.as_deref())?;
+    let raw = required(text(input, "text")?, "text")?;
+    if channel.is_some() && user.is_some() {
+        return Err("Provide channel or user, not both".into());
+    }
+    let dot = ctx.shared.snapshot().dot;
+    let is_dot = |who: &Option<String>| {
+        !dot.user_id.is_empty() && who.as_deref() == Some(dot.user_id.as_str())
+    };
+    if is_dot(&mention) || is_dot(&user) {
+        return send_to_dot(ctx, owner, channel, thread_ts, &raw, &dot);
+    }
+    let body = message_text(&raw, mention.as_deref())?;
     let client = ctx.client()?;
     let (channel, dm_user) = match (channel, user) {
-        (Some(_), Some(_)) => return Err("Provide channel or user, not both".into()),
         (None, None) => return Err("Provide channel or user".into()),
-        (Some(channel), None) => (channel, None),
+        (Some(channel), _) => (channel, None),
         (None, Some(user)) => (client.open_dm(&user)?, Some(user)),
     };
     let (channel, ts) = client.post_message(&channel, &body, thread_ts.as_deref())?;
     let thread = thread_ts.unwrap_or_else(|| ts.clone());
+    register(ctx, owner, &channel, &ts, &thread, dm_user, None)?;
+    Ok(json!({"channel": channel, "ts": ts, "threadTs": thread, "via": "bot"}))
+}
+
+fn register(
+    ctx: &Context,
+    owner: Owner,
+    channel: &str,
+    ts: &str,
+    thread: &str,
+    dm_user: Option<String>,
+    slow_until: Option<i64>,
+) -> Result<(), String> {
     ctx.shared.update(|s| {
         s.mark_seen(format!("{channel}:{ts}"));
         s.watch(Watch {
-            channel: channel.clone(),
-            thread_ts: thread.clone(),
+            channel: channel.to_owned(),
+            thread_ts: thread.to_owned(),
             owner,
             dm_user,
             created_at: now(),
+            slow_until,
         });
+    })
+}
+
+/// A message for Dot. Dot ignores every post that carries a bot or app id and answers only its
+/// owner, so it is typed by the owner's own Slack session in Ardia. When that fails, the bot posts
+/// it with the `[Mono]` prefix that Dot's recurring task (every 30 minutes) picks up.
+fn send_to_dot(
+    ctx: &Context,
+    owner: Owner,
+    channel: Option<String>,
+    thread_ts: Option<String>,
+    body: &str,
+    dot: &DotConfig,
+) -> Result<Value, String> {
+    message_text(body, None)?;
+    let channel = channel
+        .or_else(|| (!dot.channel.is_empty()).then(|| dot.channel.clone()))
+        .ok_or(
+            "Give channel, or set dotChannel with slack.config: Slack does not let a bot DM Dot.",
+        )?;
+    let client = ctx.client()?;
+    let browser_error = match by_browser(ctx, &client, &channel, thread_ts.as_deref(), body, dot) {
+        Ok(Typed::Found { ts, mentioned }) => {
+            let thread = thread_ts.unwrap_or_else(|| ts.clone());
+            register(ctx, owner, &channel, &ts, &thread, None, None)?;
+            let mut answer = json!({"channel": channel, "ts": ts, "threadTs": thread, "via": "browser", "mentioned": mentioned});
+            if !mentioned {
+                answer["note"] = json!("Slack did not turn the handle into a mention, so Dot may not answer. Check the message in Slack.");
+            }
+            return Ok(answer);
+        }
+        Ok(Typed::NotFound) => {
+            // It was sent; posting again would ask Dot twice.
+            return Err("The message was typed and sent in Slack, but it was not found with the API, so no reply is watched. Look in Slack, then use slack.read_thread.".into());
+        }
+        Err(error) => error,
+    };
+    let text = format!("[Mono] <@{}> {body}", dot.user_id);
+    let (channel, ts) = client.post_message(&channel, &text, thread_ts.as_deref())?;
+    let thread = thread_ts.unwrap_or_else(|| ts.clone());
+    register(
+        ctx,
+        owner,
+        &channel,
+        &ts,
+        &thread,
+        None,
+        Some(now() + SLOW_WAIT_SECS),
+    )?;
+    Ok(json!({
+        "channel": channel, "ts": ts, "threadTs": thread, "via": "bot", "slow": true,
+        "browserError": super::redact(&browser_error),
+        "note": "Sent by the bot with the [Mono] prefix because the browser send failed. Dot ignores bot posts except in its recurring task (every 30 minutes), so expect the reply within about 35 minutes; it arrives as a [Slack] turn.",
+    }))
+}
+
+enum Typed {
+    Found { ts: String, mentioned: bool },
+    NotFound,
+}
+
+/// Types the message as the owner. `Err` means nothing was sent.
+fn by_browser(
+    ctx: &Context,
+    client: &Client,
+    channel: &str,
+    thread_ts: Option<&str>,
+    body: &str,
+    dot: &DotConfig,
+) -> Result<Typed, String> {
+    let state = ctx.shared.snapshot();
+    let team_id = match state.identity.filter(|i| !i.team_id.is_empty()) {
+        Some(me) => me.team_id,
+        None => {
+            let me = client.auth_test()?;
+            ctx.shared.update(|s| s.identity = Some(me.clone()))?;
+            me.team_id
+        }
+    };
+    let owner_id = if state.owner_user_id.is_empty() {
+        let token = super::user_token(&ctx.vault)?;
+        let id = Client::new(token).auth_test()?.user_id;
+        ctx.shared.update(|s| s.owner_user_id = id.clone())?;
+        id
+    } else {
+        state.owner_user_id
+    };
+    let handle = client.user_handle(&dot.user_id)?;
+    // A little before now, for clock skew between this machine and Slack.
+    let since = format!("{}.000000", now() - 30);
+    let driver = browser_send::Ardia::resolve(&dot.browser_profile)?;
+    let url = browser_send::client_url(&team_id, channel, thread_ts);
+    browser_send::type_message(&driver, &url, thread_ts.is_some(), &handle, body)?;
+    let deadline = Instant::now() + FIND_POSTED;
+    loop {
+        let messages = match thread_ts {
+            Some(thread) => client.replies(channel, thread)?,
+            None => client.history(channel, &since)?,
+        };
+        if let Some((ts, mentioned)) =
+            browser_send::find_posted(&messages, &owner_id, &since, body, &dot.user_id)
+        {
+            return Ok(Typed::Found { ts, mentioned });
+        }
+        if Instant::now() >= deadline {
+            return Ok(Typed::NotFound);
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// `slack.config {dotUserId?, dotChannel?, browserProfile?}`: sets what is given, answers all.
+fn config(ctx: &Context, input: &Value) -> Result<Value, String> {
+    let user = id(input, "dotUserId")?;
+    let channel = id(input, "dotChannel")?;
+    let profile = text(input, "browserProfile")?;
+    if profile.as_ref().is_some_and(|p| p.len() > 120) {
+        return Err("browserProfile is too long".into());
+    }
+    let dot = ctx.shared.update(|s| {
+        if let Some(user) = user {
+            s.dot.user_id = user;
+        }
+        if let Some(channel) = channel {
+            s.dot.channel = channel;
+        }
+        if let Some(profile) = profile {
+            s.dot.browser_profile = profile;
+        }
+        s.dot.clone()
     })?;
-    Ok(json!({"channel": channel, "ts": ts, "threadTs": thread}))
+    Ok(json!({"dot": dot}))
 }
 
 /// The thread's messages after `since`, each marked `ours` when the bot posted it.
@@ -361,6 +523,37 @@ mod tests {
         );
         assert_eq!(message_text("hi", None).unwrap(), "hi");
         assert!(message_text(&"x".repeat(api::MAX_TEXT + 1), None).is_err());
+    }
+
+    #[test]
+    fn config_sets_dot_and_a_dot_send_needs_a_channel() {
+        let (_dir, ctx) = ctx();
+        let set = call(
+            &ctx,
+            Owner::Session(1),
+            "slack.config",
+            &json!({"dotUserId": "<@UDOT1>", "browserProfile": "Default"}),
+        )
+        .unwrap();
+        assert_eq!(set["dot"]["userId"], "UDOT1");
+        assert_eq!(set["dot"]["browserProfile"], "Default");
+        assert_eq!(ctx.shared.snapshot().dot.user_id, "UDOT1");
+        // A DM to Dot goes to its channel: a bot cannot DM Dot, and none is set yet.
+        let err = call(
+            &ctx,
+            Owner::Session(1),
+            "slack.send",
+            &json!({"user": "UDOT1", "text": "hi"}),
+        )
+        .unwrap_err();
+        assert!(err.contains("dotChannel"), "{err}");
+        assert!(call(
+            &ctx,
+            Owner::Session(1),
+            "slack.config",
+            &json!({"dotChannel": "#x"})
+        )
+        .is_err());
     }
 
     #[test]

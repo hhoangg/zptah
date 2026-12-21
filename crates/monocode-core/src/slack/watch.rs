@@ -46,6 +46,32 @@ pub struct Watch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dm_user: Option<String>,
     pub created_at: i64,
+    /// Set when the message went by the bot fallback: Dot only sees it on its 30-minute task, so
+    /// the reply is slow. Until this time (unix seconds) the watch says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slow_until: Option<i64>,
+}
+
+impl Watch {
+    /// Whether the watch still waits for Dot's 30-minute task.
+    pub fn slow(&self, now: i64) -> bool {
+        self.slow_until.is_some_and(|until| now < until)
+    }
+}
+
+/// How long a fallback post waits for Dot's recurring task (it runs every 30 minutes).
+pub const SLOW_WAIT_SECS: i64 = 35 * 60;
+
+/// Who Dot is and how to reach it as the owner. Set with `slack.config`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DotConfig {
+    /// Dot's Slack user id. A send that mentions or DMs it goes through the owner's browser.
+    pub user_id: String,
+    /// The channel Dot works in (and whose recurring task reads `[Mono]` posts).
+    pub channel: String,
+    /// The Ardia profile where the owner is signed in to Slack; empty: Ardia's only profile.
+    pub browser_profile: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +92,8 @@ pub struct BotIdentity {
     pub name: String,
     #[serde(default)]
     pub team: String,
+    #[serde(default)]
+    pub team_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +109,11 @@ pub struct State {
     pub pending: Vec<Pending>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<BotIdentity>,
+    #[serde(default)]
+    pub dot: DotConfig,
+    /// The owner's Slack user id (from the user token), whose posts are found after a browser send.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub owner_user_id: String,
 }
 
 fn yes() -> bool {
@@ -95,6 +128,8 @@ impl Default for State {
             seen: VecDeque::new(),
             pending: Vec::new(),
             identity: None,
+            dot: DotConfig::default(),
+            owner_user_id: String::new(),
         }
     }
 }

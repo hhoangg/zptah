@@ -11,6 +11,7 @@ use crate::mono::vault::Vault;
 
 pub mod actions;
 pub mod api;
+pub mod browser_send;
 pub mod events;
 pub mod socket;
 pub mod watch;
@@ -19,6 +20,9 @@ pub mod watch;
 pub const BOT_TOKEN_ENTRY: &str = "slack-bot-token";
 /// The vault entry holding the app-level token (`xapp-`) Socket Mode connects with.
 pub const APP_TOKEN_ENTRY: &str = "slack-app-token";
+/// The vault entry holding the owner's user token (`xoxp-`), used only to learn the owner's user
+/// id (`auth.test`), so the message the owner's browser posted can be found.
+pub const USER_TOKEN_ENTRY: &str = "slack-user-token";
 
 /// Whether each token is in the vault. Never the value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
@@ -72,6 +76,11 @@ pub fn test_connection(
     shared.update(|s| s.identity = Some(identity.clone()))?;
     drop(api::Client::new(app_token(vault)?).connections_open()?);
     Ok(identity)
+}
+
+/// The owner's user token from the vault.
+pub fn user_token(vault: &Vault) -> Result<Secret, String> {
+    token(vault, USER_TOKEN_ENTRY, "xoxp-")
 }
 
 /// `text` with every Slack token shape replaced, a last guard so an error quoting a request never

@@ -1869,7 +1869,11 @@ impl Monos {
                 }
             }
             // Slack: posts as the owner's bot; a reply in the thread comes back to this Mono.
-            "slack.send" | "slack.read_thread" | "slack.list_channels" | "slack.wait_reply" => {
+            "slack.send"
+            | "slack.read_thread"
+            | "slack.list_channels"
+            | "slack.wait_reply"
+            | "slack.config" => {
                 let owner = monocode_core::slack::watch::Owner::Mono(mono.id.clone());
                 self.call_work(
                     call,

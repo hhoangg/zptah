@@ -11,7 +11,7 @@ use monocode_core::{
     mono::vault::Vault,
     slack::{
         self, APP_TOKEN_ENTRY, BOT_TOKEN_ENTRY, TokenStatus,
-        watch::{BotIdentity, Shared, Watch},
+        watch::{BotIdentity, DotConfig, Shared, Watch},
     },
 };
 
@@ -25,6 +25,8 @@ pub(in crate::settings) struct SlackInfo {
     identity: Option<BotIdentity>,
     watches: Vec<Watch>,
     pending: usize,
+    dot: DotConfig,
+    user_token: bool,
 }
 
 #[derive(Default)]
@@ -52,6 +54,8 @@ fn load(store: &Database) -> Result<SlackInfo, String> {
         identity: state.identity,
         pending: state.pending.len(),
         watches: state.watches,
+        dot: state.dot,
+        user_token: vault.find(slack::USER_TOKEN_ENTRY).ok().flatten().is_some(),
     })
 }
 
@@ -228,6 +232,7 @@ impl SettingsView {
                 false,
             ));
         }
+        let now = (monocode_core::time::now_ms() / 1000) as i64;
         for watch in info.watches.iter().rev().take(SHOWN_WATCHES) {
             let dm = watch
                 .dm_user
@@ -236,14 +241,44 @@ impl SettingsView {
                 .unwrap_or_default();
             watches = watches.child(Self::slack_text(
                 format!(
-                    "{} · thread {} → {}{dm}",
+                    "{} · thread {} → {}{dm}{}",
                     watch.channel,
                     watch.thread_ts,
-                    watch.owner.label()
+                    watch.owner.label(),
+                    if watch.slow(now) {
+                        " · slow: waits for Dot's 30-min task"
+                    } else {
+                        ""
+                    }
                 ),
                 true,
             ));
         }
+        let dot = if info.dot.user_id.is_empty() {
+            "Not set. A Mono sets it on your request with slack.config.".to_owned()
+        } else {
+            let or = |v: &str, none: &str| {
+                if v.is_empty() {
+                    none.to_owned()
+                } else {
+                    v.to_owned()
+                }
+            };
+            format!(
+                "Dot {} · channel {} · Ardia profile {} · user token {}",
+                info.dot.user_id,
+                or(&info.dot.channel, "not set"),
+                or(&info.dot.browser_profile, "the only one"),
+                token(info.user_token)
+            )
+        };
+        rows.push(self.row(
+            None,
+            false,
+            "Dot",
+            Some("Dot answers only messages its owner types, so a send to Dot is typed in your Slack web session in Ardia. If that fails the bot posts it with [Mono] and Dot answers on its 30-minute task.".into()),
+            vec![Self::slack_text(dot, !info.dot.user_id.is_empty())],
+        ));
         let pending = if info.pending == 0 {
             String::new()
         } else {

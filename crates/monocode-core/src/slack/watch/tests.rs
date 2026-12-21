@@ -23,6 +23,7 @@ fn watch(channel: &str, thread: &str, owner: Owner, dm_user: Option<&str>) -> Wa
         owner,
         dm_user: dm_user.map(str::to_owned),
         created_at: 1_000,
+        slow_until: None,
     }
 }
 

@@ -234,6 +234,7 @@ pub const ACTIONS: &[(&str, Kind)] = &[
     ("vault.update", Kind::Change(Class::Vault)),
     ("vault.remove", Kind::Change(Class::Vault)),
     ("slack.send", Kind::Change(Class::Messages)),
+    ("slack.config", Kind::Change(Class::Messages)),
     ("slack.read_thread", Kind::Read),
     ("slack.list_channels", Kind::Read),
     ("slack.wait_reply", Kind::Read),

@@ -124,6 +124,37 @@ impl Client {
         Ok(value["messages"].as_array().cloned().unwrap_or_default())
     }
 
+    /// The channel's top-level messages after `oldest`, newest first.
+    pub fn history(&self, channel: &str, oldest: &str) -> Result<Vec<Value>, String> {
+        let value = self.call(
+            "conversations.history",
+            json!({ "channel": channel, "oldest": oldest, "limit": 50 }),
+            false,
+        )?;
+        Ok(value["messages"].as_array().cloned().unwrap_or_default())
+    }
+
+    /// The handle a user is mentioned by in the Slack client (`display_name`, else `name`).
+    pub fn user_handle(&self, user: &str) -> Result<String, String> {
+        let value = self.call("users.info", json!({ "user": user }), false)?;
+        let display = value
+            .pointer("/user/profile/display_name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let handle = if display.is_empty() {
+            value
+                .pointer("/user/name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+        } else {
+            display
+        };
+        if handle.is_empty() {
+            return Err("Slack did not name that user.".into());
+        }
+        Ok(handle.to_owned())
+    }
+
     /// The channels the bot can see (public and private it is in), up to `max`.
     pub fn list_channels(&self, max: usize) -> Result<Vec<Value>, String> {
         let mut out = Vec::new();
@@ -200,6 +231,7 @@ pub fn identity(value: &Value) -> BotIdentity {
         bot_id: text("bot_id"),
         name: text("user"),
         team: text("team"),
+        team_id: text("team_id"),
     }
 }
 
