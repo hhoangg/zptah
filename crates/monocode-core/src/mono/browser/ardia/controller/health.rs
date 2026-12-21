@@ -240,7 +240,7 @@ impl Controller {
     }
 
     /// Other browser calls than the caller's are running.
-    pub(super) fn others_in_flight(&self) -> bool {
+    pub(crate) fn others_in_flight(&self) -> bool {
         self.lock().in_flight > 1
     }
 
