@@ -187,7 +187,14 @@ fn send(ctx: &Context, owner: Owner, input: &Value) -> Result<Value, String> {
     let is_dot = |who: &Option<String>| {
         !dot.user_id.is_empty() && who.as_deref() == Some(dot.user_id.as_str())
     };
-    if is_dot(&mention) || is_dot(&user) {
+    // Dot's own channel is for tasks to Dot: a bot post there without the mention is never
+    // answered, so a send there goes to Dot even when the caller left `mention` out.
+    let dot_channel = !dot.channel.is_empty()
+        && !dot.user_id.is_empty()
+        && mention.is_none()
+        && user.is_none()
+        && channel.as_deref() == Some(dot.channel.as_str());
+    if is_dot(&mention) || is_dot(&user) || dot_channel {
         let typed = match &thread_ts {
             // A follow-up goes in the task's own thread as it is.
             Some(_) => raw,
