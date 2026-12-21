@@ -55,8 +55,9 @@ fn key_for(passphrase: &str, salt: &[u8], log_n: u8) -> Result<Zeroizing<[u8; 32
     Ok(key)
 }
 
-/// Every entry of `vault`, values included, sealed under `passphrase`. Returns the file's bytes.
-pub fn export(vault: &Vault, passphrase: &str) -> Result<Vec<u8>, String> {
+/// Every entry of `vault`, values included, sealed under `passphrase`. Returns the file's bytes
+/// and the number of entries sealed in it.
+pub fn export(vault: &Vault, passphrase: &str) -> Result<(Vec<u8>, usize), String> {
     if passphrase.chars().count() < MIN_PASSPHRASE {
         return Err(format!(
             "The passphrase needs at least {MIN_PASSPHRASE} characters."
@@ -73,6 +74,7 @@ pub fn export(vault: &Vault, passphrase: &str) -> Result<Vec<u8>, String> {
             value: value.as_str().to_owned(),
         });
     }
+    let count = items.len();
     let plain = Zeroizing::new(serde_json::to_vec(&items).map_err(|_| "Could not export.")?);
     for item in &mut items {
         zeroize::Zeroize::zeroize(&mut item.value);
@@ -81,7 +83,7 @@ pub fn export(vault: &Vault, passphrase: &str) -> Result<Vec<u8>, String> {
     let key = key_for(passphrase, &salt, LOG_N)?;
     let (nonce, ciphertext) =
         sealed::encrypt(&key, AAD, &plain).map_err(|_| "Could not export.".to_owned())?;
-    serde_json::to_vec_pretty(&Envelope {
+    let file = serde_json::to_vec_pretty(&Envelope {
         format: FORMAT.into(),
         version: 1,
         log_n: LOG_N,
@@ -89,7 +91,8 @@ pub fn export(vault: &Vault, passphrase: &str) -> Result<Vec<u8>, String> {
         nonce: B64.encode(nonce),
         ciphertext: B64.encode(ciphertext),
     })
-    .map_err(|_| "Could not export.".into())
+    .map_err(|_| "Could not export.".to_owned())?;
+    Ok((file, count))
 }
 
 /// Adds the entries of an export file to `vault`. Names the vault already has are skipped. A wrong
@@ -106,20 +109,34 @@ pub fn import(vault: &Vault, file: &[u8], passphrase: &str) -> Result<Imported, 
         decode(&envelope.ciphertext)?,
     );
     let key = key_for(passphrase, &salt, envelope.log_n)?;
+    // `decrypt` hands the plaintext back in a `Zeroizing` buffer, wiped when it drops.
     let plain = sealed::decrypt(&key, AAD, &nonce, &ciphertext).map_err(|_| WRONG)?;
     let mut items: Vec<Item> = serde_json::from_slice(&plain).map_err(|_| BAD_FILE)?;
-    let taken: Vec<String> = vault
+    let mut taken: Vec<String> = vault
         .list()?
         .into_iter()
         .map(|EntryMeta { name, .. }| name.to_lowercase())
         .collect();
-    let (fresh, old): (Vec<_>, Vec<_>) = items
-        .drain(..)
-        .partition(|item| !taken.contains(&item.name.trim().to_lowercase()));
-    if taken.len() + fresh.len() > MAX_ENTRIES {
+    // A name the vault has, or that came earlier in the file, is skipped: `add` would refuse it
+    // after earlier entries were written, leaving the import half done.
+    let existing = taken.len();
+    let (mut fresh, mut old) = (Vec::new(), Vec::new());
+    for item in items.drain(..) {
+        let name = item.name.trim().to_lowercase();
+        if taken.contains(&name) {
+            old.push(item);
+        } else {
+            taken.push(name);
+            fresh.push(item);
+        }
+    }
+    if existing + fresh.len() > MAX_ENTRIES {
         return Err(format!("The vault holds at most {MAX_ENTRIES} entries."));
     }
     let (added, skipped) = (fresh.len(), old.len());
+    for item in &mut old {
+        zeroize::Zeroize::zeroize(&mut item.value);
+    }
     for item in fresh {
         vault.add(NewEntry {
             name: item.name,

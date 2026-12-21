@@ -100,7 +100,8 @@ fn write_new(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 impl SettingsView {
-    /// Copy: reads the value on a worker thread, then copies it. Never shown on screen.
+    /// Copy: reads the value on a worker thread, then copies it. Never shown on screen. Runs only
+    /// after the user confirmed in the shared modal (`VaultConfirm::Copy`), like Reveal.
     pub(in crate::settings) fn vault_copy(&mut self, id: String, cx: &mut Context<Self>) {
         if self.vault.busy {
             return;
@@ -258,9 +259,8 @@ impl SettingsView {
             let vault = vault_of(&store)?;
             match kind {
                 TransferKind::Export => {
-                    let bytes = transfer::export(&vault, passphrase.as_str())?;
+                    let (bytes, count) = transfer::export(&vault, passphrase.as_str())?;
                     write_new(&path, &bytes)?;
-                    let count = vault.list()?.len();
                     Ok(format!(
                         "Exported {count} entries. Keep the file and the passphrase safe."
                     ))

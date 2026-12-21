@@ -4,7 +4,7 @@
 //!
 //! Every vault call runs on the background executor. A value lives only in the masked input until
 //! Save hands it to the store, and the input is emptied after a save, on Cancel and when the page
-//! is left. Reveal reads a value back only after the user confirms in the shared modal; the value
+//! is left. Reveal and Copy read a value back only after the user confirms in the shared modal; the value
 //! is hidden again by Hide, by leaving the page and when Settings closes. A value is never put in
 //! an error, a log line or a debug string (`Secret` prints `Secret(***)`). Copy, Export and Import
 //! live in `transfer_ui`.
@@ -54,6 +54,11 @@ pub(in crate::settings) enum VaultForm {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::settings) enum VaultConfirm {
     Reveal {
+        id: String,
+        name: String,
+    },
+    /// Copy puts the value on the system clipboard, which other apps can read, so it asks first.
+    Copy {
         id: String,
         name: String,
     },
@@ -418,6 +423,10 @@ impl SettingsView {
             self.open_vault_transfer(TransferKind::Export, window, cx);
             return;
         }
+        if let VaultConfirm::Copy { id, .. } = confirm {
+            self.vault_copy(id, cx);
+            return;
+        }
         let Some(store) = self.vault_store() else {
             self.vault.error = Some(NO_STORE.into());
             cx.notify();
@@ -427,6 +436,7 @@ impl SettingsView {
         let epoch = self.vault.epoch;
         match confirm {
             VaultConfirm::Export => unreachable!("handled above"),
+            VaultConfirm::Copy { .. } => unreachable!("handled above"),
             VaultConfirm::Reveal { id, .. } => {
                 let asked = id.clone();
                 let work = cx
@@ -585,11 +595,14 @@ impl SettingsView {
         let value_selector = format!("settings-vault-value-{ix}");
         let reveal_selector = format!("settings-vault-reveal-{ix}");
         let copy_selector = format!("settings-vault-copy-{ix}");
-        let copy_id = entry.id.clone();
         let edit_selector = format!("settings-vault-edit-{ix}");
         let delete_selector = format!("settings-vault-delete-{ix}");
         let reveal_label = if revealed { "Hide" } else { "Reveal" };
         let ask = VaultConfirm::Reveal {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+        };
+        let copy_ask = VaultConfirm::Copy {
             id: entry.id.clone(),
             name: entry.name.clone(),
         };
@@ -697,7 +710,7 @@ impl SettingsView {
                         .child("Copy")
                         .when(!busy, |d| {
                             d.on_click(cx.listener(move |this, _, _, cx| {
-                                this.vault_copy(copy_id.clone(), cx)
+                                this.ask_vault(copy_ask.clone(), cx)
                             }))
                         }),
                     )
@@ -845,6 +858,12 @@ impl SettingsView {
                 format!("Reveal {name}?"),
                 "The value shows on this screen until you hide it or leave the page. Make sure no one is looking.",
                 "Reveal",
+                false,
+            ),
+            VaultConfirm::Copy { name, .. } => (
+                format!("Copy {name}?"),
+                "The value goes on the clipboard, where other apps can read it, and is cleared after 30 seconds.",
+                "Copy",
                 false,
             ),
             VaultConfirm::Export => (

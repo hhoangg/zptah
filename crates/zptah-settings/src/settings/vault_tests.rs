@@ -258,8 +258,13 @@ fn copy_puts_the_value_on_the_clipboard_and_clears_it_after_30_seconds(cx: &mut 
         [Some("Shop"), None, None, Some(FAKE), None],
     );
     click(visual, "settings-vault-form-save");
-    // Copy needs no value on screen.
+    // Copy asks first, like Reveal, and needs no value on screen.
     click(visual, "settings-vault-copy-0");
+    assert!(
+        !matches!(clipboard_text(cx).as_deref(), Some(FAKE)),
+        "nothing is copied before the user confirms"
+    );
+    click(visual, "settings-vault-confirm-ok");
     assert_eq!(value_text(&window, visual), None);
     assert_eq!(clipboard_text(cx).as_deref(), Some(FAKE));
     cx.executor()
@@ -271,6 +276,7 @@ fn copy_puts_the_value_on_the_clipboard_and_clears_it_after_30_seconds(cx: &mut 
     );
     // Something copied since is left alone.
     click(visual, "settings-vault-copy-0");
+    click(visual, "settings-vault-confirm-ok");
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("fake-other-text".into()));
     cx.executor()
         .advance_clock(CLIPBOARD_CLEAR_AFTER + std::time::Duration::from_secs(1));
