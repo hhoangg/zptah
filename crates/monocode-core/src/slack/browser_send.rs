@@ -114,6 +114,13 @@ fn letters(text: &str) -> String {
         .collect()
 }
 
+/// Slack's three escapes (`&amp;`, `&lt;`, `&gt;`) undone, so posted text compares with typed text.
+fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
 /// The message the owner just posted: by `owner`, after `after`, whose text carries the start of
 /// what was typed. Answers its ts and whether it holds a real mention of `dot`.
 pub fn find_posted(
@@ -132,7 +139,7 @@ pub fn find_posted(
                 .as_str()
                 .is_some_and(|ts| super::api::ts_after(ts, after))
         })
-        .find(|m| letters(m["text"].as_str().unwrap_or("")).contains(&want))
+        .find(|m| letters(&unescape(m["text"].as_str().unwrap_or(""))).contains(&want))
         .map(|m| {
             let text = m["text"].as_str().unwrap_or("");
             (
