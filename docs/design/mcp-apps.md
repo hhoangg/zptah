@@ -1,277 +1,104 @@
-# MCP Apps in zptah
+# zptah as a local MCP server for outside hosts
 
-Status: proposal, for discussion. Docs only; no code in this PR.
+Status: proposal, for discussion. Docs only; no code in this PR. Code references are to `main`.
 
-zptah would take part in MCP Apps from both sides:
+This doc replaces an earlier draft that also made zptah an MCP Apps host and a remote server. The maintainer's review dropped both; the reasons are kept in "Decided against" so they are not rediscovered.
 
-- **As a host:** render the interactive UIs that MCP servers return, in Mono chats and sessions.
-- **As an app/server:** offer zptah's own tools and UIs (session list, approvals, the Mono board, handing a task to a Mono) to external hosts such as Claude, ChatGPT and VS Code.
+**Proposal (S1):** zptah offers a few read tools and one handoff tool to MCP hosts running on the same Mac (Claude Desktop, VS Code, Cursor), over stdio, reusing the existing `monocode_app` bridge. Nothing is exposed remotely. MCP Apps UIs (`ui://` resources) are an optional later step on the same server.
 
-## Facts found (2026-12-20)
+## How MCP is wired today
 
-### The spec
+- **The provider CLI owns the user's servers.** Claude loads them from its own config (`~/.claude.json`, project `.mcp.json`, plugins) and Codex from its TOML. zptah only reads and edits those files (`monocode-core/src/mcp.rs`, `mcp/project.rs`, `mcp/account.rs`). It is not an MCP client for them. Servers, OAuth tokens and `.mcp.json` approval are per Claude account (ADR 0016).
+- **zptah adds up to three servers of its own to a session.** For Claude they are written to a private 0600 file passed as `--mcp-config` (`provider.rs`, `write_mcp_config` and the launch code around line 2449-2513):
+  - `monocode_app` (`mono/bridge.rs`, `MCP_SERVER`). A stdio child, `monocode-gpui app-mcp`, with one tool, `app {action, input, requestId}`. Only a Mono session gets it (`mcp_server` returns `None` without a `MonoContext` and the three env keys). The Chief gets a restricted action set through `--chief`.
+  - `zptah_browser` (`mono/browser.rs`), when the browser is attached.
+  - `monocode_visual` (`visual_bridge.rs`), for a live turn.
+- **The bridge's capability is per session.** `MONOCODE_APP_ENDPOINT` is a loopback TCP listener on `127.0.0.1:0` (an ephemeral port). `MONOCODE_APP_TOKEN` is `sha256(secret:session)` (`bridge.rs`, `token()`), so it proves "this Mono session" and nothing else. The app then checks every call against that Mono's projects and `mono/autonomy.rs` (`ACTIONS`).
+- **Payments are gated only in the browser** (`mono/autonomy.rs`, `PAYMENTS_ASK`: "In the browser a payment ... always asks"; #316 removed the autonomy levels). There is no payment marker on `agent::Approval` and no check on arbitrary MCP tool calls.
+- **Visuals.** Desktop draws them natively in GPUI (`docs/native/visuals.md`). The PWA already renders the visual tree with working controls through `visual.dispatch` (`web/docs/features.md`, F-73).
 
-These facts come from the stable spec, version 2026-01-26 (SEP-1865, Extensions track), and its SDK.
+## S1: the local server
 
-- **Extension id and negotiation.**
-  - The extension id is `io.modelcontextprotocol/ui`.
-  - A client declares it under `capabilities.extensions["io.modelcontextprotocol/ui"]` with `mimeTypes: ["text/html;profile=mcp-app"]`.
-  - Servers should check that capability before registering UI tools, and should give a text fallback.
-- **UI resources.**
-  - They use the reserved `ui://` scheme and the mimeType `text/html;profile=mcp-app`.
-  - They are fetched with `resources/read` and are complete HTML5 documents.
-  - A tool links to its UI through `_meta.ui.resourceUri`.
-  - `_meta.ui.visibility` lists `"model"` and/or `"app"`. Hosts must hide app-only tools from the model, and must reject calls from the view to tools that are not marked `"app"`.
-- **Sandbox.**
-  - Web hosts use a double iframe: an outer sandbox proxy on a different origin with `sandbox="allow-scripts allow-same-origin"`, and an inner view loaded with a CSP built from the resource metadata.
-  - The handshake is `ui/notifications/sandbox-proxy-ready` followed by `sandbox-resource-ready`.
-- **Transport.** JSON-RPC 2.0 over `postMessage`.
-  - View to host:
-    - `ui/initialize` and `ui/notifications/initialized`
-    - `tools/call`, `resources/read` and `notifications/message`
-    - `ui/message`, `ui/open-link` and `ui/update-model-context`
-    - `ui/request-display-mode` (inline, fullscreen or pip)
-    - `ui/notifications/size-changed`
-  - Host to view:
-    - `ui/notifications/tool-input`, `tool-input-partial`, `tool-result`, `tool-cancelled` and `host-context-changed`
-    - `ui/resource-teardown`
-- **CSP and permissions.**
-  - `_meta.ui.csp` declares `connectDomains`, `resourceDomains`, `frameDomains` and `baseUriDomains`. The defaults are restrictive (`connect-src 'none'`), and hosts must never allow domains that weren't declared.
-  - `_meta.ui.permissions` lists `camera`, `microphone`, `geolocation` and `clipboardWrite`. Hosts *may* grant them.
-  - `_meta.ui.domain` asks for a dedicated sandbox origin.
-- **Security guidance in the spec.**
-  - Always render in a sandbox.
-  - Validate and log every message from the view.
-  - Enforce the declared CSP.
-  - Mark the sandbox boundary clearly in the UI.
-  - Limit CPU and memory.
-  - Consider hashing or signing UI resources.
-- **SDK.** `@modelcontextprotocol/ext-apps` 2.0.0 has four parts: `App` (for views), `/react`, `/app-bridge` (for hosts) and `/server`. The wire format is unchanged from 1.x.
-- **Hosts.** At launch these were Claude (web and desktop), Goose and VS Code. ChatGPT followed, as OpenAI's Apps SDK was folded into the standard. Later lists add GitHub Copilot, Cursor, Postman and MCPJam. The lists disagree; the client matrix is authoritative.
-- **Still open.** The `ui/initialize` example params in the spec don't match its own interface, so the SDK types win. A newer draft exists and was not reviewed.
+### Shape
 
-Sources:
+- A new mode of the existing bridge, `monocode-gpui app-mcp --host <client>`, next to `--chief` (`bridge.rs`, `CHIEF_FLAG`). The shim speaks the same stdio JSON-RPC and talks to the same loopback listener.
+- It does **not** serve the generic `app` tool. It serves a fixed list of typed tools, so a host's model never sees `vault.*`, `terminals.*` or `sessions.start`.
+- Setup is explicit. Settings gets "Allow local MCP hosts" (off by default). Turning it on lets the user add a client by name, which creates a host token and shows the config snippet to paste into the host. Removing the client revokes the token.
 
-- Spec: <https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx>
-- Overview: <https://modelcontextprotocol.io/extensions/apps/overview.md>
-- Client matrix: <https://modelcontextprotocol.io/extensions/client-matrix.md>
-- Launch post: <https://blog.modelcontextprotocol.io/posts/2026-01-26-mcp-apps/>
-- SDK README: <https://cdn.jsdelivr.net/npm/@modelcontextprotocol/ext-apps@2.0.0/README.md>
-- Agentic AI Foundation post: <https://aaif.io/blog/mcp-apps-extending-the-frontier>
+### A new token type
 
-### The code today
+The session token above cannot be reused: it names a Mono session, and an outside host is not one.
 
-- **No MCP client.** zptah doesn't connect to MCP servers itself. It passes their configuration to the providers: a private 0600 `--mcp-config` for Claude (`monocode-core/src/provider.rs:1695`), and `mcpToolCall` events and elicitation for Codex (`provider.rs:940,1457`). The user's servers are managed in `monocode-core/src/mcp.rs` and `zptah-settings/src/settings/pages/mcp.rs`.
-- **One MCP server, per turn.** `monocode-core/src/visual_bridge.rs` publishes `monocode_visual` only for the length of a live turn.
-- **No webview.**
-  - No crate depends on `wry` or any other webview.
-  - Visuals are drawn natively by GPUI (`docs/native/visuals.md`), and the phone shows only their title.
-  - The browser feature drives the external Ardia browser through a CLI (`docs/browser/zptah-browser.md`).
-- **Cards.**
-  - `chat.card` covers `pr`, `session`, `choices` and `habit` (`mono/cards.rs`).
-  - `agent::Approval` and `agent::Question` are defined in `agent.rs:310,344`.
-  - GPUI renders them in `zptah-monos/src/monos/cards.rs` and `zptah-conversation/src/transcript.rs`; the PWA in `TranscriptTurn.tsx` and `QuestionForm`.
-- **Remote access.**
-  - The PWA and peers pair with a passkey, a fingerprint check and Noise IK end to end. The relay sees only opaque bytes (`web/docs/security.md`).
-  - Devices are `read` or `control`, scoped to chosen projects.
-  - Desktop peers are rate-limited and never get file or conversation text (`docs/native/desktop-peers.md`).
-- **Vault and payments.**
-  - Vault values are sealed with AES-256-GCM, and only the user can reveal them (`mono/vault.rs`).
-  - `payments-ask` is the only hard rule (`mono/autonomy.rs`, `docs/native/mono-autonomy.md`).
+- A **host token** is random per client, 32 bytes, stored sealed with the other app secrets (like the vault: `mono/vault.rs`) and shown once. It is separate from `sha256(secret:session)`.
+- The listener checks the token kind first. A host token reaches only the host allowlist, whatever `action` is sent. The allowlist lives in the app next to `ACTIONS`, not in the shim, because the shim runs in the host's trust domain.
+- The endpoint port changes on each app start. The app writes the current endpoint to a 0600 file in its data dir while hosts are allowed, and the shim reads it (the token stays out of that file). Settling this is part of S1's first PR.
+- Same rules as the existing bridge: loopback only, constant-time token compare, 1 MiB request cap.
+- The host token is per client, not per Claude account (ADR 0016). S1 never reads or writes provider accounts, their tokens or `accounts.list`.
 
-## Part 1: zptah as an MCP Apps host
+### Tools
 
-### 1.1 Who talks to the server
+| Tool | Maps to | Notes |
+|---|---|---|
+| `sessions_list` | `sessions.list` | Title, project, status, last activity. Scoped to the projects the user chose for that client. |
+| `board_list` | `board.list` | The Mono task board, read only. |
+| `board_handoff` | `board.add` | Creates a task for one Mono the user picked for that client. See below. |
 
-The provider keeps owning the calls the model makes. zptah adds a small MCP client of its own, in a new `monocode-core/src/mcp_apps/` module, for the same configured servers (the stdio or HTTP entries from `mcp.rs`). It is used for only two things:
+`sessions.read` (transcript text) is not offered at first: it would send conversation text to a third-party model.
 
-1. **Fetching the UI.** When the provider reports a tool call whose tool declares `_meta.ui.resourceUri`, zptah calls `resources/read` for that `ui://` resource itself. It learns tool metadata from its own `tools/list`, cached per server.
-2. **Calls the view makes.** `tools/call` and `resources/read` from the view go to the server through zptah's client, never through the model.
+The allowlist is an allowlist. These are never reachable with a host token, and a test must prove each one refuses:
 
-In `initialize`, zptah advertises `extensions["io.modelcontextprotocol/ui"]` with `text/html;profile=mcp-app`. The tool input and result come from the provider event stream (the Claude `tool_use`/`tool_result` blocks and Codex `mcpToolCall`) and are forwarded to the view as `tool-input` and `tool-result`.
+- `vault.*` and every vault or credential card or prompt.
+- `sessions.answer` in any form (`approve`, `always: true`, `skip`, `choice`, `text`) and any decision on a provider approval. Provider approvals and questions (`agent::Approval`, `agent::Question`) stay on the desktop and phone.
+- `sessions.start`, `sessions.send`, `sessions.stop`, `sessions.delete`, `terminals.*`, `cloud.*`, `memory.*`, `habits.*`, `workflows.*`, `today.*`, `monos.send`, `app.update`, `accounts.list`.
 
-An open question: Claude Code's `--mcp-config` starts its own instance of each server. zptah's client would start a second instance, so a stateful stdio server would have two copies. Remote HTTP servers don't have this problem. For stdio, phase H1 starts the second instance lazily, only when a UI is shown, and the doc for the settings page warns about it.
+Because approvals are not offered, the payment problem does not arise in S1. It needs no payment detection and no `payments-ask` marker. If approvals are ever added, that is a new design: payment detection in an arbitrary provider approval cannot rely on server hints, and the safe default is "needs you on desktop" for everything.
 
-### 1.2 Desktop rendering (GPUI)
+### Handoff and prompt injection
 
-**Plan A: an embedded webview.** Use `wry` (WKWebView on macOS, WebView2 on Windows, WebKitGTK on Linux) as a child view inside the transcript, at the card's bounds.
+The external host's model is an untrusted caller. A prompt-injected host can call `board_handoff` with hostile text.
 
-- The height follows `ui/notifications/size-changed`, up to a cap of 600 px. Beyond that the view scrolls, or the user can choose "Open full".
-- `fullscreen` opens a separate window. `pip` is not supported at first.
-- The first release is macOS only. Windows and Linux follow once the embedding is proven there.
+- `By` (`mono/board.rs:112`) has `Mono`, `Habit` and `User`. S1 adds an `External` value carrying the client name, so the board and the UI can tell the origin.
+- The task lands in the one Mono the user chose for that client. It is shown in the app as "from <client>". The Mono receives its text fenced as untrusted data, as it already does for text from sessions and other Monos, and does not start it until the user accepts it. The first task from a client always needs that acceptance; later ones follow a setting that defaults to "ask every time".
+- Limits: title 200 characters, body 4 KB, 10 handoffs per hour per client, all logged in the action log with the client name.
+- Every tool takes a project only from the client's scope, never from input.
 
-**This is the main risk.** GPUI draws everything itself on Metal, Vulkan or DX; it has no native child-view slot or z-ordering with system views, and no shared input focus. A native webview layered over a GPUI element has to follow scrolling, clipping, popovers drawn above it, IME and focus by hand. Phase H0 is a spike that answers exactly this.
+### What leaves the Mac
 
-**Plan B (fallback): a separate window.**
+Session titles and board task titles reach the host's cloud model. So the defaults are: read tools only until the user turns handoff on, chosen projects only, and an option to hide project names. Vault values, payments, terminals, file contents, transcripts, memory, tokens and keys are never returned.
 
-- The card in the transcript stays native and shows the tool name, the server, a summary of the result, and an "Open app" button.
-- The button opens a small borderless window on top that holds only the webview, linked to its card.
-- There are no clipping problems, at the cost of a less inline experience.
-- If the H0 spike fails on a platform, that platform uses plan B. A platform where neither works gets the text fallback.
+## Later: MCP Apps UIs on the same server
 
-**Text fallback.** This is the server's text `content` from the tool result, as it is rendered today, plus a "UI available on desktop" chip. It is used for:
+Optional, only if S1 is used. The server may declare `_meta.ui.resourceUri` on `sessions_list` and `board_list` and serve a `ui://` HTML resource, for hosts that advertise the `io.modelcontextprotocol/ui` extension. The tools keep a text result, so hosts without UIs work unchanged.
 
-- every platform without a webview,
-- every server whose UI fails to load,
-- when the user turns UIs off.
+- Each UI is one static HTML file with no network (`connectDomains` empty). Its data arrives as `tool-result`.
+- zptah renders nothing itself: the host owns the sandbox.
+- Spec version checked: 2026-01-26 (SEP-1865) and the `@modelcontextprotocol/ext-apps` package. On npm today the `latest` tag is 2.2.0 and the `release-2.0` tag is 2.0.3. The earlier draft's claim that the wire format is unchanged from 1.x was not verified, so it is dropped. Pin the version when this step starts.
 
-**Sandbox on desktop.** A native webview has no parent origin, so zptah adapts the double iframe instead of copying it:
+## Decided against
 
-- The webview loads only an internal, read-only proxy page from a custom scheme (`zptah-app://sandbox/`), never from `file:`.
-- That page creates the inner `<iframe sandbox="allow-scripts">` with `srcdoc` and the CSP built from `_meta.ui.csp`. The inner frame does not get `allow-same-origin`.
-- The webview itself:
-  - has no IPC handler except the one `postMessage` bridge;
-  - refuses navigation (outside links open only through `ui/open-link`, which needs the user's confirmation);
-  - has no file access, devtools off in release builds, and a separate, non-persistent data store for each view.
-- `_meta.ui.permissions` are not granted at first. `clipboardWrite` may come later behind a prompt.
-
-### 1.3 PWA
-
-- **Double iframe as in the spec.** The proxy is served from a separate origin, `apps-sandbox.zptah.app`, a static page with a strict CSP and no cookies, never from `zptah.app`.
-- **Getting the HTML to the phone.** The desktop fetches the HTML and sends it inside the Noise channel, like any other transcript data. It never goes to R2 or the relay in plain text. Large resources (above 1 MiB) use the existing sealed file transfer.
-- **Calls from the view on the PWA** are sent through the desktop. They are allowed only when the device has `control` and the project is shared with it. A `read` device can show the UI, but its tool calls are refused with a clear error.
-
-### 1.4 iOS (later)
-
-WKWebView, with the same proxy page as the PWA, bundled in the app. Not in scope for the first phases.
-
-### 1.5 Which tools a view may call
-
-A view may call only:
-
-- tools on **its own server**,
-- whose `_meta.ui.visibility` includes `"app"`,
-- after a gate.
-
-The rules:
-
-- **Never zptah's internal tools.** That covers `memory.*`, `chat.*`, the vault, `zptah_browser`, the terminal and sessions.
-- **Per-server switch.** Each server gets "Allow app UIs to call tools": Ask first (the default), Always, or Never. "Ask" shows the tool name and arguments once per tool per session.
-- **Autonomy applies.** Calls from a view inside a Mono's chat go through the same autonomy gate as the Mono. `payments-ask` is checked against the tool name, arguments and server-declared hints, and is never bypassed. A payment from a UI always asks the owner on the desktop.
-- **Rate limit.** 30 calls per minute per view. Every call is written to the session log as "UI called X".
-- **Messages back to the chat.**
-  - `ui/message` puts the text into the composer for the user to send. It is never sent automatically.
-  - `ui/update-model-context` is added as a clearly labelled block, "From app <server>:", and is limited to 4 KB.
-
-### 1.6 Prompt injection and other risks
-
-- **The UI as an injection channel.** `ui/message` and `ui/update-model-context` are text from a third party. They are therefore labelled as untrusted, never auto-sent, and size-limited. A Mono treats them like web content: it does not follow instructions found inside them.
-- **Social engineering.** A view could imitate zptah's approval UI. The view's frame always has a zptah-drawn border with the server's name, and zptah's own approvals are never drawn inside a webview.
-- **Exfiltration.** CSP `connect-src` follows the declared domains only. The domains are shown the first time a server's UI is used ("This app connects to: …"). Because the inner frame is sandboxed, it can't reach zptah's storage.
-- **Resource abuse.** One live webview per visible card. Views that scroll offscreen are suspended after 30 s and torn down after 5 minutes, using `ui/resource-teardown`.
-- **Changing HTML.** zptah records the sha256 of every `ui://` resource it shows. When a resource changes, the user is asked again whether the app's UI may call tools.
-
-### 1.7 Settings
-
-The MCP settings page gets a section for each server:
-
-- a "Show app UIs" toggle,
-- the tool-call switch from 1.5,
-- the declared domains,
-- the last resource hash.
-
-An app-wide "Show MCP app UIs" toggle defaults to on, with tool calls set to Ask.
-
-## Part 2: zptah as an MCP App and server for external hosts
-
-### 2.1 Transport and auth
-
-- **Phase S1: local stdio.** A command such as `monocode-gpui mcp` or a small `zptah-mcp` shim, for hosts on the same Mac (Claude Desktop, VS Code, Cursor).
-  - It talks to the running app over the existing local control channel (the one the app CLI uses).
-  - It is allowed only when the user has turned on "Allow local MCP hosts" in Settings, and each new client name is confirmed once.
-- **Phase S2: remote HTTP through the relay (behind a flag).** For Claude web and ChatGPT.
-  - Streamable HTTP served by the relay, which forwards requests into the Noise channel to the desktop.
-  - The relay never sees plaintext beyond what HTTP to the external host requires. **The external host itself sees everything it is given**, and that limits what S2 may expose.
-  - Auth is OAuth 2.1, whose consent screen is a passkey re-authentication at `zptah.app`. That creates a pairing entry like a PWA device, with `read` or `control`, chosen projects, revocation in Settings → Devices, and the same rate limits as desktop peers.
-
-### 2.2 Tools and UIs
-
-| Tool | Visibility | Mode | UI resource |
-|---|---|---|---|
-| `sessions.list` (project, status, title, last activity) | model, app | read | `ui://zptah/sessions` |
-| `board.list` (Mono task board) | model, app | read | `ui://zptah/board` |
-| `board.handoff` (create a task for a Mono, with a title, a body and links) | model, app | control | uses `ui://zptah/board` |
-| `approvals.pending` | model, app | read | `ui://zptah/approval` |
-| `approvals.decide` (approve or deny one non-payment approval) | app only | control | — |
-| `questions.answer` | app only | control | `ui://zptah/question` |
-
-Every tool also returns a text `content`, so hosts without UIs still work.
-
-The UIs are built with `@modelcontextprotocol/ext-apps` into one HTML file each, with no `connectDomains`: all their data arrives as `tool-result` or through `tools/call`.
-
-### 2.3 What never leaves the Mac
-
-- **Vault values.** Not even their metadata beyond the entry names, and only if a later phase needs them.
-- **Payments.** Approvals marked `payments-ask` are listed as "needs you on desktop". They have no approve button, and `approvals.decide` refuses them on the server side.
-- **Everything else that stays local:**
-  - terminal input and output, and file contents;
-  - transcripts beyond the title and last-message preview (which can be turned off);
-  - memory and wiki pages;
-  - tokens, keys and the ClickUp/Jira credentials.
-- **Desktop-only actions.** Starting a session in an arbitrary folder, or changing settings and autonomy.
-
-### 2.4 Risks
-
-- **The external host's model is an untrusted caller.** Prompt injection in that host could call `board.handoff` with hostile instructions. Mitigations:
-  - Handoffs land as board tasks marked `source: external (<client>)`.
-  - A Mono treats such a task's body as untrusted input.
-  - The first handoff from each client needs the user's confirmation on the desktop.
-- **Data leaving.** Session titles and Mono task titles reach a third-party cloud. The defaults are therefore `read` and scoped to the projects the user picks, and project names can be hidden.
-
-## Part 3: converging zptah's cards on the MCP Apps format
-
-GPUI keeps rendering natively, and no HTML is added to the desktop. The MCP Apps format becomes the **interchange format**: each card type gets an internal descriptor shaped like a tool and its UI resource.
-
-| zptah card | `ui://` | tool-input | tool-result |
-|---|---|---|---|
-| Approval (`agent::Approval`) | `ui://zptah/approval` | tool, args, risk | decision |
-| Question (`agent::Question`) | `ui://zptah/question` | questions, options | answers |
-| `chat.card` pr / session / choices / habit | `ui://zptah/card/<type>` | card JSON | chosen option |
-| Visual | `ui://zptah/visual` | visual spec | — |
-
-What this gives:
-
-1. Part 2 reuses the same JSON for external hosts, with an HTML renderer for each card.
-2. The PWA could later render a visual through that HTML renderer instead of showing only its title.
-3. One validation path for card JSON.
-
-Native rendering is never replaced.
+| Idea | Why not |
+|---|---|
+| **zptah as an MCP Apps host** (webview in chat, MCP client of its own) | Low value for high cost. It needs a second MCP client that resolves the same server set the provider loaded (scopes, project `.mcp.json`, plugins, per-account approval, ADR 0016). A second stdio instance would run a command taken from a repo, which must honour the provider's project-server approval (`mcp/project.rs`, `Approval`) or a cloned repo makes zptah run an unapproved server. OAuth tokens belong to the provider CLI per account, so zptah would need its own flow and sealed storage for each. The webview itself does not fit GPUI (no native child-view slot) and on Linux needs GTK-based wry next to GPUI's own X11/Wayland windows, with child-webview embedding likely working on X11 only. |
+| **A PWA sandbox on `apps-sandbox.zptah.app`** | Conflicts with the domain rule: nothing else may be hosted on `zptah.app` or its subdomains (`web/docs/architecture.md`, "Domain rule"). It would also change the T1 model in `web/docs/security.md` ("No raw HTML anywhere; strict CSP; Trusted Types"), and a same-site subdomain allows cookie tossing. The PWA already renders visuals natively (F-73). |
+| **S2: remote server through the relay (OAuth for Claude web and ChatGPT)** | Gives a third-party cloud everything it is handed, needs its own OAuth server and tokens, and cannot offer approvals safely (see above). |
+| **`approvals.decide` and `questions.answer` for outside hosts** | A host cannot be told apart from its prompt-injected model, so it could approve a pending Bash command. Out of S1. |
+| **Converging zptah's cards on the MCP Apps format** | Only useful for a host, which is dropped. |
 
 ## Phased PRs
 
-1. **H0: spike, no ship.** wry inside a GPUI element on macOS: following scroll and clipping, focus, IME and teardown. Produces a short doc that decides plan A or plan B for each platform.
-2. **H1: core.**
-   - `mcp_apps` client: `tools/list` cache, `resources/read`, capability advertisement and resource hashing.
-   - Tests use a fake stdio server fixture, so they are Linux-portable.
-3. **H2: desktop render.**
-   - The MCP App card with the text fallback, the proxy page, the CSP builder, and the `postMessage` bridge limited to the allowed methods.
-   - Tests: unit tests for the CSP builder (each domain list maps to the right directive, the defaults), and a test that the bridge rejects disallowed methods and tools that aren't `"app"`.
-4. **H3: tool-call gate.**
-   - The per-server switch, autonomy and `payments-ask` checks, the rate limit and the log.
-   - Tests: allowed and denied matrices.
-5. **H4: PWA.** The sandbox origin, the HTML sent over Noise, and the `control` check. Tests are Playwright tests with a fixture app.
-6. **S1: local stdio server.** Read tools and their UIs, then `board.handoff` and `approvals.decide`.
-   - Tests: payments are refused, and project scoping holds.
-7. **C1: card descriptors.** The interchange JSON and its HTML renderers for S1.
-8. **S2: remote HTTP and OAuth through the relay**, behind a flag, with its own security review.
-9. **H5: Windows and Linux render, then iOS.**
-
-## Migration
-
-- Nothing is stored yet, so there is no data migration.
-- New settings keys are added with defaults: UIs on, tool calls Ask, local MCP hosts off, remote off.
-- The resource hash and per-server choices go into a new `mcp_app_trust` table.
+1. **S1a: host token and allowlist.** The token type and storage, the listener check, the `--host` shim, and the Settings page. Tests (Linux-portable): a host token refuses every action not in the allowlist, including each item in the never-list; a session token cannot use host tools; project scoping holds; a removed client is refused.
+2. **S1b: `board_handoff`.** The `By::External` value, fencing, the acceptance step, limits and logging. Tests: limits, fencing, the first-task acceptance.
+3. **S1c (optional): `ui://` resources** for the two read tools.
 
 ## Risks
 
-- **GPUI and webview embedding** (plan B exists).
-- **A second stdio server instance** (state duplication and cost).
-- **Spec drift.** The draft after 2026-01-26 could change the wire format. Pin to the SDK types and negotiate the version in `ui/initialize`.
-- **App size.** wry adds little on macOS and Windows; WebKitGTK on Linux is a system dependency (deb, rpm and AppImage need it).
-- **Attack surface.** A browser engine in the app process. Each view has its own data store, and the view never gets a zptah IPC handler.
+- **A host token is a new credential.** It is sealed, shown once, per client and revocable; a leaked token grants the allowlist only, scoped to the client's projects.
+- **Prompt injection through handoff.** Mitigated by fencing, acceptance, limits and the origin label.
+- **Allowlist drift.** `ACTIONS` already has a test that fails for an unclassified action; the host allowlist gets the same test, so a new action is host-denied until someone adds it deliberately.
+- **Spec drift** only matters for S1c.
 
 ## Open questions for the maintainer
 
-1. Is a second stdio server instance acceptable, or should UIs be limited to HTTP servers until providers expose resource reads?
-2. Should S2 (remote, for Claude web and ChatGPT) be on the roadmap at all, given what it reveals to a third-party cloud?
-3. Should `ui/update-model-context` be allowed into a Mono's context, or only into normal sessions?
+1. Is S1 with read tools plus handoff the right size, or read tools only first?
+2. Should the handoff target be one Mono chosen per client, or the user's inbox that any Mono may take?
+3. Is S1c worth doing, or does the text result suffice?
