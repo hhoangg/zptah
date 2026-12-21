@@ -458,7 +458,18 @@ impl Controller {
             // Ardia is running but does not answer a 5 s ping: it is hung (or stopped). Quit it,
             // force it when it does not go, and start it again (once; see `restart_locked`).
             Err(Failure::TimedOut) if launch && self.platform.can_launch() => {
-                self.restart_locked("Ardia did not answer a health check within 5 seconds")?
+                // One slow answer is not a hang (a heavy page, a wake from sleep): ask again after
+                // a short pause, and never restart while the user is in Ardia.
+                std::thread::sleep(self.poll_every.min(Duration::from_secs(2)));
+                match self.hello_within(HEALTH_TIMEOUT) {
+                    Ok(info) => info,
+                    Err(_) if self.platform.is_active() == Some(true) => {
+                        return Err(Readiness::TimedOut)
+                    }
+                    Err(_) => self.restart_locked(
+                        "Ardia did not answer two health checks within 5 seconds each",
+                    )?,
+                }
             }
             Err(Failure::BudgetSpent) => return Err(Readiness::TimedOut),
             Err(other) => {

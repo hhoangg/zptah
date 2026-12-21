@@ -28,6 +28,9 @@ pub const READ_CALL_TIMEOUT: Duration =
 pub const STALE_SESSION_MINUTES: u64 = 60;
 /// A second automatic restart within this time counts Ardia as down instead.
 pub(super) const RESTART_COOLDOWN_MS: u64 = 60_000;
+/// While Ardia is down, automatic restarts wait this long between tries (the user's Restart Ardia
+/// does not wait), so a Mono that keeps calling does not kill and relaunch it every minute.
+pub(super) const DOWN_RESTART_COOLDOWN_MS: u64 = 10 * 60_000;
 /// How long the browser must be unused before an update restart.
 pub(super) const UPDATE_IDLE_MS: u64 = 2 * 60_000;
 
@@ -100,14 +103,14 @@ impl Controller {
         inner.last_ok_ms = self.now();
     }
 
-    /// Ardia is down and zptah restarted it less than [`RESTART_COOLDOWN_MS`] ago.
+    /// Ardia is down and zptah restarted it less than [`DOWN_RESTART_COOLDOWN_MS`] ago.
     pub(super) fn down_after_recent_restart(&self) -> bool {
         let now = self.now();
         let inner = self.lock();
         inner.health.is_down()
             && inner
                 .last_restart_ms
-                .is_some_and(|at| now.saturating_sub(at) < RESTART_COOLDOWN_MS)
+                .is_some_and(|at| now.saturating_sub(at) < DOWN_RESTART_COOLDOWN_MS)
     }
 
     /// A launch did not bring Ardia up.
@@ -229,9 +232,14 @@ impl Controller {
         let now = self.now();
         let owner_before = {
             let mut inner = self.lock();
+            let cooldown = if inner.health.is_down() {
+                DOWN_RESTART_COOLDOWN_MS
+            } else {
+                RESTART_COOLDOWN_MS
+            };
             if inner
                 .last_restart_ms
-                .is_some_and(|at| now.saturating_sub(at) < RESTART_COOLDOWN_MS)
+                .is_some_and(|at| now.saturating_sub(at) < cooldown)
             {
                 drop(inner);
                 self.mark_down(format!("{why}, again right after a restart."));
@@ -244,6 +252,14 @@ impl Controller {
         eprintln!("[ardia] restarting: {why}");
         let _ = self.platform.quit();
         let mut gone = self.wait_gone();
+        if !gone && self.hello_within(HEALTH_TIMEOUT).is_ok() {
+            // Ardia answers but stays open: it is asking the user to confirm the quit (or refused
+            // it). That choice is the user's: never force it.
+            self.mark_down(format!(
+                "{why}, and Ardia did not quit (it may be asking you to confirm)."
+            ));
+            return Err(Readiness::TimedOut);
+        }
         if !gone {
             eprintln!("[ardia] the quit did not end Ardia; forcing it");
             if let Err(e) = self.platform.force_quit() {
@@ -489,10 +505,18 @@ pub fn take_down_notices() -> Vec<DownNotice> {
 
 /// The notice's Restart Ardia: restarts it on a thread (never on the UI thread).
 pub fn restart_in_background() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // A second click (or the push action) while one restart runs would kill the Ardia that just
+    // came back: one at a time.
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
     let controller = controller().clone();
     std::thread::spawn(move || {
         if let Err(why) = controller.restart_now() {
             eprintln!("[ardia] Restart Ardia failed: {}", why.message());
         }
+        RUNNING.store(false, Ordering::Release);
     });
 }

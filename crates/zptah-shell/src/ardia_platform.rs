@@ -51,7 +51,9 @@ impl Platform for MacPlatform {
         while !app.isTerminated() && started.elapsed() < std::time::Duration::from_secs(2) {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        if !app.isTerminated() && pid > 0 {
+        // Only the same Ardia process, still running: never a pid the system already reused.
+        let same = running().is_some_and(|now| now.processIdentifier() == pid);
+        if same && !app.isTerminated() && pid > 0 {
             // SAFETY: plain kill(2) on Ardia's own process id, read from AppKit just above.
             if unsafe { libc::kill(pid, libc::SIGKILL) } != 0 {
                 return Err(format!(
