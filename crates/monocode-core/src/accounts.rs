@@ -137,8 +137,16 @@ impl Profile {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-                .map_err(|e| e.to_string())?;
+            // Only when it differs: a chmod, even to the same mode, is a file-system event on
+            // the folder, and the Settings skills watch sees the account folder.
+            let mode = std::fs::metadata(&dir)
+                .map_err(|e| e.to_string())?
+                .permissions()
+                .mode();
+            if mode & 0o777 != 0o700 {
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                    .map_err(|e| e.to_string())?;
+            }
         }
         let dir: OsString = dir.into();
         let mut environment = match kind {
