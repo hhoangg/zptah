@@ -378,7 +378,7 @@ impl SettingsView {
             ));
         }
         let dot = if info.dot.user_id.is_empty() {
-            "Not set. A Mono sets it on your request with slack.config.".to_owned()
+            "Not set. Set Dot below.".to_owned()
         } else {
             let or = |v: &str, none: &str| {
                 if v.is_empty() {

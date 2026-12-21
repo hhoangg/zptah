@@ -10,7 +10,9 @@ use serde_json::Value;
 use std::time::{Duration, Instant};
 
 /// The `ardia browse` session the Slack sender uses. Its tabs are its own: no tab of the user's
-/// is ever bound, typed in or closed.
+/// is ever bound, typed in or closed. Nothing here closes a tab at all: a tab id that no longer
+/// answers is only forgotten from the sender's own table (`remove_tab`), never closed, so a tab
+/// another app or Mono opened in the same Ardia is never touched.
 pub const SESSION: &str = "zptah-slack";
 /// The owner of the sender's tabs in the Ardia controller's table.
 const TAB_OWNER: &str = "slack";
@@ -31,6 +33,7 @@ pub trait Driver {
     fn refs(&self) -> Result<Value, String>;
     fn type_text(&self, target: &str, text: &str) -> Result<(), String>;
     fn press(&self, target: &str, key: &str) -> Result<(), String>;
+    fn click(&self, target: &str) -> Result<(), String>;
     fn pause(&self, how_long: Duration);
 }
 
@@ -70,8 +73,77 @@ pub fn find_composer(refs: &Value, thread: bool) -> Option<String> {
     best.map(|(_, id)| id)
 }
 
-/// Types `@handle`, picks Slack's suggestion (a real mention), then the text, and sends it. A line
-/// break becomes Shift+Enter, so only the final Enter sends.
+/// The suggestion in Slack's mention list that is Dot: an option whose name holds `handle` as a
+/// whole word (case aside). Never the first or a fuzzy match: `kimdat546_mono` is not
+/// `kimdat546-mono`. `None` when no option, or more than one, is exactly Dot.
+pub fn find_mention(refs: &Value, handle: &str) -> Option<String> {
+    let handle = handle.trim().trim_start_matches('@').to_lowercase();
+    if handle.is_empty() {
+        return None;
+    }
+    let mut found = refs.as_object()?.iter().filter(|(_, item)| {
+        matches!(
+            item["role"].as_str(),
+            Some("option" | "listitem" | "menuitem")
+        ) && item["name"]
+            .as_str()
+            .unwrap_or("")
+            .to_lowercase()
+            .split(|c: char| c.is_whitespace() || matches!(c, '@' | '(' | ')' | ',' | '·'))
+            .any(|word| word == handle)
+    });
+    let first = found.next()?;
+    // Two options both named exactly so: not sure which is Dot, so none is picked.
+    found.next().is_none().then(|| first.0.clone())
+}
+
+/// `text` with every mention of Dot (`<@DOT>` or `@handle`) taken out: a follow-up goes in Dot's
+/// own thread, where Dot answers its owner anyway, and a typed `@…` opens Slack's member list,
+/// whose first fuzzy match the next Enter would pick (seen live: another member got mentioned).
+pub fn without_dot_mentions(text: &str, dot: &str, handle: &str) -> String {
+    let handle = handle.trim().trim_start_matches('@');
+    let mut out = text.to_owned();
+    if !dot.is_empty() {
+        out = out.replace(&format!("<@{dot}>"), "");
+    }
+    if !handle.is_empty() {
+        let at = format!("@{handle}");
+        let lower = out.to_lowercase();
+        let want = at.to_lowercase();
+        let mut kept = String::with_capacity(out.len());
+        let mut i = 0;
+        while let Some(found) = lower[i..].find(&want) {
+            let start = i + found;
+            let end = start + want.len();
+            let whole = !out[end..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'));
+            kept.push_str(&out[i..start]);
+            if !whole {
+                kept.push_str(&out[start..end]);
+            }
+            i = end;
+        }
+        kept.push_str(&out[i..]);
+        out = kept;
+    }
+    out.lines()
+        .map(|l| {
+            l.split(' ')
+                .filter(|w| !w.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned()
+}
+
+/// Types `@handle`, picks the suggestion that is exactly Dot ([`find_mention`]), then the text,
+/// and sends it. A line break becomes Shift+Enter, so only the final Enter sends. A line holding
+/// an `@` is followed by Escape, so an open member list cannot turn the next key into a mention.
 pub fn type_message(
     driver: &dyn Driver,
     url: &str,
@@ -107,23 +179,39 @@ pub fn type_message_tracked(
     let target = format!("@{composer}");
     *typing = true;
     let mut lines = text.split('\n').map(|l| l.trim_end_matches('\r'));
+    let first = lines.next().unwrap_or("");
     if thread {
-        // Dot answers every message of its owner in its own thread, and the thread composer's
-        // mention list can pick another member for the handle (seen live): no mention there.
-        driver.type_text(&target, lines.next().unwrap_or(""))?;
+        // Dot answers every message of its owner in its own thread: no mention there.
+        driver.type_text(&target, first)?;
     } else {
         driver.type_text(&target, &format!("@{}", handle.trim_start_matches('@')))?;
         driver.pause(MENTION_WAIT);
-        driver.press(&target, "Tab")?;
-        driver.type_text(&target, &format!(" {}", lines.next().unwrap_or("")))?;
+        match find_mention(&driver.refs()?, handle) {
+            Some(option) => driver.click(&format!("@{option}"))?,
+            // Not offered, or not surely Dot: leave the handle as plain text (the send then
+            // reports that Dot was not mentioned) rather than mention someone else.
+            None => driver.press(&target, "Escape")?,
+        }
+        driver.type_text(&target, &format!(" {first}"))?;
     }
+    close_member_list(driver, &target, first)?;
     for line in lines {
         driver.press(&target, "Shift+Enter")?;
         if !line.is_empty() {
             driver.type_text(&target, line)?;
+            close_member_list(driver, &target, line)?;
         }
     }
     driver.press(&target, "Enter")
+}
+
+/// Escape after a typed `@`, so the member list it opened cannot take the next Shift+Enter or
+/// Enter as the pick of its first match.
+fn close_member_list(driver: &dyn Driver, target: &str, typed: &str) -> Result<(), String> {
+    if typed.contains('@') {
+        driver.press(target, "Escape")?;
+    }
+    Ok(())
 }
 
 /// The messages typed as the owner in the last [`OWN_ECHO_WINDOW`]: (channel, text key, typed at).
@@ -304,6 +392,12 @@ impl Driver for Ardia {
             .map_err(|f| failure("press a key in Slack", f))
     }
 
+    fn click(&self, target: &str) -> Result<(), String> {
+        self.browse(&["click"], &[target])
+            .map(drop)
+            .map_err(|f| failure("pick Dot in Slack's member list", f))
+    }
+
     fn pause(&self, how_long: Duration) {
         std::thread::sleep(how_long);
     }
@@ -355,6 +449,10 @@ mod tests {
                 .push(format!("press {target} {key}"));
             Ok(())
         }
+        fn click(&self, target: &str) -> Result<(), String> {
+            self.steps.borrow_mut().push(format!("click {target}"));
+            Ok(())
+        }
         fn pause(&self, _: Duration) {}
     }
 
@@ -375,18 +473,100 @@ mod tests {
         assert_eq!(steps.last().map(String::as_str), Some("press @e7 Enter"));
     }
 
+    fn member_list() -> Value {
+        // Seen live: a member with a look-alike handle is offered first.
+        json!({
+            "e7": {"role": "textbox", "name": "Message all-zptah-dot"},
+            "e20": {"role": "option", "name": "Kim Dat kimdat546_mono"},
+            "e21": {"role": "option", "name": "Dot kimdat546-mono"},
+            "e22": {"role": "option", "name": "kimdat546-mono-old"}
+        })
+    }
+
+    #[test]
+    fn the_mention_picks_the_member_that_is_dot_not_the_first_match() {
+        assert_eq!(
+            find_mention(&member_list(), "@kimdat546-mono").as_deref(),
+            Some("e21")
+        );
+        assert_eq!(find_mention(&member_list(), "kimdat546-mon"), None);
+        let twins = json!({
+            "e1": {"role": "option", "name": "dot"},
+            "e2": {"role": "option", "name": "Dot"}
+        });
+        assert_eq!(find_mention(&twins, "dot"), None);
+        let fake = Fake {
+            refs: vec![composer(), member_list()],
+            ..Fake::default()
+        };
+        type_message(&fake, "u", false, "kimdat546-mono", "do X").unwrap();
+        let steps = fake.steps.into_inner();
+        assert!(steps.contains(&"click @e21".to_owned()), "{steps:?}");
+        assert!(!steps.iter().any(|s| s.contains("e20")), "{steps:?}");
+        assert!(!steps.iter().any(|s| s.ends_with(" Tab")), "{steps:?}");
+    }
+
+    #[test]
+    fn without_dot_in_the_list_no_one_is_mentioned() {
+        let fake = Fake {
+            refs: vec![
+                composer(),
+                json!({"e7": {"role": "textbox", "name": "Message x"}, "e20": {"role": "option", "name": "kimdat546_mono"}}),
+            ],
+            ..Fake::default()
+        };
+        type_message(&fake, "u", false, "kimdat546-mono", "do X").unwrap();
+        let steps = fake.steps.into_inner();
+        assert!(!steps.iter().any(|s| s.starts_with("click")), "{steps:?}");
+        assert!(steps.contains(&"press @e7 Escape".to_owned()), "{steps:?}");
+    }
+
+    #[test]
+    fn a_follow_up_drops_dots_mention_and_closes_any_member_list() {
+        assert_eq!(
+            without_dot_mentions(
+                "@kimdat546-mono please <@UDOT> retry",
+                "UDOT",
+                "kimdat546-mono"
+            ),
+            "please retry"
+        );
+        // Another member's look-alike handle is left as it is.
+        assert_eq!(
+            without_dot_mentions("cc @kimdat546-mono-old", "UDOT", "kimdat546-mono"),
+            "cc @kimdat546-mono-old"
+        );
+        let fake = Fake {
+            refs: vec![json!({"e7": {"role": "textbox", "name": "Reply…"}})],
+            ..Fake::default()
+        };
+        type_message(&fake, "u", true, "dot", "ask @alice\nthen go").unwrap();
+        assert_eq!(
+            fake.steps.into_inner(),
+            vec![
+                "show u",
+                "refs",
+                "type @e7 ask @alice",
+                "press @e7 Escape",
+                "press @e7 Shift+Enter",
+                "type @e7 then go",
+                "press @e7 Enter",
+            ]
+        );
+    }
+
     #[test]
     fn it_types_a_real_mention_then_the_text_and_sends() {
         let fake = Fake {
-            refs: vec![json!({}), composer()],
+            refs: vec![json!({}), composer(), member_list()],
             ..Fake::default()
         };
         type_message(
             &fake,
             "https://app.slack.com/client/T1/C1",
             false,
-            "@dot-agent",
-            "do X\nthen Y",
+            "kimdat546-mono",
+            "do X\n\nthen Y",
         )
         .unwrap();
         assert_eq!(
@@ -395,9 +575,11 @@ mod tests {
                 "show https://app.slack.com/client/T1/C1",
                 "refs",
                 "refs",
-                "type @e7 @dot-agent",
-                "press @e7 Tab",
+                "type @e7 @kimdat546-mono",
+                "refs",
+                "click @e21",
                 "type @e7  do X",
+                "press @e7 Shift+Enter",
                 "press @e7 Shift+Enter",
                 "type @e7 then Y",
                 "press @e7 Enter",

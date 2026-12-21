@@ -1875,20 +1875,23 @@ impl Monos {
             | "slack.wait_reply"
             | "slack.config" => {
                 let owner = monocode_core::slack::watch::Owner::Mono(mono.id.clone());
-                let label = mono.name.clone();
-                self.call_work(
-                    call,
-                    target.clone(),
-                    move |store| {
-                        let mut ctx =
-                            monocode_core::slack::actions::Context::for_store(&*locked(&store)?)?;
-                        ctx.label = label;
-                        let value =
-                            monocode_core::slack::actions::call(&ctx, owner, &action, &input)?;
-                        Ok((value, Effect::None))
-                    },
-                    cx,
-                );
+                // The Mono's shown name (its default when none was typed): the first line of a
+                // task for Dot names it.
+                let label = mono.label();
+                // On a thread of its own: a send or a wait blocks for up to minutes, which must
+                // not hold a worker of the background executor.
+                let store = self.store.clone();
+                let done = monocode_core::slack::actions::spawn(move || {
+                    let mut ctx =
+                        monocode_core::slack::actions::Context::for_store(&*locked(&store)?)?;
+                    ctx.label = label;
+                    monocode_core::slack::actions::call(&ctx, owner, &action, &input)
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = monocode_core::slack::actions::finished(done).await;
+                    let _ = this.update(cx, |this, cx| this.finish_call(call, result, cx));
+                })
+                .detach();
                 return;
             }
             // The shared vault: metadata in, metadata out; a value goes straight into storage.

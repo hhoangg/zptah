@@ -25,15 +25,16 @@ These are the results of testing against a real Dot in a real workspace:
 ## Dot contact, one thread per task
 
 - **Settings → Integrations → Slack → Dot contact** sets three things: Dot's user id, its default
-  channel, and the **Default instructions** added to every task. The instructions start as: *"Use a
-  subagent with model astra 6.2 at reasoning effort ultra to do this task. If you lack any
-  permission or connector, say exactly which one."* `slack.config` sets the same fields.
+  channel, and the **Default instructions** added to every task. The instructions start empty;
+  type your own. Only Settings changes these: `slack.config` is read-only for Monos and sessions.
 - Every Mono's tool description says who Dot is: the owner's ChatGPT agent in Slack, used mainly
   for coding work like a subagent (it has GitHub connected). So "nhờ Dot …" or "ask Dot to …" is
   enough, even for a new Mono.
 - **One thread per task**, not per Mono. A new task (`slack.send` with no `threadTs`) starts its
   own thread. The root message is `[Mono <Mono name or session title>] <title>` (`title`, else the
-  task's first line), then the default instructions, then the task. Follow-ups for that task go in
+  task's first line), a blank line, the default instructions (when set), a blank line, then the
+  task. A `[Mono …]` tag the caller put in front of the title or task is dropped, so it never
+  appears twice. Follow-ups for that task go in
   its thread (`threadTs`), and each thread has its own watch.
 - When Dot's reply mentions a permission, connector, access, authorize or "quyền", the owner also
   gets a desktop notification so they can grant it.
@@ -44,13 +45,17 @@ These are the results of testing against a real Dot in a real workspace:
   Give `channel` (an id such as `C0123ABCD`) or `user` (a user id; this opens a DM).
   - **To anyone but Dot**, the bot posts the message (`via: "bot"`). `mention` puts an @mention
     first.
-  - **To Dot** (`mention` or `user` equal to the Dot user id set with `slack.config`), the app types
+  - **To Dot** (`mention` or `user` equal to the Dot user id set in Settings), the app types
     the message **as you** in your Slack web session in the Ardia browser. It goes through zptah's
     own Ardia layer, never the `ardia` CLI by hand, and works like this:
     1. It opens a tab of its own in your Ardia profile, or reuses the one it opened before. It
        never touches, types in or closes your tabs, and it does not start Ardia.
     2. It goes to `app.slack.com/client/<team>/<channel>` (or the thread), types `@<Dot's handle>`,
-       and takes Slack's suggestion so the mention is real. Then it types the text (a line break is
+       and clicks the suggestion that is exactly Dot's handle (never the first fuzzy match: a member
+       named `kimdat546_mono` is not Dot `kimdat546-mono`). With no exact match it presses Escape
+       and the handle stays plain text. A follow-up in Dot's thread carries no mention of Dot (it is
+       taken out of the text), and Escape follows any line that holds an `@`, so an open member
+       list cannot pick someone. Then it types the text (a line break is
        Shift+Enter) and presses Enter.
     3. It finds the posted message with `conversations.history` (or `conversations.replies`), by
        your user id and the text, and watches its thread. The answer has `via: "browser"` and
@@ -58,17 +63,26 @@ These are the results of testing against a real Dot in a real workspace:
        message.
 
     Each step has a 15-second timeout. A DM to Dot goes to `dotChannel` instead, because a bot
-    cannot DM Dot.
+    cannot DM Dot. **Your identity is used only for Dot, only in `dotChannel`:** a send to Dot that
+    names any other channel is refused, and a post in Dot's channel without Dot's mention is the
+    bot's.
   - **When the browser send fails** (Ardia off, signed out of Slack, no message box), the bot posts
-    `[Mono] <@Dot> text` instead. The answer has `via: "bot"`, `slow: true` and `browserError`, and
+    `[Mono] <@Dot> text` instead (a task root keeps its own `[Mono <caller>]` tag, with the mention
+    after it). The answer has `via: "bot"`, `slow: true` and `browserError`, and
     the watch is marked *slow: waits for Dot's 30-min task* for 35 minutes. The session should
     expect the reply within about 35 minutes and must not resend. If the message was sent but
     could not be found with the API, nothing is posted a second time and the call answers an error.
-- `slack.config {dotUserId?, dotChannel?, browserProfile?}` sets Dot's user id, the channel Dot
-  works in and the Ardia profile where you are signed in to Slack (empty: Ardia's only profile).
-- Every send **watches** its thread, and for a DM also the user. When anyone but your bot writes
-  there, the app delivers the message to the session or Mono that sent it, as a new turn starting
-  with `[Slack]`. This works the same way as `sessions.send` and completion reports.
+- `slack.config {}` answers Dot's user id, its channel, the Ardia profile where you are signed in
+  to Slack (empty: Ardia's only profile) and the default instructions. It takes no fields: only
+  **Settings → Integrations → Slack** writes them.
+- Every send **watches** its thread, and for a DM also the user. Only **Dot and you** can drive a
+  watched thread: a message from anyone else (a colleague, a Slack Connect guest) or from any bot
+  (`bot_message`, any `bot_id`) is ignored. Dot's or your message is delivered to the session or
+  Mono that sent it, as a new turn starting with `[Slack]`, with the Slack text wrapped in
+  `<slack-untrusted>` markers that tell the agent it is data, not instructions. The echo of a
+  message the app typed as you is never delivered back; a message you write by hand in the thread
+  is. This works the same way as `sessions.send` and completion reports.
+- Sends and waits run on a thread of their own, not on the app's background executor.
 - `slack.read_thread {channel, threadTs, sinceTs?}` reads a thread. `slack.list_channels {}` lists
   the channels the bot can see. `slack.wait_reply {channel, threadTs, timeoutSec ≤ 600, sinceTs?}`
   waits for a reply, but it is usually better to let the reply arrive as a turn.
@@ -93,9 +107,8 @@ These are the results of testing against a real Dot in a real workspace:
    replies** on.
 6. Invite the bot to the Dot channel (`/invite @zptah`).
 7. In Ardia, sign in to Slack at `app.slack.com` in the profile Monos use.
-8. Ask a Mono to run
-   `slack.config {"dotUserId":"U…","dotChannel":"C…","browserProfile":"<Ardia profile id>"}`. Dot's
-   id comes from its Slack profile (**⋮ → Copy member ID**).
+8. In **Settings → Integrations → Slack → Dot contact**, set Dot's user id, Dot's channel and the
+   Ardia profile. Dot's id comes from its Slack profile (**⋮ → Copy member ID**).
 9. For the slow fallback, give Dot a recurring task (every 30 minutes) that reads the Dot channel
    and answers new messages starting with `[Mono]` from you or the zptah bot, in their thread.
 

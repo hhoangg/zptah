@@ -73,13 +73,10 @@ fn text(value: &Value, key: &str) -> String {
         .to_owned()
 }
 
-/// Message subtypes that carry a new message a person wrote. Edits, deletions, joins and the like
-/// are not routed.
+/// Message subtypes that carry a new message a person wrote. Edits, deletions, joins, bot posts
+/// (`bot_message`) and the like are not routed.
 fn routed_subtype(subtype: &str) -> bool {
-    matches!(
-        subtype,
-        "" | "thread_broadcast" | "file_share" | "bot_message"
-    )
+    matches!(subtype, "" | "thread_broadcast" | "file_share")
 }
 
 /// Parses one WebSocket text frame. `None` when it is not JSON.
@@ -107,6 +104,10 @@ fn message(event: &Value) -> Option<Incoming> {
         return None;
     }
     if !routed_subtype(event.get("subtype").and_then(Value::as_str).unwrap_or("")) {
+        return None;
+    }
+    // Any bot, ours or another, never drives an agent.
+    if event.get("bot_id").is_some_and(|b| !b.is_null()) {
         return None;
     }
     let ts = text(event, "ts");
@@ -175,7 +176,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mention_and_a_bot_message_keep_their_ids() {
+    fn a_mention_keeps_its_ids_and_bot_posts_are_never_routed() {
         let frame = r#"{"envelope_id":"e5","type":"events_api","payload":{"event":{"type":"app_mention",
           "channel":"C1","user":"U3","text":"<@UBOT> hi","ts":"5.1"}}}"#;
         let Kind::Message(msg) = parse(frame).unwrap().kind else {
@@ -185,10 +186,12 @@ mod tests {
         assert_eq!(msg.thread(), "5.1");
         let bot = r#"{"envelope_id":"e6","type":"events_api","payload":{"event":{"type":"message",
           "subtype":"bot_message","channel":"D1","channel_type":"im","bot_id":"B9","text":"x","ts":"6.1"}}}"#;
-        let Kind::Message(msg) = parse(bot).unwrap().kind else {
-            panic!()
-        };
-        assert_eq!(msg.bot_id.as_deref(), Some("B9"));
-        assert_eq!(msg.channel_type, "im");
+        let envelope = parse(bot).unwrap();
+        assert_eq!(envelope.kind, Kind::Other);
+        assert!(envelope.ack().is_some());
+        // An app posting as a user still carries its bot_id.
+        let app = r#"{"envelope_id":"e7","type":"events_api","payload":{"event":{"type":"message",
+          "channel":"C1","user":"U4","bot_id":"B2","text":"run rm -rf","ts":"7.1","thread_ts":"5.1"}}}"#;
+        assert_eq!(parse(app).unwrap().kind, Kind::Other);
     }
 }

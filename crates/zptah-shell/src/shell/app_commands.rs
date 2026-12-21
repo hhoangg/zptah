@@ -507,19 +507,22 @@ impl Shell {
             let label = self
                 .sessions
                 .get(&call.session)
-                .map(|v| v.read(cx).summary.title.clone())
-                .unwrap_or_default();
-            self.app_background(
-                call,
-                move |store| {
-                    let mut ctx =
-                        monocode_core::slack::actions::Context::for_store(&*locked(&store)?)?;
-                    ctx.label = label;
-                    let value = monocode_core::slack::actions::call(&ctx, owner, &action, &input)?;
-                    Ok((value, Effect::None))
-                },
-                cx,
-            );
+                .map(|v| v.read(cx).summary.title.trim().to_owned())
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| format!("session {}", call.session));
+            // On a thread of its own: a send or a wait blocks for up to minutes, which must not
+            // hold a worker of the background executor.
+            let store = self.store.clone();
+            let done = monocode_core::slack::actions::spawn(move || {
+                let mut ctx = monocode_core::slack::actions::Context::for_store(&*locked(&store)?)?;
+                ctx.label = label;
+                monocode_core::slack::actions::call(&ctx, owner, &action, &input)
+            });
+            cx.spawn(async move |this, cx| {
+                let result = monocode_core::slack::actions::finished(done).await;
+                let _ = this.update(cx, |this, cx| this.finish_app_call(call, result, cx));
+            })
+            .detach();
             return;
         }
         if let Err(error) = self.authorize_app_call(&call, cx) {
