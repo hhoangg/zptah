@@ -244,6 +244,7 @@ fn state_survives_a_restart() {
     let shared = Shared::open(path.clone());
     shared
         .update(|s| {
+            s.dot.user_id = "UDOT".into();
             s.watch(watch("C1", "10.0", Owner::Session(4), None));
             s.route(msg("C1", "UDOT", "11.0", Some("10.0")));
             s.enabled = false;
