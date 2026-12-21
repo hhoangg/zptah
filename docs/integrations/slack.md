@@ -22,9 +22,25 @@ These are the results of testing against a real Dot in a real workspace:
   in their thread. In the measured case the reply came 342 seconds after a post made just before a
   run.
 
+## Dot contact, one thread per task
+
+- **Settings → Integrations → Slack → Dot contact** sets three things: Dot's user id, its default
+  channel, and the **Default instructions** added to every task. The instructions start as: *"Use a
+  subagent with model astra 6.2 at reasoning effort ultra to do this task. If you lack any
+  permission or connector, say exactly which one."* `slack.config` sets the same fields.
+- Every Mono's tool description says who Dot is: the owner's ChatGPT agent in Slack, used mainly
+  for coding work like a subagent (it has GitHub connected). So "nhờ Dot …" or "ask Dot to …" is
+  enough, even for a new Mono.
+- **One thread per task**, not per Mono. A new task (`slack.send` with no `threadTs`) starts its
+  own thread. The root message is `[Mono <Mono name or session title>] <title>` (`title`, else the
+  task's first line), then the default instructions, then the task. Follow-ups for that task go in
+  its thread (`threadTs`), and each thread has its own watch.
+- When Dot's reply mentions a permission, connector, access, authorize or "quyền", the owner also
+  gets a desktop notification so they can grant it.
+
 ## How it works
 
-- `slack.send {channel | user, text, threadTs?, mention?}` answers `{channel, ts, threadTs, via}`.
+- `slack.send {channel | user, text, title?, threadTs?, mention?}` answers `{channel, ts, threadTs, via}`.
   Give `channel` (an id such as `C0123ABCD`) or `user` (a user id; this opens a DM).
   - **To anyone but Dot**, the bot posts the message (`via: "bot"`). `mention` puts an @mention
     first.
@@ -102,7 +118,11 @@ Run these against a real workspace. Nothing here can be covered by unit tests.
 3. **Fallback.** Quit Ardia and send again. Check that the answer has `via: "bot"`, `slow: true`
    and a `browserError` that says Ardia is off, that the post starts with `[Mono]`, that Settings
    lists the watch as *slow*, and that Dot's reply arrives on its next 30-minute run.
-4. **Signed out.** Sign out of Slack in Ardia and send. The browser step fails with "Sign in to
+4. **Task thread and permission notice.** Ask a Mono "nhờ Dot kiểm tra repo X". Check that the
+   root message reads `[Mono <name>] <title>`, then the default instructions, then the task. Send a
+   follow-up and check that it lands in the same thread. When Dot replies that it lacks a connector,
+   check that a "Dot needs a permission" notification appears.
+5. **Signed out.** Sign out of Slack in Ardia and send. The browser step fails with "Sign in to
    Slack", and the fallback posts.
 
 ## App manifest

@@ -63,7 +63,7 @@ impl Watch {
 pub const SLOW_WAIT_SECS: i64 = 35 * 60;
 
 /// Who Dot is and how to reach it as the owner. Set with `slack.config`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DotConfig {
     /// Dot's Slack user id. A send that mentions or DMs it goes through the owner's browser.
@@ -72,6 +72,81 @@ pub struct DotConfig {
     pub channel: String,
     /// The Ardia profile where the owner is signed in to Slack; empty: Ardia's only profile.
     pub browser_profile: String,
+    /// Put under the first line of every task sent to Dot.
+    pub instructions: String,
+}
+
+/// The default instructions every task sent to Dot carries.
+pub const DEFAULT_DOT_INSTRUCTIONS: &str = "Use a subagent with model astra 6.2 at reasoning effort ultra to do this task. If you lack any permission or connector, say exactly which one.";
+
+impl Default for DotConfig {
+    fn default() -> Self {
+        Self {
+            user_id: String::new(),
+            channel: String::new(),
+            browser_profile: String::new(),
+            instructions: DEFAULT_DOT_INSTRUCTIONS.to_owned(),
+        }
+    }
+}
+
+/// The first message of a task for Dot (one thread per task):
+/// `[Mono <caller>] <title>`, the instructions, then the task.
+pub fn task_root(caller: &str, title: &str, instructions: &str, task: &str) -> String {
+    let caller = caller.split_whitespace().collect::<Vec<_>>().join(" ");
+    let caller: String = caller.chars().take(60).collect();
+    let mut out = if caller.is_empty() {
+        format!("[Mono] {}", title.trim())
+    } else {
+        format!("[Mono {caller}] {}", title.trim())
+    };
+    if !instructions.trim().is_empty() {
+        out.push('\n');
+        out.push_str(instructions.trim());
+    }
+    out.push_str("\n\n");
+    out.push_str(task.trim());
+    out
+}
+
+/// A task's title: the one given, else the first line of the task, at most 80 characters.
+pub fn task_title(given: Option<&str>, task: &str) -> String {
+    let line = given
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| task.trim().lines().next().unwrap_or(""));
+    let one: String = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= 80 {
+        return one;
+    }
+    let mut cut: String = one.chars().take(79).collect();
+    cut.push('…');
+    cut
+}
+
+/// The messages from Dot (any sender while no Dot is set) that ask for a permission or connector.
+pub fn permission_asks<'a>(messages: &'a [Incoming], dot_user: &str) -> Vec<&'a Incoming> {
+    messages
+        .iter()
+        .filter(|m| dot_user.is_empty() || m.user == dot_user)
+        .filter(|m| asks_for_permission(&m.text))
+        .collect()
+}
+
+/// Whether a reply says something is missing that only the owner can grant: a permission, a
+/// connector, access. A plain phrase check, so it may raise a notice too often, never silently.
+pub fn asks_for_permission(text: &str) -> bool {
+    let text = text.to_lowercase();
+    [
+        "permission",
+        "connector",
+        "access",
+        "authorize",
+        "authorise",
+        "quyền",
+    ]
+    .iter()
+    .any(|word| text.contains(word))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -504,10 +504,17 @@ impl Shell {
         if monocode_core::slack::actions::is_action(&call.action) {
             let (action, input) = (call.action.clone(), call.input.clone());
             let owner = monocode_core::slack::watch::Owner::Session(call.session);
+            let label = self
+                .sessions
+                .get(&call.session)
+                .map(|v| v.read(cx).summary.title.clone())
+                .unwrap_or_default();
             self.app_background(
                 call,
                 move |store| {
-                    let ctx = monocode_core::slack::actions::Context::for_store(&*locked(&store)?)?;
+                    let mut ctx =
+                        monocode_core::slack::actions::Context::for_store(&*locked(&store)?)?;
+                    ctx.label = label;
                     let value = monocode_core::slack::actions::call(&ctx, owner, &action, &input)?;
                     Ok((value, Effect::None))
                 },

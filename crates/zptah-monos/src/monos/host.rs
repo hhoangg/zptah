@@ -1875,12 +1875,14 @@ impl Monos {
             | "slack.wait_reply"
             | "slack.config" => {
                 let owner = monocode_core::slack::watch::Owner::Mono(mono.id.clone());
+                let label = mono.name.clone();
                 self.call_work(
                     call,
                     target.clone(),
                     move |store| {
-                        let ctx =
+                        let mut ctx =
                             monocode_core::slack::actions::Context::for_store(&*locked(&store)?)?;
+                        ctx.label = label;
                         let value =
                             monocode_core::slack::actions::call(&ctx, owner, &action, &input)?;
                         Ok((value, Effect::None))

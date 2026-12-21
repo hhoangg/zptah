@@ -94,6 +94,16 @@ impl Shell {
                     None => Err(Refusal::Later),
                 },
             };
+            if outcome.is_ok() {
+                // Dot says it lacks a permission or connector: the owner is the one who can grant it.
+                for ask in watch::permission_asks(&messages, &state.dot.user_id) {
+                    let body: String = ask.text.chars().take(300).collect();
+                    self.deliver_plain_notice(
+                        &format!("Slack: Dot needs a permission ({})", owner.label()),
+                        &body,
+                    );
+                }
+            }
             let saved = match outcome {
                 Ok(()) => shared.update(|s| s.delivered(&owner, &keys)),
                 Err(Refusal::Gone) => shared.update(|s| {

@@ -11,7 +11,7 @@
 //!   reply from someone other than the bot.
 use super::api::{self, Client};
 use super::browser_send;
-use super::watch::{DotConfig, Owner, Shared, Watch, SLOW_WAIT_SECS};
+use super::watch::{self, DotConfig, Owner, Shared, Watch, SLOW_WAIT_SECS};
 use crate::mono::vault::Vault;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -43,10 +43,10 @@ pub fn is_read(action: &str) -> bool {
 /// The fields each action takes (`api::validate`).
 pub fn fields(action: &str) -> Option<&'static str> {
     Some(match action {
-        "slack.send" => "channel user text threadTs mention",
+        "slack.send" => "channel user text title threadTs mention",
         "slack.read_thread" => "channel threadTs sinceTs",
         "slack.list_channels" => "",
-        "slack.config" => "dotUserId dotChannel browserProfile",
+        "slack.config" => "dotUserId dotChannel browserProfile instructions",
         "slack.wait_reply" => "channel threadTs timeoutSec sinceTs",
         _ => return None,
     })
@@ -58,6 +58,9 @@ pub struct Context {
     pub shared: Shared,
     /// The Slack Web API base URL; `None` for slack.com.
     pub base: Option<String>,
+    /// Who is sending, for the first line of a task for Dot: the Mono's name or the session's
+    /// title.
+    pub label: String,
 }
 
 impl Context {
@@ -67,6 +70,7 @@ impl Context {
             vault: Vault::for_store(store)?,
             shared: Shared::for_store(store)?,
             base: None,
+            label: String::new(),
         })
     }
 
@@ -164,7 +168,7 @@ pub fn call(ctx: &Context, owner: Owner, action: &str, input: &Value) -> Result<
             Ok(json!({"channels": ctx.client()?.list_channels(MAX_CHANNELS)?}))
         }
         "slack.wait_reply" => wait_reply(ctx, owner, input),
-        "slack.config" => config(ctx, input),
+        "slack.config" => configure(&ctx.shared, input),
         _ => Err("Unknown app action. Run app help".into()),
     };
     result.map_err(|e| super::redact(&e))
@@ -184,7 +188,15 @@ fn send(ctx: &Context, owner: Owner, input: &Value) -> Result<Value, String> {
         !dot.user_id.is_empty() && who.as_deref() == Some(dot.user_id.as_str())
     };
     if is_dot(&mention) || is_dot(&user) {
-        return send_to_dot(ctx, owner, channel, thread_ts, &raw, &dot);
+        let typed = match &thread_ts {
+            // A follow-up goes in the task's own thread as it is.
+            Some(_) => raw,
+            None => {
+                let title = watch::task_title(text(input, "title")?.as_deref(), &raw);
+                watch::task_root(&ctx.label, &title, &dot.instructions, &raw)
+            }
+        };
+        return send_to_dot(ctx, owner, channel, thread_ts, &typed, &dot);
     }
     let body = message_text(&raw, mention.as_deref())?;
     let client = ctx.client()?;
@@ -255,6 +267,7 @@ fn send_to_dot(
         }
         Err(error) => error,
     };
+    // Dot's recurring task answers posts that start with "[Mono]".
     let text = format!("[Mono] <@{}> {body}", dot.user_id);
     let (channel, ts) = client.post_message(&channel, &text, thread_ts.as_deref())?;
     let thread = thread_ts.unwrap_or_else(|| ts.clone());
@@ -330,14 +343,34 @@ fn by_browser(
 }
 
 /// `slack.config {dotUserId?, dotChannel?, browserProfile?}`: sets what is given, answers all.
-fn config(ctx: &Context, input: &Value) -> Result<Value, String> {
+/// The longest default instructions for Dot.
+pub const MAX_INSTRUCTIONS: usize = 2000;
+
+/// `slack.config`, also what Settings saves: sets the fields given (an empty `instructions`
+/// clears them), answers the whole Dot contact.
+pub fn configure(shared: &Shared, input: &Value) -> Result<Value, String> {
     let user = id(input, "dotUserId")?;
+    let instructions = match input.get("instructions") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if text.chars().count() <= MAX_INSTRUCTIONS => {
+            Some(text.trim().to_owned())
+        }
+        Some(Value::String(_)) => {
+            return Err(format!(
+                "instructions is longer than {MAX_INSTRUCTIONS} characters"
+            ))
+        }
+        Some(_) => return Err("instructions must be text".into()),
+    };
     let channel = id(input, "dotChannel")?;
     let profile = text(input, "browserProfile")?;
     if profile.as_ref().is_some_and(|p| p.len() > 120) {
         return Err("browserProfile is too long".into());
     }
-    let dot = ctx.shared.update(|s| {
+    let dot = shared.update(|s| {
+        if let Some(instructions) = instructions {
+            s.dot.instructions = instructions;
+        }
         if let Some(user) = user {
             s.dot.user_id = user;
         }
@@ -446,6 +479,7 @@ mod tests {
             vault: Vault::at(dir.path().join("native.db")),
             shared: Shared::open(super::super::watch::path_in(dir.path())),
             base: Some("http://127.0.0.1:9".into()),
+            label: "Test Mono".into(),
         };
         (dir, ctx)
     }
@@ -537,6 +571,17 @@ mod tests {
         .unwrap();
         assert_eq!(set["dot"]["userId"], "UDOT1");
         assert_eq!(set["dot"]["browserProfile"], "Default");
+        assert!(set["dot"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("astra 6.2"));
+        let cleared = configure(&ctx.shared, &json!({"instructions": ""})).unwrap();
+        assert_eq!(cleared["dot"]["instructions"], "");
+        assert!(configure(
+            &ctx.shared,
+            &json!({"instructions": "x".repeat(MAX_INSTRUCTIONS + 1)})
+        )
+        .is_err());
         assert_eq!(ctx.shared.snapshot().dot.user_id, "UDOT1");
         // A DM to Dot goes to its channel: a bot cannot DM Dot, and none is set yet.
         let err = call(

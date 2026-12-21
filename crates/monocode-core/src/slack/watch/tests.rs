@@ -207,3 +207,61 @@ fn a_corrupt_file_starts_empty() {
     std::fs::write(&path, b"{not json").unwrap();
     assert_eq!(load(&path), State::default());
 }
+
+#[test]
+fn a_task_root_names_the_caller_title_instructions_and_task() {
+    let root = task_root(
+        "Infra  bot",
+        "Fix the CI",
+        DEFAULT_DOT_INSTRUCTIONS,
+        "  Make main green.\n",
+    );
+    assert_eq!(
+        root,
+        format!("[Mono Infra bot] Fix the CI\n{DEFAULT_DOT_INSTRUCTIONS}\n\nMake main green.")
+    );
+    assert_eq!(task_root("", "T", " ", "x"), "[Mono] T\n\nx");
+    assert!(DotConfig::default().instructions.contains("astra 6.2"));
+}
+
+#[test]
+fn a_task_title_is_given_or_the_first_line() {
+    assert_eq!(task_title(Some(" Fix CI "), "body"), "Fix CI");
+    assert_eq!(task_title(None, "Fix   the build\nmore"), "Fix the build");
+    assert_eq!(task_title(Some(""), "line"), "line");
+    let long = task_title(None, &"x".repeat(100));
+    assert_eq!(long.chars().count(), 80);
+    assert!(long.ends_with('…'));
+}
+
+#[test]
+fn permission_replies_are_noticed() {
+    assert!(asks_for_permission(
+        "I lack the GitHub connector for that repo."
+    ));
+    assert!(asks_for_permission("Please AUTHORIZE the app"));
+    assert!(asks_for_permission("Mình không có quyền ghi vào repo"));
+    assert!(asks_for_permission("I need access to the bucket"));
+    assert!(!asks_for_permission(
+        "Done: PR #12 is open and CI is green."
+    ));
+}
+
+#[test]
+fn an_old_config_gets_the_default_instructions() {
+    let dot: DotConfig = serde_json::from_str(r#"{"userId":"U1"}"#).unwrap();
+    assert_eq!(dot.user_id, "U1");
+    assert_eq!(dot.instructions, DEFAULT_DOT_INSTRUCTIONS);
+}
+
+#[test]
+fn only_dots_permission_replies_raise_a_notice() {
+    let mut ask = msg("C1", "UDOT", "11.0", Some("10.0"));
+    ask.text = "I lack permission to push to that repo".into();
+    let mut other = msg("C1", "UPAL", "12.0", Some("10.0"));
+    other.text = "I need access too".into();
+    let done = msg("C1", "UDOT", "13.0", Some("10.0"));
+    let all = [ask.clone(), other.clone(), done];
+    assert_eq!(permission_asks(&all, "UDOT"), vec![&ask]);
+    assert_eq!(permission_asks(&all, ""), vec![&ask, &other]);
+}

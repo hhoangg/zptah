@@ -2,11 +2,13 @@
 //! the listener switch and state, Test connection with the bot identity, and the watched threads.
 //! Every read and the test run on the background executor.
 use crate::{
+    cloud_dialog_ui::{field_box, labelled},
+    input::{self, Input},
     runtime::{Database, locked},
     settings::{SettingsView, widgets::secondary_button},
     theme::*,
 };
-use gpui::{AnyElement, Context, SharedString, Task, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, SharedString, Subscription, Task, div, prelude::*, px};
 use monocode_core::{
     mono::vault::Vault,
     slack::{
@@ -38,6 +40,18 @@ pub(in crate::settings) struct SlackState {
     generation: u64,
     task: Option<Task<()>>,
     test_task: Option<Task<()>>,
+    /// The Dot contact form, made on first show and filled once from the saved contact.
+    dot_inputs: Option<DotInputs>,
+    dot_filled: bool,
+    dot_saved: Option<Result<String, String>>,
+    dot_task: Option<Task<()>>,
+}
+
+pub(in crate::settings) struct DotInputs {
+    user: Entity<Input>,
+    channel: Entity<Input>,
+    instructions: Entity<Input>,
+    _subscriptions: Vec<Subscription>,
 }
 
 fn open(store: &Database) -> Result<(Vault, Shared), String> {
@@ -89,6 +103,115 @@ impl SettingsView {
                 }
             });
         }));
+    }
+
+    fn dot_inputs(&mut self, cx: &mut Context<Self>) -> [Entity<Input>; 3] {
+        if self.slack.dot_inputs.is_none() {
+            let field = |label: &str, placeholder: &str, cx: &mut Context<Self>| {
+                let (label, placeholder) = (label.to_owned(), placeholder.to_owned());
+                cx.new(|cx| {
+                    let mut input = Input::field(label, placeholder, content(0.35), cx);
+                    input.set_font_size(13.);
+                    input
+                })
+            };
+            let user = field("Dot user id", "U0123ABCD", cx);
+            let channel = field("Default channel", "C0123ABCD", cx);
+            let instructions = field(
+                "Default instructions",
+                "Added to every task sent to Dot",
+                cx,
+            );
+            let subscriptions = [&user, &channel, &instructions]
+                .into_iter()
+                .map(|input| {
+                    cx.subscribe(input, |this, _, _: &input::Submitted, cx| this.save_dot(cx))
+                })
+                .collect();
+            self.slack.dot_inputs = Some(DotInputs {
+                user,
+                channel,
+                instructions,
+                _subscriptions: subscriptions,
+            });
+        }
+        let inputs = self.slack.dot_inputs.as_ref().expect("made above");
+        [
+            inputs.user.clone(),
+            inputs.channel.clone(),
+            inputs.instructions.clone(),
+        ]
+    }
+
+    fn save_dot(&mut self, cx: &mut Context<Self>) {
+        let (Some(store), Some(inputs)) = (self.slack_store(), self.slack.dot_inputs.as_ref())
+        else {
+            return;
+        };
+        let text = |input: &Entity<Input>| input.read(cx).content.to_string();
+        let fields = serde_json::json!({
+            "dotUserId": text(&inputs.user),
+            "dotChannel": text(&inputs.channel),
+            "instructions": text(&inputs.instructions),
+        });
+        let work = cx.background_executor().spawn(async move {
+            let (_, shared) = open(&store)?;
+            slack::actions::configure(&shared, &fields)
+        });
+        self.slack.dot_task = Some(cx.spawn(async move |this, cx| {
+            let saved = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.slack.dot_saved = Some(saved.map(|_| "Saved.".to_owned()));
+                this.refresh_slack(cx);
+            });
+        }));
+    }
+
+    /// The Dot contact: who Dot is, its channel and the instructions every task carries.
+    fn dot_form(&mut self, dot: &DotConfig, cx: &mut Context<Self>) -> AnyElement {
+        let [user, channel, instructions] = self.dot_inputs(cx);
+        if !self.slack.dot_filled {
+            self.slack.dot_filled = true;
+            for (input, value) in [
+                (&user, &dot.user_id),
+                (&channel, &dot.channel),
+                (&instructions, &dot.instructions),
+            ] {
+                let value = value.clone();
+                input.update(cx, |input, cx| input.set_text(value, cx));
+            }
+        }
+        let status = match &self.slack.dot_saved {
+            Some(Ok(done)) => Self::slack_text(done.clone(), true),
+            Some(Err(error)) => Self::slack_text(error.clone(), true),
+            None => Self::slack_text("Enter saves too.", false),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .py_3()
+            .child(Self::slack_text("Dot contact: the owner's ChatGPT agent in Slack that Monos hand coding tasks to, one thread per task.", true))
+            .child(labelled("Dot user id").child(field_box("settings-slack-dot-user", &user)))
+            .child(labelled("Default channel").child(field_box("settings-slack-dot-channel", &channel)))
+            .child(
+                labelled("Default instructions")
+                    .child(field_box("settings-slack-dot-instructions", &instructions)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        secondary_button("slack-dot-save", "Save Dot contact", false, false)
+                            .debug_selector(|| "slack-dot-save".into())
+                            .child("Save Dot contact")
+                            .on_click(cx.listener(|this, _, _, cx| this.save_dot(cx))),
+                    )
+                    .child(status),
+            )
+            .into_any_element()
     }
 
     fn set_slack_enabled(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -279,6 +402,7 @@ impl SettingsView {
             Some("Dot answers only messages its owner types, so a send to Dot is typed in your Slack web session in Ardia. If that fails the bot posts it with [Mono] and Dot answers on its 30-minute task.".into()),
             vec![Self::slack_text(dot, !info.dot.user_id.is_empty())],
         ));
+        rows.push(self.dot_form(&info.dot, cx));
         let pending = if info.pending == 0 {
             String::new()
         } else {
