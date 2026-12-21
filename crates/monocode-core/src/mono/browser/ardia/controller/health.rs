@@ -76,8 +76,7 @@ pub fn down_body(why: &str) -> String {
 }
 
 /// Why an automatic restart was not done: the Ardia may be in use by the user.
-pub(super) const NOT_YOURS_TO_QUIT: &str =
-    "zptah did not restart it because you may be using it.";
+pub(super) const NOT_YOURS_TO_QUIT: &str = "zptah did not restart it because you may be using it.";
 
 impl Controller {
     pub fn health(&self) -> Health {
@@ -136,8 +135,22 @@ impl Controller {
     pub(super) fn mark_down(&self, why: String) {
         let (new, mono) = {
             let mut inner = self.lock();
-            let new = !inner.health.is_down();
+            let now = self.now();
+            // A new outage is told at most once per [`DOWN_RESTART_COOLDOWN_MS`]: an Ardia whose
+            // `hello` answers between failing calls would otherwise flap up and down and notify on
+            // every call.
+            let recently_told = inner
+                .last_notice_ms
+                .is_some_and(|at| now.saturating_sub(at) < DOWN_RESTART_COOLDOWN_MS);
+            let new = !inner.health.is_down() && !recently_told;
+            if !inner.health.is_down() && recently_told {
+                inner.health = Health::Down {
+                    since_ms: now,
+                    why: why.clone(),
+                };
+            }
             if new {
+                inner.last_notice_ms = Some(now);
                 inner.health = Health::Down {
                     since_ms: self.now(),
                     why: why.clone(),

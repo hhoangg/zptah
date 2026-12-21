@@ -36,13 +36,13 @@ const WATCH_RETRIES: u32 = 3;
 const MAX_END_ROUNDS: usize = 5;
 
 mod health;
+#[cfg(test)]
+pub(crate) use health::restart_once;
 pub use health::{
     down_body, restart_in_background, status, take_down_notices, DownNotice, Health, CALL_TIMEOUT,
     CONFIRM_TIMEOUT, DOWN_TITLE, HEALTH_TIMEOUT, PING_AFTER, READ_CALL_TIMEOUT,
     STALE_SESSION_MINUTES,
 };
-#[cfg(test)]
-pub(crate) use health::restart_once;
 
 // ---- readiness ----
 
@@ -235,6 +235,8 @@ struct Inner {
     last_mono: Option<String>,
     /// The app session of the last browser call (the desktop notice follows its project's rules).
     last_app_session: Option<i64>,
+    /// When the user was last told Ardia is down (at most once per down cooldown).
+    last_notice_ms: Option<u64>,
     /// This zptah instance's tag in Ardia session names (from its data folder), so two apps that
     /// share one Ardia (the installed app and a dev build) never end each other's sessions.
     /// Empty until the state file is set (tests).
@@ -321,6 +323,7 @@ impl Controller {
                 notices: Vec::new(),
                 last_mono: None,
                 last_app_session: None,
+                last_notice_ms: None,
                 instance: String::new(),
                 pending_end: BTreeSet::new(),
                 session_used: HashMap::new(),

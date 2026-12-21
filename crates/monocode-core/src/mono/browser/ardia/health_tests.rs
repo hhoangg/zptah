@@ -50,12 +50,19 @@ fn a_hung_ardia_of_the_user_is_never_quit_and_the_user_is_asked() {
     r.runner.lock().hung = true;
     assert!(r.controller.ensure_live(PROFILE).is_err());
     assert_eq!(r.platform.quits.load(Ordering::SeqCst), 0, "never quit");
-    assert_eq!(r.platform.forced_quits.load(Ordering::SeqCst), 0, "never killed");
+    assert_eq!(
+        r.platform.forced_quits.load(Ordering::SeqCst),
+        0,
+        "never killed"
+    );
     assert_eq!(r.platform.launches.load(Ordering::SeqCst), 0);
     assert!(r.controller.health().is_down());
     let notices = r.controller.take_notices();
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].why.contains("you may be using it"), "{notices:?}");
+    assert!(
+        notices[0].why.contains("you may be using it"),
+        "{notices:?}"
+    );
 }
 
 #[test]
@@ -387,9 +394,17 @@ fn two_apps_sharing_one_ardia_never_end_or_sweep_each_others_sessions() {
     assert_ne!(a.controller.instance(), b.controller.instance());
     let up_a = upstream(&a, no_limits(), None);
     let up_b = upstream(&b, no_limits(), None);
-    let (error, text) = call(&up_a, "browser_open", json!({"url": "https://example.com/a"}));
+    let (error, text) = call(
+        &up_a,
+        "browser_open",
+        json!({"url": "https://example.com/a"}),
+    );
     assert!(!error, "{text}");
-    let (error, text) = call(&up_b, "browser_open", json!({"url": "https://example.com/b"}));
+    let (error, text) = call(
+        &up_b,
+        "browser_open",
+        json!({"url": "https://example.com/b"}),
+    );
     assert!(!error, "{text}");
     let session_a = a.controller.sessions().pop().unwrap();
     let session_b = b.controller.sessions().pop().unwrap();
