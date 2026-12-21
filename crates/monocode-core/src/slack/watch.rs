@@ -370,10 +370,23 @@ pub fn path_in(data_dir: &Path) -> PathBuf {
 
 /// Loads the state; a missing or unreadable file starts empty.
 pub fn load(path: &Path) -> State {
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    let Ok(bytes) = std::fs::read(path) else {
+        return State::default();
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(state) => state,
+        Err(e) => {
+            // Kept aside instead of overwritten by the next save: it holds Dot's contact, the
+            // watches and the replies not delivered yet.
+            let aside = path.with_extension(format!("json.corrupt-{}", super::actions::now()));
+            eprintln!(
+                "[slack] slack.json could not be read ({e}); kept as {}",
+                aside.display()
+            );
+            let _ = std::fs::rename(path, &aside);
+            State::default()
+        }
+    }
 }
 
 /// Saves the state atomically.

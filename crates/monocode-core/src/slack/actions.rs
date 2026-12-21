@@ -149,7 +149,7 @@ pub fn message_text(text: &str, mention: Option<&str>) -> Result<String, String>
     })
 }
 
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     (crate::time::now_ms() / 1000) as i64
 }
 
@@ -261,6 +261,9 @@ fn send_to_dot(
             }
             return Ok(answer);
         }
+        Ok(Typed::MaybeSent(error)) => {
+            return Err(format!("Typing the message in Slack failed part way ({}), so it may have been sent or left as a draft. Look in Slack before sending again; it was not posted by the bot.", super::redact(&error)));
+        }
         Ok(Typed::NotFound) => {
             // It was sent; posting again would ask Dot twice.
             return Err("The message was typed and sent in Slack, but it was not found with the API, so no reply is watched. Look in Slack, then use slack.read_thread.".into());
@@ -288,9 +291,17 @@ fn send_to_dot(
 }
 
 enum Typed {
-    Found { ts: String, mentioned: bool },
+    Found {
+        ts: String,
+        mentioned: bool,
+    },
     NotFound,
+    /// Typing started and then failed: it may have gone out.
+    MaybeSent(String),
 }
+
+/// One browser send at a time: two would type into the same composer of the one Slack tab.
+static BROWSER_SEND: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Types the message as the owner. `Err` means nothing was sent.
 fn by_browser(
@@ -323,13 +334,37 @@ fn by_browser(
     let since = format!("{}.000000", now() - 30);
     let driver = browser_send::Ardia::resolve(&dot.browser_profile)?;
     let url = browser_send::client_url(&team_id, channel, thread_ts);
-    browser_send::type_message(&driver, &url, thread_ts.is_some(), &handle, body)?;
+    let _one = BROWSER_SEND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Counted as a browser call, so Ardia is not quit or restarted for idleness mid-message.
+    let controller = crate::mono::browser::ardia::controller();
+    let turn = format!("slack-send-{}", now());
+    let call = controller.begin_call(&turn);
+    let mut typing = false;
+    let typed = browser_send::type_message_tracked(
+        &driver,
+        &url,
+        thread_ts.is_some(),
+        &handle,
+        body,
+        &mut typing,
+    );
+    drop(call);
+    controller.turn_ended(&turn);
+    match typed {
+        Ok(()) => {}
+        Err(error) if typing => return Ok(Typed::MaybeSent(error)),
+        Err(error) => return Err(error),
+    }
     let deadline = Instant::now() + FIND_POSTED;
     loop {
+        // It was sent: an API error while looking for it is not a reason to post again.
         let messages = match thread_ts {
-            Some(thread) => client.replies(channel, thread)?,
-            None => client.history(channel, &since)?,
-        };
+            Some(thread) => client.replies(channel, thread),
+            None => client.history(channel, &since),
+        }
+        .unwrap_or_default();
         if let Some((ts, mentioned)) =
             browser_send::find_posted(&messages, &owner_id, &since, body, &dot.user_id)
         {

@@ -265,3 +265,18 @@ fn only_dots_permission_replies_raise_a_notice() {
     assert_eq!(permission_asks(&all, "UDOT"), vec![&ask]);
     assert_eq!(permission_asks(&all, ""), vec![&ask, &other]);
 }
+
+#[test]
+fn a_corrupt_state_file_is_kept_aside_not_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slack.json");
+    std::fs::write(&path, b"{not json").unwrap();
+    assert_eq!(load(&path), State::default());
+    assert!(!path.exists());
+    let kept: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains("corrupt"))
+        .collect();
+    assert_eq!(kept.len(), 1);
+}

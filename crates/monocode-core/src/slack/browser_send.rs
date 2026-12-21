@@ -79,6 +79,19 @@ pub fn type_message(
     handle: &str,
     text: &str,
 ) -> Result<(), String> {
+    type_message_tracked(driver, url, thread, handle, text, &mut false)
+}
+
+/// [`type_message`], setting `typing` once the first keystroke went to the composer: from then on
+/// a failure may have left a draft or sent the message, so the caller must not send it again.
+pub fn type_message_tracked(
+    driver: &dyn Driver,
+    url: &str,
+    thread: bool,
+    handle: &str,
+    text: &str,
+    typing: &mut bool,
+) -> Result<(), String> {
     driver.ready()?;
     driver.show(url)?;
     let started = Instant::now();
@@ -92,6 +105,7 @@ pub fn type_message(
         driver.pause(Duration::from_secs(1));
     };
     let target = format!("@{composer}");
+    *typing = true;
     driver.type_text(&target, &format!("@{}", handle.trim_start_matches('@')))?;
     driver.pause(MENTION_WAIT);
     driver.press(&target, "Tab")?;
@@ -131,6 +145,10 @@ pub fn find_posted(
     dot: &str,
 ) -> Option<(String, bool)> {
     let want: String = letters(typed).chars().take(40).collect();
+    if want.is_empty() {
+        // Nothing to match on: any message of the owner would do, so none is taken.
+        return None;
+    }
     messages
         .iter()
         .filter(|m| m["user"].as_str() == Some(owner) && m["bot_id"].is_null())
@@ -402,5 +420,7 @@ mod tests {
             find_posted(&messages, "UOWN", "12.0", "please do X & Y", "UDOT"),
             None
         );
+        // Text with nothing to match on never claims some other message of the owner.
+        assert_eq!(find_posted(&messages, "UOWN", "10.0", "👍", "UDOT"), None);
     }
 }
