@@ -3,6 +3,29 @@
 use super::*;
 use std::sync::{atomic::AtomicUsize, OnceLock};
 type WriteRequest = (Vec<u8>, mpsc::Sender<std::io::Result<()>>);
+
+/// How long one write to the provider's stdin may take.
+fn write_wait() -> Duration {
+    #[cfg(test)]
+    if let Some(wait) = tests_write_wait::get() {
+        return wait;
+    }
+    Duration::from_secs(15)
+}
+
+/// Lets a test make the wait so long that a slow machine cannot fail a write.
+#[cfg(test)]
+pub(crate) mod tests_write_wait {
+    use std::{cell::Cell, time::Duration};
+    thread_local!(static WAIT: Cell<Option<Duration>> = const { Cell::new(None) });
+    pub fn get() -> Option<Duration> {
+        WAIT.with(Cell::get)
+    }
+    #[cfg(unix)]
+    pub fn set(wait: Duration) {
+        WAIT.with(|cell| cell.set(Some(wait)));
+    }
+}
 pub(super) struct Input {
     sender: Option<mpsc::Sender<WriteRequest>>,
     /// Set when a write failed or timed out. The writer thread may still be stuck
@@ -150,7 +173,7 @@ impl Wire {
             stdin: Input {
                 sender: Some(writes),
                 broken: Arc::new(AtomicBool::new(false)),
-                timeout: Duration::from_secs(15),
+                timeout: write_wait(),
             },
             rx,
             tail,

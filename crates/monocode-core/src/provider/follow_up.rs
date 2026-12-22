@@ -355,7 +355,7 @@ for line in sys.stdin:
         std::fs::write(
             &binary,
             r##"#!/usr/bin/env python3
-import json, sys
+import json, select, sys
 
 def send(v):
     sys.stdout.write(json.dumps(v) + '\n')
@@ -365,7 +365,6 @@ def text(id, value):
     send({'type': 'assistant', 'parent_tool_use_id': None,
           'message': {'id': id, 'content': [{'type': 'text', 'text': value}]}})
 
-prompts = 0
 while True:
     line = sys.stdin.readline()
     if not line:
@@ -375,70 +374,79 @@ while True:
         send({'type': 'control_response',
               'response': {'subtype': 'success', 'request_id': v['request_id']}})
     elif v['type'] == 'user':
-        prompts += 1
-        if prompts == 1:
-            text('first', 'working')
-            # Far more than the stdout pipe and any line channel can hold, written
-            # before the next stdin line is read.
-            for i in range(6000):
-                send({'type': 'system', 'subtype': 'noise', 'pad': 'x' * 200})
-        else:
-            send({'type': 'user', 'isReplay': True, 'uuid': v['uuid'],
-                  'parent_tool_use_id': None, 'message': {'content': []}})
-            text('second', 'RECEIVED %d' % len(line))
-            send({'type': 'result', 'subtype': 'success', 'num_turns': 1})
+        # The app steers once it sees this text.
+        text('first', 'working')
+        # Wait, without reading, until the steer starts to arrive. The app sends
+        # nothing between the prompt and the steer, so nothing is buffered here.
+        # The frame is larger than a pipe, so from now on the app is stuck
+        # writing it.
+        select.select([sys.stdin], [], [])
+        # Far more than the stdout pipe and any line channel can hold. This only
+        # completes if the app drains stdout while it is stuck in that write.
+        for i in range(6000):
+            send({'type': 'system', 'subtype': 'noise', 'pad': 'x' * 200})
+        # Only now take the steer, which lets the app's write finish.
+        line = sys.stdin.readline()
+        v = json.loads(line)
+        send({'type': 'user', 'isReplay': True, 'uuid': v['uuid'],
+              'parent_tool_use_id': None, 'message': {'content': []}})
+        text('second', 'RECEIVED %d' % len(line))
+        send({'type': 'result', 'subtype': 'success', 'num_turns': 1})
 "##,
         )
         .unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
         let image = temp.path().join("screenshot.png");
         std::fs::write(&image, vec![7u8; 3 * 1024 * 1024]).unwrap();
-        let (controls, receive) = mpsc::channel();
-        let mut steered = false;
-        let mut accepted = false;
-        let mut failed = None;
-        let mut output = String::new();
-        let started = Instant::now();
-        let result = run_with_controls(
-            Request {
-                kind: Kind::Claude,
-                binary,
-                cwd: temp.path().into(),
-                prompt: "first".into(),
-                provider_id: Some("11111111-2222-4333-8444-555555555555".into()),
-                model: None,
-                settings: Default::default(),
-            },
-            Arc::new(AtomicBool::new(false)),
-            Some(receive),
-            |events| {
-                for event in events {
-                    match event {
-                        Event::Text(text) => {
-                            output.push_str(&text);
-                            if !steered {
-                                steered = true;
-                                controls
-                                    .send(Control {
-                                        id: "big".into(),
-                                        decision: Decision::Steer(Message {
+        let cwd = temp.path().to_path_buf();
+        let (result, accepted, failed, output) = run_guarded(move || {
+            let (controls, receive) = mpsc::channel();
+            let mut steered = false;
+            let mut accepted = false;
+            let mut failed = None;
+            let mut output = String::new();
+            let result = run_with_controls(
+                Request {
+                    kind: Kind::Claude,
+                    binary,
+                    cwd,
+                    prompt: "first".into(),
+                    provider_id: Some("11111111-2222-4333-8444-555555555555".into()),
+                    model: None,
+                    settings: Default::default(),
+                },
+                Arc::new(AtomicBool::new(false)),
+                Some(receive),
+                |events| {
+                    for event in events {
+                        match event {
+                            Event::Text(text) => {
+                                output.push_str(&text);
+                                if !steered {
+                                    steered = true;
+                                    controls
+                                        .send(Control {
                                             id: "big".into(),
-                                            text: "look".into(),
-                                            attachments: vec![image.clone()],
-                                            ..Default::default()
-                                        }),
-                                    })
-                                    .unwrap();
+                                            decision: Decision::Steer(Message {
+                                                id: "big".into(),
+                                                text: "look".into(),
+                                                attachments: vec![image.clone()],
+                                                ..Default::default()
+                                            }),
+                                        })
+                                        .unwrap();
+                                }
                             }
+                            Event::FollowUp(_) => accepted = true,
+                            Event::FollowUpFailed { error, .. } => failed = Some(error),
+                            _ => {}
                         }
-                        Event::FollowUp(_) => accepted = true,
-                        Event::FollowUpFailed { error, .. } => failed = Some(error),
-                        _ => {}
                     }
-                }
-                Ok(())
-            },
-        );
+                    Ok(())
+                },
+            );
+            (result, accepted, failed, output)
+        });
         assert_eq!(failed, None, "the steer must not fail");
         assert!(accepted, "result: {result:?}, output: {output}");
         let size: usize = output
@@ -448,7 +456,30 @@ while True:
             .unwrap_or_else(|| panic!("the provider never reported the frame: {output}"));
         // 3 MiB as base64 is 4 MiB.
         assert!(size > 4 * 1024 * 1024, "{size}");
-        assert!(started.elapsed() < Duration::from_secs(12));
+        result.unwrap();
+    }
+
+    /// Runs a provider turn on its own thread with the resume and stdin write
+    /// deadlines raised to an hour, so neither can end a wait. The receive
+    /// limit is a hang guard far above any runner delay, not a timing assertion.
+    /// The overrides are thread-local and set only on that thread, so they cannot
+    /// leak into another test.
+    #[cfg(unix)]
+    fn run_guarded<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> T {
+        let (done, outcome) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            tests_resume_wait::set(Duration::from_secs(3600));
+            super::super::parked::tests_write_wait::set(Duration::from_secs(3600));
+            let _ = done.send(run());
+        });
+        match outcome.recv_timeout(Duration::from_secs(120)) {
+            Ok(value) => value,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("the provider run hung"),
+            // The run panicked: report that panic, not a hang.
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                std::panic::resume_unwind(worker.join().unwrap_err())
+            }
+        }
     }
 
     fn claude_steer(p: &mut Protocol) -> String {
@@ -695,7 +726,8 @@ for line in sys.stdin:
             text('second', 'BRAVO')
             result()"#,
         );
-        let (result, output) = run_fake_claude(binary, dir.path());
+        let cwd = dir.path().to_path_buf();
+        let (result, output) = run_guarded(move || run_fake_claude(binary, &cwd));
         result.unwrap();
         assert_eq!(output, "ALPHA BRAVO");
     }
@@ -711,18 +743,9 @@ for line in sys.stdin:
             result()
             sys.exit(0)"#,
         );
-        // The run happens on a thread only so a hang fails loudly; the limit is a
-        // hang guard far above any runner delay, not a timing assertion.
-        let (done, outcome) = mpsc::channel();
         let cwd = dir.path().to_path_buf();
-        std::thread::spawn(move || {
-            // Only the process exit can end the wait; a deadline would hang.
-            tests_resume_wait::set(Duration::from_secs(3600));
-            let _ = done.send(run_fake_claude(binary, &cwd));
-        });
-        let (result, output) = outcome
-            .recv_timeout(Duration::from_secs(120))
-            .expect("the run hung after the provider process exited");
+        // Only the process exit can end the wait; a deadline would hang.
+        let (result, output) = run_guarded(move || run_fake_claude(binary, &cwd));
         assert_eq!(output, "ALPHA");
         // No wall-clock bound: the resume deadline is an hour, so this error can
         // only come from observing the exit.
