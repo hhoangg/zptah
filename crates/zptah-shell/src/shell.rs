@@ -725,6 +725,15 @@ pub(crate) struct Shell {
     /// Whether a cloud snapshot has filled `cloud_marks` at least once. Until then a session
     /// that is missing from it may still be a cloud one, so the mobile host says nothing of it.
     cloud_marks_loaded: bool,
+    /// Whether the store last said a remote-path session is a cloud one, so the mobile
+    /// catalog can answer without waiting for a store that is busy saving.
+    remote_cloud_seen: std::cell::RefCell<HashMap<i64, bool>>,
+    /// The mobile catalog's entry of each quiet session, and how many entries were built.
+    catalog_memos: std::cell::RefCell<HashMap<i64, mobile_host::CatalogMemo>>,
+    catalog_rebuilds: std::cell::Cell<usize>,
+    /// The last start record read for each cloud session, for the same reason.
+    start_seen:
+        std::cell::RefCell<HashMap<i64, Option<monocode_core::cloud_sessions::StartRecord>>>,
     /// The Claude setup block of each workspace, by `CloudRef::key`; see [`claude_setup`].
     claude_setups: claude_setup::Setups,
     /// Which side of a cloud session its Files and Changes panels show. In memory only; a
@@ -1286,6 +1295,10 @@ impl Shell {
             codespaces_usage: Default::default(),
             cloud_marks: HashMap::new(),
             cloud_marks_loaded: false,
+            remote_cloud_seen: Default::default(),
+            catalog_memos: Default::default(),
+            catalog_rebuilds: Default::default(),
+            start_seen: Default::default(),
             claude_setups: Default::default(),
             panel_modes: HashMap::new(),
             cloud_view: None,

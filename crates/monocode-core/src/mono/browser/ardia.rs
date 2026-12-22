@@ -17,7 +17,8 @@ pub mod shell;
 pub mod upstream;
 
 pub use controller::{
-    controller, ArdiaProfile, Controller, IdleOutcome, LiveInfo, Owner, Readiness, Report,
+    controller, restart_in_background, status, take_down_notices, ArdiaProfile, Controller,
+    DownNotice, Health, IdleOutcome, LiveInfo, Owner, Readiness, Report,
 };
 pub use upstream::{browser_working, end_conversation_everywhere, ArdiaUpstream};
 
@@ -37,6 +38,8 @@ mod flow_fix_tests;
 mod flow_tests;
 #[cfg(test)]
 mod focus_tests;
+#[cfg(test)]
+mod health_tests;
 #[cfg(test)]
 mod load_failed_tests;
 #[cfg(test)]

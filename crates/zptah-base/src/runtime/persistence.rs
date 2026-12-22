@@ -6,11 +6,26 @@ use std::time::Instant;
 // Match the desktop's routine-save window. Accepted messages and settled turns
 // still commit immediately, independently of this streaming debounce.
 const SHARED_SAVE_INTERVAL: Duration = Duration::from_millis(650);
+/// A flush that ran long makes the next one wait this many times as long, so saving
+/// never takes more than a fraction of the Store lock however large the history is.
+const SAVE_BACKOFF_FACTOR: u32 = 5;
+const SHARED_SAVE_INTERVAL_MAX: Duration = Duration::from_secs(15);
+
+/// The wait before the next routine save: the base cadence, or longer after a save that took long.
+fn save_interval(base: Duration, last_flush: Duration) -> Duration {
+    if base.is_zero() {
+        return base;
+    }
+    base.max(last_flush.saturating_mul(SAVE_BACKOFF_FACTOR))
+        .min(SHARED_SAVE_INTERVAL_MAX.max(base))
+}
 
 pub(super) struct PendingSave {
     from: Option<usize>,
     context_dirty: bool,
     last_flush: Instant,
+    /// The cadence when saves are cheap; `interval` stretches from it after a slow save.
+    base_interval: Duration,
     interval: Duration,
     context_owner: Option<(String, String)>,
 }
@@ -21,6 +36,11 @@ impl PendingSave {
             from: None,
             context_dirty: false,
             last_flush: now,
+            base_interval: if shared {
+                SHARED_SAVE_INTERVAL
+            } else {
+                Duration::ZERO
+            },
             interval: if shared {
                 SHARED_SAVE_INTERVAL
             } else {
@@ -58,10 +78,12 @@ impl PendingSave {
         if self.from.is_none() && !self.context_dirty {
             return Ok(());
         }
-        let mut store = locked(store)?;
+        // What the save costs, without the time spent waiting for the store.
+        let mut took = Duration::ZERO;
         if let Some(from) = self.from {
-            store.write_rows(session, from, &transcript.rows[from..])?;
+            took = write_in_steps(store, session, from, &transcript.rows[from..], None)?;
         }
+        let store = locked(store)?;
         if self.context_dirty {
             let selected = if let Some((provider, account)) = &self.context_owner {
                 store
@@ -82,7 +104,13 @@ impl PendingSave {
         self.from = None;
         self.context_dirty = false;
         self.last_flush = now;
+        self.record_flush(took);
         Ok(())
+    }
+
+    /// A save took `took`: the next routine one waits longer when this was slow.
+    pub(super) fn record_flush(&mut self, took: Duration) {
+        self.interval = save_interval(self.base_interval, took);
     }
 
     pub(super) fn accept(
@@ -95,7 +123,8 @@ impl PendingSave {
         now: Instant,
     ) -> Result<(), String> {
         let from = self.from.map_or(from, |old| old.min(from));
-        locked(store)?.write_rows_with_message(
+        write_in_steps(
+            store,
             session,
             from,
             &transcript.rows[from..],
@@ -105,6 +134,32 @@ impl PendingSave {
         self.last_flush = now;
         Ok(())
     }
+}
+
+/// Save `rows` from row `start` on in three steps, so a large history never keeps the store
+/// locked while its new text is assembled: plan (locked), assemble (not locked), commit (locked).
+fn write_in_steps(
+    store: &Database,
+    session: i64,
+    start: usize,
+    rows: &[monocode_core::transcript::Row],
+    message: Option<&str>,
+) -> Result<Duration, String> {
+    let mut took = Duration::ZERO;
+    let mut plan = {
+        let guard = locked(store)?;
+        let started = Instant::now();
+        let plan = guard.plan_write(session, start, message)?;
+        took += started.elapsed();
+        plan
+    };
+    let started = Instant::now();
+    plan.assemble(rows)?;
+    took += started.elapsed();
+    let mut guard = locked(store)?;
+    let started = Instant::now();
+    guard.commit_write(plan, session, start, rows, message)?;
+    Ok(took + started.elapsed())
 }
 
 pub(super) fn save_turn_receipt(
@@ -201,6 +256,59 @@ mod tests {
                 .setting(&format!("mono-delivered:{id}:queued"))
                 .unwrap(),
             Some("1".into())
+        );
+    }
+
+    #[test]
+    fn a_slow_save_stretches_the_next_interval_and_a_quick_one_restores_it() {
+        let base = SHARED_SAVE_INTERVAL;
+        assert_eq!(save_interval(base, Duration::from_millis(20)), base);
+        assert_eq!(
+            save_interval(base, Duration::from_secs(2)),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            save_interval(base, Duration::from_secs(60)),
+            SHARED_SAVE_INTERVAL_MAX
+        );
+        assert_eq!(
+            save_interval(Duration::ZERO, Duration::from_secs(2)),
+            Duration::ZERO,
+            "the row store saves at once whatever a save costs"
+        );
+        let now = Instant::now();
+        let mut pending = PendingSave::new(true, now);
+        pending.changed(0);
+        pending.interval = save_interval(pending.base_interval, Duration::from_secs(2));
+        assert!(!pending.due(false, now + SHARED_SAVE_INTERVAL));
+        assert!(pending.due(false, now + Duration::from_secs(10)));
+        assert!(
+            pending.due(true, now),
+            "a settled turn still flushes at once"
+        );
+    }
+
+    #[test]
+    fn the_measured_save_time_sets_the_interval_without_a_clock() {
+        let now = Instant::now();
+        let mut pending = PendingSave::new(true, now);
+        pending.record_flush(Duration::from_secs(2));
+        assert_eq!(pending.interval, Duration::from_secs(10));
+        pending.record_flush(Duration::from_millis(15));
+        assert_eq!(pending.interval, SHARED_SAVE_INTERVAL);
+    }
+
+    #[test]
+    fn a_flush_saves_through_the_three_steps() {
+        let (store, id, mut transcript) = conversation();
+        let mut pending = PendingSave::new(true, Instant::now());
+        pending.changed(transcript.append("More"));
+        pending
+            .flush(&store, id, &transcript, &Default::default(), Instant::now())
+            .unwrap();
+        assert_eq!(
+            locked(&store).unwrap().load(id).unwrap().rows,
+            transcript.rows
         );
     }
 

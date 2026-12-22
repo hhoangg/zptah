@@ -18,6 +18,7 @@ pub mod peer_push;
 pub mod peer_wire;
 pub mod policy;
 pub mod preview;
+pub mod relay_log;
 mod router;
 mod selection;
 pub mod terminal;

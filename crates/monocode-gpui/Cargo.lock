@@ -4061,6 +4061,7 @@ dependencies = [
  "rquickjs",
  "rusqlite",
  "rusty-leveldb",
+ "scrypt",
  "semver",
  "serde",
  "serde_json",

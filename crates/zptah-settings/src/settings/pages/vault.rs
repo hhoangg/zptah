@@ -4,9 +4,10 @@
 //!
 //! Every vault call runs on the background executor. A value lives only in the masked input until
 //! Save hands it to the store, and the input is emptied after a save, on Cancel and when the page
-//! is left. Reveal reads a value back only after the user confirms in the shared modal; the value
+//! is left. Reveal and Copy read a value back only after the user confirms in the shared modal; the value
 //! is hidden again by Hide, by leaving the page and when Settings closes. A value is never put in
-//! an error, a log line or a debug string (`Secret` prints `Secret(***)`).
+//! an error, a log line or a debug string (`Secret` prints `Secret(***)`). Copy, Export and Import
+//! live in `transfer_ui`.
 use crate::{
     cloud_dialog_ui::{field_box, labelled},
     input::{self, Input},
@@ -25,6 +26,9 @@ use monocode_core::{
     git_credentials::Secret,
     mono::vault::{EntryChange, EntryMeta, NewEntry, Vault},
 };
+
+pub(in crate::settings) mod transfer_ui;
+use transfer_ui::{TransferKind, TransferState};
 
 const NO_STORE: &str = "The vault needs the zptah database, which is not available here.";
 const EMPTY: &str = "No entries yet. Add a password, a code or another secret for your Monos.";
@@ -49,8 +53,21 @@ pub(in crate::settings) enum VaultForm {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::settings) enum VaultConfirm {
-    Reveal { id: String, name: String },
-    Delete { id: String, name: String },
+    Reveal {
+        id: String,
+        name: String,
+    },
+    /// Copy puts the value on the system clipboard, which other apps can read, so it asks first.
+    Copy {
+        id: String,
+        name: String,
+    },
+    Delete {
+        id: String,
+        name: String,
+    },
+    /// Export reads every value, so it asks first, like Reveal.
+    Export,
 }
 
 pub(in crate::settings) struct VaultInputs {
@@ -74,6 +91,9 @@ pub(in crate::settings) struct VaultState {
     pub(in crate::settings) confirm: Option<VaultConfirm>,
     /// The one value on show, by entry id. Wiped on drop.
     pub(in crate::settings) revealed: Option<(String, Secret)>,
+    /// The selectable, wrapping text that shows `revealed`; emptied whenever it is hidden.
+    pub(in crate::settings) revealed_view: Option<Entity<Input>>,
+    pub(in crate::settings) transfer: TransferState,
     /// Why the last Reveal or Delete failed.
     pub(in crate::settings) error: Option<String>,
     /// Counts leaves of the page: a result from an older epoch shows nothing.
@@ -94,6 +114,8 @@ impl Default for VaultState {
             inputs: None,
             confirm: None,
             revealed: None,
+            revealed_view: None,
+            transfer: TransferState::default(),
             error: None,
             epoch: 0,
             busy: false,
@@ -150,10 +172,30 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Shows `value` (or nothing) in full, in selectable wrapping text. Every change of
+    /// `vault.revealed` goes through here so the text never outlives the value.
+    fn set_revealed(&mut self, value: Option<(String, Secret)>, cx: &mut Context<Self>) {
+        let text = value
+            .as_ref()
+            .map(|(_, value)| value.as_str().to_owned())
+            .unwrap_or_default();
+        self.vault.revealed = value;
+        // A new input each time, so a hidden value is not left in the old one's undo history.
+        self.vault.revealed_view = (!text.is_empty()).then(|| {
+            cx.new(|cx| {
+                let mut input = Input::read_only_text("Value", cx);
+                input.set_text(text, cx);
+                input
+            })
+        });
+    }
+
     /// Leaving the page hides a revealed value and drops what was typed and any open dialog.
     pub(in crate::settings) fn leave_vault(&mut self, cx: &mut Context<Self>) {
         self.vault.epoch += 1;
-        self.vault.revealed = None;
+        self.set_revealed(None, cx);
+        self.vault.transfer.notice = None;
+        self.close_vault_transfer(cx);
         self.vault.confirm = None;
         self.vault.form = None;
         self.vault.form_error = None;
@@ -334,7 +376,7 @@ impl SettingsView {
                                 .as_ref()
                                 .is_some_and(|(id, _)| *id == saved.id)
                             {
-                                this.vault.revealed = None;
+                                this.set_revealed(None, cx);
                             }
                         }
                         Err(error) => this.vault.form_error = Some(error),
@@ -352,6 +394,7 @@ impl SettingsView {
             return;
         }
         self.vault.error = None;
+        self.vault.transfer.notice = None;
         self.vault.confirm = Some(confirm);
         cx.notify();
     }
@@ -362,18 +405,30 @@ impl SettingsView {
     }
 
     pub(in crate::settings) fn hide_vault_value(&mut self, cx: &mut Context<Self>) {
-        self.vault.revealed = None;
+        self.set_revealed(None, cx);
         cx.notify();
     }
 
     /// The user confirmed: reveals or deletes on a worker thread.
-    pub(in crate::settings) fn vault_confirmed(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::settings) fn vault_confirmed(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.vault.busy {
             return;
         }
         let Some(confirm) = self.vault.confirm.take() else {
             return;
         };
+        if confirm == VaultConfirm::Export {
+            self.open_vault_transfer(TransferKind::Export, window, cx);
+            return;
+        }
+        if let VaultConfirm::Copy { id, .. } = confirm {
+            self.vault_copy(id, cx);
+            return;
+        }
         let Some(store) = self.vault_store() else {
             self.vault.error = Some(NO_STORE.into());
             cx.notify();
@@ -382,6 +437,8 @@ impl SettingsView {
         self.vault.busy = true;
         let epoch = self.vault.epoch;
         match confirm {
+            VaultConfirm::Export => unreachable!("handled above"),
+            VaultConfirm::Copy { .. } => unreachable!("handled above"),
             VaultConfirm::Reveal { id, .. } => {
                 let asked = id.clone();
                 let work = cx
@@ -394,7 +451,7 @@ impl SettingsView {
                         // A value that comes back after the page was left is dropped unseen.
                         if this.vault.epoch == epoch {
                             match result {
-                                Ok(value) => this.vault.revealed = Some((id, value)),
+                                Ok(value) => this.set_revealed(Some((id, value)), cx),
                                 Err(error) => this.vault.error = Some(error),
                             }
                         }
@@ -417,7 +474,7 @@ impl SettingsView {
                             .as_ref()
                             .is_some_and(|(shown, _)| *shown == id)
                         {
-                            this.vault.revealed = None;
+                            this.set_revealed(None, cx);
                         }
                         if this.vault.epoch == epoch
                             && let Err(error) = result
@@ -444,6 +501,39 @@ impl SettingsView {
                 )
             })
             .into_any_element();
+        let has_entries =
+            matches!(&self.vault.list, VaultList::Ready(entries) if !entries.is_empty());
+        let can_move = self.vault_store().is_some() && !busy;
+        let export = secondary_button(
+            "settings-vault-export",
+            "Export entries…",
+            false,
+            !can_move || !has_entries,
+        )
+        .debug_selector(|| "settings-vault-export".into())
+        .child("Export entries…")
+        .when(can_move && has_entries, |d| {
+            d.on_click(cx.listener(|this, _, _, cx| this.ask_vault(VaultConfirm::Export, cx)))
+        })
+        .into_any_element();
+        let import = secondary_button("settings-vault-import", "Import…", false, !can_move)
+            .debug_selector(|| "settings-vault-import".into())
+            .child("Import…")
+            .when(can_move, |d| {
+                d.on_click(cx.listener(|this, _, window, cx| {
+                    this.open_vault_transfer(TransferKind::Import, window, cx)
+                }))
+            })
+            .into_any_element();
+        let add = div()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .gap_2()
+            .child(add)
+            .child(export)
+            .child(import)
+            .into_any_element();
         let mut rows: Vec<AnyElement> = Vec::new();
         match &self.vault.list {
             VaultList::Idle => rows.push(note(NO_STORE)),
@@ -461,6 +551,9 @@ impl SettingsView {
         if let Some(error) = self.vault.error.clone() {
             rows.push(error_line("settings-vault-error", &error));
         }
+        if let Some(message) = self.vault.transfer.notice.clone() {
+            rows.push(note(message));
+        }
         let mut page = vec![self.group(
             Some("vault-entries"),
             true,
@@ -470,6 +563,9 @@ impl SettingsView {
             rows,
         )];
         if let Some(form) = self.vault_form(cx) {
+            page.push(form);
+        }
+        if let Some(form) = self.vault_transfer_form(cx) {
             page.push(form);
         }
         page
@@ -483,13 +579,12 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selector = format!("settings-vault-row-{ix}");
-        let shown = self
+        let revealed = self
             .vault
             .revealed
             .as_ref()
-            .filter(|(id, _)| *id == entry.id)
-            .map(|(_, value)| value.as_str().to_owned());
-        let revealed = shown.is_some();
+            .is_some_and(|(id, _)| *id == entry.id);
+        let shown = self.vault.revealed_view.clone().filter(|_| revealed);
         let details = [entry.origin.as_str(), entry.username.as_str()]
             .into_iter()
             .filter(|text| !text.is_empty())
@@ -501,10 +596,15 @@ impl SettingsView {
         );
         let value_selector = format!("settings-vault-value-{ix}");
         let reveal_selector = format!("settings-vault-reveal-{ix}");
+        let copy_selector = format!("settings-vault-copy-{ix}");
         let edit_selector = format!("settings-vault-edit-{ix}");
         let delete_selector = format!("settings-vault-delete-{ix}");
         let reveal_label = if revealed { "Hide" } else { "Reveal" };
         let ask = VaultConfirm::Reveal {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+        };
+        let copy_ask = VaultConfirm::Copy {
             id: entry.id.clone(),
             name: entry.name.clone(),
         };
@@ -523,6 +623,7 @@ impl SettingsView {
             .border_t_1()
             .border_color(content(0.05))
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_3()
             .child(
@@ -563,17 +664,18 @@ impl SettingsView {
                             .child(updated),
                     ),
             )
-            .child(
-                div()
-                    .id(SharedString::from(value_selector.clone()))
-                    .debug_selector(move || value_selector.clone())
-                    .w(px(160.))
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(12.))
-                    .text_color(content(if revealed { 0.9 } else { 0.45 }))
-                    .child(shown.unwrap_or_else(|| HIDDEN.to_owned())),
-            )
+            .when(!revealed, |d| {
+                let hidden_selector = value_selector.clone();
+                d.child(
+                    div()
+                        .id(SharedString::from(hidden_selector.clone()))
+                        .debug_selector(move || hidden_selector.clone())
+                        .w(px(160.))
+                        .text_size(px(12.))
+                        .text_color(content(0.45))
+                        .child(HIDDEN),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -596,6 +698,21 @@ impl SettingsView {
                                 } else {
                                     this.ask_vault(ask.clone(), cx);
                                 }
+                            }))
+                        }),
+                    )
+                    .child(
+                        secondary_button(
+                            SharedString::from(copy_selector.clone()),
+                            "Copy",
+                            false,
+                            busy,
+                        )
+                        .debug_selector(move || copy_selector.clone())
+                        .child("Copy")
+                        .when(!busy, |d| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                this.ask_vault(copy_ask.clone(), cx)
                             }))
                         }),
                     )
@@ -632,6 +749,15 @@ impl SettingsView {
                         }),
                     ),
             )
+            .children(shown.map(|view| {
+                // The whole value, wrapping and selectable, on its own line.
+                div()
+                    .id(SharedString::from(value_selector.clone()))
+                    .debug_selector(move || value_selector.clone())
+                    .w_full()
+                    .min_w_0()
+                    .child(view)
+            }))
             .into_any_element()
     }
 
@@ -736,6 +862,18 @@ impl SettingsView {
                 "Reveal",
                 false,
             ),
+            VaultConfirm::Copy { name, .. } => (
+                format!("Copy {name}?"),
+                "The value goes on the clipboard, where other apps can read it, and is cleared after 30 seconds. On Linux the clear waits for a zptah window to have focus. Text you select and copy yourself is not cleared.",
+                "Copy",
+                false,
+            ),
+            VaultConfirm::Export => (
+                "Export all entries?".to_owned(),
+                "Every value is read and written to a file, sealed with a passphrase you choose. Anyone with the file and the passphrase can read your entries.",
+                "Continue",
+                false,
+            ),
             VaultConfirm::Delete { name, .. } => (
                 format!("Delete {name}?"),
                 "Monos can no longer use this entry. This cannot be undone.",
@@ -765,7 +903,7 @@ impl SettingsView {
             .child(
                 ok.debug_selector(|| "settings-vault-confirm-ok".into())
                     .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.vault_confirmed(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.vault_confirmed(window, cx))),
             );
         let card = crate::modal::card()
             .id("settings-vault-confirm")
