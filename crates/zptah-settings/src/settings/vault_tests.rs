@@ -285,6 +285,37 @@ fn copy_puts_the_value_on_the_clipboard_and_clears_it_after_30_seconds(cx: &mut 
 }
 
 #[gpui::test]
+fn a_clear_the_system_drops_is_retried_until_it_lands(cx: &mut TestAppContext) {
+    use pages::vault::transfer_ui::{CLIPBOARD_CLEAR_AFTER, DROP_CLEAR_WRITES};
+    let (_dir, window) = open(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    click(visual, "settings-vault-add");
+    fill(
+        &window,
+        visual,
+        [Some("Shop"), None, None, Some(FAKE), None],
+    );
+    click(visual, "settings-vault-form-save");
+    DROP_CLEAR_WRITES.with(|drop| drop.set(true));
+    click(visual, "settings-vault-copy-0");
+    click(visual, "settings-vault-confirm-ok");
+    cx.executor()
+        .advance_clock(CLIPBOARD_CLEAR_AFTER + std::time::Duration::from_secs(10));
+    cx.run_until_parked();
+    assert_eq!(
+        clipboard_text(cx).as_deref(),
+        Some(FAKE),
+        "the dropped write left the value in place"
+    );
+    // A window has focus again: the write now goes through on the next retry.
+    DROP_CLEAR_WRITES.with(|drop| drop.set(false));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(3));
+    cx.run_until_parked();
+    assert!(matches!(clipboard_text(cx).as_deref(), None | Some("")));
+}
+
+#[gpui::test]
 fn reveal_shows_the_whole_value_and_hide_empties_it(cx: &mut TestAppContext) {
     let (_dir, window) = open(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
@@ -310,7 +341,11 @@ fn reveal_shows_the_whole_value_and_hide_empties_it(cx: &mut TestAppContext) {
     };
     assert_eq!(shown(&window, visual).as_deref(), Some(long.as_str()));
     click(visual, "settings-vault-reveal-0");
-    assert_eq!(shown(&window, visual).as_deref(), Some(""));
+    assert_eq!(
+        shown(&window, visual),
+        None,
+        "the input and its undo history are dropped"
+    );
 }
 
 #[gpui::test]

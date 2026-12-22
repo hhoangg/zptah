@@ -1,4 +1,4 @@
-//! Settings > Vault: Copy (clipboard cleared after 30 s) and Export / Import of entries to a
+//! Settings > Vault: Copy (clipboard cleared after 30 s, retried if the system drops it) and Export / Import of entries to a
 //! passphrase-encrypted file. Both are owner-only desktop UI: no app action, tool or log can reach
 //! them, and no value or passphrase is ever put in a message, a log line or a debug string.
 use super::*;
@@ -19,21 +19,56 @@ pub(in crate::settings) fn should_clear(current: Option<&str>, copied: &str) -> 
     current == Some(copied)
 }
 
-/// Puts `value` on the clipboard and clears it after `after` if it still holds that value.
+/// How often a clear the system dropped is tried again, and for how long in all.
+const RETRY_EVERY: Duration = Duration::from_secs(2);
+const RETRY_FOR: Duration = Duration::from_secs(60 * 60);
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the system drops clipboard writes, as Wayland does while no window has focus.
+    pub(in crate::settings) static DROP_CLEAR_WRITES: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// Tries to clear; true once the clipboard no longer holds `value` (cleared, or replaced by the user).
+/// The write can be dropped silently (Wayland ignores it while no window has focus), so the
+/// clipboard is read back instead of trusting the write.
+fn try_clear(value: &str, cx: &mut App) -> bool {
+    let holds = |cx: &App| {
+        let current = cx.read_from_clipboard().and_then(|item| item.text());
+        should_clear(current.as_deref(), value)
+    };
+    if !holds(cx) {
+        return true;
+    }
+    #[cfg(test)]
+    if DROP_CLEAR_WRITES.with(|drop| drop.get()) {
+        return false;
+    }
+    cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+    !holds(cx)
+}
+
+/// Puts `value` on the clipboard and clears it after `after` if it still holds that value. A clear
+/// the system drops is retried every few seconds (so it lands once a zptah window has focus again)
+/// for up to an hour.
 pub(in crate::settings) fn copy_with_auto_clear(value: Secret, after: Duration, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(value.as_str().to_owned()));
     let copy = COPIES.fetch_add(1, Ordering::SeqCst) + 1;
     // Held by the app, not by the page: closing Settings must not skip the clear.
     cx.spawn(async move |cx| {
         cx.background_executor().timer(after).await;
-        cx.update(|cx| {
-            let current = cx.read_from_clipboard().and_then(|item| item.text());
-            if COPIES.load(Ordering::SeqCst) == copy
-                && should_clear(current.as_deref(), value.as_str())
-            {
-                cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+        let mut waited = Duration::ZERO;
+        loop {
+            let done = cx.update(|cx| {
+                COPIES.load(Ordering::SeqCst) != copy || try_clear(value.as_str(), cx)
+            });
+            if done || waited >= RETRY_FOR {
+                break;
             }
-        });
+            cx.background_executor().timer(RETRY_EVERY).await;
+            waited += RETRY_EVERY;
+        }
     })
     .detach();
 }

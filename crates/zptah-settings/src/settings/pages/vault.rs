@@ -180,12 +180,14 @@ impl SettingsView {
             .map(|(_, value)| value.as_str().to_owned())
             .unwrap_or_default();
         self.vault.revealed = value;
-        if self.vault.revealed_view.is_none() && !text.is_empty() {
-            self.vault.revealed_view = Some(cx.new(|cx| Input::read_only_text("Value", cx)));
-        }
-        if let Some(view) = &self.vault.revealed_view {
-            view.update(cx, |input, cx| input.set_text(text, cx));
-        }
+        // A new input each time, so a hidden value is not left in the old one's undo history.
+        self.vault.revealed_view = (!text.is_empty()).then(|| {
+            cx.new(|cx| {
+                let mut input = Input::read_only_text("Value", cx);
+                input.set_text(text, cx);
+                input
+            })
+        });
     }
 
     /// Leaving the page hides a revealed value and drops what was typed and any open dialog.
@@ -862,7 +864,7 @@ impl SettingsView {
             ),
             VaultConfirm::Copy { name, .. } => (
                 format!("Copy {name}?"),
-                "The value goes on the clipboard, where other apps can read it, and is cleared after 30 seconds.",
+                "The value goes on the clipboard, where other apps can read it, and is cleared after 30 seconds. On Linux the clear waits for a zptah window to have focus. Text you select and copy yourself is not cleared.",
                 "Copy",
                 false,
             ),
