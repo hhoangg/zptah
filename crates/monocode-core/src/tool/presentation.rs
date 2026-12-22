@@ -427,7 +427,7 @@ pub fn app_activity(action: &str, running: bool) -> (&'static str, &'static str)
         "slack.send" => ("Posting to", "Posted to", "Slack"),
         "slack.read_thread" | "slack.wait_reply" => ("Reading", "Read", "a Slack thread"),
         "slack.list_channels" => ("Checking", "Checked", "Slack channels"),
-        "slack.config" => ("Configuring", "Configured", "Slack"),
+        "slack.config" => ("Reading", "Read", "Slack settings"),
         "terminals.open" => ("Opening", "Opened", "a terminal"),
         "terminals.send" => ("Typing in", "Typed in", "a terminal"),
         "terminals.read" | "terminals.list" => ("Reading", "Read", "terminals"),

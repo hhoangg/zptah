@@ -21,7 +21,7 @@ These are the results of testing against a real Dot in a real workspace:
   is trusted only for the Dot user id it was learned for. Changing Dot, or a send that falls back
   to the bot, does not learn it: send once through the browser to the new Dot.
 - **Slow fallback:** Dot has a recurring task that runs every 30 minutes (the minimum). It reads the
-  Dot channel and answers new messages that start with `[Mono]`, from the owner or the zptah bot,
+  Dot channel and answers new messages that start with `[Mono`, from the owner or the zptah bot,
   in their thread. In the measured case the reply came 342 seconds after a post made just before a
   run.
 
@@ -88,8 +88,11 @@ These are the results of testing against a real Dot in a real workspace:
   is. This works the same way as `sessions.send` and completion reports.
 - Sends and waits run on a thread of their own, not on the app's background executor.
 - `slack.read_thread {channel, threadTs, sinceTs?}` reads a thread. `slack.list_channels {}` lists
-  the channels the bot can see. `slack.wait_reply {channel, threadTs, timeoutSec ≤ 600, sinceTs?}`
-  waits for a reply, but it is usually better to let the reply arrive as a turn.
+  the channels the bot can see. `slack.wait_reply {channel, threadTs, timeoutSec ≤ 35, sinceTs?}`
+  waits for a reply for at most 35 s (the app cuts a bridge call off after 60 s, and one Slack
+  request can take 20 s); on `timedOut` the answer carries `sinceTs` and the agent calls again with it to keep waiting. A
+  reply handed over by a wait is not delivered again as a turn. It is usually better to let the
+  reply arrive as a turn. A long `slack.send` is retried with the same request ID, never a new one.
 - The listener is a Socket Mode WebSocket that runs while the app runs, so no public URL is needed.
   It reconnects with backoff, acknowledges every envelope and deduplicates messages by
   `channel:ts`. Watches, the deduplication list and any message not delivered yet are kept in
@@ -121,7 +124,7 @@ These are the results of testing against a real Dot in a real workspace:
    refused with the names to pick from. When Ardia is not running the text is saved unchecked and
    **Test connection** checks it later. Dot's id comes from its Slack profile (**⋮ → Copy member ID**).
 9. For the slow fallback, give Dot a recurring task (every 30 minutes) that reads the Dot channel
-   and answers new messages starting with `[Mono]` from you or the zptah bot, in their thread.
+   and answers new messages starting with `[Mono` from you or the zptah bot, in their thread.
 
 The tokens are read from the vault inside the app only. They are never shown in Settings, never
 written to a log and never returned to a Mono or a session.

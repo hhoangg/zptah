@@ -79,7 +79,12 @@ impl Shell {
             None => state.pending_owners(),
         };
         for owner in owners {
-            let messages = state.pending_for(&owner);
+            // A `slack.wait_reply` that is running answers its thread's replies itself.
+            let messages: Vec<_> = state
+                .pending_for(&owner)
+                .into_iter()
+                .filter(|m| !watch::is_waited_on(&owner, m))
+                .collect();
             if messages.is_empty() {
                 continue;
             }

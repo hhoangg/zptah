@@ -7,6 +7,46 @@ use super::events::Incoming;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// The (owner, channel, thread) of every `slack.wait_reply` running now. In memory only: a wait
+/// does not outlive the app.
+static WAITING: Mutex<Vec<(Owner, String, String)>> = Mutex::new(Vec::new());
+
+/// Held while a `slack.wait_reply` waits; the listener does not deliver that owner's replies in
+/// the thread as a turn meanwhile (the wait answers them).
+pub struct Waiting(Owner, String, String);
+
+pub fn waiting(owner: &Owner, channel: &str, thread: &str) -> Waiting {
+    let entry = (owner.clone(), channel.to_owned(), thread.to_owned());
+    WAITING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(entry);
+    Waiting(owner.clone(), channel.to_owned(), thread.to_owned())
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut all = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = all
+            .iter()
+            .position(|(o, c, t)| *o == self.0 && *c == self.1 && *t == self.2)
+        {
+            all.remove(at);
+        }
+    }
+}
+
+/// Whether a wait for `owner` is running in the thread `msg` belongs to.
+pub fn is_waited_on(owner: &Owner, msg: &Incoming) -> bool {
+    let thread = msg.thread_ts.as_deref().unwrap_or(&msg.ts);
+    WAITING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|(o, c, t)| o == owner && *c == msg.channel && t == thread)
+}
 
 /// The most watches kept; the oldest go first.
 pub const MAX_WATCHES: usize = 200;

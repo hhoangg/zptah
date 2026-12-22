@@ -415,3 +415,36 @@ fn markers_cannot_be_rebuilt_from_the_pieces_left_after_stripping() {
     assert_eq!(inner, "a  b c");
     assert_eq!(text.matches("</slack-untrusted>").count(), 1);
 }
+
+#[test]
+fn a_running_wait_holds_back_its_threads_replies_from_the_turn_queue() {
+    let owner = Owner::Mono("m-wait".into());
+    let reply = Incoming {
+        channel: "CWAIT".into(),
+        ts: "5.0".into(),
+        thread_ts: Some("1.0".into()),
+        ..Default::default()
+    };
+    assert!(!is_waited_on(&owner, &reply));
+    {
+        let _guard = waiting(&owner, "CWAIT", "1.0");
+        assert!(is_waited_on(&owner, &reply));
+        // Another owner, another thread and another channel are not held back.
+        assert!(!is_waited_on(&Owner::Mono("other".into()), &reply));
+        assert!(!is_waited_on(
+            &owner,
+            &Incoming {
+                thread_ts: Some("9.0".into()),
+                ..reply.clone()
+            }
+        ));
+        assert!(!is_waited_on(
+            &owner,
+            &Incoming {
+                channel: "COTHER".into(),
+                ..reply.clone()
+            }
+        ));
+    }
+    assert!(!is_waited_on(&owner, &reply), "the hold ends with the wait");
+}

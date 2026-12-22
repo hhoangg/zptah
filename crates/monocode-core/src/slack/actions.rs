@@ -8,7 +8,7 @@
 //!   it, in Settings > Integrations > Slack ([`configure`]).
 //! - `slack.read_thread {channel, threadTs, sinceTs?}` reads a thread.
 //! - `slack.list_channels {}` lists the channels the bot can see.
-//! - `slack.wait_reply {channel, threadTs, timeoutSec?, sinceTs?}` waits (at most 600 s) for a
+//! - `slack.wait_reply {channel, threadTs, timeoutSec?, sinceTs?}` waits (at most 35 s) for a
 //!   reply from someone other than the bot.
 //!
 //! The owner's identity (the browser send) is used only for Dot, only in Dot's channel
@@ -17,6 +17,7 @@
 use super::api::{self, Client};
 use super::browser_send;
 use super::watch::{self, DotConfig, Owner, Shared, Watch, SLOW_WAIT_SECS};
+use crate::mono::bridge::APP_CALL_SECS;
 use crate::mono::browser::ardia;
 use crate::mono::vault::Vault;
 use serde_json::{json, Value};
@@ -29,9 +30,13 @@ pub const ACTIONS: [&str; 5] = [
     "slack.list_channels",
     "slack.wait_reply",
 ];
-/// The longest `slack.wait_reply`.
-pub const MAX_WAIT_SECS: u64 = 600;
-const DEFAULT_WAIT_SECS: u64 = 120;
+/// One Slack request gives up after this long (see `api.rs`).
+const SLACK_REQUEST_SECS: u64 = 20;
+/// The longest `slack.wait_reply`. The whole call, a slow Slack request included, has to end before
+/// the app bridge cuts it off ([`APP_CALL_SECS`]); a request starts only before the deadline, so a
+/// call lasts at most this long plus one request. Agents call again with `sinceTs` to keep waiting.
+pub const MAX_WAIT_SECS: u64 = APP_CALL_SECS - SLACK_REQUEST_SECS - 5;
+const DEFAULT_WAIT_SECS: u64 = 30;
 const POLL: Duration = Duration::from_secs(5);
 const MAX_CHANNELS: usize = 500;
 /// How long the message the browser sent is looked for with the API.
@@ -604,6 +609,11 @@ fn wait_reply(ctx: &Context, owner: Owner, input: &Value) -> Result<Value, Strin
             .filter(|s| (1..=MAX_WAIT_SECS).contains(s))
             .ok_or(format!("timeoutSec must be 1 to {MAX_WAIT_SECS}"))?,
     };
+    // The listener holds this owner's replies in this thread back while the wait runs, so a reply
+    // is answered here or delivered as a turn, not both.
+    let _waiting = watch::waiting(&owner, &channel, &thread);
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(timeout);
     let client = ctx.client()?;
     // Without sinceTs, wait for something newer than the thread's latest message now.
     let since = match ts(input, "sinceTs")? {
@@ -613,35 +623,39 @@ fn wait_reply(ctx: &Context, owner: Owner, input: &Value) -> Result<Value, Strin
             .and_then(|m| m["ts"].as_str().map(str::to_owned))
             .unwrap_or_else(|| thread.clone()),
     };
-    let deadline = Instant::now() + Duration::from_secs(timeout);
-    loop {
+    let timed_out = json!({"channel": channel, "threadTs": thread, "messages": [], "timedOut": true, "sinceTs": since});
+    while Instant::now() < deadline {
         let replies: Vec<Value> = thread_after(ctx, &client, &channel, &thread, Some(&since))?
             .into_iter()
             .filter(|m| m["ours"] != json!(true))
             .collect();
         if !replies.is_empty() {
-            // Answered here, so the listener does not deliver them again as a turn.
-            let keys: Vec<String> = replies
-                .iter()
-                .filter_map(|m| m["ts"].as_str().map(|t| format!("{channel}:{t}")))
-                .collect();
-            ctx.shared.update(|s| {
-                for key in &keys {
-                    s.mark_seen(key.clone());
-                }
-                s.delivered(&owner, &keys);
-            })?;
-            return Ok(
-                json!({"channel": channel, "threadTs": thread, "messages": replies, "timedOut": false}),
-            );
+            // The caller is only still there before the bridge gives up. Take the replies off the
+            // queue only when they are returned; otherwise the listener delivers them as a turn.
+            if started.elapsed() < Duration::from_secs(APP_CALL_SECS) {
+                let keys: Vec<String> = replies
+                    .iter()
+                    .filter_map(|m| m["ts"].as_str().map(|t| format!("{channel}:{t}")))
+                    .collect();
+                ctx.shared.update(|s| {
+                    for key in &keys {
+                        s.mark_seen(key.clone());
+                    }
+                    s.delivered(&owner, &keys);
+                })?;
+                return Ok(
+                    json!({"channel": channel, "threadTs": thread, "messages": replies, "timedOut": false}),
+                );
+            }
+            return Ok(timed_out);
         }
-        if Instant::now() + POLL > deadline {
-            return Ok(
-                json!({"channel": channel, "threadTs": thread, "messages": [], "timedOut": true}),
-            );
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
         }
-        std::thread::sleep(POLL);
+        std::thread::sleep(POLL.min(left));
     }
+    Ok(timed_out)
 }
 
 #[cfg(test)]
@@ -657,6 +671,19 @@ mod tests {
             label: "Test Mono".into(),
         };
         (dir, ctx)
+    }
+
+    #[test]
+    fn the_longest_wait_ends_before_the_bridge_gives_up() {
+        // The wait, plus one slow Slack request that starts just before its deadline.
+        const {
+            assert!(MAX_WAIT_SECS + SLACK_REQUEST_SECS < APP_CALL_SECS);
+            assert!(DEFAULT_WAIT_SECS <= MAX_WAIT_SECS);
+        }
+        assert_eq!(
+            super::super::api::request_timeout().as_secs(),
+            SLACK_REQUEST_SECS
+        );
     }
 
     #[test]
@@ -685,7 +712,7 @@ mod tests {
             &ctx,
             owner.clone(),
             "slack.wait_reply",
-            &json!({"channel": "C1", "threadTs": "1.2", "timeoutSec": 601}),
+            &json!({"channel": "C1", "threadTs": "1.2", "timeoutSec": MAX_WAIT_SECS + 1}),
         )
         .unwrap_err();
         assert!(

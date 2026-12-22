@@ -7,7 +7,7 @@ use crate::mono::vault::Vault;
 use futures_util::{SinkExt, StreamExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::Message;
 
 /// The first and the longest wait between reconnects.
@@ -15,6 +15,8 @@ pub const BACKOFF_START: Duration = Duration::from_secs(1);
 pub const BACKOFF_MAX: Duration = Duration::from_secs(120);
 /// How often the read loop wakes to check for a stop or a disabled switch.
 const TICK: Duration = Duration::from_secs(2);
+const OWNER_RETRY_START: Duration = Duration::from_secs(10);
+const OWNER_RETRY_MAX: Duration = Duration::from_secs(300);
 
 /// What the listener tells the app.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,6 +145,38 @@ async fn run(
     set(Status::Stopped);
 }
 
+/// When the owner's identity is read again after `auth.test` failed on the user token.
+#[derive(Debug)]
+struct OwnerRetry {
+    next: Option<Instant>,
+    delay: Duration,
+}
+
+impl Default for OwnerRetry {
+    fn default() -> Self {
+        Self {
+            next: None,
+            delay: OWNER_RETRY_START,
+        }
+    }
+}
+
+impl OwnerRetry {
+    /// Records the result of a read: nothing is due after a success, a retry after a failure.
+    fn note(&mut self, known: bool, at: Instant) {
+        if known {
+            *self = Self::default();
+        } else {
+            self.next = Some(at + self.delay);
+            self.delay = (self.delay * 2).min(OWNER_RETRY_MAX);
+        }
+    }
+
+    fn due(&self, at: Instant) -> bool {
+        self.next.is_some_and(|next| at >= next)
+    }
+}
+
 /// One connection, until Slack asks to reconnect (`Ok`) or it fails (`Err`).
 async fn session(
     vault: &Vault,
@@ -156,14 +190,17 @@ async fn session(
     let url = tokio::task::spawn_blocking(move || {
         let identity = super::api::Client::new(super::bot_token(&vault2)?).auth_test()?;
         shared2.update(|s| s.identity = Some(identity))?;
-        let _ = super::refresh_owner(&vault2, &shared2);
+        // The stamp first: a token changed while the owner is being read is seen on the next tick.
         let stamp = super::owner_stamp(&vault2);
+        let owner_known = super::refresh_owner(&vault2, &shared2).is_ok();
         let url = super::api::Client::new(super::app_token(&vault2)?).connections_open()?;
-        Ok::<_, String>((url, stamp))
+        Ok::<_, String>((url, stamp, owner_known))
     })
     .await
     .map_err(|_| "the listener stopped".to_owned())??;
-    let (url, mut owner_stamp) = url;
+    let (url, mut owner_stamp, owner_known) = url;
+    let mut owner_retry = OwnerRetry::default();
+    owner_retry.note(owner_known || owner_stamp.is_none(), Instant::now());
     let (mut socket, _) = tokio_tungstenite::connect_async(url.as_str())
         .await
         .map_err(|e| format!("could not connect to Slack ({})", short(&e.to_string())))?;
@@ -175,11 +212,21 @@ async fn session(
         }
         // A changed or removed user token must not keep the old owner trusted until a reconnect.
         let now = super::owner_stamp(vault);
-        if now != owner_stamp {
+        // A token that is set but whose `auth.test` failed (Slack hiccup) is tried again with
+        // backoff, so the owner's replies are not dropped until the next reconnect.
+        let changed = now != owner_stamp;
+        if changed || (now.is_some() && owner_retry.due(Instant::now())) {
             owner_stamp = now;
             let (vault2, shared2) = (vault.clone(), shared.clone());
-            let _ =
-                tokio::task::spawn_blocking(move || super::refresh_owner(&vault2, &shared2)).await;
+            let known = tokio::task::spawn_blocking(move || {
+                super::refresh_owner(&vault2, &shared2).is_ok()
+            })
+            .await
+            .unwrap_or(false);
+            if changed {
+                owner_retry = OwnerRetry::default();
+            }
+            owner_retry.note(known || now.is_none(), Instant::now());
         }
         let frame = match tokio::time::timeout(TICK, socket.next()).await {
             Err(_) => continue,
@@ -236,6 +283,27 @@ fn short(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_owner_read_is_retried_with_backoff_until_it_works() {
+        let t0 = Instant::now();
+        let mut retry = OwnerRetry::default();
+        assert!(!retry.due(t0), "nothing is due before a failure");
+        retry.note(false, t0);
+        assert!(!retry.due(t0 + Duration::from_secs(9)));
+        assert!(retry.due(t0 + Duration::from_secs(10)));
+        let t1 = t0 + Duration::from_secs(10);
+        retry.note(false, t1);
+        assert!(!retry.due(t1 + Duration::from_secs(19)));
+        assert!(retry.due(t1 + Duration::from_secs(20)));
+        for _ in 0..20 {
+            retry.note(false, t1);
+        }
+        assert!(retry.due(t1 + OWNER_RETRY_MAX));
+        assert!(!retry.due(t1 + OWNER_RETRY_MAX - Duration::from_secs(1)));
+        retry.note(true, t1);
+        assert!(!retry.due(t1 + Duration::from_secs(3600)));
+    }
 
     #[test]
     fn backoff_doubles_up_to_the_cap() {

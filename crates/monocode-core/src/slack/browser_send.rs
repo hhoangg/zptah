@@ -97,6 +97,46 @@ pub fn find_mention(refs: &Value, handle: &str) -> Option<String> {
     found.next().is_none().then(|| first.0.clone())
 }
 
+/// `text` without the case-insensitive occurrences of `at` (`@handle`) that end the word. Matching
+/// is on characters, never on byte offsets of a lowercased copy: a character can change its length
+/// when lowercased (`İ` becomes two characters).
+fn remove_handle(text: &str, at: &str) -> String {
+    let want: Vec<char> = at.chars().flat_map(char::to_lowercase).collect();
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        // The end of the source characters whose lowercase forms spell `want`.
+        let mut lowered = 0;
+        let mut end = i;
+        let mut matched = false;
+        while end < chars.len() && lowered < want.len() {
+            let piece: Vec<char> = chars[end].to_lowercase().collect();
+            if want[lowered..].len() < piece.len()
+                || want[lowered..lowered + piece.len()] != piece[..]
+            {
+                break;
+            }
+            lowered += piece.len();
+            end += 1;
+            matched = lowered == want.len();
+        }
+        if matched {
+            let whole = !chars
+                .get(end)
+                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'));
+            if !whole {
+                out.extend(&chars[i..end]);
+            }
+            i = end;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
 /// `text` with every mention of Dot (`<@DOT>` or `@handle`) taken out: a follow-up goes in Dot's
 /// own thread, where Dot answers its owner anyway, and a typed `@…` opens Slack's member list,
 /// whose first fuzzy match the next Enter would pick (seen live: another member got mentioned).
@@ -107,26 +147,7 @@ pub fn without_dot_mentions(text: &str, dot: &str, handle: &str) -> String {
         out = out.replace(&format!("<@{dot}>"), "");
     }
     if !handle.is_empty() {
-        let at = format!("@{handle}");
-        let lower = out.to_lowercase();
-        let want = at.to_lowercase();
-        let mut kept = String::with_capacity(out.len());
-        let mut i = 0;
-        while let Some(found) = lower[i..].find(&want) {
-            let start = i + found;
-            let end = start + want.len();
-            let whole = !out[end..]
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'));
-            kept.push_str(&out[i..start]);
-            if !whole {
-                kept.push_str(&out[start..end]);
-            }
-            i = end;
-        }
-        kept.push_str(&out[i..]);
-        out = kept;
+        out = remove_handle(&out, &format!("@{handle}"));
     }
     out.lines()
         .map(|l| {
@@ -651,6 +672,16 @@ mod tests {
                 "kimdat546-mono"
             ),
             "please retry"
+        );
+        // A character that changes length when lowercased (İ) before the handle: no panic, and
+        // the text around the mention stays whole.
+        assert_eq!(
+            without_dot_mentions("İİİ @Kimdat546-Mono ok İ", "UDOT", "kimdat546-mono"),
+            "İİİ ok İ"
+        );
+        assert_eq!(
+            without_dot_mentions("İ@kimdat546-mono", "UDOT", "kimdat546-mono"),
+            "İ"
         );
         // Another member's look-alike handle is left as it is.
         assert_eq!(
