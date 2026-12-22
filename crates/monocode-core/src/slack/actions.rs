@@ -486,7 +486,12 @@ pub fn configure(shared: &Shared, input: &Value) -> Result<Value, String> {
         Some(_) => return Err("instructions must be text".into()),
     };
     let channel = id(input, "dotChannel")?;
-    let profile = text(input, "browserProfile")?;
+    // Unlike the ids, an empty profile is meaningful (Ardia's only profile): it clears the field.
+    let profile = match input.get("browserProfile") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.trim().to_owned()),
+        Some(_) => return Err("browserProfile must be text".into()),
+    };
     if profile.as_ref().is_some_and(|p| p.len() > 120) {
         return Err("browserProfile is too long".into());
     }
@@ -694,6 +699,9 @@ mod tests {
         assert_eq!(set["dot"]["userId"], "UDOT1");
         assert_eq!(set["dot"]["browserProfile"], "Default");
         assert_eq!(set["dot"]["instructions"], "");
+        let cleared = configure(&ctx.shared, &json!({"browserProfile": " "})).unwrap();
+        assert_eq!(cleared["dot"]["browserProfile"], "");
+        configure(&ctx.shared, &json!({"browserProfile": "Default"})).unwrap();
         assert!(configure(
             &ctx.shared,
             &json!({"instructions": "x".repeat(MAX_INSTRUCTIONS + 1)})

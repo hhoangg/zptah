@@ -156,6 +156,7 @@ async fn session(
     let url = tokio::task::spawn_blocking(move || {
         let identity = super::api::Client::new(super::bot_token(&vault2)?).auth_test()?;
         shared2.update(|s| s.identity = Some(identity))?;
+        super::refresh_owner(&vault2, &shared2);
         super::api::Client::new(super::app_token(&vault2)?).connections_open()
     })
     .await

@@ -74,8 +74,25 @@ pub fn test_connection(
 ) -> Result<watch::BotIdentity, String> {
     let identity = api::Client::new(bot_token(vault)?).auth_test()?;
     shared.update(|s| s.identity = Some(identity.clone()))?;
+    refresh_owner(vault, shared);
     drop(api::Client::new(app_token(vault)?).connections_open()?);
     Ok(identity)
+}
+
+/// Resolves the owner's user id with `auth.test` on the user token and stores it, so the owner's
+/// replies are trusted before any browser send. Called when the listener connects and by Test
+/// connection. A missing or failing token clears the stored id: a stale id would keep trusting the
+/// previous owner.
+pub fn refresh_owner(vault: &Vault, shared: &watch::Shared) {
+    let found = user_token(vault).and_then(|token| api::Client::new(token).auth_test());
+    store_owner(shared, found.map(|me| me.user_id));
+}
+
+fn store_owner(shared: &watch::Shared, found: Result<String, String>) {
+    let id = found.unwrap_or_default();
+    if shared.snapshot().owner_user_id != id {
+        let _ = shared.update(|s| s.owner_user_id = id);
+    }
 }
 
 /// The owner's user token from the vault.

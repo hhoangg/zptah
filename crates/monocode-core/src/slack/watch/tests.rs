@@ -388,3 +388,18 @@ fn a_corrupt_state_file_is_kept_aside_not_overwritten() {
         .collect();
     assert_eq!(kept.len(), 1);
 }
+
+#[test]
+fn the_owner_id_follows_the_user_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = Shared::open(path_in(dir.path()));
+    // A fresh install: the id is learned without any browser send.
+    super::super::store_owner(&shared, Ok("UOWN".into()));
+    assert_eq!(shared.snapshot().owner_user_id, "UOWN");
+    // Another person's token replaces it.
+    super::super::store_owner(&shared, Ok("UNEW".into()));
+    assert_eq!(shared.snapshot().owner_user_id, "UNEW");
+    // No token, or one that fails: the stale id is cleared, so nobody is trusted as the owner.
+    super::super::store_owner(&shared, Err("no token".into()));
+    assert_eq!(shared.snapshot().owner_user_id, "");
+}

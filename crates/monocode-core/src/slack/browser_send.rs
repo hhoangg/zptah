@@ -324,7 +324,7 @@ impl Ardia {
                 profile: only.id.clone(),
             }),
             [] => Err("Ardia has no profile.".into()),
-            _ => Err("Ardia has several profiles: set browserProfile with slack.config (the profile where you are signed in to Slack).".into()),
+            _ => Err("Ardia has several profiles: ask the owner to pick the profile where they are signed in to Slack in Settings > Integrations > Slack > Dot contact.".into()),
         }
     }
 

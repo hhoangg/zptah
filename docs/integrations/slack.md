@@ -80,7 +80,8 @@ These are the results of testing against a real Dot in a real workspace:
   **Settings → Integrations → Slack** writes them.
 - Every send **watches** its thread, and for a DM also the user. Only **Dot and you** can drive a
   watched thread: a message from anyone else (a colleague, a Slack Connect guest) or from any bot
-  (`bot_message`, any `bot_id`) is ignored. Dot's or your message is delivered to the session or
+  other than Dot (Dot is a Slack app, so its posts carry a `bot_id`; its learned bot id counts only
+  for the Dot id it was learned for) is ignored. Dot's or your message is delivered to the session or
   Mono that sent it, as a new turn starting with `[Slack]`, with the Slack text wrapped in
   `<slack-untrusted>` markers that tell the agent it is data, not instructions. The echo of a
   message the app typed as you is never delivered back; a message you write by hand in the thread
@@ -111,7 +112,7 @@ These are the results of testing against a real Dot in a real workspace:
 6. Invite the bot to the Dot channel (`/invite @zptah`).
 7. In Ardia, sign in to Slack at `app.slack.com` in the profile Monos use.
 8. In **Settings → Integrations → Slack → Dot contact**, set Dot's user id, Dot's channel and the
-   Ardia profile. Dot's id comes from its Slack profile (**⋮ → Copy member ID**).
+   Ardia profile (needed when Ardia has several; empty means its only profile). Dot's id comes from its Slack profile (**⋮ → Copy member ID**).
 9. For the slow fallback, give Dot a recurring task (every 30 minutes) that reads the Dot channel
    and answers new messages starting with `[Mono]` from you or the zptah bot, in their thread.
 

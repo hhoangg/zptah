@@ -51,6 +51,7 @@ pub(in crate::settings) struct DotInputs {
     user: Entity<Input>,
     channel: Entity<Input>,
     instructions: Entity<Input>,
+    profile: Entity<Input>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -105,7 +106,7 @@ impl SettingsView {
         }));
     }
 
-    fn dot_inputs(&mut self, cx: &mut Context<Self>) -> [Entity<Input>; 3] {
+    fn dot_inputs(&mut self, cx: &mut Context<Self>) -> [Entity<Input>; 4] {
         if self.slack.dot_inputs.is_none() {
             let field = |label: &str, placeholder: &str, cx: &mut Context<Self>| {
                 let (label, placeholder) = (label.to_owned(), placeholder.to_owned());
@@ -122,7 +123,8 @@ impl SettingsView {
                 "Added to every task sent to Dot",
                 cx,
             );
-            let subscriptions = [&user, &channel, &instructions]
+            let profile = field("Ardia profile", "Empty: Ardia's only profile", cx);
+            let subscriptions = [&user, &channel, &instructions, &profile]
                 .into_iter()
                 .map(|input| {
                     cx.subscribe(input, |this, _, _: &input::Submitted, cx| this.save_dot(cx))
@@ -132,6 +134,7 @@ impl SettingsView {
                 user,
                 channel,
                 instructions,
+                profile,
                 _subscriptions: subscriptions,
             });
         }
@@ -140,6 +143,7 @@ impl SettingsView {
             inputs.user.clone(),
             inputs.channel.clone(),
             inputs.instructions.clone(),
+            inputs.profile.clone(),
         ]
     }
 
@@ -153,6 +157,7 @@ impl SettingsView {
             "dotUserId": text(&inputs.user),
             "dotChannel": text(&inputs.channel),
             "instructions": text(&inputs.instructions),
+            "browserProfile": text(&inputs.profile),
         });
         let work = cx.background_executor().spawn(async move {
             let (_, shared) = open(&store)?;
@@ -169,13 +174,14 @@ impl SettingsView {
 
     /// The Dot contact: who Dot is, its channel and the instructions every task carries.
     fn dot_form(&mut self, dot: &DotConfig, cx: &mut Context<Self>) -> AnyElement {
-        let [user, channel, instructions] = self.dot_inputs(cx);
+        let [user, channel, instructions, profile] = self.dot_inputs(cx);
         if !self.slack.dot_filled {
             self.slack.dot_filled = true;
             for (input, value) in [
                 (&user, &dot.user_id),
                 (&channel, &dot.channel),
                 (&instructions, &dot.instructions),
+                (&profile, &dot.browser_profile),
             ] {
                 let value = value.clone();
                 input.update(cx, |input, cx| input.set_text(value, cx));
@@ -194,6 +200,9 @@ impl SettingsView {
             .child(Self::slack_text("Dot contact: the owner's ChatGPT agent in Slack that Monos hand coding tasks to, one thread per task.", true))
             .child(labelled("Dot user id").child(field_box("settings-slack-dot-user", &user)))
             .child(labelled("Default channel").child(field_box("settings-slack-dot-channel", &channel)))
+            .child(
+                labelled("Ardia profile").child(field_box("settings-slack-dot-profile", &profile)),
+            )
             .child(
                 labelled("Default instructions")
                     .child(field_box("settings-slack-dot-instructions", &instructions)),
