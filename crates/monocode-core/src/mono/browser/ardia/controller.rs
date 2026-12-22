@@ -35,6 +35,15 @@ const WATCH_RETRIES: u32 = 3;
 /// How many times ending a session looks again for tabs opened while it was closing them.
 const MAX_END_ROUNDS: usize = 5;
 
+mod health;
+#[cfg(test)]
+pub(crate) use health::restart_once;
+pub use health::{
+    down_body, restart_in_background, status, take_down_notices, DownNotice, Health, CALL_TIMEOUT,
+    CONFIRM_TIMEOUT, DOWN_TITLE, HEALTH_TIMEOUT, PING_AFTER, READ_CALL_TIMEOUT,
+    STALE_SESSION_MINUTES,
+};
+
 // ---- readiness ----
 
 /// The first readiness check that fails, with the step that fixes it (spec section 2).
@@ -213,6 +222,35 @@ struct Inner {
     /// Ardia was the frontmost application when the last launch or call started: it is never
     /// pulled away from then.
     was_active_at_start: bool,
+    /// What callers (and the Slack fallback) read: up, restarting or down ([`Controller::health`]).
+    health: Health,
+    /// When Ardia last answered (a `hello` or a browser command). A call pings first when this is
+    /// older than [`PING_AFTER`].
+    last_ok_ms: u64,
+    /// When zptah last restarted Ardia (a second restart waits [`health::RESTART_COOLDOWN_MS`]).
+    last_restart_ms: Option<u64>,
+    /// Desktop notices of an outage, taken by the shell ([`take_down_notices`]).
+    notices: Vec<DownNotice>,
+    /// The Mono that used the browser last (a web push needs a Mono to open).
+    last_mono: Option<String>,
+    /// The app session of the last browser call (the desktop notice follows its project's rules).
+    last_app_session: Option<i64>,
+    /// When the user was last told Ardia is down (at most once per down cooldown).
+    last_notice_ms: Option<u64>,
+    /// Whether the user was told about the current outage (cleared when Ardia answers again).
+    outage_told: bool,
+    /// This zptah instance's tag in Ardia session names (from its data folder), so two apps that
+    /// share one Ardia (the installed app and a dev build) never end each other's sessions.
+    /// Empty until the state file is set (tests).
+    instance: String,
+    /// Sessions whose end did not finish (Ardia was gone): their tabs are closed at the next
+    /// good check or sweep.
+    pending_end: BTreeSet<String>,
+    /// When each session last made a call, and its turn key: an unused session is ended
+    /// ([`Controller::sweep_stale_sessions`]).
+    session_used: HashMap<String, (u64, String)>,
+    /// The installed Ardia version zptah already restarted for (never twice for one version).
+    update_restarted_for: Option<String>,
 }
 
 /// See the module docs. One per process in the app ([`controller`]); tests build their own.
@@ -281,6 +319,18 @@ impl Controller {
                 quiet_until_ms: 0,
                 restore_to: None,
                 was_active_at_start: false,
+                health: Health::Unknown,
+                last_ok_ms: 0,
+                last_restart_ms: None,
+                notices: Vec::new(),
+                last_mono: None,
+                last_app_session: None,
+                last_notice_ms: None,
+                outage_told: false,
+                instance: String::new(),
+                pending_end: BTreeSet::new(),
+                session_used: HashMap::new(),
+                update_restarted_for: None,
             }),
             quit_done: Condvar::new(),
             launch_lock: Mutex::new(()),
@@ -325,6 +375,7 @@ impl Controller {
             .and_then(|v| serde_json::from_value(v["tabs"].clone()).ok())
             .unwrap_or_default();
         inner.persisted.extend(saved);
+        inner.instance = instance_tag(&path);
         inner.state_file = Some(path);
         inner.cleanup_due = true;
         save_tabs(&inner);
@@ -359,12 +410,27 @@ impl Controller {
         self.lock().epoch += 1;
     }
 
+    /// This instance's tag in Ardia session names (see `Inner::instance`).
+    pub fn instance(&self) -> String {
+        self.lock().instance.clone()
+    }
+
     fn hello(&self) -> Result<LiveInfo, Failure> {
+        self.hello_within(super::runner::QUICK_TIMEOUT)
+    }
+
+    /// `hello` with its own timeout: the health ping uses [`HEALTH_TIMEOUT`], so a hung Ardia is
+    /// found in seconds.
+    fn hello_within(&self, timeout: Duration) -> Result<LiveInfo, Failure> {
         let params = json!({"protocol": MIN_PROTOCOL, "caller": {"name": "zptah", "app": "zptah"}});
-        let reply = self.cli.call("hello", &params);
+        let reply = self.cli.call_timeout("hello", &params, timeout);
         // No process ran when the call's time was spent: nothing was learned about Ardia.
         if !matches!(reply, Err(Failure::BudgetSpent)) {
-            self.lock().up = !matches!(reply, Err(Failure::Unreachable(_) | Failure::NotInstalled));
+            let mut inner = self.lock();
+            inner.up = !matches!(reply, Err(Failure::Unreachable(_) | Failure::NotInstalled));
+            if reply.is_ok() {
+                inner.last_ok_ms = (self.clock)();
+            }
         }
         let reply = reply?;
         Ok(LiveInfo {
@@ -391,16 +457,41 @@ impl Controller {
 
     /// The live checks only when Ardia is already up (the Browser tab's Try again).
     pub fn check_live(&self, profile: &str, launch: bool) -> Result<LiveInfo, Readiness> {
-        let _one = self.launch_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = self.launch_guard().ok_or(Readiness::TimedOut)?;
         self.static_check(profile)?;
-        let info = match self.hello() {
+        let info = match self.hello_within(HEALTH_TIMEOUT) {
             Ok(info) => info,
             Err(Failure::Unreachable(_)) => {
                 self.lose_ardia();
                 if !launch || !self.platform.can_launch() {
                     return Err(Readiness::NotRunning);
                 }
-                self.launch_and_wait()?
+                // Down right after a restart that did not bring it back: no new launch per call
+                // (the user was told and can choose Restart Ardia).
+                if self.down_after_recent_restart() {
+                    return Err(Readiness::DidntStart);
+                }
+                let info = self
+                    .launch_and_wait()
+                    .inspect_err(|why| self.launch_failed(why))?;
+                // Browse daemons of the Ardia that went away fail until closed.
+                self.reset_browse_sessions(&self.known_sessions());
+                info
+            }
+            // Ardia is running but does not answer a 5 s ping: it may be hung (or stopped).
+            Err(Failure::TimedOut) if launch && self.platform.can_launch() => {
+                // One slow answer is not a hang (a heavy page, a machine under load, a wake from
+                // sleep): ask again after a short pause, waiting the full 15 s.
+                std::thread::sleep(self.poll_every.min(Duration::from_secs(2)));
+                match self.hello_within(CONFIRM_TIMEOUT) {
+                    Ok(info) => info,
+                    // Confirmed hung. Only an Ardia zptah may quit unasked is restarted; the
+                    // user's own is reported and left to them (`restart_locked`).
+                    Err(_) => self.restart_locked(
+                        "Ardia did not answer two health checks (5 s, then 15 s).",
+                        false,
+                    )?,
+                }
             }
             Err(Failure::BudgetSpent) => return Err(Readiness::TimedOut),
             Err(other) => {
@@ -420,7 +511,9 @@ impl Controller {
             return Err(Readiness::ProfileMissing);
         }
         self.lock().live = Some(info.clone());
+        self.mark_up();
         self.close_leftovers();
+        self.finish_pending_ends();
         Ok(info)
     }
 
@@ -596,7 +689,7 @@ impl Controller {
     /// Starts Ardia in the background when it is closed (the Browser tab's button). `Ok(true)`:
     /// zptah started it now.
     pub fn start_now(&self) -> Result<bool, Readiness> {
-        let _one = self.launch_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = self.launch_guard().ok_or(Readiness::TimedOut)?;
         match self.hello() {
             Ok(_) | Err(Failure::ControlOff) => {
                 self.mark_running();
@@ -984,6 +1077,9 @@ impl Controller {
         inner.sessions.clear();
         inner.session_monos.clear();
         inner.cleanup_due = true;
+        // Every tab is a leftover now (closed by `close_leftovers`).
+        inner.pending_end.clear();
+        inner.session_used.clear();
     }
 
     /// The app quits. An Ardia zptah started is asked to quit first (instant): its tabs stay in
@@ -1154,7 +1250,11 @@ impl Controller {
         for _ in 0..MAX_END_ROUNDS {
             for id in &tabs {
                 if self.close_tab(session, id).is_err() {
-                    // Ardia is gone: the ids stay in the file for the next live check.
+                    // Ardia is gone: the ids stay in the file, and the session is ended again at
+                    // the next good check or sweep (never left open for good).
+                    if profile.is_none() {
+                        self.lock().pending_end.insert(session.to_owned());
+                    }
                     return;
                 }
             }
@@ -1166,6 +1266,10 @@ impl Controller {
         let mut inner = self.lock();
         if inner.sessions.get(session).is_some_and(|t| t.is_empty()) {
             inner.sessions.remove(session);
+        }
+        if profile.is_none() {
+            inner.pending_end.remove(session);
+            inner.session_used.remove(session);
         }
     }
 
@@ -1244,6 +1348,13 @@ enum QuitRefused {
 }
 
 /// Writes the tab ids through a temporary file, so a crash never leaves half a file.
+/// A short tag of the instance's state file path (its data folder).
+fn instance_tag(path: &std::path::Path) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(path.to_string_lossy().as_bytes());
+    digest.iter().take(3).map(|b| format!("{b:02x}")).collect()
+}
+
 fn save_tabs(inner: &Inner) {
     let Some(path) = &inner.state_file else {
         return;
@@ -1307,6 +1418,8 @@ pub fn controller() -> &'static Arc<Controller> {
                 return;
             };
             controller.idle_tick();
+            controller.sweep_stale_sessions();
+            controller.update_tick();
         });
         controller
     })
