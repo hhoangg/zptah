@@ -214,37 +214,59 @@ fn close_member_list(driver: &dyn Driver, target: &str, typed: &str) -> Result<(
     Ok(())
 }
 
-/// The messages typed as the owner in the last [`OWN_ECHO_WINDOW`]: (channel, text key, typed at).
-/// Their own Socket Mode event is not a reply, so the listener drops it (it can arrive before the
-/// send has found and registered the message).
-static OWN_SENDS: std::sync::Mutex<Vec<(String, String, Instant)>> =
-    std::sync::Mutex::new(Vec::new());
+/// A message typed as the owner and not yet seen coming back.
+struct OwnSend {
+    channel: String,
+    /// The thread it was typed into; `None` for a new root.
+    thread: Option<String>,
+    /// The owner's user id, who the echo comes from.
+    user: String,
+    text: String,
+    at: Instant,
+}
+
+/// The messages typed as the owner in the last [`OWN_ECHO_WINDOW`]. Their own Socket Mode event is
+/// not a reply, so the listener drops it (it can arrive before the send has found and registered
+/// the message). The echo must match channel, thread, sender and text, so the owner's other
+/// messages are never swallowed.
+static OWN_SENDS: std::sync::Mutex<Vec<OwnSend>> = std::sync::Mutex::new(Vec::new());
 const OWN_ECHO_WINDOW: Duration = Duration::from_secs(90);
 
-/// Notes a message about to be typed as the owner in `channel`.
-pub fn expect_own(channel: &str, typed: &str) {
+/// Notes a message about to be typed as `user` (the owner) in `channel`, in `thread` when given.
+pub fn expect_own(channel: &str, thread: Option<&str>, user: &str, typed: &str) {
     let want: String = letters(typed).chars().take(40).collect();
-    if want.is_empty() {
+    if want.is_empty() || user.is_empty() {
         return;
     }
     let mut own = OWN_SENDS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    own.retain(|(_, _, at)| at.elapsed() < OWN_ECHO_WINDOW);
-    own.push((channel.to_owned(), want, Instant::now()));
+    own.retain(|s| s.at.elapsed() < OWN_ECHO_WINDOW);
+    own.push(OwnSend {
+        channel: channel.to_owned(),
+        thread: thread.map(str::to_owned),
+        user: user.to_owned(),
+        text: want,
+        at: Instant::now(),
+    });
 }
 
-/// Whether `msg` is the echo of a message typed as the owner (taken once).
+/// Whether `msg` is the echo of a message typed as the owner (taken once): same channel, thread
+/// and sender, the typed text, and within [`OWN_ECHO_WINDOW`] of the send.
 pub fn take_own(msg: &super::events::Incoming) -> bool {
     let mut own = OWN_SENDS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    own.retain(|(_, _, at)| at.elapsed() < OWN_ECHO_WINDOW);
+    own.retain(|s| s.at.elapsed() < OWN_ECHO_WINDOW);
     let text = letters(&unescape(&msg.text));
-    match own
-        .iter()
-        .position(|(channel, want, _)| *channel == msg.channel && text.contains(want.as_str()))
-    {
+    // A root echo carries no thread (or its own ts as thread).
+    let in_thread = msg.thread_ts.as_deref().filter(|t| *t != msg.ts);
+    match own.iter().position(|s| {
+        s.channel == msg.channel
+            && s.thread.as_deref() == in_thread
+            && s.user == msg.user
+            && text.contains(s.text.as_str())
+    }) {
         Some(at) => {
             own.remove(at);
             true
@@ -671,16 +693,34 @@ mod tests {
             find_posted(&messages, "UOWN", "12.0", "please do X & Y", "UDOT"),
             None
         );
-        // The echo of a message typed as the owner is recognised once, in its channel only.
-        expect_own("C9", "please do X & Y");
-        let echo = |channel: &str| crate::slack::events::Incoming {
-            channel: channel.into(),
-            text: "please do X &amp; Y".into(),
-            ..Default::default()
-        };
-        assert!(!take_own(&echo("C8")));
-        assert!(take_own(&echo("C9")));
-        assert!(!take_own(&echo("C9")));
+        // The echo of a message typed as the owner is recognised once, in its channel, thread and
+        // from the owner only.
+        expect_own("C9", Some("7.0"), "UOWN", "please do X & Y");
+        let echo =
+            |channel: &str, thread: Option<&str>, user: &str| crate::slack::events::Incoming {
+                channel: channel.into(),
+                user: user.into(),
+                thread_ts: thread.map(str::to_owned),
+                ts: "8.0".into(),
+                text: "please do X &amp; Y".into(),
+                ..Default::default()
+            };
+        assert!(!take_own(&echo("C8", Some("7.0"), "UOWN")));
+        assert!(!take_own(&echo("C9", None, "UOWN")), "another thread");
+        assert!(
+            !take_own(&echo("C9", Some("6.0"), "UOWN")),
+            "another thread"
+        );
+        assert!(
+            !take_own(&echo("C9", Some("7.0"), "UELSE")),
+            "another sender"
+        );
+        assert!(take_own(&echo("C9", Some("7.0"), "UOWN")));
+        assert!(!take_own(&echo("C9", Some("7.0"), "UOWN")));
+        // A root echo has no thread, or its own ts.
+        expect_own("C9", None, "UOWN", "please do X & Y");
+        assert!(!take_own(&echo("C9", Some("7.0"), "UOWN")));
+        assert!(take_own(&echo("C9", Some("8.0"), "UOWN")));
         // Text with nothing to match on never claims some other message of the owner.
         assert_eq!(find_posted(&messages, "UOWN", "10.0", "👍", "UDOT"), None);
     }

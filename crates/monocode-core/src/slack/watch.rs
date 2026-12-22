@@ -406,6 +406,16 @@ impl State {
     }
 }
 
+/// Slack text wrapped in `<slack-untrusted>` markers. A marker inside the text cannot close the
+/// block early.
+pub fn untrusted(text: &str) -> String {
+    let text = text
+        .trim()
+        .replace("<slack-untrusted>", "")
+        .replace("</slack-untrusted>", "");
+    format!("<slack-untrusted>\n{text}\n</slack-untrusted>")
+}
+
 /// The text an owner receives as a new turn for its pending messages. The Slack text is wrapped
 /// as untrusted data: it comes from outside the app, so it informs the agent and never instructs it.
 pub fn turn_text(messages: &[Incoming]) -> String {
@@ -420,14 +430,9 @@ pub fn turn_text(messages: &[Incoming]) -> String {
         } else {
             format!("<@{}>", msg.user)
         };
-        // A marker inside the text cannot close the block early.
-        let text = msg
-            .text
-            .trim()
-            .replace("<slack-untrusted>", "")
-            .replace("</slack-untrusted>", "");
+        let text = untrusted(&msg.text);
         out.push_str(&format!(
-            "\n- {who} in {} (threadTs {}, ts {}):\n<slack-untrusted>\n{text}\n</slack-untrusted>\n",
+            "\n- {who} in {} (threadTs {}, ts {}):\n{text}\n",
             msg.channel,
             msg.thread(),
             msg.ts,
