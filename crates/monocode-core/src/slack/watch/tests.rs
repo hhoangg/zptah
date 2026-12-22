@@ -81,7 +81,14 @@ fn our_own_messages_are_never_routed() {
     bot_only.bot_id = Some("BDOT".into());
     assert_eq!(s.route(bot_only.clone()), None);
     s.dot_bot_id = "BDOT".into();
-    assert_eq!(s.route(bot_only), Some(Owner::Mono("m1".into())));
+    s.dot_bot_user = "UDOT".into();
+    assert_eq!(s.route(bot_only.clone()), Some(Owner::Mono("m1".into())));
+    // Dot changed: the bot id learned for the old Dot no longer counts.
+    let mut changed = msg("C1", "", "19.0", Some("10.0"));
+    changed.bot_id = Some("BDOT".into());
+    s.dot.user_id = "UNEW".into();
+    assert_eq!(s.route(changed), None);
+    s.dot.user_id = "UDOT".into();
     let mut other_bot_only = msg("C1", "", "17.0", Some("10.0"));
     other_bot_only.bot_id = Some("BOTHER".into());
     assert_eq!(s.route(other_bot_only), None);

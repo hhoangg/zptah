@@ -17,6 +17,9 @@ These are the results of testing against a real Dot in a real workspace:
   then answers in the thread in about 30 seconds.
 - **Reading Dot's replies with the bot token works** (`conversations.replies`, and the Socket Mode
   events that the listener receives).
+  Dot's events can carry only its bot id, so the bot id is learned from a browser send to Dot and
+  is trusted only for the Dot user id it was learned for. Changing Dot, or a send that falls back
+  to the bot, does not learn it: send once through the browser to the new Dot.
 - **Slow fallback:** Dot has a recurring task that runs every 30 minutes (the minimum). It reads the
   Dot channel and answers new messages that start with `[Mono]`, from the owner or the zptah bot,
   in their thread. In the measured case the reply came 342 seconds after a post made just before a

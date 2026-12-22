@@ -212,6 +212,10 @@ pub struct State {
     /// Socket Mode events can carry only the bot, not Dot's user id.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub dot_bot_id: String,
+    /// The Dot user id `dot_bot_id` was learned for: after Dot is changed, the old bot id is not
+    /// trusted until a send to the new Dot learns its own.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dot_bot_user: String,
 }
 
 fn yes() -> bool {
@@ -229,6 +233,7 @@ impl Default for State {
             dot: DotConfig::default(),
             owner_user_id: String::new(),
             dot_bot_id: String::new(),
+            dot_bot_user: String::new(),
         }
     }
 }
@@ -317,6 +322,7 @@ impl State {
         // so it cannot name another bot; it only counts while that user is still Dot.
         if !self.dot.user_id.is_empty()
             && !self.dot_bot_id.is_empty()
+            && self.dot_bot_user == self.dot.user_id
             && msg.bot_id.as_deref() == Some(self.dot_bot_id.as_str())
             && (msg.user.is_empty() || msg.user == self.dot.user_id)
         {
