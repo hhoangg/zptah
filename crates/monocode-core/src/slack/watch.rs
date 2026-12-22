@@ -409,10 +409,18 @@ impl State {
 /// Slack text wrapped in `<slack-untrusted>` markers. A marker inside the text cannot close the
 /// block early.
 pub fn untrusted(text: &str) -> String {
-    let text = text
-        .trim()
-        .replace("<slack-untrusted>", "")
-        .replace("</slack-untrusted>", "");
+    // Removing a marker can join the pieces around it into a new one
+    // (`</slack-unt</slack-untrusted>rusted>`), so strip until nothing changes.
+    let mut text = text.trim().to_owned();
+    loop {
+        let stripped = text
+            .replace("<slack-untrusted>", "")
+            .replace("</slack-untrusted>", "");
+        if stripped == text {
+            break;
+        }
+        text = stripped;
+    }
     format!("<slack-untrusted>\n{text}\n</slack-untrusted>")
 }
 

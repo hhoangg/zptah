@@ -17,6 +17,7 @@
 use super::api::{self, Client};
 use super::browser_send;
 use super::watch::{self, DotConfig, Owner, Shared, Watch, SLOW_WAIT_SECS};
+use crate::mono::browser::ardia;
 use crate::mono::vault::Vault;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -472,6 +473,18 @@ pub const MAX_INSTRUCTIONS: usize = 2000;
 /// What Settings saves (never reachable by an agent: `slack.config` only reads): sets the fields
 /// given (an empty `instructions` clears them), answers the whole Dot contact.
 pub fn configure(shared: &Shared, input: &Value) -> Result<Value, String> {
+    configure_with(shared, input, &browser_send::profiles)
+}
+
+/// [`configure`] with the way Ardia's profiles are listed given, so the profile check can be tested.
+/// A profile that is not an id or name of a listed profile, or names two, is refused and nothing is
+/// saved. When Ardia cannot be asked (not running) the text is saved and the answer says it was not
+/// checked.
+pub fn configure_with(
+    shared: &Shared,
+    input: &Value,
+    list_profiles: &dyn Fn() -> Result<Vec<ardia::ArdiaProfile>, String>,
+) -> Result<Value, String> {
     // An empty `dotUserId` clears Dot's user id (the Settings field was emptied); absent leaves it.
     let user = match input.get("dotUserId") {
         Some(Value::String(s)) if s.trim().is_empty() => Some(String::new()),
@@ -489,7 +502,11 @@ pub fn configure(shared: &Shared, input: &Value) -> Result<Value, String> {
         }
         Some(_) => return Err("instructions must be text".into()),
     };
-    let channel = id(input, "dotChannel")?;
+    // Like Dot's id, an emptied channel clears the value; absent leaves it.
+    let channel = match input.get("dotChannel") {
+        Some(Value::String(s)) if s.trim().is_empty() => Some(String::new()),
+        _ => id(input, "dotChannel")?,
+    };
     // Unlike the ids, an empty profile is meaningful (Ardia's only profile): it clears the field.
     let profile = match input.get("browserProfile") {
         None | Some(Value::Null) => None,
@@ -498,6 +515,18 @@ pub fn configure(shared: &Shared, input: &Value) -> Result<Value, String> {
     };
     if profile.as_ref().is_some_and(|p| p.len() > 120) {
         return Err("browserProfile is too long".into());
+    }
+    let mut note = None;
+    if let Some(wanted) = profile.as_deref().filter(|p| !p.is_empty()) {
+        match list_profiles() {
+            Ok(list) => {
+                browser_send::pick_profile(wanted, &list)?;
+            }
+            Err(_) => note = Some(
+                "Ardia is not running, so the profile was not checked. Test connection checks it."
+                    .to_owned(),
+            ),
+        }
     }
     let dot = shared.update(|s| {
         if let Some(instructions) = instructions {
@@ -514,7 +543,7 @@ pub fn configure(shared: &Shared, input: &Value) -> Result<Value, String> {
         }
         s.dot.clone()
     })?;
-    Ok(json!({"dot": dot}))
+    Ok(json!({"dot": dot, "profileNote": note}))
 }
 
 /// The thread's messages after `since`, each marked `ours` when the bot posted it.
@@ -726,6 +755,66 @@ mod tests {
         let first = out[0]["text"].as_str().unwrap();
         assert_eq!(first.matches("</slack-untrusted>").count(), 1);
         assert_eq!(out[1]["ours"], json!(true));
+    }
+
+    fn listed() -> Result<Vec<ardia::ArdiaProfile>, String> {
+        let p = |id: &str, name: &str| ardia::ArdiaProfile {
+            id: id.into(),
+            name: name.into(),
+        };
+        Ok(vec![
+            p("default", "Default"),
+            p("p-w-1", "Work"),
+            p("p-w-2", "work"),
+        ])
+    }
+
+    /// `configure` against a fixed list of Ardia profiles (never the real Ardia).
+    fn configure(shared: &Shared, input: &Value) -> Result<Value, String> {
+        configure_with(shared, input, &listed)
+    }
+
+    #[test]
+    fn the_ardia_profile_is_checked_when_it_is_saved() {
+        let (_dir, ctx) = ctx();
+        // A name (any case) or an id is saved as typed.
+        for ok in ["default", "DEFAULT", "p-w-1"] {
+            let saved = configure(&ctx.shared, &json!({"browserProfile": ok})).unwrap();
+            assert_eq!(saved["dot"]["browserProfile"], ok);
+        }
+        // Unknown and ambiguous names are refused and the old value stays.
+        let unknown = configure(&ctx.shared, &json!({"browserProfile": "Home"})).unwrap_err();
+        assert!(unknown.contains("no profile named 'Home'"), "{unknown}");
+        let ambiguous = configure(&ctx.shared, &json!({"browserProfile": "Work"})).unwrap_err();
+        assert!(
+            ambiguous.contains("p-w-1") && ambiguous.contains("p-w-2"),
+            "{ambiguous}"
+        );
+        assert_eq!(ctx.shared.snapshot().dot.browser_profile, "p-w-1");
+        // Ardia not running: saved, and the answer says it was not checked.
+        let down = |_: ()| -> Result<Vec<ardia::ArdiaProfile>, String> { Err("down".into()) };
+        let saved = configure_with(
+            &ctx.shared,
+            &json!({"browserProfile": "Home"}),
+            &|| down(()),
+        )
+        .unwrap();
+        assert!(saved["profileNote"]
+            .as_str()
+            .unwrap()
+            .contains("not checked"));
+        assert_eq!(saved["dot"]["browserProfile"], "Home");
+    }
+
+    #[test]
+    fn an_emptied_default_channel_clears_it_but_an_absent_one_keeps_it() {
+        let (_dir, ctx) = ctx();
+        configure(&ctx.shared, &json!({"dotChannel": "CDOT1"})).unwrap();
+        configure(&ctx.shared, &json!({"instructions": "x"})).unwrap();
+        assert_eq!(ctx.shared.snapshot().dot.channel, "CDOT1");
+        let cleared = configure(&ctx.shared, &json!({"dotChannel": "  "})).unwrap();
+        assert_eq!(cleared["dot"]["channel"], "");
+        assert_eq!(ctx.shared.snapshot().dot.channel, "");
     }
 
     #[test]

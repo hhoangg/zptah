@@ -156,11 +156,14 @@ async fn session(
     let url = tokio::task::spawn_blocking(move || {
         let identity = super::api::Client::new(super::bot_token(&vault2)?).auth_test()?;
         shared2.update(|s| s.identity = Some(identity))?;
-        super::refresh_owner(&vault2, &shared2);
-        super::api::Client::new(super::app_token(&vault2)?).connections_open()
+        let _ = super::refresh_owner(&vault2, &shared2);
+        let stamp = super::owner_stamp(&vault2);
+        let url = super::api::Client::new(super::app_token(&vault2)?).connections_open()?;
+        Ok::<_, String>((url, stamp))
     })
     .await
     .map_err(|_| "the listener stopped".to_owned())??;
+    let (url, mut owner_stamp) = url;
     let (mut socket, _) = tokio_tungstenite::connect_async(url.as_str())
         .await
         .map_err(|e| format!("could not connect to Slack ({})", short(&e.to_string())))?;
@@ -169,6 +172,14 @@ async fn session(
         if stop.load(Ordering::SeqCst) || !shared.snapshot().enabled {
             let _ = socket.close(None).await;
             return Ok(());
+        }
+        // A changed or removed user token must not keep the old owner trusted until a reconnect.
+        let now = super::owner_stamp(vault);
+        if now != owner_stamp {
+            owner_stamp = now;
+            let (vault2, shared2) = (vault.clone(), shared.clone());
+            let _ =
+                tokio::task::spawn_blocking(move || super::refresh_owner(&vault2, &shared2)).await;
         }
         let frame = match tokio::time::timeout(TICK, socket.next()).await {
             Err(_) => continue,

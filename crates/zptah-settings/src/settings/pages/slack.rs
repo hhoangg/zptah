@@ -123,7 +123,7 @@ impl SettingsView {
                 "Added to every task sent to Dot",
                 cx,
             );
-            let profile = field("Ardia profile", "Empty: Ardia's only profile", cx);
+            let profile = field("Ardia profile", "Name or id; empty: the only profile", cx);
             let subscriptions = [&user, &channel, &instructions, &profile]
                 .into_iter()
                 .map(|input| {
@@ -166,7 +166,10 @@ impl SettingsView {
         self.slack.dot_task = Some(cx.spawn(async move |this, cx| {
             let saved = work.await;
             let _ = this.update(cx, |this, cx| {
-                this.slack.dot_saved = Some(saved.map(|_| "Saved.".to_owned()));
+                this.slack.dot_saved = Some(saved.map(|done| match done["profileNote"].as_str() {
+                    Some(note) => format!("Saved. {note}"),
+                    None => "Saved.".to_owned(),
+                }));
                 this.refresh_slack(cx);
             });
         }));
@@ -249,7 +252,7 @@ impl SettingsView {
         self.slack.testing = true;
         let work = cx.background_executor().spawn(async move {
             let (vault, shared) = open(&store)?;
-            slack::test_connection(&vault, &shared).map(|me| identity_line(&me))
+            slack::test_connection(&vault, &shared).map(|report| report.line(&identity_line))
         });
         self.slack.test_task = Some(cx.spawn(async move |this, cx| {
             let result = work.await.map_err(|e| slack::redact(&e));
@@ -333,7 +336,7 @@ impl SettingsView {
         ));
         let identity = match (&self.slack.test, &info.identity) {
             (Some(Err(error)), _) => error.clone(),
-            (Some(Ok(line)), _) => format!("Connected as {line}"),
+            (Some(Ok(line)), _) => line.clone(),
             (None, Some(me)) => identity_line(me),
             (None, None) => "Not tested yet".into(),
         };

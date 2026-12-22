@@ -76,7 +76,7 @@ These are the results of testing against a real Dot in a real workspace:
     expect the reply within about 35 minutes and must not resend. If the message was sent but
     could not be found with the API, nothing is posted a second time and the call answers an error.
 - `slack.config {}` answers Dot's user id, its channel, the Ardia profile where you are signed in
-  to Slack (empty: Ardia's only profile) and the default instructions. It takes no fields: only
+  to Slack (a name or id; empty: Ardia's only profile) and the default instructions. It takes no fields: only
   **Settings → Integrations → Slack** writes them.
 - Every send **watches** its thread, and for a DM also the user. Only **Dot and you** can drive a
   watched thread: a message from anyone else (a colleague, a Slack Connect guest) or from any bot
@@ -108,11 +108,18 @@ These are the results of testing against a real Dot in a real workspace:
 4. In zptah, open **Settings → Vault** and add these entries, with exactly these names:
    `slack-bot-token` (`xoxb-…`), `slack-app-token` (`xapp-…`) and `slack-user-token` (`xoxp-…`).
 5. Open **Settings → Integrations → Slack**, choose **Test connection**, and keep **Listen for
-   replies** on.
+   replies** on. The line it shows names the bot, the owner (the user token's identity, or why it
+   is unknown: then owner replies are dropped) and Dot's Ardia profile. The owner is read again
+   when the listener connects, when you change or remove `slack-user-token` in the Vault, and by
+   Test connection.
 6. Invite the bot to the Dot channel (`/invite @zptah`).
 7. In Ardia, sign in to Slack at `app.slack.com` in the profile Monos use.
 8. In **Settings → Integrations → Slack → Dot contact**, set Dot's user id, Dot's channel and the
-   Ardia profile (needed when Ardia has several; empty means its only profile). Dot's id comes from its Slack profile (**⋮ → Copy member ID**).
+   **Ardia profile**. Type the profile's name as Ardia shows it (for example `Main`, any case) or
+   its id; empty means Ardia's only profile, which is an error when Ardia has several. Saving
+   checks the text against Ardia's profiles: an unknown name or one shared by two profiles is
+   refused with the names to pick from. When Ardia is not running the text is saved unchecked and
+   **Test connection** checks it later. Dot's id comes from its Slack profile (**⋮ → Copy member ID**).
 9. For the slow fallback, give Dot a recurring task (every 30 minutes) that reads the Dot channel
    and answers new messages starting with `[Mono]` from you or the zptah bot, in their thread.
 

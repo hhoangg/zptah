@@ -5,7 +5,7 @@
 //! so its thread can be watched.
 //!
 //! The browser part sits behind [`Driver`], so the sequence is tested without a browser.
-use crate::mono::browser::ardia::{self, runner::Failure};
+use crate::mono::browser::ardia::{self, runner::Failure, ArdiaProfile};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
@@ -331,23 +331,63 @@ fn failure(what: &str, failure: Failure) -> String {
     format!("Ardia could not {what}: {}", failure.text())
 }
 
-impl Ardia {
-    /// The profile to use: the configured one, else Ardia's only profile.
-    pub fn resolve(configured: &str) -> Result<Self, String> {
-        if !configured.trim().is_empty() {
-            return Ok(Self {
-                profile: configured.trim().to_owned(),
-            });
-        }
-        let controller = ardia::controller();
-        let profiles = controller.profiles().map_err(|r| r.message())?;
-        match profiles.as_slice() {
-            [only] => Ok(Self {
-                profile: only.id.clone(),
-            }),
+/// Ardia's profiles, or why they cannot be listed (Ardia is not running, for one).
+pub fn profiles() -> Result<Vec<ArdiaProfile>, String> {
+    ardia::controller().profiles().map_err(|r| r.message())
+}
+
+/// The id of the profile `configured` means. It is an id or a name as Ardia shows it (compared
+/// without case); empty means Ardia's only profile. An unknown or ambiguous name is an error that
+/// says what to type instead.
+pub fn pick_profile(configured: &str, profiles: &[ArdiaProfile]) -> Result<String, String> {
+    let want = configured.trim();
+    let names = || {
+        profiles
+            .iter()
+            .map(|p| format!("'{}'", if p.name.is_empty() { &p.id } else { &p.name }))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if want.is_empty() {
+        return match profiles {
+            [only] => Ok(only.id.clone()),
             [] => Err("Ardia has no profile.".into()),
-            _ => Err("Ardia has several profiles: ask the owner to pick the profile where they are signed in to Slack in Settings > Integrations > Slack > Dot contact.".into()),
-        }
+            _ => Err(format!("Ardia has several profiles ({}): enter the one where you are signed in to Slack in Settings > Integrations > Slack > Ardia profile.", names())),
+        };
+    }
+    if let Some(p) = profiles.iter().find(|p| p.id == want) {
+        return Ok(p.id.clone());
+    }
+    let named: Vec<&ArdiaProfile> = profiles
+        .iter()
+        .filter(|p| p.name.to_lowercase() == want.to_lowercase())
+        .collect();
+    match named.as_slice() {
+        [one] => Ok(one.id.clone()),
+        [] if profiles.is_empty() => Err("Ardia has no profile.".into()),
+        [] => Err(format!(
+            "Ardia has no profile named '{want}'. Its profiles: {}.",
+            names()
+        )),
+        several => Err(format!(
+            "Several Ardia profiles are named '{want}' (ids {}): enter the id of the one you mean.",
+            several
+                .iter()
+                .map(|p| p.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+impl Ardia {
+    /// The profile to use: the configured one (a name as Ardia shows it, or an id), else Ardia's
+    /// only profile.
+    pub fn resolve(configured: &str) -> Result<Self, String> {
+        let profiles = profiles()?;
+        Ok(Self {
+            profile: pick_profile(configured, &profiles)?,
+        })
     }
 
     fn browse(&self, cmd: &[&str], values: &[&str]) -> Result<Value, Failure> {
@@ -430,6 +470,54 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::cell::RefCell;
+
+    fn profile(id: &str, name: &str) -> ArdiaProfile {
+        ArdiaProfile {
+            id: id.into(),
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn the_profile_is_found_by_name_or_id() {
+        let list = [
+            profile("default", "Main"),
+            profile("p-mwz3kap1pqq0-8", "Work"),
+        ];
+        assert_eq!(pick_profile("Main", &list).unwrap(), "default");
+        assert_eq!(pick_profile("  wOrK ", &list).unwrap(), "p-mwz3kap1pqq0-8");
+        assert_eq!(
+            pick_profile("p-mwz3kap1pqq0-8", &list).unwrap(),
+            "p-mwz3kap1pqq0-8"
+        );
+        assert_eq!(pick_profile("default", &list).unwrap(), "default");
+        assert_eq!(pick_profile("", &list[..1]).unwrap(), "default");
+    }
+
+    #[test]
+    fn an_unknown_or_ambiguous_profile_is_an_error_that_says_what_to_type() {
+        let list = [
+            profile("p-1", "Main"),
+            profile("p-2", "main"),
+            profile("p-3", "Work"),
+        ];
+        let unknown = pick_profile("Home", &list).unwrap_err();
+        assert!(
+            unknown.contains("'Home'") && unknown.contains("'Work'"),
+            "{unknown}"
+        );
+        let ambiguous = pick_profile("MAIN", &list).unwrap_err();
+        assert!(
+            ambiguous.contains("p-1") && ambiguous.contains("p-2"),
+            "{ambiguous}"
+        );
+        // An id wins over a same-looking name, so the ambiguity can always be resolved.
+        assert_eq!(pick_profile("p-2", &list).unwrap(), "p-2");
+        assert!(pick_profile("", &list).unwrap_err().contains("several"));
+        assert!(pick_profile("Main", &[])
+            .unwrap_err()
+            .contains("no profile"));
+    }
 
     #[derive(Default)]
     struct Fake {

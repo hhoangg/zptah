@@ -65,27 +65,89 @@ pub fn app_token(vault: &Vault) -> Result<Secret, String> {
     token(vault, APP_TOKEN_ENTRY, "xapp-")
 }
 
+/// What Test connection found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestReport {
+    /// The bot identity (`auth.test` on the bot token).
+    pub bot: watch::BotIdentity,
+    /// The owner's identity (`auth.test` on the user token) or why it could not be read. While it is
+    /// an error no reply of the owner is trusted.
+    pub owner: Result<watch::BotIdentity, String>,
+    /// The Ardia profile a send to Dot types in, or why it cannot be used. `None` while no Dot is set.
+    pub profile: Option<Result<String, String>>,
+}
+
+impl TestReport {
+    /// The line Settings shows. `describe` writes one identity.
+    pub fn line(&self, describe: &dyn Fn(&watch::BotIdentity) -> String) -> String {
+        let mut line = format!("Connected as {}", describe(&self.bot));
+        match &self.owner {
+            Ok(me) => line.push_str(&format!(". Owner {}", describe(me))),
+            Err(why) => line.push_str(&format!(
+                ". Owner not known, so owner replies are dropped: {why}"
+            )),
+        }
+        match &self.profile {
+            Some(Ok(profile)) => line.push_str(&format!(". Ardia profile {profile}")),
+            Some(Err(why)) => line.push_str(&format!(". Ardia profile: {why}")),
+            None => (),
+        }
+        line
+    }
+}
+
 /// Checks both tokens against Slack: the bot token with `auth.test` (the identity is saved so the
 /// listener never routes the bot's own posts) and the app token by asking for a Socket Mode URL,
-/// which is dropped unused. Answers the bot identity.
-pub fn test_connection(
-    vault: &Vault,
-    shared: &watch::Shared,
-) -> Result<watch::BotIdentity, String> {
-    let identity = api::Client::new(bot_token(vault)?).auth_test()?;
-    shared.update(|s| s.identity = Some(identity.clone()))?;
-    refresh_owner(vault, shared);
+/// which is dropped unused. Also reads the owner's identity from the user token and checks Dot's
+/// Ardia profile, and reports each.
+pub fn test_connection(vault: &Vault, shared: &watch::Shared) -> Result<TestReport, String> {
+    let bot = api::Client::new(bot_token(vault)?).auth_test()?;
+    shared.update(|s| s.identity = Some(bot.clone()))?;
+    let owner = refresh_owner(vault, shared).map_err(|e| redact(&e));
     drop(api::Client::new(app_token(vault)?).connections_open()?);
-    Ok(identity)
+    let dot = shared.snapshot().dot;
+    let profile = (!dot.user_id.is_empty()).then(|| {
+        let list = browser_send::profiles()?;
+        let id = browser_send::pick_profile(&dot.browser_profile, &list)?;
+        // The name Ardia shows, which is what the owner can type.
+        Ok(list
+            .into_iter()
+            .find(|p| p.id == id)
+            .map(|p| if p.name.is_empty() { p.id } else { p.name })
+            .unwrap_or(id))
+    });
+    let profile = profile.map(|r: Result<String, String>| r.map_err(|e| redact(&e)));
+    Ok(TestReport {
+        bot,
+        owner,
+        profile,
+    })
 }
 
 /// Resolves the owner's user id with `auth.test` on the user token and stores it, so the owner's
-/// replies are trusted before any browser send. Called when the listener connects and by Test
-/// connection. A missing or failing token clears the stored id: a stale id would keep trusting the
-/// previous owner.
-pub fn refresh_owner(vault: &Vault, shared: &watch::Shared) {
+/// replies are trusted before any browser send. Called when the listener connects, when the user
+/// token changes in the vault and by Test connection. A missing or failing token clears the stored
+/// id: a stale id would keep trusting the previous owner. Answers the owner's identity or why not.
+pub fn refresh_owner(vault: &Vault, shared: &watch::Shared) -> Result<watch::BotIdentity, String> {
     let found = user_token(vault).and_then(|token| api::Client::new(token).auth_test());
-    store_owner(shared, found.map(|me| me.user_id));
+    store_owner(
+        shared,
+        found
+            .as_ref()
+            .map(|me| me.user_id.clone())
+            .map_err(Clone::clone),
+    );
+    found
+}
+
+/// A marker that changes whenever the user token's vault entry is added, changed or removed (its
+/// update time), so the listener knows to read the owner's identity again. Never the token.
+pub fn owner_stamp(vault: &Vault) -> Option<i64> {
+    vault
+        .find(USER_TOKEN_ENTRY)
+        .ok()
+        .flatten()
+        .map(|m| m.updated_at)
 }
 
 fn store_owner(shared: &watch::Shared, found: Result<String, String>) {
@@ -132,6 +194,55 @@ mod tests {
         let text = format!("failed with {fake}, and xapp-1-FAKE too");
         let out = redact(&text);
         assert_eq!(out, "failed with [slack token], and [slack token] too");
+    }
+
+    #[test]
+    fn the_owner_stamp_follows_the_user_token_in_the_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::at(dir.path().join("native.db"));
+        assert_eq!(owner_stamp(&vault), None);
+        vault
+            .add(crate::mono::vault::NewEntry {
+                name: USER_TOKEN_ENTRY.into(),
+                origin: String::new(),
+                username: String::new(),
+                note: String::new(),
+                value: Secret::new(concat!("xo", "xp-", "FAKE").into()),
+            })
+            .unwrap();
+        let added = owner_stamp(&vault);
+        assert!(added.is_some());
+        vault.remove(USER_TOKEN_ENTRY).unwrap();
+        assert_eq!(owner_stamp(&vault), None);
+    }
+
+    #[test]
+    fn the_test_report_shows_the_owner_and_why_it_is_missing() {
+        let me = |id: &str| watch::BotIdentity {
+            user_id: id.into(),
+            ..Default::default()
+        };
+        let describe = |m: &watch::BotIdentity| format!("@{}", m.user_id);
+        let mut report = TestReport {
+            bot: me("UBOT"),
+            owner: Ok(me("UOWN")),
+            profile: Some(Ok("Main".into())),
+        };
+        assert_eq!(
+            report.line(&describe),
+            "Connected as @UBOT. Owner @UOWN. Ardia profile Main"
+        );
+        report.owner = Err("invalid_auth".into());
+        report.profile = Some(Err("Ardia has no profile named 'x'.".into()));
+        let line = report.line(&describe);
+        assert!(
+            line.contains("owner replies are dropped: invalid_auth"),
+            "{line}"
+        );
+        assert!(
+            line.contains("Ardia profile: Ardia has no profile named 'x'."),
+            "{line}"
+        );
     }
 
     #[test]
