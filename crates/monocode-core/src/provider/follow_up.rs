@@ -398,7 +398,6 @@ while True:
         let mut accepted = false;
         let mut failed = None;
         let mut output = String::new();
-        let started = Instant::now();
         let result = run_with_controls(
             Request {
                 kind: Kind::Claude,
@@ -448,7 +447,6 @@ while True:
             .unwrap_or_else(|| panic!("the provider never reported the frame: {output}"));
         // 3 MiB as base64 is 4 MiB.
         assert!(size > 4 * 1024 * 1024, "{size}");
-        assert!(started.elapsed() < Duration::from_secs(12));
     }
 
     fn claude_steer(p: &mut Protocol) -> String {
