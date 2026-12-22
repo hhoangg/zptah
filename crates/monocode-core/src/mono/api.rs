@@ -70,6 +70,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "habits.add"=>"name instructions schedule","habits.update"=>"id name instructions schedule enabled","habits.run"|"habits.remove"|"habits.export"=>"id","habits.import"=>"yaml",
         "monos.list"=>"","monos.send"=>"mono message notifyOnReply",
         action if action.starts_with("vault.") => super::vault::fields(action).ok_or("Unknown app action. Run app help")?,
+        action if action.starts_with("slack.") => crate::slack::actions::fields(action).ok_or("Unknown app action. Run app help")?,
         "chat.card"=>"type repo number note sessionId options name instructions schedule",
         _=>crate::today::actions::fields(action)
             .or_else(|| super::board::fields(action))

@@ -1153,6 +1153,18 @@ impl Monos {
     ) -> Result<(), String> {
         self.send_as_user(id, text, attachments, cx).map(|_| ())
     }
+    /// A message from outside the app (a Slack reply in a thread the Mono watches), queued in
+    /// Mono `id`'s chat as an app message. The outbox is saved, so it survives a restart.
+    pub fn deliver_external(
+        &mut self,
+        id: &str,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.enqueue(id, text, Vec::new(), true, cx)
+            .map(drop)
+            .ok_or_else(|| "Mono is no longer available".to_owned())
+    }
     /// Queues `text` in Mono `id`'s chat as the user's message; the id of the message.
     pub(crate) fn send_as_user(
         &mut self,

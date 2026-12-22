@@ -111,6 +111,7 @@ mod settings_pages_tests;
 mod shortcuts;
 mod sidebar_list;
 mod sidebar_peek;
+mod slack;
 mod space_reorder;
 mod started_rail;
 #[cfg(test)]
@@ -628,6 +629,9 @@ struct SessionPreview {
 
 pub(crate) struct Shell {
     monos: Option<Entity<crate::monos::Monos>>,
+    /// The Slack Socket Mode listener and its watch table, while the app runs (`slack.rs`).
+    _slack_listener: Option<monocode_core::slack::socket::Listener>,
+    slack_state: Option<monocode_core::slack::watch::Shared>,
     workflows: Option<Entity<crate::workflows::Workflows>>,
     quick_open: Option<quick_open::Open>,
     image_lightbox: Option<(Entity<crate::image_lightbox::ImageLightbox>, Subscription)>,
@@ -1220,6 +1224,8 @@ impl Shell {
             .unwrap_or_default();
         let mut this = Self {
             monos: None,
+            _slack_listener: None,
+            slack_state: None,
             workflows: None,
             quick_open: None,
             image_lightbox: None,
@@ -1735,6 +1741,7 @@ impl Shell {
         this.load_workflow_steps(cx);
         this.bind_notices(cx);
         this.init_app_bridge(cx);
+        this.init_slack(cx);
         for summary in summaries {
             if this
                 .monos

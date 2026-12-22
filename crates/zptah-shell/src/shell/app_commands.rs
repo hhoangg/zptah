@@ -209,6 +209,25 @@ impl Shell {
         Self::check_request_id(call)?;
         self.session_terminal_scope(call.session, &call.action, &call.input, cx)
     }
+    /// A session's Slack actions. Operator need not be enabled: any session the app runs may post
+    /// to Slack and get the replies back, but a read-only one may only read.
+    fn authorize_session_slack(&self, call: &Call, cx: &App) -> Result<(), String> {
+        Self::check_request_id(call)?;
+        monocode_core::mono::api::validate(&call.action, &call.input)?;
+        let caller = self
+            .sessions
+            .get(&call.session)
+            .map(|v| v.read(cx))
+            .ok_or("Unknown session.")?;
+        if (caller.app_read_only
+            || caller.settings.plan
+            || caller.settings.access == monocode_core::agent::AccessMode::ReadOnly)
+            && !monocode_core::slack::actions::is_read(&call.action)
+        {
+            return Err("This thread's access policy allows read-only app actions.".into());
+        }
+        Ok(())
+    }
     fn authorize_app_call(&self, call: &Call, cx: &App) -> Result<(), String> {
         app::validate_operator(&call.action, &call.input)?;
         Self::check_request_id(call)?;
@@ -265,6 +284,8 @@ impl Shell {
             self.authorize_session_today(&call, cx).map(drop)
         } else if call.action.starts_with("terminals.") {
             self.authorize_session_terminals(&call, cx).map(drop)
+        } else if monocode_core::slack::actions::is_action(&call.action) {
+            self.authorize_session_slack(&call, cx)
         } else {
             self.authorize_app_call(&call, cx)
         };
@@ -478,6 +499,30 @@ impl Shell {
             let (session, action, input) = (call.session, call.action.clone(), call.input.clone());
             let result = self.session_terminals_call(session, &action, &input, cx);
             self.finish_app_call(call, result, cx);
+            return;
+        }
+        if monocode_core::slack::actions::is_action(&call.action) {
+            let (action, input) = (call.action.clone(), call.input.clone());
+            let owner = monocode_core::slack::watch::Owner::Session(call.session);
+            let label = self
+                .sessions
+                .get(&call.session)
+                .map(|v| v.read(cx).summary.title.trim().to_owned())
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| format!("session {}", call.session));
+            // On a thread of its own: a send or a wait blocks for up to minutes, which must not
+            // hold a worker of the background executor.
+            let store = self.store.clone();
+            let done = monocode_core::slack::actions::spawn(move || {
+                let mut ctx = monocode_core::slack::actions::Context::for_store(&*locked(&store)?)?;
+                ctx.label = label;
+                monocode_core::slack::actions::call(&ctx, owner, &action, &input)
+            });
+            cx.spawn(async move |this, cx| {
+                let result = monocode_core::slack::actions::finished(done).await;
+                let _ = this.update(cx, |this, cx| this.finish_app_call(call, result, cx));
+            })
+            .detach();
             return;
         }
         if let Err(error) = self.authorize_app_call(&call, cx) {
@@ -1068,6 +1113,9 @@ fn mutating(action: &str) -> bool {
             | "worktrees.list"
             | "cloud.list"
             | "cloud.status"
+            | "slack.read_thread"
+            | "slack.list_channels"
+            | "slack.wait_reply"
     )
 }
 fn worktree_json(tree: &monocode_core::git::Worktree) -> Value {

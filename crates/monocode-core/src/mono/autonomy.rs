@@ -233,6 +233,11 @@ pub const ACTIONS: &[(&str, Kind)] = &[
     ("vault.add", Kind::Change(Class::Vault)),
     ("vault.update", Kind::Change(Class::Vault)),
     ("vault.remove", Kind::Change(Class::Vault)),
+    ("slack.send", Kind::Change(Class::Messages)),
+    ("slack.config", Kind::Read),
+    ("slack.read_thread", Kind::Read),
+    ("slack.list_channels", Kind::Read),
+    ("slack.wait_reply", Kind::Read),
 ];
 
 /// What `action` does, or `None` for an action nobody declared (it runs and is logged under "none").
@@ -472,6 +477,10 @@ pub fn verb(action: &str, input: &Value, lang: Lang) -> String {
         "monos.send" => (
             "hand a task to another Mono".into(),
             "giao việc cho một Mono khác".into(),
+        ),
+        "slack.send" => (
+            "post a message to Slack".into(),
+            "gửi một tin nhắn lên Slack".into(),
         ),
         "cloud.delete" => (
             "delete a cloud workspace".into(),
