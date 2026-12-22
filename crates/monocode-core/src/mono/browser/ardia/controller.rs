@@ -237,6 +237,8 @@ struct Inner {
     last_app_session: Option<i64>,
     /// When the user was last told Ardia is down (at most once per down cooldown).
     last_notice_ms: Option<u64>,
+    /// Whether the user was told about the current outage (cleared when Ardia answers again).
+    outage_told: bool,
     /// This zptah instance's tag in Ardia session names (from its data folder), so two apps that
     /// share one Ardia (the installed app and a dev build) never end each other's sessions.
     /// Empty until the state file is set (tests).
@@ -324,6 +326,7 @@ impl Controller {
                 last_mono: None,
                 last_app_session: None,
                 last_notice_ms: None,
+                outage_told: false,
                 instance: String::new(),
                 pending_end: BTreeSet::new(),
                 session_used: HashMap::new(),

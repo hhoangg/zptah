@@ -112,6 +112,32 @@ fn while_down_an_automatic_restart_waits_ten_minutes() {
 }
 
 #[test]
+fn a_second_outage_inside_the_notice_limit_is_told_by_the_first_call_after_it() {
+    let r = rig(true);
+    r.controller.ensure_live(PROFILE).unwrap();
+    r.runner.lock().hung = true;
+    assert!(r.controller.ensure_live(PROFILE).is_err());
+    assert_eq!(r.controller.take_notices().len(), 1, "told");
+    // It recovers.
+    r.runner.lock().hung = false;
+    r.controller.note_slow();
+    r.controller.ensure_live(PROFILE).unwrap();
+    assert_eq!(r.controller.health(), Health::Up);
+    // Down again 5 minutes later: inside the limit, so silent, but the status is Down.
+    r.minutes(5);
+    r.runner.lock().hung = true;
+    assert!(r.controller.ensure_live(PROFILE).is_err());
+    assert!(r.controller.health().is_down());
+    assert!(r.controller.take_notices().is_empty(), "silent at +5 min");
+    // Still down at +11 min: the first call after the limit tells the user, once.
+    r.minutes(6);
+    assert!(r.controller.ensure_live(PROFILE).is_err());
+    assert_eq!(r.controller.take_notices().len(), 1, "told at +11 min");
+    assert!(r.controller.ensure_live(PROFILE).is_err());
+    assert!(r.controller.take_notices().is_empty(), "once per outage");
+}
+
+#[test]
 fn an_ardia_that_answers_but_does_not_quit_is_marked_down_and_never_forced() {
     let r = rig_with(false, |p| p.stays_up = true);
     let up = upstream(&r, no_limits(), None);

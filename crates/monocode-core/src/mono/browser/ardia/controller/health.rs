@@ -110,6 +110,7 @@ impl Controller {
             eprintln!("[ardia] answering again");
         }
         inner.health = Health::Up;
+        inner.outage_told = false;
         inner.last_ok_ms = self.now();
     }
 
@@ -136,25 +137,24 @@ impl Controller {
         let (new, mono) = {
             let mut inner = self.lock();
             let now = self.now();
-            // A new outage is told at most once per [`DOWN_RESTART_COOLDOWN_MS`]: an Ardia whose
-            // `hello` answers between failing calls would otherwise flap up and down and notify on
-            // every call.
+            // The user is told once per outage, and at most once per [`DOWN_RESTART_COOLDOWN_MS`]:
+            // an Ardia whose `hello` answers between failing calls would otherwise flap up and
+            // down and notify on every call. An outage that began inside that limit stays untold
+            // (`outage_told` false) and is told by the first call after the limit, even while
+            // Ardia is still down.
             let recently_told = inner
                 .last_notice_ms
                 .is_some_and(|at| now.saturating_sub(at) < DOWN_RESTART_COOLDOWN_MS);
-            let new = !inner.health.is_down() && !recently_told;
-            if !inner.health.is_down() && recently_told {
+            let new = !inner.outage_told && !recently_told;
+            if !inner.health.is_down() || new {
                 inner.health = Health::Down {
                     since_ms: now,
                     why: why.clone(),
                 };
             }
             if new {
+                inner.outage_told = true;
                 inner.last_notice_ms = Some(now);
-                inner.health = Health::Down {
-                    since_ms: self.now(),
-                    why: why.clone(),
-                };
                 let mono_id = inner.last_mono.clone();
                 let session_id = inner.last_app_session;
                 inner.notices.push(DownNotice {
@@ -247,7 +247,8 @@ impl Controller {
     pub(super) fn may_quit_unasked(&self) -> bool {
         let ours = {
             let inner = self.lock();
-            inner.owner == Owner::Zptah && !inner.takeover
+            // A lost event stream hides a takeover by the user: treated as not ours, as idle_tick does.
+            inner.owner == Owner::Zptah && !inner.takeover && !inner.watch_lost
         };
         ours && self.platform.is_active() != Some(true) && self.platform.is_hidden() != Some(false)
     }
@@ -320,6 +321,8 @@ impl Controller {
         if !self.platform.can_launch() {
             return Err(Readiness::NotRunning);
         }
+        // Reasons are sentences of their own; the suffixes below add their own punctuation.
+        let why = why.trim_end_matches('.');
         if !consent && !self.may_quit_unasked() {
             self.mark_down(format!("{why}. {NOT_YOURS_TO_QUIT}"));
             return Err(Readiness::TimedOut);
@@ -550,6 +553,19 @@ impl Controller {
         }
         if !self.may_quit_unasked() {
             return false;
+        }
+        // Ardia asks before quitting: the user chose that, so it is theirs (as in `idle_tick`).
+        // When the setting can not be read, nothing is quit.
+        match self
+            .cli
+            .call("settings.get", &json!({"keys": ["warnBeforeQuitting"]}))
+        {
+            Ok(settings) if settings["warnBeforeQuitting"] == true => {
+                self.lock().owner = Owner::User;
+                return false;
+            }
+            Ok(_) => {}
+            Err(_) => return false,
         }
         let Ok(_one) = self.launch_lock.try_lock() else {
             return false;
