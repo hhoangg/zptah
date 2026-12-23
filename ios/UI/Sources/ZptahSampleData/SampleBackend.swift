@@ -1,0 +1,90 @@
+#if !DEBUG
+#error("Sample data must not be built for release. Only the ZptahSample app and the tests use it, in Debug.")
+#endif
+
+import Foundation
+import ZptahUI
+
+/// A computer that does not exist, for previews, screenshots and tests. It answers like the real one: an answered
+/// request leaves the Inbox, a sent message appears in the chat and gets a reply.
+@MainActor
+public final class SampleBackend: Backend {
+    public enum Scenario: String, CaseIterable, Sendable { case full, empty, loading, offline, readOnly }
+
+    /// The moment every sample is told from: 23 December 2026, 9:41.
+    public static let now = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 9, minute: 41))!
+
+    public let store: AppStore
+    private let scenario: Scenario
+    private let chatsOpenAtTop: Bool
+    /// How long an answer takes. Tests use zero.
+    private let delay: Duration
+    private var chats: [ChatRef: ChatStore] = [:]
+    public private(set) var sent: [String] = []
+
+    /// `chatsOpenAtTop` shows a chat from its first message, as the design does.
+    public init(_ scenario: Scenario = .full, chatsOpenAtTop: Bool = false, delay: Duration = .milliseconds(400)) {
+        self.scenario = scenario
+        self.chatsOpenAtTop = chatsOpenAtTop
+        self.delay = delay
+        store = AppStore(computer: Computer(name: "Studio Mac", status: scenario == .offline ? .offline : .online, canControl: scenario != .readOnly))
+        store.clock = { Self.now }
+        store.supportsAlwaysAllow = true
+        store.backend = self
+        if scenario != .loading { load() }
+    }
+
+    private func load() {
+        store.loaded = true
+        guard scenario != .empty else { return }
+        store.monos = Samples.monos
+        store.sessions = Samples.sessions
+        store.folders = Samples.folders
+        store.inbox = Samples.inbox
+        store.settings = Samples.settings
+    }
+
+    public func refresh() async { try? await Task.sleep(for: delay) }
+
+    public func open(_ chat: ChatStore) {
+        guard chats[chat.ref] !== chat else { return }
+        chats[chat.ref] = chat
+        chat.opensAtTop = chatsOpenAtTop
+        if chat.ref == Samples.pixel {
+            chat.subtitle = "Working · storefront"
+            chat.isWorking = true
+            chat.items = Samples.pixelChat
+        } else {
+            chat.subtitle = store.sessions.first { $0.chat == chat.ref }?.subtitle
+            chat.items = Samples.shortChat(title: chat.ref.title)
+        }
+    }
+
+    public func close(_ chat: ChatStore) {}
+
+    public func send(_ text: String, to chat: ChatStore) async throws {
+        try? await Task.sleep(for: delay)
+        sent.append(text)
+        chat.items.append(ChatItem(id: "sent-\(sent.count)", .user(text)))
+        chat.items.append(ChatItem(id: "reply-\(sent.count)", .text("This is a sample reply. No computer is connected.")))
+    }
+
+    public func stop(_ chat: ChatStore) async throws {
+        chat.isWorking = false
+        chat.subtitle = "storefront"
+    }
+
+    public func answer(_ request: ApprovalRequest, with answer: ApprovalPolicy.Answer) async throws {
+        try? await Task.sleep(for: delay)
+        store.inbox.removeAll { $0.id == "approval:\(request.id)" }
+        for chat in chats.values { chat.items.removeAll { $0.content == .approval(request) } }
+    }
+
+    public func answer(_ question: QuestionRequest, in chat: ChatStore, with answer: QuestionAnswer?) async throws {
+        try? await Task.sleep(for: delay)
+        store.inbox.removeAll { if case .waiting(let waiting) = $0 { waiting.chat == chat.ref } else { false } }
+        chat.items.removeAll { $0.content == .question(question) }
+    }
+
+    public func switchComputer() { store.toast = "Sample data has one computer" }
+}

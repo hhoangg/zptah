@@ -1,0 +1,139 @@
+import SwiftUI
+
+/// The app after sign-in: the four tabs, and the pages that open on top of them.
+public struct RootView: View {
+    @Bindable var store: AppStore
+    @State private var keyboardShown = false
+    /// Grows when an open tab is tapped again; the screen scrolls to its top.
+    @State private var topRequests: [AppStore.Tab: Int] = [:]
+    /// Tabs opened so far: each keeps its scroll position while another one shows.
+    @State private var visited: Set<AppStore.Tab> = []
+
+    public init(store: AppStore) { self.store = store }
+
+    public var body: some View {
+        NavigationStack(path: $store.path) {
+            ZStack(alignment: .bottom) {
+                Tone.background.ignoresSafeArea()
+                ForEach(AppStore.Tab.allCases, id: \.self) { tab in
+                    if tab == store.tab || visited.contains(tab) {
+                        screen(tab)
+                            .opacity(tab == store.tab ? 1 : 0)
+                            .allowsHitTesting(tab == store.tab)
+                            .accessibilityHidden(tab != store.tab)
+                    }
+                }
+                if !keyboardShown {
+                    ZStack(alignment: .bottom) {
+                        BottomFade(height: Metric.tabBarHeight + Metric.tabBarBottom)
+                        FloatingTabBar(selection: $store.tab, badge: store.badge) { topRequests[$0, default: 0] += 1 }
+                    }
+                    .ignoresSafeArea(edges: .bottom)
+                }
+            }
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: AppStore.Route.self) { route in
+                switch route {
+                case .chat(let ref): ChatScreen(store: store, ref: ref)
+                case .upcoming(let title): UpcomingScreen(title: title)
+                }
+            }
+        }
+        .toast($store.toast, bottom: store.path.isEmpty ? Metric.tabBarHeight + 12 : 76)
+        .preferredColorScheme(.dark)
+        .tint(Tone.accent)
+        .task { await store.backend?.refresh() }
+        .onChange(of: store.tab, initial: true) { visited.insert(store.tab) }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardShown = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardShown = false }
+    }
+
+    @ViewBuilder private func screen(_ tab: AppStore.Tab) -> some View {
+        let top = topRequests[tab, default: 0]
+        switch tab {
+        case .home: HomeScreen(store: store, topRequest: top)
+        case .sessions: SessionsScreen(store: store, topRequest: top)
+        case .inbox: InboxScreen(store: store, topRequest: top)
+        case .settings: SettingsScreen(store: store, topRequest: top)
+        }
+    }
+}
+
+/// The frame of a tab screen: large title, content that runs behind the header and the tab bar, pull to refresh.
+struct TabScreen<Content: View>: View {
+    let store: AppStore
+    let title: String
+    var showsHeader = true
+    let topRequest: Int
+    @ViewBuilder let content: Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(title).type(.display).accessibilityAddTraits(.isHeader).id("top")
+                    content
+                }
+                .frame(maxWidth: 640, alignment: .leading)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, Metric.margin)
+                .padding(.top, showsHeader ? Metric.headerHeight + 6 : 15)
+                .padding(.bottom, Metric.tabBarInset)
+            }
+            .ignoresSafeArea(edges: .bottom)
+            .refreshable { await store.backend?.refresh() }
+            .onChange(of: topRequest) { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { proxy.scrollTo("top", anchor: .bottom) } }
+        }
+        .overlay(alignment: .top) {
+            if showsHeader {
+                WorkspaceHeader(
+                    computer: store.computer,
+                    onSwitch: { store.backend?.switchComputer() },
+                    onSearch: { store.path.append(.upcoming("Search")) },
+                    onCompose: { store.path.append(.upcoming("New session")) }
+                )
+                .background { HeaderFade() }
+            } else {
+                HeaderFade().frame(height: 8)
+            }
+        }
+    }
+}
+
+/// What the link says when the computer cannot be reached. The rows below it are the last ones that arrived.
+struct ConnectionBanner: View {
+    let store: AppStore
+
+    var body: some View {
+        switch store.computer.status {
+        case .online: EmptyView()
+        case .reconnecting:
+            Banner(icon: .refresh, title: "Reconnecting…", subtitle: "Showing saved data for now.", style: .warning).padding(.top, 16)
+        case .offline:
+            Button { Task { await store.backend?.refresh() } } label: {
+                Banner(icon: .computerOff, title: "\(store.computer.name) is offline", subtitle: "Showing the last data it sent.", style: .danger, action: "Retry")
+            }
+            .buttonStyle(PressableStyle())
+            .padding(.top, 16)
+        }
+    }
+}
+
+/// A page the design has and the app does not have yet.
+struct UpcomingScreen: View {
+    let title: String
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PageHeader(title: title)
+            Spacer()
+            EmptyState(icon: .wrench, title: "Not here yet", message: "\(title) is coming in a later version. Use the web app for now.")
+            Spacer()
+            Spacer()
+        }
+        .background(Tone.background.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .swipeToGoBack()
+    }
+}

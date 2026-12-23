@@ -1,7 +1,10 @@
 name: Zptah
 options:
-  deploymentTarget: { iOS: "16.0" }
+  deploymentTarget: { iOS: "17.0" }
   bundleIdPrefix: app.zptah
+packages:
+  # The design system and the screens, and (a separate product) their sample data.
+  ZptahUI: { path: UI }
 targets:
   Zptah:
     type: application
@@ -9,6 +12,9 @@ targets:
     sources:
       - App
     dependencies:
+      # Never ZptahSampleData here: sample data is for the ZptahSample app only.
+      - package: ZptahUI
+        product: ZptahUI
       # Built by scripts/build-rust.sh (static library: linked, not embedded).
       - framework: build/ZptahCore.xcframework
         embed: false
@@ -31,6 +37,8 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen: {}
+        # The design is dark only.
+        UIUserInterfaceStyle: Dark
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         CFBundleURLTypes:
@@ -50,8 +58,38 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_STRICT_CONCURRENCY: minimal
         ENABLE_BITCODE: NO
+  # The interface with invented data, for the simulator: no account, no network, no Rust core. Debug only.
+  ZptahSample:
+    type: application
+    platform: iOS
+    sources:
+      - SampleApp
+    dependencies:
+      - package: ZptahUI
+        product: ZptahUI
+      - package: ZptahUI
+        product: ZptahSampleData
+    info:
+      path: build/ZptahSample-Info.plist
+      properties:
+        CFBundleDisplayName: zptah sample
+        UILaunchScreen: {}
+        UIUserInterfaceStyle: Dark
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.zptah.ios.sample
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTED_PLATFORMS: iphonesimulator
 schemes:
   Zptah:
     build:
       targets:
         Zptah: all
+  ZptahSample:
+    build:
+      targets:
+        ZptahSample: all
+    test:
+      targets:
+        - package: ZptahUI/ZptahUITests

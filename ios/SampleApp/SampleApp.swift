@@ -1,0 +1,58 @@
+import SwiftUI
+import ZptahSampleData
+import ZptahUI
+
+/// The interface with invented data: no account, no network, no Rust core. A separate app with its own name and bundle
+/// id, never part of the released one.
+///
+/// Launch arguments, for `ios/scripts/screenshots.sh`:
+///   -screen home|sessions|inbox|settings|chat   what to open
+///   -scenario full|empty|loading|offline|readOnly
+///   -hideSampleTag YES                          leaves out the "Sample data" tag, to compare with the design
+///   -solidGlass YES                             the Reduce Transparency look
+@main
+struct SampleApp: App {
+    @State private var backend = SampleApp.makeBackend()
+    private let defaults = UserDefaults.standard
+
+    var body: some Scene {
+        WindowGroup {
+            RootView(store: backend.store)
+                .environment(\.solidGlass, defaults.bool(forKey: "solidGlass"))
+                .overlay(alignment: .top) {
+                    if !defaults.bool(forKey: "hideSampleTag") { SampleTag() }
+                }
+        }
+    }
+
+    @MainActor private static func makeBackend() -> SampleBackend {
+        let arguments = UserDefaults.standard
+        let screen = arguments.string(forKey: "screen") ?? "home"
+        let backend = SampleBackend(
+            SampleBackend.Scenario(rawValue: arguments.string(forKey: "scenario") ?? "") ?? .full,
+            chatsOpenAtTop: screen == "chat"
+        )
+        if let tab = AppStore.Tab(rawValue: screen) { backend.store.tab = tab }
+        if screen == "chat", let mono = backend.store.monos.first { backend.store.open(mono.chat) }
+        return backend
+    }
+}
+
+/// Always on screen, so a sample can never be taken for an account.
+private struct SampleTag: View {
+    var body: some View {
+        Text("SAMPLE DATA")
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(.black)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .background(.yellow, in: Capsule())
+            .padding(.top, 1)
+            .allowsHitTesting(false)
+    }
+}
+
+#Preview("Home") { RootView(store: SampleBackend().store) }
+#Preview("Offline") { RootView(store: SampleBackend(.offline).store) }
+#Preview("Empty") { RootView(store: SampleBackend(.empty).store) }
+#Preview("Large text") { RootView(store: SampleBackend().store).dynamicTypeSize(.accessibility2) }

@@ -1,0 +1,111 @@
+import SwiftUI
+
+/// A coloured notice above the content, with an optional action word on the right.
+struct Banner: View {
+    enum Style { case info, warning, danger }
+
+    let icon: IconName
+    let title: String
+    let subtitle: String
+    let style: Style
+    var action: String?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Icon(icon).foregroundStyle(color)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).type(.label)
+                Text(subtitle).type(.meta, Tone.soft)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let action { Text(action).type(.label, color) }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(minHeight: 62)
+        .background(fill, in: RoundedRectangle(cornerRadius: Metric.bannerRadius, style: .continuous))
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    private var color: Color {
+        switch style {
+        case .info: Tone.accent
+        case .warning: Tone.warning
+        case .danger: Tone.danger
+        }
+    }
+
+    private var fill: Color {
+        switch style {
+        case .info: Tone.accentFill
+        case .warning: Tone.warningFill
+        case .danger: Tone.dangerFill
+        }
+    }
+}
+
+/// Nothing to show, and what to do about it.
+struct EmptyState: View {
+    let icon: IconName
+    var iconColor: Color = Tone.text
+    let title: String
+    let message: String
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Icon(icon, size: 34)
+                .foregroundStyle(iconColor)
+                .frame(width: 76, height: 76)
+                .background(Tone.surface, in: Circle())
+                .padding(.bottom, 24)
+            Text(title).type(.title).accessibilityAddTraits(.isHeader)
+            Text(message).type(.body, Tone.muted).padding(.top, 8)
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: 300)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A short result that goes away by itself. VoiceOver reads it when it appears.
+struct Toast: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .type(.label)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            .background(Tone.raised, in: Capsule())
+            .overlay(Capsule().strokeBorder(Tone.rail, lineWidth: 1))
+    }
+}
+
+private struct ToastModifier: ViewModifier {
+    @Binding var text: String?
+    let bottom: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .bottom) {
+            if let text {
+                Toast(text: text)
+                    .padding(.horizontal, Metric.margin)
+                    .padding(.bottom, bottom)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    .task(id: text) {
+                        AccessibilityNotification.Announcement(text).post()
+                        try? await Task.sleep(for: .seconds(3))
+                        if !Task.isCancelled { self.text = nil }
+                    }
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: text)
+    }
+}
+
+extension View {
+    func toast(_ text: Binding<String?>, bottom: CGFloat) -> some View { modifier(ToastModifier(text: text, bottom: bottom)) }
+}
