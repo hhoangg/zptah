@@ -12,7 +12,8 @@ ios/
                  notifications, settings.
   project.yml    XcodeGen project (the .xcodeproj is generated, not committed).
   scripts/       build-rust.sh, build-ipa.sh, test-core.sh, test-swift.sh
-  Tests/         Swift tests of the app's pure logic (watch routing, cookie origin), run by test-swift.sh
+  Tests/         Swift tests of the app's pure logic, run by test-swift.sh: watch routing, cookie origin, the order of
+                 events when a computer is opened or left, and the rules for the device key and the pins
 ```
 
 ## Architecture
