@@ -67,6 +67,11 @@ pub(crate) fn retire_session_task(session: i64) -> thread::JoinHandle<()> {
         process::retire_session_processes(snapshot, retiring);
     })
 }
+/// Drops what "Allow for this session" granted to app session `session`: it was deleted or the
+/// user changed its access mode.
+pub fn forget_session_grants(session: i64) {
+    session_grants::forget(session);
+}
 pub fn discard_worktree(path: &Path) {
     parked::discard_worktree(path);
     opencode::discard_worktree(path);
@@ -79,6 +84,7 @@ pub fn forget_session(kind: Kind, provider_id: &str, account_id: &str, cwd: &Pat
 }
 mod questions;
 mod rewind;
+mod session_grants;
 mod tasks;
 pub use rewind::{rewind_last_turn, supports_rewind, RewindError};
 #[cfg(test)]
@@ -386,6 +392,8 @@ struct Protocol {
     ardia_stopped: std::collections::HashSet<String>,
     previous_turn: Option<String>,
     interrupt_id: Option<String>,
+    /// Set when this run may use and add to its session's "Allow for this session" grants.
+    grant: Option<session_grants::Scope>,
     claude_prompt_sent: bool,
     /// The run still has to write `/goal` before its prompt.
     goal_set_pending: bool,
@@ -444,6 +452,7 @@ impl Protocol {
             &request.settings,
         );
         Self {
+            grant: None,
             goal_set_pending: goal_run,
             goal_active: goal_run,
             goal_turns: 0,
@@ -1413,6 +1422,10 @@ impl Protocol {
                 let updates =
                     claude_permissions::session_updates(request.get("permission_suggestions"));
                 if !updates.is_empty() {
+                    if let Some(grant) = self.grant {
+                        let request = &self.request;
+                        grant.remember(&request.cwd, request.settings.access, &updates);
+                    }
                     response["updatedPermissions"] = updates.into();
                 }
             }
@@ -1904,9 +1917,21 @@ fn run_operation(
         return Err("Stopped".into());
     }
     let eligible = !probe && !command_probe && !request.settings.text_only;
+    let grant = (!probe && !command_probe)
+        .then(|| session_grants::scope(&request))
+        .flatten();
     let cached = eligible
         .then(|| parked::take(&parked::key(&request)))
-        .flatten();
+        .flatten()
+        // A process that holds grants which were dropped since is not reused.
+        .and_then(|cached| {
+            if cached.protocol.grant.is_none_or(|grant| grant.current()) {
+                Some(cached)
+            } else {
+                thread::spawn(move || drop(cached));
+                None
+            }
+        });
     let (mut wire, mut protocol, warm) = if let Some(cached) = cached {
         let mut protocol = Protocol::new(request);
         protocol.acp = cached.protocol.acp;
@@ -1946,6 +1971,7 @@ fn run_operation(
         protocol.probe = probe;
         protocol.compact = compact;
         protocol.command_probe = command_probe;
+        protocol.grant = grant;
         if warm {
             if protocol.request.kind.is_acp() {
                 protocol.acp_resume_warm(&mut stdin)?;
@@ -1975,6 +2001,12 @@ fn run_operation(
                 &mut stdin,
                 json!({"type":"control_request","request_id":"native-init","request":{"subtype":"initialize"}}),
             )?;
+            if let Some(grant) = protocol.grant {
+                let request = &protocol.request;
+                for frame in grant.frames(&request.cwd, request.settings.access) {
+                    write_json(&mut stdin, frame)?;
+                }
+            }
         }
         let mut pending_bytes = 0;
         let mut last_emit = Instant::now();

@@ -335,6 +335,7 @@ impl Conversation {
             // Full access from a remote device (a Mono's chat only, see the shell) applies to
             // this chat alone: it never becomes the remembered default of new chats.
             Some(AccessMode::FullAccess) => {
+                monocode_core::provider::forget_session_grants(self.summary.id);
                 self.settings.access = AccessMode::FullAccess;
                 self.save_settings(cx);
             }

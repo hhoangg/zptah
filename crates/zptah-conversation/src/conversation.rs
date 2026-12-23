@@ -2489,7 +2489,11 @@ impl Conversation {
             eprintln!("native settings session={} action={id}", self.summary.id);
         }
         if let Some(mode) = id.strip_prefix("access:") {
-            self.settings.access = AccessMode::from_id(mode);
+            let access = AccessMode::from_id(mode);
+            if access != self.settings.access {
+                monocode_core::provider::forget_session_grants(self.summary.id);
+            }
+            self.settings.access = access;
             remember_access(self.settings.access, cx);
         } else if let Some(effort) = id.strip_prefix("effort:") {
             self.set_effort_choice(effort, cx);

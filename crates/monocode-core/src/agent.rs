@@ -127,6 +127,10 @@ pub struct Settings {
     /// are left out. Set for the nightly check, which reads untrusted text unattended.
     #[serde(skip)]
     pub isolate_mcp: bool,
+    /// The run approves nothing on the user's behalf, so it gets none of the session's
+    /// "Allow for this session" grants. Set for the handoff recap.
+    #[serde(skip)]
+    pub no_session_grants: bool,
     #[serde(skip)]
     pub environment: std::collections::HashMap<String, String>,
     #[serde(skip)]

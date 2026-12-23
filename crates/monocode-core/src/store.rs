@@ -1394,6 +1394,8 @@ impl Store {
             .into_iter()
             .collect();
         delete_rows(self)?;
+        // A later session may get the same id: it must not inherit these.
+        crate::provider::forget_session_grants(id);
         for remote in backing {
             let _ = self.forget_cloud_session(remote);
         }
