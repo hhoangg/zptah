@@ -19,6 +19,8 @@ pub const RULE: &str = "A session you started that stops to ask (a question card
 pub const ALLOW_ONCE_UNAVAILABLE: &str = "This prompt cannot be allowed once, only for the session: pass approve:true with always:true to allow it for the session, or approve:false to deny it.";
 /// Why always:true is refused for a prompt that has nothing to remember.
 pub const ALLOW_ALWAYS_UNAVAILABLE: &str = "This prompt cannot be allowed for the session: pass approve:true without always:true to allow it once, or approve:false to deny it.";
+/// Why any approve:true is refused for a prompt with neither answer.
+pub const ALLOW_UNAVAILABLE: &str = "This prompt cannot be allowed from here: pass approve:false to deny it, or ask the user if it has to run.";
 /// Bounds on the texts a session makes, so one request cannot flood a Mono's context.
 const TITLE_MAX: usize = 300;
 const PROMPT_MAX: usize = 4000;
@@ -197,7 +199,11 @@ pub fn message(session: i64, title: &str, pending: &Pending) -> String {
             if !a.detail.trim().is_empty() {
                 out.push_str(&format!("Detail:\n{}\n", a.detail.trim()));
             }
-            if a.can_allow_once && !a.can_remember {
+            if !a.can_allow_once && !a.can_remember {
+                out.push_str(&format!(
+                    "\nIt cannot be allowed from here. Answer with sessions.answer {{sessionId:{session}, approve:false}} (deny), or ask the user if it has to run."
+                ));
+            } else if a.can_allow_once && !a.can_remember {
                 out.push_str(&format!(
                     "\nAnswer with sessions.answer {{sessionId:{session}, approve:true}} (allow once) or approve:false (deny). It cannot be allowed for the session. Ask the user only when it touches money or a rule the user gave you."
                 ));
@@ -305,6 +311,9 @@ pub fn resolve(pending: &Pending, input: &Value) -> Result<Resolved, String> {
             let always = input["always"] == true;
             if always && !approve {
                 return Err("always:true goes with approve:true".into());
+            }
+            if approve && !a.can_allow_once && !a.can_remember {
+                return Err(ALLOW_UNAVAILABLE.into());
             }
             // Allowing for the session is the Mono's choice (#316), but only when it says so:
             // approve:true alone is "allow once" and never widens quietly.
@@ -634,6 +643,26 @@ mod tests {
         assert_eq!(
             resolve(&pending, &json!({"approve":true})).unwrap(),
             Resolved::Approve(true)
+        );
+    }
+
+    #[test]
+    fn a_permission_with_neither_answer_can_only_be_denied() {
+        let mut prompt = spoofed_approval();
+        (prompt.can_allow_once, prompt.can_remember) = (false, false);
+        let pending = Pending::Approval(prompt);
+        let text = message(3, "Ship", &pending);
+        assert!(text.contains("approve:false"));
+        assert!(!text.contains("approve:true"), "{text}");
+        for input in [
+            json!({"approve":true}),
+            json!({"approve":true,"always":true}),
+        ] {
+            assert_eq!(resolve(&pending, &input).unwrap_err(), ALLOW_UNAVAILABLE);
+        }
+        assert_eq!(
+            resolve(&pending, &json!({"approve":false})).unwrap(),
+            Resolved::Approve(false)
         );
     }
 
