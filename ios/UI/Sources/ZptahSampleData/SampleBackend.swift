@@ -21,11 +21,15 @@ public final class SampleBackend: Backend {
     /// How long an answer takes. Tests use zero.
     private let delay: Duration
     private var chats: [ChatRef: ChatStore] = [:]
+    var openChats: [ChatStore] { Array(chats.values) }
     /// What a chat shows when a design screen asks for a particular state.
     var setups: [ChatRef: (ChatStore) -> Void] = [:]
     /// The screen being shown, such as "s164".
     var screen: String?
     public private(set) var sent: [String] = []
+    /// What was taken back from the list of allowed actions.
+    var revoked: Set<String> = []
+    public var confirmOnOpen: String?
 
     /// `chatsOpenAtTop` shows a chat from its first message, as the design does.
     public init(_ scenario: Scenario = .full, chatsOpenAtTop: Bool = false, delay: Duration = .milliseconds(400)) {

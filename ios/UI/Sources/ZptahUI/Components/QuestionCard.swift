@@ -4,10 +4,16 @@ import SwiftUI
 struct QuestionCard: View {
     let request: QuestionRequest
     let canAnswer: Bool
+    @Binding var draft: QuestionDraft
+    var ownFocus: FocusState<Bool>.Binding?
     /// `nil` skips.
     let onAnswer: (QuestionAnswer?) -> Void
-    @State private var page = 0
-    @State private var answer = QuestionAnswer()
+
+    private var page: Int { min(draft.page, max(0, request.questions.count - 1)) }
+    private var answer: QuestionAnswer {
+        get { draft.answer }
+        nonmutating set { draft.answer = newValue }
+    }
 
     var body: some View {
         if let question = request.questions.indices.contains(page) ? request.questions[page] : nil {
@@ -32,17 +38,17 @@ struct QuestionCard: View {
                 if question.allowsOwnAnswer {
                     HStack(spacing: 10) {
                         Icon(.edit, size: 18).foregroundStyle(Tone.muted)
-                        TextField("", text: Binding(get: { answer.own[question.id] ?? "" }, set: { answer.own[question.id] = $0 }), prompt: Text("Type your own answer").foregroundStyle(Tone.muted), axis: .vertical)
+                        ownField(question)
                             .lineLimit(1...5)
                             .type(.labelRegular)
                             .accessibilityLabel("Your own answer")
                     }
                     .padding(.horizontal, 14)
                     .frame(minHeight: 46)
-                    .background(Tone.background, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(Tone.background, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 Button(page == request.questions.count - 1 ? "Send answer" : "Continue") {
-                    if page == request.questions.count - 1 { onAnswer(Self.trimmed(answer)) } else { page += 1 }
+                    if page == request.questions.count - 1 { onAnswer(Self.trimmed(answer)) } else { draft.page = page + 1 }
                 }
                 .buttonStyle(PillButtonStyle(variant: .primary, height: 48))
                 .disabled(!Self.isAnswered(question, answer))
@@ -52,6 +58,11 @@ struct QuestionCard: View {
             .background(Tone.surface, in: RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous).strokeBorder(Tone.border, lineWidth: 1))
         }
+    }
+
+    @ViewBuilder private func ownField(_ question: QuestionRequest.Question) -> some View {
+        let field = TextField("", text: Binding(get: { draft.answer.own[question.id] ?? "" }, set: { draft.answer.own[question.id] = $0 }), prompt: Text("Type your own answer").foregroundStyle(Tone.muted), axis: .vertical)
+        if let ownFocus { field.focused(ownFocus) } else { field }
     }
 
     /// A single choice replaces the one before; a second tap takes a choice back.
@@ -71,7 +82,7 @@ struct QuestionCard: View {
         QuestionAnswer(choices: answer.choices.filter { !$0.value.isEmpty }, own: answer.own.mapValues { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.value.isEmpty })
     }
 
-    private struct OptionLabel: View {
+    struct OptionLabel: View {
         let option: QuestionRequest.Option
         let isSelected: Bool
         let isMulti: Bool
@@ -97,8 +108,8 @@ struct QuestionCard: View {
             .padding(.horizontal, 15)
             .padding(.vertical, 6)
             .frame(minHeight: 50)
-            .background(isSelected ? Tone.raised : .clear, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(isSelected ? Tone.muted : Tone.border, lineWidth: 1))
+            .background(isSelected ? Tone.raised : .clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(isSelected ? Tone.muted : Tone.border, lineWidth: 1))
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
         }

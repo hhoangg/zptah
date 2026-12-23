@@ -63,6 +63,8 @@ public struct LiveWork: Hashable, Sendable {
     public var steps: [WorkStepRow]
     /// The turn ended and its steps stay listed.
     public var finished: Bool
+    /// The summary line stands under the steps instead of above them.
+    public var titleBelow = false
 
     public init(title: String, steps: [WorkStepRow], finished: Bool = false) {
         self.title = title
@@ -356,6 +358,7 @@ public enum ChatSheet: Hashable, Identifiable, Sendable {
     case context
     case commands
     case wake(WakeRequest)
+    case alwaysAllow(ApprovalRequest)
 
     public var id: Self { self }
 }

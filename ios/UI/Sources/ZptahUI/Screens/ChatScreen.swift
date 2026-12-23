@@ -356,7 +356,9 @@ struct ChatScreen: View {
         case (.fromMono, .monoMessages): return 16
         case (.failure, .caption): return 16
         case (.caption, .failure): return 8
-        case (_, .day), (.approval, _), (.question, _): return 14
+        case (_, .day), (.approval, _), (.question, _), (.browser, _): return 14
+        case (.editsAllowed, _): return 14
+        case (_, .editsAllowed): return 8
         case (.speaker, _): return 8
         case (.text, .work(_, let running, _)): return running ? 6 : 8
         case (.text, .live(let work)): return work.finished ? 10 : 6
@@ -412,6 +414,7 @@ private struct ChatItemView: View {
             .accessibilityHint(detail == nil ? "" : "Shows what the turn did")
         case .live(let work):
             VStack(alignment: .leading, spacing: 0) {
+                if work.titleBelow { StepList(steps: work.steps) }
                 HStack(spacing: 8) {
                     if work.finished {
                         Icon(.chevronRight, size: 18).foregroundStyle(Tone.muted)
@@ -421,20 +424,41 @@ private struct ChatItemView: View {
                     Text(work.title).type(.label, Tone.soft)
                 }
                 .frame(minHeight: 36)
-                StepList(steps: work.steps)
+                if !work.titleBelow { StepList(steps: work.steps) }
             }
         case .files(let files):
             RowGroup(files, id: \.self) { file in ListRow(icon: .code, title: file.name, subtitle: file.note, trailing: .none) }
         case .notice(let text, let isError):
             Text(text).type(.meta, isError ? Tone.danger : Tone.muted).frame(maxWidth: .infinity, alignment: .leading)
         case .approval(let request):
-            ApprovalCard(request: request, now: store.clock(), answers: store.answers(for: request), canControl: store.computer.canControl) { answer in
+            let request = store.resolved(request)
+            ApprovalCard(
+                request: request, now: store.clock(), answers: store.answers(for: request), canControl: store.computer.canControl,
+                onDetails: { store.path.append(.approvals(.request(chat.ref, id: request.id))) },
+                onAlways: { chat.sheet = .alwaysAllow(request) }
+            ) { answer in
                 Task { await store.answer(request, with: answer) }
             }
+        case .browser(let card):
+            BrowserCardView(store: store, card: card)
+        case .editsAllowed(let time):
+            Button {
+                store.path.append(.approvals(.allowed(.session(chat.ref))))
+            } label: {
+                Banner(icon: .shieldCheck, title: "File edits allowed in this session", subtitle: "From this phone · \(time)", style: .success, action: store.backend is any AllowListBackend ? "Undo" : nil)
+            }
+            .buttonStyle(PressableStyle())
+            .disabled(!(store.backend is any AllowListBackend))
         case .question(let request):
-            QuestionCard(request: request, canAnswer: store.computer.canControl && store.computer.status == .online) { answer in
+            QuestionCard(
+                request: request, canAnswer: store.computer.canControl && store.computer.status == .online,
+                draft: Binding(get: { chat.questionDraft.flatMap { $0.requestId == request.id ? $0 : nil } ?? QuestionDraft(requestId: request.id) }, set: { chat.questionDraft = $0 })
+            ) { answer in
                 if let backend = store.backend { Task { await chat.run { try await backend.answer(request, in: chat, with: answer) } } }
             }
+            .simultaneousGesture(TapGesture().onEnded {
+                if request.deadline != nil, let backend = store.backend as? any ApprovalsBackend { Task { try? await backend.keepOpen(request, in: chat) } }
+            })
             .id(request.id)
         case .document(let card):
             OpenCard(icon: .note, title: card.ref.title, note: card.note) { store.path.append(.transcript(.document(card.ref))) }

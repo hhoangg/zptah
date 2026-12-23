@@ -7,7 +7,7 @@ extension SampleBackend {
     @discardableResult
     public func show(_ screen: String) -> Bool {
         self.screen = screen
-        return showTranscript(screen) || showComposer(screen)
+        return showTranscript(screen) || showComposer(screen) || showApprovals(screen)
     }
 
     /// A chat on top of the tabs, in a chosen state.

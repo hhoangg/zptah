@@ -121,9 +121,14 @@ A free Apple ID has no Push Notifications capability, so the app posts **local**
   know a request is low risk. Question alerts have a text **Answer** (sent as the custom answer of the first
   question, when it allows one). Deny and Answer need the phone unlocked, and the actions only exist for a
   device the desktop gave Control.
-- The in-app card offers **Allow once** only where the desktop leaves it (`approval_can_allow` in the core):
-  not for a request the desktop cut or marks `answerable: false`, and not for its browser payment card. That
-  card is recognised by its title, because the desktop sends no marker for it and would accept the answer.
+- The in-app card offers **Allow once** only where the desktop leaves it: not for a request the desktop cut or marks
+  `answerable: false`. A Mono's browser steps come from `mono.browserApprovals` and are judged by its `answerable` and
+  `readOnlyReason`; payments, bank and wallet sites and vault cards are view and Deny only. The title check for the
+  desktop's payment card (`approval_can_allow` in the core) stays as a second guard for the generic request list.
+  An answer the computer says has to happen there (`needs_desktop`) keeps the card and says so.
+- The desktop sends no risk level, so the app shows none and offers no **Always allow**. If a `risk` field arrives
+  (`low`, `medium`, `high`, `payment`) it is shown, a value the app does not know counts as high, and Always allow
+  is only for low-risk file edits.
 - **Keep running in background** (Settings, off by default) asks for location access and runs low-accuracy
   (3 km) background location with `pausesLocationUpdatesAutomatically = false`, **only** so iOS keeps the app
   and its relay connection alive. The location is ignored: never read, stored or sent. It costs noticeable

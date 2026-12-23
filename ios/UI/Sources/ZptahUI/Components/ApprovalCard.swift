@@ -6,15 +6,23 @@ struct ApprovalCard: View {
     let now: Date
     let answers: [ApprovalPolicy.Answer]
     let canControl: Bool
+    /// Opens the whole request.
+    var onDetails: (() -> Void)?
+    /// Shows what Always allow covers before it is given.
+    var onAlways: (() -> Void)?
     let onAnswer: (ApprovalPolicy.Answer) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            header
+            if let onDetails {
+                Button(action: onDetails) { header.contentShape(Rectangle()) }.buttonStyle(PressableStyle()).accessibilityHint("Shows the whole request")
+            } else {
+                header
+            }
             if !request.summary.isEmpty { Text(request.summary).type(.labelRegular, Tone.soft).fixedSize(horizontal: false, vertical: true) }
             if !request.detail.isEmpty {
-                Text(request.detail)
+                MarkedText(segments: HiddenText.segments(request.detail))
                     .type(.code)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -29,7 +37,7 @@ struct ApprovalCard: View {
                 .foregroundStyle(Tone.muted)
                 .accessibilityElement(children: .combine)
             }
-            buttons
+            buttons.armed(for: AppStore.key(request))
         }
         .padding(17)
         .background(Tone.surface, in: RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous))
@@ -48,7 +56,7 @@ struct ApprovalCard: View {
                     .frame(width: 40, height: 40)
                     .background(fill, in: Circle())
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(request.title).type(.headline).lineLimit(stacked ? 3 : 1)
+                    MarkedText(segments: HiddenText.label(request.title)).type(.headline).lineLimit(stacked ? 3 : 1)
                     Text(meta).type(.caption, Tone.muted).lineLimit(stacked ? 3 : 1)
                 }
             }
@@ -73,7 +81,7 @@ struct ApprovalCard: View {
                 }
             }
             if answers.contains(.allowForSession) {
-                Button { onAnswer(.allowForSession) } label: {
+                Button { if let onAlways { onAlways() } else { onAnswer(.allowForSession) } } label: {
                     Text("Always allow in this session")
                         .type(.label, Tone.accent)
                         .frame(maxWidth: .infinity, minHeight: 36)
@@ -102,22 +110,12 @@ struct ApprovalCard: View {
     private var label: String? {
         if request.kind == .payment { return "Payment" }
         if request.kind == .savedPassword { return "Password" }
-        switch request.risk {
-        case .low: return "Low risk"
-        case .medium: return "Medium risk"
-        case .high: return "High risk"
-        case nil: return nil
-        }
+        return request.risk?.label
     }
 
     private var pillStyle: StatusPill.Style {
         if request.kind == .payment || request.kind == .savedPassword { return .danger }
-        switch request.risk {
-        case .low: return .success
-        case .medium: return .warning
-        case .high: return .danger
-        case nil: return .neutral
-        }
+        return request.risk?.pill ?? .neutral
     }
 
     private var color: Color {

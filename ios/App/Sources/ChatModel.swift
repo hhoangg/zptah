@@ -29,6 +29,10 @@ struct Approval: Identifiable {
     let detail: String
     /// Whether "Allow once" is offered (`approval_can_allow` in the core). Deny always is.
     var canAllow: Bool
+    /// The desktop cut the text.
+    var truncated = false
+    /// The optional `risk` field, as sent.
+    var risk: String?
 }
 
 struct QuestionPrompt {
@@ -44,11 +48,14 @@ struct QuestionPrompt {
     let requestId: Int
     let title: String?
     let questions: [Question]
+    /// When the agent carries on without an answer, in milliseconds since 1970.
+    let autoResolveAt: Double?
 
     init?(_ json: [String: Any]) {
         guard let requestId = json["requestId"] as? Int else { return nil }
         self.requestId = requestId
         title = json["title"] as? String
+        autoResolveAt = (json["autoResolveAt"] as? NSNumber)?.doubleValue
         questions = (json["questions"] as? [[String: Any]] ?? []).compactMap { q in
             guard let id = q["id"] as? String, let prompt = q["prompt"] as? String else { return nil }
             let options = (q["options"] as? [[String: Any]] ?? []).compactMap { o -> (String, String)? in
@@ -143,7 +150,7 @@ final class ChatModel: ObservableObject {
             approvals = JSON.array(a).compactMap { item in
                 guard let id = item["requestId"] as? String else { return nil }
                 let canAllow = !desktopOnly.contains(id) && approvalCanAllow(approvalJson: JSON.text(item))
-                return Approval(id: id, label: item["label"] as? String ?? "Approval", detail: item["detail"] as? String ?? "", canAllow: canAllow)
+                return Approval(id: id, label: item["label"] as? String ?? "Approval", detail: item["detail"] as? String ?? "", canAllow: canAllow, truncated: item["truncated"] as? Bool == true, risk: item["risk"] as? String)
             }
         }
         error = update.error
@@ -183,6 +190,12 @@ final class ChatModel: ObservableObject {
 
     func cancel() async {
         do { _ = try await app?.request("session.cancel", ["conversationId": target.conversationId]) } catch { self.error = describe(error) }
+    }
+
+    /// The desktop takes this Allow only on the computer.
+    func requireDesktop(_ id: String) {
+        desktopOnly.insert(id)
+        if let index = approvals.firstIndex(where: { $0.id == id }) { approvals[index].canAllow = false }
     }
 
     func answer(_ approval: Approval, allow: Bool) async {

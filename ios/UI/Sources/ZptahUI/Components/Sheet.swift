@@ -100,6 +100,38 @@ private struct BottomSheetHost<Content: View>: View {
     }
 }
 
+/// A sheet that asks before something happens: a round mark, a title, a few lines, and the two answers.
+struct ConfirmSheet<Extra: View, Buttons: View>: View {
+    let icon: IconName
+    let color: Color
+    let fill: Color
+    /// The space above the mark, under the handle.
+    var top: CGFloat = 18
+    let title: String
+    let message: String
+    @ViewBuilder let extra: Extra
+    @ViewBuilder let buttons: Buttons
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                Icon(icon, size: 28)
+                    .foregroundStyle(color)
+                    .frame(width: 64, height: 64)
+                    .background(fill, in: Circle())
+                    .padding(.top, top)
+                Text(title).type(.title).multilineTextAlignment(.center).padding(.top, 16).accessibilityAddTraits(.isHeader)
+                Text(message).type(.body, Tone.soft).multilineTextAlignment(.center).padding(.top, 10)
+                extra
+                VStack(spacing: 10) { buttons }.padding(.top, 22)
+            }
+            .padding(.horizontal, Metric.margin)
+            .padding(.bottom, 8)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+}
+
 /// The switch of the design.
 struct PillToggleStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {

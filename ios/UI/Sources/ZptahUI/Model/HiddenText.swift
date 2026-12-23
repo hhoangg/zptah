@@ -1,0 +1,98 @@
+import Foundation
+
+/// Untrusted provider text made safe to approve: bidi controls, invisible characters and blank padding are turned into
+/// visible marks, so nothing of a command can hide from the person who allows it. The rules of the web app's
+/// `features/approvals/text.ts`.
+public enum HiddenText {
+    public struct Segment: Hashable, Sendable {
+        public var text: String
+        /// A mark this app made up, such as "<U+202E>".
+        public var isMark: Bool
+    }
+
+    public static let maxDetail = 8000
+    public static let maxLabel = 300
+
+    private static func isBlank(_ scalar: Unicode.Scalar) -> Bool {
+        scalar == "\t" || scalar.properties.generalCategory == .spaceSeparator
+            || [0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800].contains(scalar.value)
+    }
+
+    private static func isHidden(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar == "\n" || scalar == "\t" || scalar == " " { return false }
+        switch scalar.properties.generalCategory {
+        case .control, .format, .lineSeparator, .paragraphSeparator, .spaceSeparator: return true
+        default: break
+        }
+        switch scalar.value {
+        case 0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800, 0x034F, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180F, 0xFE00...0xFE0F, 0xE0100...0xE01EF: return true
+        default: return false
+        }
+    }
+
+    public static func segments(_ raw: String, max: Int = maxDetail) -> [Segment] {
+        let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n")
+        var scalars: [Unicode.Scalar] = []
+        var length = 0
+        for scalar in normalized.unicodeScalars {
+            length += scalar.utf16.count
+            if length > max { break }
+            scalars.append(scalar)
+        }
+        var out: [Segment] = []
+        var plain = String.UnicodeScalarView()
+        func flush() {
+            if !plain.isEmpty { out.append(Segment(text: String(plain), isMark: false)); plain = .init() }
+        }
+        func mark(_ text: String) {
+            flush()
+            out.append(Segment(text: text, isMark: true))
+        }
+        var index = 0
+        while index < scalars.count {
+            let scalar = scalars[index]
+            if scalar == "\n" {
+                // Three or more blank lines in a row.
+                var end = index, lines = 0
+                var probe = index + 1
+                while probe < scalars.count, scalars[probe] == "\n" || isBlank(scalars[probe]) {
+                    if scalars[probe] == "\n" { lines += 1; end = probe }
+                    probe += 1
+                }
+                if lines >= 3 {
+                    plain.append("\n")
+                    mark("[\(lines - 1) blank lines]")
+                    plain.append("\n")
+                    index = end + 1
+                    continue
+                }
+            }
+            if isBlank(scalar) {
+                var end = index
+                while end < scalars.count, isBlank(scalars[end]) { end += 1 }
+                if end - index >= 40 {
+                    mark("[\(end - index) spaces]")
+                    index = end
+                    continue
+                }
+            }
+            if isHidden(scalar) {
+                mark("<U+" + String(format: "%04X", scalar.value) + ">")
+            } else {
+                plain.append(scalar)
+            }
+            index += 1
+        }
+        flush()
+        return out
+    }
+
+    /// One line: hidden characters marked, white space collapsed.
+    public static func label(_ raw: String) -> [Segment] {
+        var parts = segments(raw.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" || $0 == "\r\n" }).joined(separator: " "), max: maxLabel)
+        if raw.utf16.count > maxLabel { parts.append(Segment(text: "…", isMark: true)) }
+        return parts.isEmpty ? [Segment(text: "Approval needed", isMark: false)] : parts
+    }
+
+    public static func plain(_ segments: [Segment]) -> String { segments.map(\.text).joined() }
+}

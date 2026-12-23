@@ -17,10 +17,35 @@ public final class AppStore {
     public var loaded = false
     /// Whether the computer can keep an approval for the rest of the session. No computer can today.
     public var supportsAlwaysAllow = false
+    /// False when the computer's "Remote approvals" toggle is off: nothing can be answered from here.
+    public var remoteApprovals = true
+    /// What happened to the last answer of a request, by `key`.
+    public var answerStates: [String: AnswerState] = [:]
+    /// Requests the computer answered `needs_desktop` to, by `key`: Allow stays off for them.
+    public private(set) var needsDesktop: Set<String> = []
+    /// A plan waiting for a go. No computer sends one yet.
+    public var plan: PlanRequest?
+    /// Where to read what was answered, below an empty Inbox. Only what this app can open is listed.
+    public var lookBack: [LookBack] = []
+    /// The sample app draws the states of a screen side by side, as the design does.
+    public var showsStateGallery = false
+
+    public struct LookBack: Hashable, Sendable {
+        public var icon: String
+        public var title: String
+        public var subtitle: String
+        public init(icon: String, title: String, subtitle: String) {
+            self.icon = icon
+            self.title = title
+            self.subtitle = subtitle
+        }
+    }
 
     public var tab: Tab = .home
     public var path: [Route] = []
     public var toast: String?
+    /// The toast that reports something done, which gets a check.
+    public var succeeded: String?
 
     /// The time the ages are counted from. Samples fix it.
     public var clock: () -> Date = { Date() }
@@ -72,18 +97,75 @@ public final class AppStore {
 
     func mono(_ id: String) -> MonoSummary? { monos.first { $0.id == id } }
 
+    var canAnswerNow: Bool { computer.canControl && computer.status == .online }
+
+    /// The computer reuses request ids, so what is remembered about one includes what it asked.
+    static func key(_ request: ApprovalRequest) -> String { [request.chat.id, request.id, request.title, request.detail].joined(separator: "\u{0}") }
+    static func key(_ card: BrowserApproval) -> String { [card.chat.id, card.id, card.headline].joined(separator: "\u{0}") }
+
+    func state(_ request: ApprovalRequest) -> AnswerState? { answerStates[Self.key(request)] }
+    func state(_ card: BrowserApproval) -> AnswerState? { answerStates[Self.key(card)] }
+
+    /// The request with what the computer said about it since.
+    func resolved(_ request: ApprovalRequest) -> ApprovalRequest {
+        var request = request
+        if needsDesktop.contains(Self.key(request)) { request.needsDesktop = true }
+        return request
+    }
+
+    func resolved(_ card: BrowserApproval) -> BrowserApproval {
+        var card = card
+        if needsDesktop.contains(Self.key(card)) { card.needsDesktop = true }
+        return card
+    }
+
     func answers(for request: ApprovalRequest) -> [ApprovalPolicy.Answer] {
-        ApprovalPolicy.answers(for: request, canControl: computer.canControl && computer.status == .online, supportsAlwaysAllow: supportsAlwaysAllow)
+        guard remoteApprovals else { return [] }
+        return ApprovalPolicy.answers(for: resolved(request), canControl: canAnswerNow, supportsAlwaysAllow: supportsAlwaysAllow)
+    }
+
+    func answers(for card: BrowserApproval) -> [ApprovalPolicy.BrowserAnswer] {
+        ApprovalPolicy.answers(for: resolved(card), canControl: canAnswerNow, remoteApprovals: remoteApprovals)
     }
 
     func answer(_ request: ApprovalRequest, with answer: ApprovalPolicy.Answer) async {
         // The buttons follow the policy; checked again here so nothing else can get around it.
-        guard answers(for: request).contains(answer), let backend, answering.insert(request.id).inserted else { return }
-        defer { answering.remove(request.id) }
+        guard answers(for: request).contains(answer), let backend else { return }
+        await deliver(Self.key(request), denies: answer == .deny) { try await backend.answer(request, with: answer) }
+    }
+
+    func answer(_ card: BrowserApproval, with answer: ApprovalPolicy.BrowserAnswer) async {
+        guard answers(for: card).contains(answer), let backend = backend as? any ApprovalsBackend else { return }
+        await deliver(Self.key(card), denies: answer == .deny) { try await backend.answer(card, with: answer) }
+    }
+
+    private func deliver(_ id: String, denies: Bool, _ send: () async throws -> Void) async {
+        guard answering.insert(id).inserted else { return }
+        defer { answering.remove(id) }
+        answerStates[id] = .sent
         do {
-            try await backend.answer(request, with: answer)
-            toast = answer == .deny ? "Denied" : "Answer sent"
+            try await send()
+            answerStates[id] = nil
+            let done = denies ? "Denied" : "Answer sent"
+            succeeded = done
+            toast = done
+        } catch let refused as SendRefused {
+            switch refused.code {
+            case "needs_desktop":
+                needsDesktop.insert(id)
+                answerStates[id] = .needsDesktop
+            case "not_pending", "not_found": answerStates[id] = .gone
+            case "read_only": answerStates[id] = .readOnly
+            default:
+                answerStates[id] = nil
+                toast = refused.message
+            }
+        } catch let error as BackendError {
+            answerStates[id] = nil
+            toast = error.localizedDescription
         } catch {
+            // The answer may have arrived: say so instead of offering to send it again as if it had not.
+            answerStates[id] = .unconfirmed
             toast = error.localizedDescription
         }
     }
@@ -117,6 +199,11 @@ public final class ChatStore: Identifiable {
     public var chips: SessionChips?
     /// This phone's reactions, by item.
     public var reactions: [String: String] = [:]
+
+    /// Where the user is in the pending question.
+    public var questionDraft: QuestionDraft?
+    /// The last answer to a question did not reach the computer.
+    public var answerFailed = false
 
     /// Files waiting to go with the next message.
     public var attachments: [ComposerAttachment] = []

@@ -106,6 +106,14 @@ struct ChatSheetView: View {
         case .link(let url): LinkSheet(url: url, onDone: close, onCopied: { store.toast = "Link copied" })
         case .failure(let failure): FailureSheet(failure: failure, onDone: close)
         case .actions: EmptyView()
+        case .alwaysAllow(let request):
+            AlwaysAllowSheet(request: request) {
+                close()
+                Task { await store.answer(request, with: .allowForSession) }
+            } onOnce: {
+                close()
+                Task { await store.answer(request, with: .allowOnce) }
+            }
         case .commands: CommandsSheet(store: store, chat: chat, close: close)
         case .context: ContextSheet(store: store, chat: chat, close: close)
         case .model: ModelSheet(store: store, chat: chat, close: close)
@@ -125,6 +133,7 @@ struct ChatSheetView: View {
         case .context: 560
         case .model: 772
         case .wake: 520
+        case .alwaysAllow: 700
         default: 420
         }
     }

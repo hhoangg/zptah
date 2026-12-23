@@ -26,6 +26,8 @@ struct PillButtonStyle: ButtonStyle {
                 .frame(maxWidth: style.fillsWidth ? .infinity : nil, minHeight: style.height)
                 .background(background, in: Capsule())
                 .contentShape(Capsule())
+                // Dimmed as one picture, so the words do not fade into their own button.
+                .compositingGroup()
                 .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.4)
         }
 

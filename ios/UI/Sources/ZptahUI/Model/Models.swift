@@ -101,7 +101,35 @@ public struct ApprovalRequest: Identifiable, Hashable, Sendable {
         case unknown
     }
 
-    public enum Risk: Hashable, Sendable { case low, medium, high }
+    public enum Risk: Hashable, Sendable {
+        case low, medium, high, payment
+
+        /// The optional `risk` of the computer. `nil` when it sends none; a word this app does not know is high.
+        public static func wire(_ value: Any?) -> Risk? {
+            guard let value else { return nil }
+            switch value as? String {
+            case "low": return .low
+            case "medium": return .medium
+            case "payment": return .payment
+            default: return .high
+            }
+        }
+    }
+
+    /// One row of what else is known about the request: "Branch — main, default".
+    public struct Fact: Hashable, Sendable {
+        public var icon: String
+        public var title: String
+        public var value: String
+        public var opens: Bool
+
+        public init(icon: String, title: String, value: String, opens: Bool = false) {
+            self.icon = icon
+            self.title = title
+            self.value = value
+            self.opens = opens
+        }
+    }
 
     public var id: String
     public var chat: ChatRef
@@ -116,6 +144,18 @@ public struct ApprovalRequest: Identifiable, Hashable, Sendable {
     /// The computer takes no Allow for this one from a phone (a payment, or a text too long to send whole).
     public var desktopOnly: Bool
     public var at: Date?
+    /// The computer cut the text: what is shown is only its start.
+    public var truncated = false
+    /// The length of the whole text, when known.
+    public var totalCharacters: Int?
+    /// The computer answered `needs_desktop` to an Allow: it has to be allowed there.
+    public var needsDesktop = false
+    /// Why the agent asks, in its own words. No computer sends this yet.
+    public var why: String?
+    public var irreversible = false
+    public var facts: [Fact] = []
+    /// The project, under the title of the page.
+    public var project: String?
 
     public init(id: String, chat: ChatRef, asker: String, kind: Kind, risk: Risk?, title: String, summary: String, detail: String, desktopOnly: Bool = false, at: Date?) {
         self.id = id
@@ -150,8 +190,11 @@ public struct QuestionRequest: Identifiable, Hashable, Sendable {
         public var options: [Option]
         public var allowsSeveral: Bool
         public var allowsOwnAnswer: Bool
+        /// A short name, such as "Login flow".
+        public var header: String?
 
-        public init(id: String, prompt: String, options: [Option], allowsSeveral: Bool, allowsOwnAnswer: Bool) {
+        public init(id: String, prompt: String, options: [Option], allowsSeveral: Bool, allowsOwnAnswer: Bool, header: String? = nil) {
+            self.header = header
             self.id = id
             self.prompt = prompt
             self.options = options
@@ -162,10 +205,26 @@ public struct QuestionRequest: Identifiable, Hashable, Sendable {
 
     public var id: String
     public var questions: [Question]
+    /// When the agent carries on without an answer, if it would.
+    public var deadline: Date?
 
-    public init(id: String, questions: [Question]) {
+    public init(id: String, questions: [Question], deadline: Date? = nil) {
         self.id = id
         self.questions = questions
+        self.deadline = deadline
+    }
+}
+
+/// Where the user is in a question, shared by the card in the chat and the question's page.
+public struct QuestionDraft: Hashable, Sendable {
+    public var requestId: String
+    public var page = 0
+    public var answer = QuestionAnswer()
+
+    public init(requestId: String, page: Int = 0, answer: QuestionAnswer = QuestionAnswer()) {
+        self.requestId = requestId
+        self.page = page
+        self.answer = answer
     }
 }
 
@@ -251,6 +310,9 @@ public struct ChatItem: Identifiable, Hashable, Sendable {
         case files([FileNote])
         case notice(String, isError: Bool)
         case approval(ApprovalRequest)
+        case browser(BrowserApproval)
+        /// File edits were allowed for the session from this phone, at this time.
+        case editsAllowed(String)
         case question(QuestionRequest)
         case document(DocumentCard)
         case sessions([SessionCardNote])

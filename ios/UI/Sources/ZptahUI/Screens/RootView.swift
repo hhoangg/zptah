@@ -47,7 +47,7 @@ public struct RootView: View {
                 }
             }
         }
-        .toast($store.toast, bottom: store.path.isEmpty ? Metric.tabBarHeight + 12 : 76)
+        .toast($store.toast, bottom: store.path.isEmpty ? Metric.tabBarHeight + 12 : 76, succeeded: store.succeeded)
         .preferredColorScheme(.dark)
         .tint(Tone.accent)
         .task { await store.backend?.refresh() }

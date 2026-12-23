@@ -2,7 +2,7 @@ import SwiftUI
 
 /// A coloured notice above the content, with an optional action word on the right.
 struct Banner: View {
-    enum Style { case info, warning, danger }
+    enum Style { case info, success, warning, danger }
 
     let icon: IconName
     let title: String
@@ -33,6 +33,7 @@ struct Banner: View {
     private var color: Color {
         switch style {
         case .info: Tone.accent
+        case .success: Tone.success
         case .warning: Tone.warning
         case .danger: Tone.danger
         }
@@ -41,6 +42,7 @@ struct Banner: View {
     private var fill: Color {
         switch style {
         case .info: Tone.accentFill
+        case .success: Tone.successFill
         case .warning: Tone.warningFill
         case .danger: Tone.dangerFill
         }
@@ -74,9 +76,13 @@ struct EmptyState: View {
 /// A short result that goes away by itself. VoiceOver reads it when it appears.
 struct Toast: View {
     let text: String
+    var done = false
 
     var body: some View {
-        Text(text)
+        HStack(spacing: 8) {
+            if done { Icon(.success, size: 18).foregroundStyle(Tone.success) }
+            Text(text)
+        }
             .type(.label)
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
@@ -88,12 +94,13 @@ struct Toast: View {
 private struct ToastModifier: ViewModifier {
     @Binding var text: String?
     let bottom: CGFloat
+    var succeeded: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content.overlay(alignment: .bottom) {
             if let text {
-                Toast(text: text)
+                Toast(text: text, done: text == succeeded)
                     .padding(.horizontal, Metric.margin)
                     .padding(.bottom, bottom)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
@@ -109,5 +116,5 @@ private struct ToastModifier: ViewModifier {
 }
 
 extension View {
-    func toast(_ text: Binding<String?>, bottom: CGFloat) -> some View { modifier(ToastModifier(text: text, bottom: bottom)) }
+    func toast(_ text: Binding<String?>, bottom: CGFloat, succeeded: String? = nil) -> some View { modifier(ToastModifier(text: text, bottom: bottom, succeeded: succeeded)) }
 }

@@ -16,10 +16,16 @@ final class LinkBackend: Backend {
         var older: [[String: Any]] = []
         /// What the last page said; `nil` until one was asked for.
         var moreOlder: Bool?
+        weak var store: ChatStore?
+        /// A Mono's browser cards, read every few seconds while it is open.
+        var cards: [BrowserApproval] = []
+        var cardPoll: Task<Void, Never>?
 
         init(_ link: ChatModel) { self.link = link }
     }
     private(set) var chats: [ObjectIdentifier: OpenChat] = [:]
+    /// The last browser card list said the computer takes no answers from here.
+    var browserAnswersOff = false
     private var updates: Set<AnyCancellable> = []
 
     init(model: AppModel) {
@@ -41,6 +47,7 @@ final class LinkBackend: Backend {
         if store.computer != computer { store.computer = computer }
         let settings = SettingsSummary(computers: model.desktops.count, staysConnected: model.prefs.keepAlive)
         if store.settings != settings { store.settings = settings }
+        syncRemoteApprovals()
         if let text = model.lastWorkspaceJson, text != shownWorkspace {
             shownWorkspace = text
             let workspace = Wire.workspace(JSON.object(text))
@@ -58,6 +65,13 @@ final class LinkBackend: Backend {
             model.pendingRoute = nil
             store.open(ChatRef(route.kind == "mono" ? .mono : .session, id: route.id, title: route.title))
         }
+    }
+
+    /// The computer lists "approvals" among what it can do only while its "Remote approvals" toggle is on.
+    func syncRemoteApprovals() {
+        let capabilities = model.desktopState["capabilities"] as? [String]
+        let on = !(model.confirmed && capabilities.map { !$0.contains("approvals") } == true) && !browserAnswersOff
+        if store.remoteApprovals != on { store.remoteApprovals = on }
     }
 
     private var status: Computer.Status {
@@ -83,6 +97,7 @@ final class LinkBackend: Backend {
         if let open = chats[ObjectIdentifier(chat)] { open.link.start(); return }
         let link = ChatModel(target: target, app: model)
         let open = OpenChat(link)
+        open.store = chat
         open.updates = link.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self, weak chat] _ in
@@ -91,12 +106,15 @@ final class LinkBackend: Backend {
         chats[ObjectIdentifier(chat)] = open
         chat.subtitle = subtitle(chat, busy: false)
         link.start()
+        if chat.ref.kind == .mono { pollCards(chat, open) }
         // For the model and access under the chat; without it they stay hidden.
         Task { [weak self, weak chat] in if let chat { try? await self?.loadCatalog(chat) } }
     }
 
     func close(_ chat: ChatStore) {
-        chats.removeValue(forKey: ObjectIdentifier(chat))?.link.stop()
+        let open = chats.removeValue(forKey: ObjectIdentifier(chat))
+        open?.cardPoll?.cancel()
+        open?.link.stop()
         if model.visibleChat?.id == chat.ref.id { model.setVisible(nil) }
     }
 
@@ -109,13 +127,20 @@ final class LinkBackend: Backend {
         var items = Wire.chat(turns: turns, speaker: mono, ref: chat.ref, now: Date())
         let hasOlder = open.moreOlder ?? link.older
         if chat.hasOlder != hasOlder { chat.hasOlder = hasOlder }
-        for approval in link.approvals {
-            // The computer sends a title and a text, no kind and no risk level: shown as they are, never guessed.
-            items.append(ChatItem(id: "approval/\(approval.id)", .approval(ApprovalRequest(
-                id: approval.id, chat: chat.ref, asker: chat.ref.title, kind: .unknown, risk: nil,
-                title: approval.label, summary: "", detail: approval.detail, desktopOnly: !approval.canAllow, at: nil
-            ))))
+        let project = store.sessions.first { $0.id == chat.ref.id }?.project
+        let listed = Set(open.cards.map(\.id))
+        // A request the browser card list covers is shown from that list, which says who may answer it.
+        for approval in link.approvals where !listed.contains(approval.id) {
+            // The computer sends a title and a text, no kind: shown as they are, never guessed. `risk` is optional.
+            var request = ApprovalRequest(
+                id: approval.id, chat: chat.ref, asker: chat.ref.title, kind: .unknown, risk: ApprovalRequest.Risk.wire(approval.risk),
+                title: approval.label, summary: "", detail: approval.detail, desktopOnly: !approval.canAllow && !approval.truncated, at: nil
+            )
+            request.truncated = approval.truncated
+            request.project = chat.ref.kind == .session ? project : nil
+            items.append(ChatItem(id: "approval/\(approval.id)", .approval(request)))
         }
+        for card in open.cards { items.append(ChatItem(id: "browser/\(card.id)", .browser(card))) }
         if let question = link.question { items.append(ChatItem(id: "question/\(question.requestId)", .question(Self.request(question)))) }
         if chat.items != items { chat.items = items }
         let limit = link.usageLimit.flatMap(Wire.usageLimit)
@@ -148,9 +173,9 @@ final class LinkBackend: Backend {
         QuestionRequest(id: String(prompt.requestId), questions: prompt.questions.map { question in
             .init(
                 id: question.id, prompt: question.prompt, options: question.options.map { .init(id: $0.id, label: $0.label) },
-                allowsSeveral: question.multiSelect, allowsOwnAnswer: question.allowCustom
+                allowsSeveral: question.multiSelect, allowsOwnAnswer: question.allowCustom, header: question.header
             )
-        })
+        }, deadline: prompt.autoResolveAt.map { Date(timeIntervalSince1970: $0 / 1000) })
     }
 
     private func link(_ chat: ChatStore) throws -> ChatModel {
@@ -167,10 +192,16 @@ final class LinkBackend: Backend {
 
     func answer(_ request: ApprovalRequest, with answer: ApprovalPolicy.Answer) async throws {
         guard answer != .allowForSession else { throw BackendError("This computer cannot keep an approval") }
-        guard let link = chats.values.first(where: { $0.link.approvals.contains { $0.id == request.id } })?.link,
-              let approval = link.approvals.first(where: { $0.id == request.id }) else { throw BackendError("This was already answered") }
-        await link.answer(approval, allow: answer == .allowOnce)
-        if link.approvals.contains(where: { $0.id == request.id }) { throw BackendError(link.error ?? "The answer was not sent") }
+        guard let link = chats.values.first(where: { $0.link.approvals.contains { $0.id == request.id } })?.link else {
+            throw SendRefused(code: "not_pending", message: "This was already answered")
+        }
+        do {
+            try await model.answerApproval(conversationId: link.target.conversationId, requestId: request.id, allow: answer == .allowOnce)
+        } catch LinkError.Desktop(let message, let code, _) {
+            if code == "needs_desktop" { link.requireDesktop(request.id) }
+            throw SendRefused(code: code ?? "", message: message)
+        }
+        link.approvals.removeAll { $0.id == request.id }
     }
 
     func answer(_ question: QuestionRequest, in chat: ChatStore, with answer: QuestionAnswer?) async throws {
