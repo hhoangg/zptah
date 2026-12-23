@@ -80,6 +80,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var server = ""
     @State private var serverError: String?
+    @State private var confirmForget = false
 
     var body: some View {
         NavigationStack {
@@ -106,13 +107,24 @@ struct SettingsView: View {
                 Section("This device") {
                     if let fp = model.deviceFingerprint { LabeledContent("Fingerprint", value: String(fp.prefix(16)).uppercased()) }
                     if let id = model.prefs.deviceId { LabeledContent("Device id", value: String(id.prefix(8))) }
-                    Button("Forget desktop keys") { model.forgetPins() }
                     if model.signedIn { Button("Sign out", role: .destructive) { Task { await model.signOut(); dismiss() } } }
+                }
+
+                Section {
+                    Button("Forget this phone", role: .destructive) { confirmForget = true }
+                } footer: {
+                    Text("Needed when a computer's key changed because zptah was set up again on it. The phone signs out and starts as a new device.")
                 }
             }
             .navigationTitle("Settings")
             .toolbar { Button("Done") { dismiss() } }
             .onAppear { server = model.prefs.baseURL }
+            .alert("Forget this phone?", isPresented: $confirmForget) {
+                Button("Forget this phone", role: .destructive) { Task { await model.forgetPhone(); dismiss() } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("It gets a new key and forgets the keys of all your computers, so it can no longer notice that one of them changed. Each computer has to confirm it again: compare the fingerprint on its screen first.")
+            }
         }
     }
 }

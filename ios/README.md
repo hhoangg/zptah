@@ -180,6 +180,10 @@ Extension; the action handling stays as it is.
 - The session cookie is stored with the origin that issued it and only sent back to that origin, so changing
   the server address never sends the old session anywhere else; the app signs out of the old server first.
   The Rust core only uses the cookie for the relay upgrade's `Cookie` header.
-- The desktop key is pinned on first use; a changed key stops the connection until you check the fingerprint.
+- The desktop key is pinned on first use, and a changed key stops the connection. No setting drops a pin: the only way
+  past it is **Forget this phone**, which makes the phone a new device (new key, no server id, signed out) that every
+  desktop has to confirm again.
+- A Keychain read that fails is an error, never "no pin" or "no key", and a pin that cannot be saved is not trusted
+  (`App/Sources/PhoneSecrets.swift`).
 - The app only sends the methods in `core/src/methods.rs`; the desktop still enforces grants (read vs control),
   so a read-only device sees the composer and the answer buttons disabled and gets `read_only` if it tries.

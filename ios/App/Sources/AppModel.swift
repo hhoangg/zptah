@@ -56,20 +56,34 @@ struct ChatTarget: Hashable, Identifiable {
     var conversationId: String { kind == "mono" && id != "chief" ? "mono:\(id)" : id }
 }
 
-/// Forwards Rust callbacks (any thread) to the main actor.
+/// Forwards Rust callbacks (any thread) to the main actor. They arrive after a hop, so each carries the ticket of its
+/// link: what a closed link still says is dropped.
 final class LinkEvents: LinkListener, @unchecked Sendable {
-    weak var model: AppModel?
-    init(model: AppModel) { self.model = model }
-    func onStatus(status: LinkStatus) {
+    private weak var model: AppModel?
+    private let ticket: LinkConnection<LinkClient>.Ticket
+
+    init(model: AppModel, ticket: LinkConnection<LinkClient>.Ticket) {
+        self.model = model
+        self.ticket = ticket
+    }
+
+    private func deliver(_ change: @escaping @MainActor (AppModel) -> Void) {
         Task { @MainActor in
-            self.model?.linkStatus = status
-            if case .needsLogin = status { self.model?.sessionLost() }
+            guard let model = self.model else { return }
+            model.connection.deliver(self.ticket) { change(model) }
         }
     }
-    func onState(stateJson: String) { Task { @MainActor in self.model?.desktopState = JSON.object(stateJson) } }
-    func onWatchFrame(rid: UInt32, frameJson: String) { Task { @MainActor in self.model?.watchFrame(rid: rid, json: frameJson) } }
-    func onWatchClosed(rid: UInt32, error: String?) { Task { @MainActor in self.model?.watchClosed(rid: rid, error: error) } }
-    func onPresence(online: Bool) { Task { @MainActor in self.model?.desktopOnline = online } }
+
+    func onStatus(status: LinkStatus) {
+        deliver {
+            $0.linkStatus = status
+            if case .needsLogin = status { $0.sessionLost() }
+        }
+    }
+    func onState(stateJson: String) { deliver { $0.desktopState = JSON.object(stateJson) } }
+    func onWatchFrame(rid: UInt32, frameJson: String) { deliver { $0.watchFrame(rid: rid, json: frameJson) } }
+    func onWatchClosed(rid: UInt32, error: String?) { deliver { $0.watchClosed(rid: rid, error: error) } }
+    func onPresence(online: Bool) { deliver { $0.desktopOnline = online } }
 }
 
 /// How checking a computer's changed key went.
@@ -104,8 +118,9 @@ final class AppModel: ObservableObject {
     @Published var pendingRoute: ChatTarget?
     @Published var deviceFingerprint: String?
 
-    private(set) var link: LinkClient?
-    private var events: LinkEvents?
+    private(set) lazy var connection = makeConnection()
+    var link: LinkClient? { connection.link }
+    private let secrets = PhoneSecrets(store: Keychain())
     private var watches = WatchRouter()
     @Published private(set) var lastWorkspaceJson: String?
     /// When that was read.
@@ -125,7 +140,7 @@ final class AppModel: ObservableObject {
         notifications.model = self
         keepAlive.onChange = { [weak self] _ in self?.link?.wake() }
         if prefs.keepAlive { keepAlive.start() }
-        if let key = Keychain.data(KeychainKey.devicePrivateKey), let pub = try? devicePublicKey(privateKey: key) {
+        if let key = try? secrets.store.read(KeychainKey.devicePrivateKey), let pub = try? devicePublicKey(privateKey: key) {
             deviceFingerprint = keyFingerprint(publicKey: pub)
         }
     }
@@ -186,6 +201,7 @@ final class AppModel: ObservableObject {
     /// Signs out of `server` (the one that issued the cookie), not whatever `prefs.baseURL` says by then.
     private func signOut(from server: WorkerAPI) async {
         disconnect()
+        currentDesktop = nil
         await server.logout(deviceId: prefs.deviceId)
         needsCodes = false
         signedOut = false
@@ -202,19 +218,35 @@ final class AppModel: ObservableObject {
         prefs.deviceId = nil
     }
 
+    /// Makes this phone a new device: another key, no server id, no pinned computers, signed out. Every computer has to
+    /// confirm it again. The pins only ever go this way.
+    func forgetPhone() async {
+        let old = api
+        let id = prefs.deviceId
+        disconnect()
+        do { try secrets.forgetPhone() } catch { self.error = error.localizedDescription; return }
+        prefs.deviceId = nil
+        deviceFingerprint = nil
+        // The server wants a recent sign-in for this; without one the old entry stays in the account's device list.
+        var listed = false
+        if let id { do { try await old.forgetDevice(id) } catch { listed = (error as? APIError)?.status != 404 } }
+        await signOut(from: old)
+        error = listed ? "This phone was forgotten here, but your account still lists it. Remove it in the web app under Devices." : nil
+    }
+
     /// Creates the device key once (Keychain, this device only) and registers its public half with the Worker.
     func ensureDevice() async throws {
-        var privateKey = Keychain.data(KeychainKey.devicePrivateKey)
-        if privateKey == nil {
-            let key = generateDeviceKey()
-            guard Keychain.set(key.privateKey, for: KeychainKey.devicePrivateKey) else { throw APIError(status: 0, code: "keychain", message: "Could not store the device key") }
-            privateKey = key.privateKey
-            prefs.deviceId = nil
-        }
-        let publicKey = try devicePublicKey(privateKey: privateKey!)
+        let device = try secrets.deviceKey(create: { generateDeviceKey().privateKey })
+        if device.isNew { prefs.deviceId = nil }
+        let publicKey = try devicePublicKey(privateKey: device.key)
         deviceFingerprint = keyFingerprint(publicKey: publicKey)
         if prefs.deviceId == nil {
-            prefs.deviceId = try await api.registerDevice(name: "zptah on \(UIDevice.current.model)", publicKey: publicKey)
+            let server = api
+            let session = server.cookie
+            let id = try await server.registerDevice(name: "zptah on \(UIDevice.current.model)", publicKey: publicKey)
+            // Signed out or on another server by now: the id is of no use there.
+            guard server.baseURL == prefs.baseURL, session == api.cookie else { throw CancellationError() }
+            prefs.deviceId = id
         }
     }
 
@@ -232,66 +264,79 @@ final class AppModel: ObservableObject {
 
     // MARK: Link
 
+    private func makeConnection() -> LinkConnection<LinkClient> {
+        LinkConnection(.init(
+            device: { [weak self] in
+                guard let self else { return nil }
+                try await self.ensureDevice()
+                guard let id = self.prefs.deviceId, let key = try self.secrets.store.read(KeychainKey.devicePrivateKey), let cookie = self.api.cookie else { return nil }
+                return LinkDevice(id: id, privateKey: key, cookie: cookie)
+            },
+            grant: { [prefs] in try await WorkerAPI(baseURL: prefs.baseURL).requestGrant(desktopId: $0, deviceId: $1.id) },
+            directory: { [prefs] in try await WorkerAPI(baseURL: prefs.baseURL).directory($0) },
+            readPin: { [secrets] in try secrets.pin($0) },
+            savePin: { [secrets] in try secrets.savePin($0, $1) },
+            checkPin: { key, pinned in
+                switch checkDesktopPin(directoryPublicKey: key.publicKey, directoryFingerprint: key.fingerprint, pinnedPublicKey: pinned) {
+                case .new: .new
+                case .match: .match
+                case .changed: .changed
+                case .invalid: .invalid
+                }
+            },
+            connect: { [weak self] desktopId, device, key, ticket in
+                guard let self else { throw CancellationError() }
+                return try LinkClient.connect(config: LinkConfig(
+                    baseUrl: self.prefs.baseURL,
+                    desktopId: desktopId,
+                    deviceId: device.id,
+                    desktopPublicKey: key.publicKey,
+                    devicePrivateKey: device.privateKey,
+                    deviceName: "zptah on \(UIDevice.current.model)",
+                    userAgent: "zptah-ios/\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0") (iOS \(UIDevice.current.systemVersion))",
+                    sessionCookie: device.cookie
+                ), listener: LinkEvents(model: self, ticket: ticket))
+            },
+            close: { $0.close() }
+        ))
+    }
+
     func open(_ desktop: Desktop) async {
         disconnect()
         currentDesktop = desktop
         prefs.lastDesktopId = desktop.id
         linkStatus = .connecting
-        do {
-            try await ensureDevice()
-            guard let deviceId = prefs.deviceId, let privateKey = Keychain.data(KeychainKey.devicePrivateKey),
-                  let cookie = api.cookie else { sessionLost(); return }
-            async let grant = api.requestGrant(desktopId: desktop.id, deviceId: deviceId)
-            async let directory = api.directory(desktop.id)
-            if try await grant == "revoked" {
+        await connection.open(desktop.id) { outcome in
+            switch outcome {
+            case .connected: startPolling()
+            case .signedOut: sessionLost()
+            case .revoked:
                 linkStatus = .stopped(reason: "revoked", message: "This device was revoked on the desktop. Remove it there to ask again.")
-                return
-            }
-            let entry = try await directory
-            let pinned = Keychain.data(KeychainKey.desktopPin(desktop.id))
-            switch checkDesktopPin(directoryPublicKey: entry.publicKey, directoryFingerprint: entry.fingerprint, pinnedPublicKey: pinned) {
-            case .new: Keychain.set(entry.publicKey, for: KeychainKey.desktopPin(desktop.id))
-            case .match: break
-            case .changed:
-                changedKey = (pinned.map { keyFingerprint(publicKey: $0) } ?? "", keyFingerprint(publicKey: entry.publicKey))
-                linkStatus = .stopped(reason: "key_changed", message: "This desktop's key changed since you first connected. Check the fingerprint on the desktop before trusting it again (Settings › Forget desktop keys).")
-                return
-            case .invalid:
+            case .keyChanged(let pinned, let now):
+                changedKey = (pinned.map { keyFingerprint(publicKey: $0) } ?? "", keyFingerprint(publicKey: now))
+                linkStatus = .stopped(reason: "key_changed", message: "This desktop's key changed since you first connected, so the app does not connect to it. Check its code on the computer first.")
+            case .badDirectory:
                 linkStatus = .stopped(reason: "bad_directory", message: "The server sent a desktop key that does not match its fingerprint.")
-                return
+            case .failed(let e as APIError) where e.needsLogin: sessionLost()
+            case .failed(let e as APIError) where e.code == "not_found": linkStatus = .stopped(reason: "404", message: e.message)
+            case .failed(let e as APIError) where e.code == "blocked": linkStatus = .stopped(reason: "4011", message: e.message)
+            case .failed(let error): linkStatus = .stopped(reason: "connect", message: error.localizedDescription)
             }
-            let events = LinkEvents(model: self)
-            self.events = events
-            link = try LinkClient.connect(config: LinkConfig(
-                baseUrl: prefs.baseURL,
-                desktopId: desktop.id,
-                deviceId: deviceId,
-                desktopPublicKey: entry.publicKey,
-                devicePrivateKey: privateKey,
-                deviceName: "zptah on \(UIDevice.current.model)",
-                userAgent: "zptah-ios/\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0") (iOS \(UIDevice.current.systemVersion))",
-                sessionCookie: cookie
-            ), listener: events)
-            startPolling()
-        } catch let e as APIError where e.needsLogin {
-            sessionLost()
-        } catch let e as APIError where e.code == "not_found" {
-            linkStatus = .stopped(reason: "404", message: e.message)
-        } catch let e as APIError where e.code == "blocked" {
-            linkStatus = .stopped(reason: "4011", message: e.message)
-        } catch {
-            linkStatus = .stopped(reason: "connect", message: error.localizedDescription)
         }
     }
 
     func disconnect() {
         pollTask?.cancel(); pollTask = nil
-        link?.close(); link = nil
+        connection.close()
         watches.reset()
         lastWorkspaceJson = nil
         workspaceAt = nil
         workspaceFailed = false
         monos = []; sessions = []
+        // What the last computer said about itself is not true for the next one.
+        desktopState = [:]
+        desktopOnline = true
+        changedKey = nil
     }
 
     /// The open computer got a new name or look; the link stays.
@@ -338,7 +383,7 @@ final class AppModel: ObservableObject {
         do {
             guard let entry = try await directoryKey(desktop.id) else { return .unreachable }
             guard entry.fingerprint == fingerprint else { return .mismatch }
-            guard Keychain.set(entry.key, for: KeychainKey.desktopPin(desktop.id)) else { return .unreachable }
+            try secrets.savePin(desktop.id, entry.key)
             return .verified
         } catch let e as APIError where e.code == "not_found" || e.code == "forbidden" {
             return .notFound
@@ -379,22 +424,26 @@ final class AppModel: ObservableObject {
     // MARK: Workspace polling and local alerts
 
     func refreshWorkspace() async {
-        guard confirmed, let link else { return }
-        do {
-            let text = try await link.request(method: "workspace.list", paramsJson: "{}")
-            let json = JSON.object(text)
-            monos = (json["monos"] as? [[String: Any]] ?? []).compactMap(MonoCard.init)
-            sessions = (json["sessions"] as? [[String: Any]] ?? []).compactMap(SessionCard.init).sorted { $0.updatedAt > $1.updatedAt }
-            if let previous = lastWorkspaceJson {
-                for alert in workspaceAlerts(previousJson: previous, nextJson: text) where alert.id != visibleChat?.id || UIApplication.shared.applicationState != .active {
-                    if alert.kind == .finished ? !prefs.notifyFinished : !prefs.notifyAsks { continue }
-                    await notifications.post(alert, model: self)
+        guard confirmed else { return }
+        do { try await connection.refresh(
+            load: { try await $0.request(method: "workspace.list", paramsJson: "{}") },
+            show: { text -> [Alert] in
+                let json = JSON.object(text)
+                monos = (json["monos"] as? [[String: Any]] ?? []).compactMap(MonoCard.init)
+                sessions = (json["sessions"] as? [[String: Any]] ?? []).compactMap(SessionCard.init).sorted { $0.updatedAt > $1.updatedAt }
+                let previous = lastWorkspaceJson
+                lastWorkspaceJson = text
+                workspaceAt = Date()
+                if workspaceFailed { workspaceFailed = false }
+                guard let previous else { return [] }
+                return workspaceAlerts(previousJson: previous, nextJson: text).filter { alert in
+                    (alert.id != visibleChat?.id || UIApplication.shared.applicationState != .active) && (alert.kind == .finished ? prefs.notifyFinished : prefs.notifyAsks)
                 }
+            },
+            post: { alert, ticket in
+                await notifications.post(alert, model: self) { self.connection.isCurrent(ticket) }
             }
-            workspaceAt = Date()
-            if workspaceFailed { workspaceFailed = false }
-            lastWorkspaceJson = text
-        } catch {
+        ) } catch {
             // The next poll retries; the status line shows a dropped link.
             if lastWorkspaceJson == nil, confirmed, desktopOnline { workspaceFailed = true }
         }
@@ -419,10 +468,6 @@ final class AppModel: ObservableObject {
         objectWillChange.send()
         prefs.keepAlive = on
         if on { keepAlive.start() } else { keepAlive.stop() }
-    }
-
-    func forgetPins() {
-        for desktop in desktops { Keychain.set(nil as Data?, for: KeychainKey.desktopPin(desktop.id)) }
     }
 
     // MARK: Deep links

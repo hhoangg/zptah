@@ -917,6 +917,56 @@ impl Listener for Statuses {
     fn on_presence(&self, _: bool) {}
 }
 
+fn local_config(port: u16, desktop_public: Vec<u8>, device_private: &[u8]) -> Config {
+    Config {
+        base_url: format!("http://127.0.0.1:{port}"),
+        desktop_id: DESKTOP_ID.into(),
+        device_id: DEVICE_ID.into(),
+        channel: 1,
+        desktop_public_key: desktop_public,
+        device_private_key: Zeroizing::new(device_private.to_vec()),
+        device_name: "zptah iOS".into(),
+        user_agent: "zptah-ios/0.1".into(),
+        session_cookie: Zeroizing::new("test-cookie".into()),
+    }
+}
+
+/// The relay takes the socket and never answers the upgrade; the user picks another computer meanwhile.
+#[tokio::test]
+async fn close_ends_a_link_that_is_still_connecting() {
+    let (_, desktop_public) = generate_keypair();
+    let (device_private, _) = generate_keypair();
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = server.local_addr().unwrap().port();
+    let (status_tx, mut statuses) = tokio::sync::mpsc::unbounded_channel();
+    let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let config = local_config(port, desktop_public, &device_private);
+    let client = tokio::spawn(run(
+        config,
+        std::sync::Arc::new(Statuses(status_tx)),
+        command_rx,
+    ));
+    let (_held, _) = server.accept().await.unwrap();
+
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    let request = Command::Request {
+        method: "workspace.list".into(),
+        params: json!({}),
+        reply,
+    };
+    assert!(commands.send(request).is_ok());
+    assert!(commands.send(Command::Close).is_ok());
+
+    // Far below `OPEN_TIMEOUT`, which is when it ended before.
+    tokio::time::timeout(Duration::from_secs(5), client)
+        .await
+        .expect("Close ends it at once")
+        .unwrap();
+    assert_eq!(answer.await.unwrap(), Err(RequestFailure::NotReady));
+    assert_eq!(statuses.recv().await, Some(Status::Connecting));
+    assert_eq!(statuses.recv().await, None, "nothing after Close");
+}
+
 /// The real driver against a local relay that drops the socket once: the reopened watch gets a new rid.
 #[tokio::test]
 async fn a_watch_reopened_after_a_reconnect_gets_a_new_rid() {

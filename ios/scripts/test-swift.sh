@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests the app's pure Swift logic (no UIKit, Keychain or Rust) on a Mac, without a simulator:
-# compiles App/Sources/LinkRouting.swift with Tests/LinkRouting/main.swift into a command-line binary.
+# Tests the app's pure Swift logic (no UIKit, no Rust) on a Mac, without a simulator: compiles the files of
+# App/Sources that have no other dependency with Tests/<name>/main.swift into command-line binaries.
 # Then maps what a real desktop sent (Tests/WireFixtures/samples, written by test-live.sh) with UI/Sources/ZptahWire.
 # Usage: ios/scripts/test-swift.sh
 set -euo pipefail
@@ -8,6 +8,8 @@ IOS=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 OUT=$IOS/.local/swift-tests; mkdir -p "$OUT"
 xcrun swiftc -O -o "$OUT/link-routing-tests" "$IOS/App/Sources/LinkRouting.swift" "$IOS/Tests/LinkRouting/main.swift"
 "$OUT/link-routing-tests"
+xcrun swiftc -O -o "$OUT/link-connection-tests" "$IOS/App/Sources/LinkConnection.swift" "$IOS/App/Sources/PhoneSecrets.swift" "$IOS/Tests/LinkConnection/main.swift"
+"$OUT/link-connection-tests"
 
 # ZptahWire uses the model types of ZptahUI, which needs UIKit: built for Mac Catalyst, both run on the Mac as they are.
 # The first build takes about a minute.

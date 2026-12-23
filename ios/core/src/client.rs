@@ -403,14 +403,26 @@ async fn run_once(
     headers.insert("Origin", origin);
     headers.insert("Cookie", cookie);
     headers.insert("User-Agent", agent);
-    let socket =
-        match tokio::time::timeout(OPEN_TIMEOUT, tokio_tungstenite::connect_async(request)).await {
-            Ok(Ok((socket, _))) => socket,
-            Ok(Err(WsError::Http(response))) => {
-                return (Outcome::Refused(response.status().as_u16()), false)
-            }
-            _ => return (Outcome::Unreachable, false),
-        };
+    let opening = tokio::time::timeout(OPEN_TIMEOUT, tokio_tungstenite::connect_async(request));
+    tokio::pin!(opening);
+    // Opening can take `OPEN_TIMEOUT`: a Close in between must not wait for it, or report how it went.
+    let opened = loop {
+        tokio::select! {
+            biased;
+            command = commands.recv() => match command {
+                None | Some(Command::Close) => return (Outcome::Closed, false),
+                Some(command) => refuse(command, RequestFailure::NotReady),
+            },
+            opened = &mut opening => break opened,
+        }
+    };
+    let socket = match opened {
+        Ok(Ok((socket, _))) => socket,
+        Ok(Err(WsError::Http(response))) => {
+            return (Outcome::Refused(response.status().as_u16()), false)
+        }
+        _ => return (Outcome::Unreachable, false),
+    };
     let (mut sink, mut stream) = socket.split();
 
     let keys = SessionKeys {

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import ZptahUI
 
@@ -75,7 +76,8 @@ final class ChatModel: ObservableObject {
     private weak var app: AppModel?
     private let transcript = Transcript()
     private var rid: UInt32?
-    private var reopenTask: Task<Void, Never>?
+    private var reopener: WatchReopener?
+    private var linkUpdates: AnyCancellable?
     /// The chat is on screen; a watch that opens after `stop()` is stopped again.
     private var wanted = false
     private var opening = false
@@ -101,6 +103,11 @@ final class ChatModel: ObservableObject {
     init(target: ChatTarget, app: AppModel) {
         self.target = target
         self.app = app
+        let reopener = WatchReopener(isConfirmed: { [weak app] in app?.confirmed == true }, open: { [weak self] in self?.start() })
+        self.reopener = reopener
+        linkUpdates = app.$linkStatus.sink { status in
+            if case .confirmed = status { MainActor.assumeIsolated { reopener.linkConfirmed() } }
+        }
     }
 
     func start() {
@@ -129,14 +136,14 @@ final class ChatModel: ObservableObject {
                 opening = false
                 guard wanted else { return }
                 self.error = error.localizedDescription
-                scheduleReopen()
+                reopener?.watchEnded()
             }
         }
     }
 
     func stop() {
         wanted = false
-        reopenTask?.cancel()
+        reopener?.cancel()
         if let rid { app?.stopWatch(rid) }
         rid = nil
     }
@@ -169,19 +176,7 @@ final class ChatModel: ObservableObject {
     private func closed(_ reason: String?) {
         rid = nil
         if let reason, reason != "closed" { error = reason }
-        scheduleReopen()
-    }
-
-    /// Reopens the watch once the link is back (the Rust client reconnects on its own).
-    private func scheduleReopen() {
-        reopenTask?.cancel()
-        reopenTask = Task { [weak self] in
-            for _ in 0..<120 {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                guard let self, !Task.isCancelled else { return }
-                if self.app?.confirmed == true { self.start(); return }
-            }
-        }
+        reopener?.watchEnded()
     }
 
     func send(_ text: String) async -> Bool {
