@@ -1,0 +1,37 @@
+{
+ "busy": true,
+ "older": false,
+ "order": [
+  "t0",
+  "t4"
+ ],
+ "turns": [
+  {
+   "id": "t4",
+   "items": [
+    {
+     "at": 1799999959000,
+     "id": "r4",
+     "text": "Write a lot [stream]",
+     "type": "user"
+    },
+    {
+     "entries": [],
+     "harness": "claude",
+     "id": "t4:header",
+     "live": true,
+     "model": "claude-test",
+     "startedAt": 1799999959000,
+     "type": "header"
+    },
+    {
+     "id": "r5",
+     "streaming": true,
+     "text": "Line 1: đang viết 🙂 a bit more text.\nLine 2: đang viết 🙂 a bit more text.\nLine 3: đang viết 🙂 a bit more text.\nLine 4: đang viết 🙂 a bit more text.\nLine 5: đang viết 🙂 a bit more text.\nLine 6: đang viết 🙂 a bit more text.\nLine 7: đang",
+     "type": "text"
+    }
+   ]
+  }
+ ],
+ "usageLimit": null
+}

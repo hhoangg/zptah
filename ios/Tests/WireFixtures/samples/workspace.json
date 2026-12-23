@@ -1,0 +1,63 @@
+{
+ "chief": {
+  "enabled": false,
+  "openCount": 0
+ },
+ "folders": [],
+ "monoFiles": true,
+ "monoTools": true,
+ "monos": [
+  {
+   "busy": false,
+   "color": "#459cf7",
+   "id": "00000000000000000000000000000003",
+   "lastActiveAt": 0,
+   "lastMessage": "",
+   "live": false,
+   "mascot": "invader",
+   "name": "MonoInvader",
+   "projectIds": [],
+   "status": "idle",
+   "unread": 0
+  }
+ ],
+ "projects": [
+  {
+   "additions": 0,
+   "branch": "main",
+   "color": "#ea603e",
+   "defaultHarness": "codex",
+   "defaultModelName": "Codex",
+   "defaultRuntimeMode": "supervised",
+   "deletions": 0,
+   "id": "%2Fhome%2Fexample%2Fexample-site",
+   "machine": "Desktop",
+   "name": "example-site",
+   "path": "/home/example/example-site"
+  }
+ ],
+ "push": true,
+ "sessions": [
+  {
+   "branch": "main",
+   "busy": false,
+   "compactWindow": "standard",
+   "compactWindowOverride": null,
+   "contextThreshold": 200000,
+   "contextUsed": 1280,
+   "contextWindow": 200000,
+   "harness": "claude",
+   "id": "00000000-0000-4000-8000-000000000001",
+   "live": true,
+   "model": "claude:test",
+   "modelName": "claude-test",
+   "projectId": "%2Fhome%2Fexample%2Fexample-site",
+   "runtimeMode": "supervised",
+   "target": {
+    "kind": "local"
+   },
+   "title": "Say hello",
+   "updatedAt": 1799999969000
+  }
+ ]
+}

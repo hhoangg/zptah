@@ -1,0 +1,62 @@
+{
+ "approvals": [
+  {
+   "detail": "{\n  \"command\": \"echo example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example exa…",
+   "label": "Allow Bash?",
+   "requestId": "ap-00000000000000000000000000000002-3",
+   "truncated": true
+  }
+ ],
+ "busy": true,
+ "older": false,
+ "order": [
+  "t0",
+  "t4",
+  "t10",
+  "t12",
+  "t16",
+  "t20"
+ ],
+ "turns": [
+  {
+   "id": "t20",
+   "items": [
+    {
+     "at": 1799999967000,
+     "id": "r20",
+     "text": "Deploy [long-approval]",
+     "type": "user"
+    },
+    {
+     "entries": [],
+     "harness": "claude",
+     "id": "t20:header",
+     "live": true,
+     "model": "claude-test",
+     "startedAt": 1799999967000,
+     "type": "header",
+     "waiting": "Waiting for approval"
+    },
+    {
+     "id": "w22",
+     "live": true,
+     "phases": [
+      {
+       "id": "p22",
+       "kind": "run",
+       "steps": [],
+       "title": "Run echo example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example example"
+      }
+     ],
+     "type": "work"
+    },
+    {
+     "id": "input:\"ask-1-9\"",
+     "text": "Waiting for approval on desktop: Allow Bash?",
+     "type": "notice"
+    }
+   ]
+  }
+ ],
+ "usageLimit": null
+}

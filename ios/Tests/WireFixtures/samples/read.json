@@ -1,0 +1,118 @@
+{
+ "approvals": [],
+ "busy": false,
+ "cloud": null,
+ "id": "00000000-0000-4000-8000-000000000001",
+ "messages": [
+  {
+   "id": "r0",
+   "role": "user",
+   "text": "Say hello"
+  },
+  {
+   "id": "r1",
+   "role": "assistant",
+   "text": ""
+  },
+  {
+   "id": "r3",
+   "role": "assistant",
+   "text": "Echo: Say hello"
+  },
+  {
+   "id": "r4",
+   "role": "user",
+   "text": "Write a lot [stream]"
+  },
+  {
+   "id": "r5",
+   "role": "assistant",
+   "text": "Line 1: đang viết 🙂 a bit more text.\nLine 2: đang viết 🙂 a bit more text.\nLine 3: đang viết 🙂 a bit more text.\nLine 4: đang viết 🙂 a bit more text.\nLine 5: đang viết 🙂 a bit more text.\nLine 6: đang viết 🙂 a bit more text.\nLine 7: đang viết 🙂 a bit more text.\nLine 8: đang viết 🙂 a bit more text.\nLine 9: đang viết 🙂 a bit more text.\nLine 10: đang viết 🙂 a bit more text.\nLine 11: đang viết 🙂 a bit more text.\nLine 12: đang viết 🙂 a bit more text.\nLine 13: đang viết 🙂 a bit more text.\nLine 14: đang viết 🙂 a bit more text.\nLine 15: đang viết 🙂 a bit more text.\nLine 16: đang viết 🙂 a bit more text.\nLine 17: đang viết 🙂 a bit more text.\nLine 18: đang viết 🙂 a bit more text.\nLine 19: đang viết 🙂 a bit more text.\nLine 20: đang viết 🙂 a bit more text.\nLine 21: đang viết 🙂 a bit more text.\nLine 22: đang viết 🙂 a bit more text.\nLine 23: đang viết 🙂 a bit more text.\nLine 24: đang viết 🙂 a bit more text.\nLine 25: đang viết 🙂 a bit more text.\nLine 26: đang viết 🙂 a bit more text.\nLine 27: đang viết 🙂 a bit more text.\nLine 28: đang viết 🙂 a bit more text.\nLine 29: đang viết 🙂 a bit more text.\nLine 30: đang viết 🙂 a bit more text.\nLine 31: đang viết 🙂 a bit more text.\nLine 32: đang viết 🙂 a bit more text.\nLine 33: đang viết 🙂 a bit more text.\nLine 34: đang viết 🙂 a bit more text.\nLine 35: đang viết 🙂 a bit more text.\nLine 36: đang viết 🙂 a bit more text.\nLine 37: đang viết 🙂 a bit more text.\nLine 38: đang viết 🙂 a bit more text.\nLine 39: đang viết 🙂 a bit more text.\nLine 40: đang viết 🙂 a bit more text.\nLine 41: đang viết 🙂 a bit more text.\nLine 42: đang viết 🙂 a bit more text.\nLine 43: đang viết 🙂 a bit more text.\nLine 44: đang viết 🙂 a bit more text.\nLine 45: đang viết 🙂 a bit more text.\nLine 46: đang viết 🙂 a bit more text.\nLine 47: đang viết 🙂 a bit more text.\nLine 48: đang viết 🙂 a bit more text.\nLine 49: đang viết 🙂 a bit more text.\nLine 50: đang viết 🙂 a bit more text.\nLine 51: đang viết 🙂 a bit more text.\nLine 52: đang viết 🙂 a bit more text.\nLine 53: đang viết 🙂 a bit more text.\nLine 54: đang viết 🙂 a bit more text.\nLine 55: đang viết 🙂 a bit more text.\nLine 56: đang viết 🙂 a bit more text.\nLine 57: đang viết 🙂 a bit more text.\nLine 58: đang viết 🙂 a bit more text.\nLine 59: đang viết 🙂 a bit more text.\nLine 60: đang viết 🙂 a bit more text."
+  }
+ ],
+ "older": false,
+ "question": null,
+ "turns": [
+  {
+   "completedAt": 1799999959000,
+   "copyText": "Echo: Say hello",
+   "durationMs": 75,
+   "footer": true,
+   "id": "t0",
+   "items": [
+    {
+     "at": 1799999958000,
+     "id": "r0",
+     "text": "Say hello",
+     "type": "user"
+    },
+    {
+     "durationMs": 75,
+     "entries": [
+      {
+       "id": "p2",
+       "kind": "research",
+       "steps": [],
+       "title": "Read README.md",
+       "type": "phase"
+      }
+     ],
+     "harness": "claude",
+     "id": "t0:header",
+     "live": false,
+     "model": "claude-test",
+     "startedAt": 1799999958000,
+     "type": "header"
+    },
+    {
+     "id": "r3",
+     "text": "Echo: Say hello",
+     "type": "text"
+    }
+   ],
+   "metrics": {
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0,
+    "inputTokens": 1200,
+    "outputTokens": 80
+   }
+  },
+  {
+   "completedAt": 1799999963000,
+   "copyText": "Line 1: đang viết 🙂 a bit more text.\nLine 2: đang viết 🙂 a bit more text.\nLine 3: đang viết 🙂 a bit more text.\nLine 4: đang viết 🙂 a bit more text.\nLine 5: đang viết 🙂 a bit more text.\nLine 6: đang viết 🙂 a bit more text.\nLine 7: đang viết 🙂 a bit more text.\nLine 8: đang viết 🙂 a bit more text.\nLine 9: đang viết 🙂 a bit more text.\nLine 10: đang viết 🙂 a bit more text.\nLine 11: đang viết 🙂 a bit more text.\nLine 12: đang viết 🙂 a bit more text.\nLine 13: đang viết 🙂 a bit more text.\nLine 14: đang viết 🙂 a bit more text.\nLine 15: đang viết 🙂 a bit more text.\nLine 16: đang viết 🙂 a bit more text.\nLine 17: đang viết 🙂 a bit more text.\nLine 18: đang viết 🙂 a bit more text.\nLine 19: đang viết 🙂 a bit more text.\nLine 20: đang viết 🙂 a bit more text.\nLine 21: đang viết 🙂 a bit more text.\nLine 22: đang viết 🙂 a bit more text.\nLine 23: đang viết 🙂 a bit more text.\nLine 24: đang viết 🙂 a bit more text.\nLine 25: đang viết 🙂 a bit more text.\nLine 26: đang viết 🙂 a bit more text.\nLine 27: đang viết 🙂 a bit more text.\nLine 28: đang viết 🙂 a bit more text.\nLine 29: đang viết 🙂 a bit more text.\nLine 30: đang viết 🙂 a bit more text.\nLine 31: đang viết 🙂 a bit more text.\nLine 32: đang viết 🙂 a bit more text.\nLine 33: đang viết 🙂 a bit more text.\nLine 34: đang viết 🙂 a bit more text.\nLine 35: đang viết 🙂 a bit more text.\nLine 36: đang viết 🙂 a bit more text.\nLine 37: đang viết 🙂 a bit more text.\nLine 38: đang viết 🙂 a bit more text.\nLine 39: đang viết 🙂 a bit more text.\nLine 40: đang viết 🙂 a bit more text.\nLine 41: đang viết 🙂 a bit more text.\nLine 42: đang viết 🙂 a bit more text.\nLine 43: đang viết 🙂 a bit more text.\nLine 44: đang viết 🙂 a bit more text.\nLine 45: đang viết 🙂 a bit more text.\nLine 46: đang viết 🙂 a bit more text.\nLine 47: đang viết 🙂 a bit more text.\nLine 48: đang viết 🙂 a bit more text.\nLine 49: đang viết 🙂 a bit more text.\nLine 50: đang viết 🙂 a bit more text.\nLine 51: đang viết 🙂 a bit more text.\nLine 52: đang viết 🙂 a bit more text.\nLine 53: đang viết 🙂 a bit more text.\nLine 54: đang viết 🙂 a bit more text.\nLine 55: đang viết 🙂 a bit more text.\nLine 56: đang viết 🙂 a bit more text.\nLine 57: đang viết 🙂 a bit more text.\nLine 58: đang viết 🙂 a bit more text.\nLine 59: đang viết 🙂 a bit more text.\nLine 60: đang viết 🙂 a bit more text.",
+   "durationMs": 4030,
+   "footer": true,
+   "id": "t4",
+   "items": [
+    {
+     "at": 1799999959000,
+     "id": "r4",
+     "text": "Write a lot [stream]",
+     "type": "user"
+    },
+    {
+     "durationMs": 4030,
+     "entries": [],
+     "harness": "claude",
+     "id": "t4:header",
+     "live": false,
+     "model": "claude-test",
+     "startedAt": 1799999959000,
+     "type": "header"
+    },
+    {
+     "id": "r5",
+     "text": "Line 1: đang viết 🙂 a bit more text.\nLine 2: đang viết 🙂 a bit more text.\nLine 3: đang viết 🙂 a bit more text.\nLine 4: đang viết 🙂 a bit more text.\nLine 5: đang viết 🙂 a bit more text.\nLine 6: đang viết 🙂 a bit more text.\nLine 7: đang viết 🙂 a bit more text.\nLine 8: đang viết 🙂 a bit more text.\nLine 9: đang viết 🙂 a bit more text.\nLine 10: đang viết 🙂 a bit more text.\nLine 11: đang viết 🙂 a bit more text.\nLine 12: đang viết 🙂 a bit more text.\nLine 13: đang viết 🙂 a bit more text.\nLine 14: đang viết 🙂 a bit more text.\nLine 15: đang viết 🙂 a bit more text.\nLine 16: đang viết 🙂 a bit more text.\nLine 17: đang viết 🙂 a bit more text.\nLine 18: đang viết 🙂 a bit more text.\nLine 19: đang viết 🙂 a bit more text.\nLine 20: đang viết 🙂 a bit more text.\nLine 21: đang viết 🙂 a bit more text.\nLine 22: đang viết 🙂 a bit more text.\nLine 23: đang viết 🙂 a bit more text.\nLine 24: đang viết 🙂 a bit more text.\nLine 25: đang viết 🙂 a bit more text.\nLine 26: đang viết 🙂 a bit more text.\nLine 27: đang viết 🙂 a bit more text.\nLine 28: đang viết 🙂 a bit more text.\nLine 29: đang viết 🙂 a bit more text.\nLine 30: đang viết 🙂 a bit more text.\nLine 31: đang viết 🙂 a bit more text.\nLine 32: đang viết 🙂 a bit more text.\nLine 33: đang viết 🙂 a bit more text.\nLine 34: đang viết 🙂 a bit more text.\nLine 35: đang viết 🙂 a bit more text.\nLine 36: đang viết 🙂 a bit more text.\nLine 37: đang viết 🙂 a bit more text.\nLine 38: đang viết 🙂 a bit more text.\nLine 39: đang viết 🙂 a bit more text.\nLine 40: đang viết 🙂 a bit more text.\nLine 41: đang viết 🙂 a bit more text.\nLine 42: đang viết 🙂 a bit more text.\nLine 43: đang viết 🙂 a bit more text.\nLine 44: đang viết 🙂 a bit more text.\nLine 45: đang viết 🙂 a bit more text.\nLine 46: đang viết 🙂 a bit more text.\nLine 47: đang viết 🙂 a bit more text.\nLine 48: đang viết 🙂 a bit more text.\nLine 49: đang viết 🙂 a bit more text.\nLine 50: đang viết 🙂 a bit more text.\nLine 51: đang viết 🙂 a bit more text.\nLine 52: đang viết 🙂 a bit more text.\nLine 53: đang viết 🙂 a bit more text.\nLine 54: đang viết 🙂 a bit more text.\nLine 55: đang viết 🙂 a bit more text.\nLine 56: đang viết 🙂 a bit more text.\nLine 57: đang viết 🙂 a bit more text.\nLine 58: đang viết 🙂 a bit more text.\nLine 59: đang viết 🙂 a bit more text.\nLine 60: đang viết 🙂 a bit more text.",
+     "type": "text"
+    }
+   ],
+   "metrics": {
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0,
+    "inputTokens": 1200,
+    "outputTokens": 80
+   }
+  }
+ ],
+ "usageLimit": null
+}

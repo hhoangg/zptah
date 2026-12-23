@@ -1,0 +1,74 @@
+{
+ "commands": [
+  {
+   "active": false,
+   "available": true,
+   "detail": "Save this message without starting the agent",
+   "icon": "draft",
+   "id": "draft",
+   "kind": "builtin",
+   "label": "Draft",
+   "mode": true
+  },
+  {
+   "active": false,
+   "available": true,
+   "detail": "Plan and coordinate agent work",
+   "icon": "orchestrator",
+   "id": "orchestrator",
+   "kind": "builtin",
+   "label": "Orchestrator",
+   "mode": true
+  },
+  {
+   "active": false,
+   "available": true,
+   "detail": "Give this thread access to zptah",
+   "icon": "operator",
+   "id": "operator",
+   "kind": "builtin",
+   "label": "Operator",
+   "mode": true
+  },
+  {
+   "active": false,
+   "available": true,
+   "detail": "Review a plan before building",
+   "icon": "plan",
+   "id": "plan",
+   "kind": "builtin",
+   "label": "Plan mode",
+   "mode": true
+  },
+  {
+   "active": false,
+   "available": true,
+   "detail": "Ask a read-only side question about the current turn",
+   "icon": "btw",
+   "id": "btw",
+   "kind": "builtin",
+   "label": "Side question",
+   "mode": false
+  },
+  {
+   "active": false,
+   "available": true,
+   "detail": "Summarize older conversation context to free space",
+   "icon": "compact",
+   "id": "compact",
+   "kind": "builtin",
+   "label": "Compact context",
+   "mode": false
+  },
+  {
+   "active": false,
+   "available": true,
+   "detail": "Place this session in an existing or new sidebar folder",
+   "icon": "add-to-folder",
+   "id": "add-to-folder",
+   "kind": "builtin",
+   "label": "Add to folder",
+   "mode": false
+  }
+ ]
+}
