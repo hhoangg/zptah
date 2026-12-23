@@ -20,6 +20,18 @@ final class NavigationTests: XCTestCase {
         try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).png"))
     }
 
+    /// Taps a button of a sheet once the sheet has stopped moving: a tap on its way up can land on the button below.
+    private func tapAtRest(_ element: XCUIElement) {
+        XCTAssertTrue(element.waitForExistence(timeout: 5))
+        var last = CGRect.null
+        let still = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            defer { last = element.frame }
+            return element.frame == last
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [still], timeout: 5), .completed)
+        element.tap()
+    }
+
     private func title(_ text: String) -> XCUIElement { app.staticTexts[text].firstMatch }
 
     func testTabsOpenTheirScreens() {
@@ -40,6 +52,23 @@ final class NavigationTests: XCTestCase {
         // The bar stays where it is and still answers.
         app.buttons["Home"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Home"].firstMatch.isSelected)
+    }
+
+    /// Whoever can allow a browser request in the chat has it all on screen there: the site, every line, the reason.
+    func testABrowserCardShowsAllOfItNextToAllow() {
+        launch("-screen", "browserCard")
+        let allow = app.buttons["Allow once"].firstMatch
+        XCTAssertTrue(allow.waitForExistence(timeout: 5))
+        for text in ["File: customers-2026.csv", "Visible to everyone with the link", "Saving the draft lets you read it before it is published."] {
+            let shown = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+            XCTAssertTrue(shown.exists && shown.isHittable, text)
+            XCTAssertLessThanOrEqual(shown.frame.maxY, allow.frame.minY, "\(text) is above the button")
+        }
+        let head = app.buttons.matching(NSPredicate(format: "label CONTAINS 'shared/incoming/2026'")).firstMatch
+        XCTAssertTrue(head.exists && head.isHittable)
+        // One line of title and one of site are 44 points or less: the long site is wrapped, not cut.
+        XCTAssertGreaterThan(head.frame.height, 50, "the whole site")
+        shot("step-browser-card")
     }
 
     func testChatKeyboardSendAndBack() {
@@ -102,7 +131,7 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(entry.waitForExistence(timeout: 5))
         entry.tap()
         app.buttons["Reveal"].tap()
-        app.buttons["Continue with passkey"].tap()
+        tapAtRest(app.buttons["Continue with passkey"])
         XCTAssertTrue(title("example-value-not-real-123").waitForExistence(timeout: 5))
         // Out of sight and back: it is hidden again.
         XCUIDevice.shared.press(.home)

@@ -106,6 +106,14 @@ extension SampleBackend {
             page(.browser(atlas, id: vault.id), chat: atlas, [ChatItem(id: "card", .browser(vault))])
         case "s173":
             page(.browser(pixel, id: form.id), chat: pixel, [ChatItem(id: "card", .browser(form))])
+        case "browserCard":
+            // Not a design screen: the card in its chat, with more to read than fits one line, for the UI test.
+            var upload = form
+            upload.site = "a-long-name-for-one-customer.staging.files.documents.example/shared/incoming/2026"
+            upload.headline = "Upload a file"
+            upload.lines = ["File: customers-2026.csv", "Visible to everyone with the link"]
+            page(.browser(pixel, id: upload.id), chat: pixel, [ChatItem(id: "card", .browser(upload))])
+            store.path = [.chat(pixel)]
         case "s56":
             page(.question(login), chat: login, [ChatItem(id: "q", .question(flows("sample-own", deadline: nil)))]) { chat in
                 chat.questionDraft = QuestionDraft(requestId: "sample-own", answer: QuestionAnswer(own: ["flow": "Email first, passkey later"]))
