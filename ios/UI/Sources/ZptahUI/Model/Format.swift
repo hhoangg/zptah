@@ -3,7 +3,7 @@ import Foundation
 /// Short texts the screens share.
 public enum Format {
     /// "now", "4m", "2h", "3d", then the date.
-    static func age(_ date: Date, now: Date) -> String {
+    public static func age(_ date: Date, now: Date) -> String {
         let seconds = max(0, now.timeIntervalSince(date))
         switch seconds {
         case ..<60: return "now"

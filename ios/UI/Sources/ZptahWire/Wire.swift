@@ -12,6 +12,8 @@ public enum Wire {
         public var folders: [SessionFolder] = []
         public var inbox: [InboxItem] = []
         public var projects: [ProjectSummary] = []
+        /// `nil` when the Chief is off, or this phone sees only some of the projects.
+        public var chief: MonoSummary?
     }
 
     /// `workspace.list`
@@ -23,6 +25,7 @@ public enum Wire {
             string(project["id"]).map { ProjectSummary(id: $0, name: string(project["name"]) ?? "", branch: string(project["branch"])) }
         }
 
+        result.chief = chief(json["chief"] as? Object)
         for json in objects(json["monos"]) {
             guard let id = string(json["id"]), let name = string(json["name"]) else { continue }
             let status = string(json["status"])

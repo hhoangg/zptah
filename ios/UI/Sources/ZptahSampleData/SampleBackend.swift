@@ -27,6 +27,8 @@ public final class SampleBackend: Backend {
     var sessionOptions = SessionOptions.plain
     /// The screen being shown, such as "s164".
     var screen: String?
+    /// S172.
+    var chiefIsOff = false
     /// The names and looks saved in this run, by computer id.
     var looks: [String: ComputerLook] = [:]
     public private(set) var sent: [String] = []

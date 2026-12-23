@@ -61,6 +61,7 @@ final class LinkBackend: Backend {
             store.sessions = workspace.sessions
             store.folders = workspace.folders
             store.projectList = workspace.projects
+            store.chief = workspace.chief
             store.inbox = workspace.inbox
             store.loaded = true
         }
@@ -130,7 +131,7 @@ final class LinkBackend: Backend {
     func show(_ chat: ChatStore) {
         guard let open = chats[ObjectIdentifier(chat)] else { return }
         let link = open.link
-        let mono = chat.ref.kind == .mono ? store.monos.first { $0.id == chat.ref.id } : nil
+        let mono = chat.ref.kind == .mono ? chat.ref.isChief ? store.chief : store.monos.first { $0.id == chat.ref.id } : nil
         let watched = Set(link.turns.map(\.id))
         let turns = open.older.filter { !watched.contains($0["id"] as? String ?? "") } + link.turns.map(\.json)
         var items = Wire.chat(turns: turns, speaker: mono, ref: chat.ref, now: Date())

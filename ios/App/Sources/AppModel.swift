@@ -51,7 +51,8 @@ struct ChatTarget: Hashable, Identifiable {
     let kind: String // "session" or "mono"
     let id: String
     let title: String
-    var conversationId: String { kind == "mono" ? "mono:\(id)" : id }
+    // The Chief's conversation has its own id (`CHIEF_CONVERSATION_ID` in web/protocol).
+    var conversationId: String { kind == "mono" && id != "chief" ? "mono:\(id)" : id }
 }
 
 /// Forwards Rust callbacks (any thread) to the main actor.

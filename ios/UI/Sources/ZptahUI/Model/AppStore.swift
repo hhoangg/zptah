@@ -12,6 +12,7 @@ public final class AppStore {
     public var sessions: [SessionSummary] = []
     /// The Chief's row on the Monos page; `nil` when it is off or the computer did not say.
     public var chief: MonoSummary?
+    public var chiefCommands: ChiefCommands?
     /// Monos left out of the lists, on this phone only.
     public private(set) var hiddenMonos: Set<String> = []
     public var monoSheet: MonoSheet?

@@ -46,6 +46,9 @@ struct ChatScreen: View {
                         .id(item.id)
                         .padding(.top, Self.space(before: item.content, after: index > 0 ? chat.items[index - 1].content : nil))
                     }
+                    if chat.ref.isChief, chat.unavailable == nil {
+                        ChiefChatCards(store: store, name: chat.ref.title).padding(.top, chat.items.isEmpty ? 0 : 10)
+                    }
                     if chat.throttled {
                         Banner(icon: .hourglass, title: "Too many taps at once", subtitle: "Try again in a moment.", style: .warning)
                             .padding(.top, 14)
@@ -89,7 +92,7 @@ struct ChatScreen: View {
             .defaultScrollAnchor(chat.opensAtTop ? .top : .bottom)
             .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .top, spacing: 0) {
-                PageHeader(title: chat.unavailable == nil ? chat.ref.title : "Session", subtitle: chat.unavailable == nil ? chat.subtitle : nil, action: detailsAction)
+                PageHeader(title: chat.unavailable == nil ? chat.ref.title : "Session", subtitle: chat.unavailable == nil ? headerSubtitle : nil, action: detailsAction)
                     .background { if acted == nil { HeaderFade() } }
                     .opacity(acted == nil ? 1 : 0.35)
             }
@@ -205,9 +208,17 @@ struct ChatScreen: View {
         }
     }
 
+    private var headerSubtitle: String? {
+        guard chat.ref.isChief, store.computer.status == .online else { return chat.subtitle }
+        let waiting = store.chiefCommands?.openCount ?? 0
+        if waiting > 0 { return "Beta · \(waiting) \(waiting == 1 ? "command waits" : "commands wait") for you" }
+        return chat.isWorking ? "Beta · Working" : "Beta"
+    }
+
     /// A session's menu (S63), or a Mono's details (S42).
     private var detailsAction: (icon: IconName, label: String, run: () -> Void)? {
         guard chat.unavailable == nil else { return nil }
+        if chat.ref.isChief { return store.chiefBackend == nil ? nil : (.info, "Details", { store.path.append(.chief(.details)) }) }
         if chat.ref.kind == .mono { return store.monosBackend == nil ? nil : (.info, "Details", { store.path.append(.monos(.details(mono: chat.ref.id))) }) }
         guard let session = store.sessions.first(where: { $0.id == chat.ref.id }), store.sessionsBackend != nil else { return nil }
         return (.more, "Session actions", { typing = false; store.sessionSheet = .actions(session) })
