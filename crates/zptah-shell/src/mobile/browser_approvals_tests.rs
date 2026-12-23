@@ -158,7 +158,7 @@ fn a_payment_card_is_answered_only_on_the_computer() {
             &answer(&mono, &id, "allowOnce"),
             true
         ),
-        Err(policy::Code::Forbidden.failure())
+        Err(policy::Code::NeedsDesktop.failure())
     );
     // Still waiting for the computer; a deny is always taken.
     assert_eq!(queue_for(&mono).pending().len(), 1);
