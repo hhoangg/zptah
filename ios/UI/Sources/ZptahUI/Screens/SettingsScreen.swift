@@ -38,7 +38,8 @@ struct SettingsScreen: View {
     @ViewBuilder private func section(_ title: String, _ entries: [Entry]) -> some View {
         SectionLabel(title: title).padding(.top, 10)
         RowGroup(entries) { entry in
-            row(entry.page.title) { ListRow(icon: entry.page.icon, title: entry.page.title, value: entry.value, valueColor: entry.color) }
+            Button { store.open(entry.page) } label: { ListRow(icon: entry.page.icon, title: entry.page.title, value: entry.value, valueColor: entry.color) }
+                .buttonStyle(RowButtonStyle())
         }
     }
 

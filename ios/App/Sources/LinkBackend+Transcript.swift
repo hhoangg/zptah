@@ -8,12 +8,11 @@ extension LinkBackend: TranscriptBackend {
     private static let maxFile = 8 * 1024 * 1024
 
     func loadOlder(_ chat: ChatStore) async {
-        guard let open = chats[ObjectIdentifier(chat)], let first = (open.older.first?["id"] as? String) ?? open.link.turns.first?.id else { return }
+        guard let link = chats[chat.id]?.link, let first = link.earlier.first ?? link.turns.first?.id else { return }
         do {
-            let reply = try await model.request("conversation.older", ["conversationId": open.link.target.conversationId, "before": first, "limit": 20])
+            let reply = try await model.request("conversation.older", ["conversationId": link.target.conversationId, "before": first, "limit": 20])
             let turns = reply["turns"] as? [[String: Any]] ?? []
-            open.older = turns + open.older
-            open.moreOlder = !turns.isEmpty && reply["older"] as? Bool == true
+            link.earlier.add(turns, before: first, more: reply["older"] as? Bool == true)
             show(chat)
         } catch {
             chat.error = error.localizedDescription
@@ -58,7 +57,7 @@ extension LinkBackend: TranscriptBackend {
     }
 
     func dispatch(_ handler: String, _ value: VisualValue, on visual: VisualCard, in chat: ChatStore) async throws {
-        guard let open = chats[ObjectIdentifier(chat)], let documentId = visual.documentId else { throw BackendError("Use this one on the computer") }
+        guard let open = chats[chat.id], let documentId = visual.documentId else { throw BackendError("Use this one on the computer") }
         let wire: Any = switch value {
         case .none: NSNull()
         case .bool(let on): on

@@ -179,14 +179,20 @@ impl LinkClient {
         Ok(Self::start(config, listener))
     }
 
-    /// Sends one request; resolves with the `result` JSON.
-    pub async fn request(&self, method: String, params_json: String) -> Result<String, LinkError> {
+    /// Sends one request; resolves with the `result` JSON. `command_id` repeats an earlier try whose answer was lost.
+    pub async fn request(
+        &self,
+        method: String,
+        params_json: String,
+        command_id: Option<String>,
+    ) -> Result<String, LinkError> {
         let params: Value = serde_json::from_str(&params_json).map_err(|e| LinkError::Invalid {
             detail: e.to_string(),
         })?;
         let (reply, answer) = oneshot::channel();
         self.commands
             .send(Command::Request {
+                id: command_id,
                 method,
                 params,
                 reply,
@@ -241,6 +247,12 @@ pub struct DeviceKey {
 }
 
 /// A new X25519 device key. Swift stores `private_key` in the Keychain (this device only) and never logs it.
+/// True when a call of `method` that failed must be repeated with the same command id.
+#[uniffi::export]
+pub fn keeps_command_id(method: String) -> bool {
+    crate::methods::keeps_command_id(&method)
+}
+
 #[uniffi::export]
 pub fn generate_device_key() -> DeviceKey {
     let (private, public) = crate::noise::generate_keypair();

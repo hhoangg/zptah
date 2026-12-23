@@ -48,7 +48,7 @@ struct UnsentView: View {
                 Button(action: retry) {
                     let files = message.attachments.count
                     let kept = files == 0 ? "" : files == 1 ? " · 1 file" : " · \(files) files"
-                    Text("Not sent\(kept). Tap to try again").type(.meta, Tone.danger).touchTarget(height: 18)
+                    Text("\(message.mayHaveArrived ? "May have been sent" : "Not sent")\(kept). Tap to try again").type(.meta, message.mayHaveArrived ? Tone.warning : Tone.danger).touchTarget(height: 18)
                 }
                 .buttonStyle(PressableStyle())
             }
@@ -68,6 +68,7 @@ struct UnsentView: View {
         case .tooLarge: .file
         case .cloud: .cloud
         case .update: .download
+        case .unconfirmed: .wifiOff
         case .other: .alert
         }
     }

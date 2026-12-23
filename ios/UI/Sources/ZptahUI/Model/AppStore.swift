@@ -59,6 +59,8 @@ public final class AppStore {
     public var supportsAlwaysAllow = false
     /// False when the computer's "Remote approvals" toggle is off: nothing can be answered from here.
     public var remoteApprovals = true
+    /// False when the computer takes no answers to browser cards from here. Other requests follow `remoteApprovals`.
+    public var browserApprovals = true
     /// What happened to the last answer of a request, by `key`.
     public var answerStates: [String: AnswerState] = [:]
     /// Requests the computer answered `needs_desktop` to, by `key`: Allow stays off for them.
@@ -82,7 +84,7 @@ public final class AppStore {
     }
 
     public var tab: Tab = .home
-    public var path: [Route] = []
+    public var path: [Route] = [] { didSet { closeLeftChats() } }
     public var toast: String?
     /// The mark of a toast that has its own, by its words.
     var toastMark: (text: String, icon: IconName)?
@@ -93,6 +95,12 @@ public final class AppStore {
     public var clock: () -> Date = { Date() }
 
     @ObservationIgnored public var backend: (any Backend)?
+    /// Opens the app's own settings: signing out, alerts, staying connected. The settings rows lead there until their
+    /// own pages exist (part 4.8).
+    @ObservationIgnored public var openPhoneSettings: (() -> Void)?
+    /// The chats that pages on `path` opened, each with the place of its page.
+    @ObservationIgnored private var openChats: [OpenedChat] = []
+    private struct OpenedChat { let depth: Int; let page: Route?; let chat: ChatStore }
     @ObservationIgnored public var marks = LocalMarks()
     /// What the vault pages hold, and the rules for clearing it.
     @ObservationIgnored public let vault = VaultState()
@@ -173,6 +181,27 @@ public final class AppStore {
         }
     }
 
+    func open(_ page: SettingsPage) {
+        if let openPhoneSettings, [.notifications, .profile, .connected].contains(page) { openPhoneSettings() } else { path.append(settingsRoute(page.title)) }
+    }
+
+    /// The page `page` came on screen and shows `chat`. It stays connected under the pages opened on top, and is closed
+    /// when its own page leaves the path, also when the same chat is still open on another page.
+    func connect(_ chat: ChatStore, on page: Route) {
+        if !openChats.contains(where: { $0.chat === chat }) {
+            let place = path.lastIndex(of: page)
+            openChats.append(OpenedChat(depth: place.map { $0 + 1 } ?? path.count, page: place == nil ? path.last : page, chat: chat))
+        }
+        backend?.open(chat)
+    }
+
+    private func closeLeftChats() {
+        let left = openChats.filter { opened in opened.depth > path.count || (opened.depth > 0 && path[opened.depth - 1] != opened.page) }
+        guard !left.isEmpty else { return }
+        openChats.removeAll { opened in left.contains { $0.chat === opened.chat } }
+        for opened in left { backend?.close(opened.chat) }
+    }
+
     public func open(_ chat: ChatRef) {
         marks.setUnread(false, chat)
         path.append(.chat(chat))
@@ -220,8 +249,13 @@ public final class AppStore {
     }
 
     func answers(for card: BrowserApproval) -> [ApprovalPolicy.BrowserAnswer] {
-        ApprovalPolicy.answers(for: resolved(card), canControl: canAnswerNow, remoteApprovals: remoteApprovals)
+        ApprovalPolicy.answers(for: resolved(card), canControl: canAnswerNow, remoteApprovals: remoteApprovals && browserApprovals)
     }
+
+    /// The computer listed the request again, so an answer that could not be confirmed did not reach it.
+    public func stillWaits(_ request: ApprovalRequest) { unlock(Self.key(request)) }
+    public func stillWaits(_ card: BrowserApproval) { unlock(Self.key(card)) }
+    private func unlock(_ id: String) { if answerStates[id] == .unconfirmed { answerStates[id] = nil } }
 
     func answer(_ request: ApprovalRequest, with answer: ApprovalPolicy.Answer) async {
         // The buttons follow the policy; checked again here so nothing else can get around it.
@@ -251,6 +285,9 @@ public final class AppStore {
                 answerStates[id] = .needsDesktop
             case "not_pending", "not_found": answerStates[id] = .gone
             case "read_only": answerStates[id] = .readOnly
+            case "timeout":
+                answerStates[id] = .unconfirmed
+                toast = refused.message
             default:
                 answerStates[id] = nil
                 toast = refused.message
@@ -270,6 +307,8 @@ public final class AppStore {
 @MainActor
 @Observable
 public final class ChatStore: Identifiable {
+    /// One per opened page, never used again. An address would be, once this object is gone.
+    public nonisolated let id = UUID()
     public nonisolated let ref: ChatRef
     public var items: [ChatItem] = []
     /// The computer said there is nothing in this chat yet.
@@ -391,6 +430,23 @@ public final class ChatStore: Identifiable {
                 unsent = UnsentMessage(text: text, attachments: files, problems: [.of(refused.code, computer: computer, message: refused.message)])
             }
         } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    /// The entries whose button already sent a message ("Try again", a choice).
+    private(set) var repliedTo: Set<String> = []
+
+    /// Sends what a button of `item` stands for, once; again only after it failed.
+    func reply(_ text: String, to item: String, with backend: any Backend) async {
+        guard !sending, repliedTo.insert(item).inserted else { return }
+        sending = true
+        defer { sending = false }
+        do {
+            try await backend.send(text, to: self)
+            error = nil
+        } catch {
+            repliedTo.remove(item)
             self.error = error.localizedDescription
         }
     }

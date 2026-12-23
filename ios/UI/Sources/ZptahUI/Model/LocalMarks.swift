@@ -7,6 +7,11 @@ public struct LocalMarks {
     /// `nil` keeps nothing (samples and tests).
     public init(defaults: UserDefaults? = .standard) { self.defaults = defaults }
 
+    /// Forgets the marks of the account's chats. Which agents the list leaves out is about this phone and stays.
+    public func clear() {
+        for key in ["zptah.hiddenMonos", "zptah.reactions", "zptah.unread"] { defaults?.removeObject(forKey: key) }
+    }
+
     private static func key(_ chat: ChatRef) -> String { "\(chat.kind == .mono ? "mono" : "session")/\(chat.id)" }
 
     /// The agents the session list leaves out, kept for every project.

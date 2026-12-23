@@ -1,0 +1,91 @@
+import CryptoKit
+import Foundation
+
+// Pure logic, compiled and tested by `ios/scripts/test-swift.sh`.
+
+/// Everything this phone keeps for the signed-in account outside `AppModel`: marks, delivered notifications, shared
+/// files, and whatever a later part adds (vault, widgets, the shared container of an extension).
+///
+/// A part that stores something about the account registers here how to remove it. `AppModel.clearAccount()` runs all
+/// of them when the user signs out, when the server ends the session, and when another account signs in; there is no
+/// second place to add it to. A cleaner must work without a link and without a session, and must not wait.
+@MainActor
+final class AccountData {
+    private var cleaners: [String: () -> Void] = [:]
+
+    /// `name` says what is removed. Registering it again replaces the cleaner.
+    func onClear(_ name: String, _ clear: @escaping () -> Void) { cleaners[name] = clear }
+
+    func clear() { for clear in cleaners.values { clear() } }
+}
+
+/// The command id of every call that did not succeed, so the user's retry of the same call carries the same id and the
+/// computer answers it from its receipts instead of running it twice (`Mutator` in web/app/src/data/mutations.ts).
+@MainActor
+final class CommandIds {
+    struct Command: Equatable {
+        let id: String
+        fileprivate let key: String
+    }
+
+    /// The oldest go first; a retry comes soon or not at all.
+    static let limit = 64
+    private var ids: [(key: String, id: String)] = []
+
+    /// The held id of this very call, or a new one. `params` must be written with sorted keys.
+    func command(desktopId: String, method: String, params: String) -> Command {
+        let key = SHA256.hash(data: Data([desktopId, method, params].joined(separator: "\u{0}").utf8)).map { String(format: "%02x", $0) }.joined()
+        if let held = ids.first(where: { $0.key == key }) { return Command(id: held.id, key: key) }
+        let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        ids.append((key, id))
+        if ids.count > Self.limit { ids.removeFirst(ids.count - Self.limit) }
+        return Command(id: id, key: key)
+    }
+
+    func succeeded(_ command: Command) { ids.removeAll { $0.key == command.key } }
+    func clear() { ids = [] }
+}
+
+/// The turns paged in above the ones a watch delivers. They are only shown while they join up with those.
+struct EarlierTurns {
+    private(set) var turns: [[String: Any]] = []
+    /// What the last page said about turns before it; `nil` until one was asked for.
+    private(set) var more: Bool?
+    private var windowStart: String?
+
+    /// The first turn held, so that a reopened watch starts there and leaves no gap.
+    var first: String? { turns.first.flatMap(Self.id) }
+
+    /// The watch delivers `window` now.
+    mutating func watch(_ window: [String]) {
+        guard let start = window.first else { return }
+        defer { windowStart = start }
+        guard !turns.isEmpty, start != windowStart else { return }
+        // It reaches back into the pages, or it does not touch them any more: turns in between would be missing.
+        let joined = turns.firstIndex { Self.id($0) == start } ?? 0
+        turns.removeSubrange(joined...)
+        if turns.isEmpty { more = nil }
+    }
+
+    /// A page of turns before `before`. One that was asked for before the turns changed is dropped.
+    mutating func add(_ page: [[String: Any]], before: String, more: Bool) {
+        guard before == first ?? windowStart else { return }
+        turns = page + turns
+        self.more = !page.isEmpty && more
+    }
+
+    private static func id(_ turn: [String: Any]) -> String? { turn["id"] as? String }
+}
+
+/// What a tap on a notification does: its computer may not be the one that is open.
+enum NotificationRoute: Equatable {
+    /// Answer or open here.
+    case here
+    /// Open that computer and show the chat; never answer, because the request was not read from it again.
+    case other(desktopId: String)
+
+    static func of(desktopId: String?, current: String?) -> NotificationRoute {
+        guard let desktopId, desktopId != current else { return .here }
+        return .other(desktopId: desktopId)
+    }
+}

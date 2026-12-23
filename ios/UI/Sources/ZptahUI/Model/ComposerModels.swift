@@ -110,7 +110,7 @@ public struct SendRefused: LocalizedError, Hashable, Sendable {
 
 /// Why a message did not go, in words (web/app/src/features/composer/sendErrors.ts).
 public struct SendProblem: Identifiable, Hashable, Sendable {
-    public enum Cause: Hashable, Sendable { case busy, notShared, sendingOff, tooLarge, cloud, access, update, other }
+    public enum Cause: Hashable, Sendable { case busy, notShared, sendingOff, tooLarge, cloud, access, update, unconfirmed, other }
 
     public var cause: Cause
     public var title: String
@@ -141,6 +141,7 @@ public struct SendProblem: Identifiable, Hashable, Sendable {
         case "path_denied": problem(.access, "This phone may not use that path", "Choose a file in a shared project.")
         case "unsupported": problem(.update, "Update zptah on \(computer)", "It cannot take this message yet.")
         case "unsupported_target": problem(.update, "This session cannot take messages", "Answer it on \(computer).")
+        case "timeout": problem(.unconfirmed, "\(computer) did not confirm it", "Trying again does not send it twice.")
         case "not_found": problem(.other, "This chat is gone", "It could not be found on \(computer).")
         default: problem(.other, "The message could not be sent", message.isEmpty ? "Try again." : message)
         }
@@ -153,6 +154,8 @@ public struct UnsentMessage: Hashable, Sendable {
     public var attachments: [ComposerAttachment]
     /// Normally one. Only the sample lists several.
     public var problems: [SendProblem]
+    /// The answer was lost, not the message: the computer may have it.
+    public var mayHaveArrived: Bool { problems.contains { $0.cause == .unconfirmed } }
 
     public init(text: String, attachments: [ComposerAttachment] = [], problems: [SendProblem]) {
         self.text = text

@@ -6,6 +6,9 @@ struct ApprovalCard: View {
     let now: Date
     let answers: [ApprovalPolicy.Answer]
     let canControl: Bool
+    /// What happened to the last answer. The buttons stay away while it may have arrived.
+    var state: AnswerState?
+    var computer = "the computer"
     /// Opens the whole request.
     var onDetails: (() -> Void)?
     /// Shows what Always allow covers before it is given.
@@ -22,12 +25,13 @@ struct ApprovalCard: View {
             }
             if !request.summary.isEmpty { Text(request.summary).type(.labelRegular, Tone.soft).fixedSize(horizontal: false, vertical: true) }
             if !request.detail.isEmpty {
-                MarkedText(segments: HiddenText.segments(request.detail))
+                MarkedText(segments: HiddenText.inCodeOrder(HiddenText.segments(request.detail)))
                     .type(.code)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
                     .background(Tone.background, in: RoundedRectangle(cornerRadius: Metric.wellRadius, style: .continuous))
+                    .environment(\.layoutDirection, .leftToRight)
             }
             if let note = ApprovalPolicy.note(for: request, canControl: canControl) {
                 HStack(spacing: 6) {
@@ -37,7 +41,11 @@ struct ApprovalCard: View {
                 .foregroundStyle(Tone.muted)
                 .accessibilityElement(children: .combine)
             }
-            buttons.armed(for: AppStore.key(request))
+            if let state, state.locks {
+                AnswerStatusBanner(state: state, computer: computer)
+            } else {
+                buttons.armed(for: AppStore.key(request))
+            }
         }
         .padding(17)
         .background(Tone.surface, in: RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous))
@@ -56,7 +64,7 @@ struct ApprovalCard: View {
                     .frame(width: 40, height: 40)
                     .background(fill, in: Circle())
                 VStack(alignment: .leading, spacing: 0) {
-                    MarkedText(segments: HiddenText.label(request.title)).type(.headline).lineLimit(stacked ? 3 : 1)
+                    MarkedText(segments: HiddenText.label(request.title)).type(.headline).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                     Text(meta).type(.caption, Tone.muted).lineLimit(stacked ? 3 : 1)
                 }
             }

@@ -235,11 +235,12 @@ impl Driver {
             op @ ("request" | "watch") => {
                 let (link, watch, id) = (client()?, op == "watch", id.clone());
                 let (method, params) = (text(command, "method")?, command["params"].to_string());
+                let command_id = command["commandId"].as_str().map(str::to_owned);
                 tokio::spawn(async move {
                     let result = if watch {
                         link.watch(method, params).await.map(|rid| json!(rid))
                     } else {
-                        link.request(method, params)
+                        link.request(method, params, command_id)
                             .await
                             .map(|text| serde_json::from_str(&text).unwrap_or(Value::Null))
                     };

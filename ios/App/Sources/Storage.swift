@@ -2,49 +2,58 @@ import Foundation
 import Security
 
 /// Secrets live in the Keychain, readable after the first unlock and never synced or backed up to another device.
-enum Keychain {
+/// The rules for the device key and the pins are in `PhoneSecrets`.
+struct Keychain: SecretStore {
     private static let service = "app.zptah.ios"
 
-    static func data(_ account: String) -> Data? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
+    private static func query(_ account: String?) -> [String: Any] {
+        var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]
+        if let account { query[kSecAttrAccount as String] = account }
+        return query
+    }
+
+    func read(_ account: String) throws -> Data? {
+        var query = Self.query(account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
-        return item as? Data
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        return try PhoneSecrets.found(status, item as? Data)
     }
 
-    @discardableResult
-    static func set(_ data: Data?, for account: String) -> Bool {
-        let base: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
+    func write(_ data: Data, for account: String) throws {
+        let values: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
-        SecItemDelete(base as CFDictionary)
-        guard let data else { return true }
-        var add = base
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+        var status = SecItemUpdate(Self.query(account) as CFDictionary, values as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(Self.query(account).merging(values) { $1 } as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else { throw SecretError(status: status) }
     }
 
-    static func string(_ account: String) -> String? { data(account).flatMap { String(data: $0, encoding: .utf8) } }
-    static func set(_ string: String?, for account: String) { set(string?.data(using: .utf8), for: account) }
-}
+    func remove(_ account: String) throws {
+        let status = SecItemDelete(Self.query(account) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw SecretError(status: status) }
+    }
 
-enum KeychainKey {
-    /// The `__Host-mc_session` cookie value.
-    static let sessionCookie = "session-cookie"
-    /// The server origin that issued `sessionCookie`; the cookie is only sent back there (see `SessionCookie`).
-    static let sessionCookieOrigin = "session-cookie-origin"
-    /// X25519 private key of this device (32 bytes). Never leaves the Keychain except to the Rust core.
-    static let devicePrivateKey = "device-private-key"
-    static func desktopPin(_ desktopId: String) -> String { "pin-\(desktopId)" }
+    func accounts() throws -> [String] {
+        var query = Self.query(nil)
+        query[kSecReturnAttributes as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitAll
+        var items: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &items)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess else { throw SecretError(status: status) }
+        return (items as? [[String: Any]] ?? []).compactMap { $0[kSecAttrAccount as String] as? String }
+    }
+
+    /// For the session cookie: one that cannot be read or kept only means signing in again.
+    static func string(_ account: String) -> String? { (try? Keychain().read(account)).flatMap { String(data: $0, encoding: .utf8) } }
+    static func set(_ string: String?, for account: String) {
+        if let string { try? Keychain().write(Data(string.utf8), for: account) } else { try? Keychain().remove(account) }
+    }
 }
 
 /// The session cookie, bound to the origin that set it. A cookie saved without an origin (older builds) or for
@@ -74,6 +83,8 @@ final class Preferences: ObservableObject {
     @Published var baseURL: String { didSet { defaults.set(baseURL, forKey: "baseURL") } }
     /// The server device id the Worker gave this app's key.
     @Published var deviceId: String? { didSet { defaults.set(deviceId, forKey: "deviceId") } }
+    /// The user id everything kept on this phone belongs to. `nil` after signing out.
+    @Published var owner: String? { didSet { defaults.set(owner, forKey: "owner") } }
     @Published var lastDesktopId: String? { didSet { defaults.set(lastDesktopId, forKey: "lastDesktopId") } }
     /// The handle last signed in, shown on the signed-out screen. Not a secret.
     @Published var lastHandle: String? { didSet { defaults.set(lastHandle, forKey: "lastHandle") } }
@@ -90,6 +101,7 @@ final class Preferences: ObservableObject {
     init() {
         baseURL = Self.storedBaseURL
         deviceId = defaults.string(forKey: "deviceId")
+        owner = defaults.string(forKey: "owner")
         lastDesktopId = defaults.string(forKey: "lastDesktopId")
         lastHandle = defaults.string(forKey: "lastHandle")
         keepAlive = defaults.bool(forKey: "keepAlive")

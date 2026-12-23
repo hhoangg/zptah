@@ -17,6 +17,10 @@ final class WorkerAPI {
     static let cookieName = "__Host-mc_session"
     let baseURL: String
     private let session: URLSession
+    #if DEBUG
+    /// The tests answer the calls here.
+    static var testProtocols: [AnyClass] = []
+    #endif
 
     init(baseURL: String) {
         self.baseURL = baseURL
@@ -26,6 +30,9 @@ final class WorkerAPI {
         config.httpCookieAcceptPolicy = .never
         config.urlCache = nil
         config.timeoutIntervalForRequest = 20
+        #if DEBUG
+        config.protocolClasses = Self.testProtocols + (config.protocolClasses ?? [])
+        #endif
         session = URLSession(configuration: config)
     }
 
@@ -33,6 +40,12 @@ final class WorkerAPI {
     var cookie: String? { SessionCookie.value(for: baseURL) }
 
     func call(_ method: String, _ path: String, body: [String: Any]? = nil) async throws -> [String: Any] {
+        try await call(method, path, body: body, cookie: cookie)
+    }
+
+    /// `cookie` is the session the call belongs to. An answer that arrives when another one is in place (signed out,
+    /// or signed in again meanwhile) does not touch that one.
+    private func call(_ method: String, _ path: String, body: [String: Any]?, cookie: String?) async throws -> [String: Any] {
         guard let url = URL(string: baseURL + path) else { throw APIError(status: 0, code: "invalid", message: "Bad server address") }
         var request = URLRequest(url: url)
         request.httpMethod = method
@@ -47,13 +60,14 @@ final class WorkerAPI {
         let (data, response) = try await session.data(for: request)
         let http = response as? HTTPURLResponse
         let status = http?.statusCode ?? 0
-        if let setCookie = http?.value(forHTTPHeaderField: "Set-Cookie") { storeCookie(from: setCookie) }
+        let isCurrent = cookie == self.cookie
+        if isCurrent, let setCookie = http?.value(forHTTPHeaderField: "Set-Cookie") { storeCookie(from: setCookie) }
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         guard (200..<300).contains(status) else {
             let error = json["error"] as? [String: Any]
             let code = error?["code"] as? String ?? json["code"] as? String
             let message = error?["message"] as? String ?? json["message"] as? String ?? "Request failed (\(status))"
-            if status == 401 { SessionCookie.clear(for: baseURL) }
+            if status == 401, isCurrent { SessionCookie.clear(for: baseURL) }
             throw APIError(status: status, code: code, message: message, retryAfter: http?.value(forHTTPHeaderField: "Retry-After").flatMap { Int($0) })
         }
         return json
@@ -94,9 +108,16 @@ final class WorkerAPI {
         _ = try await call("POST", "/api/recovery-codes/ack", body: ["batch": batch])
     }
 
-    func logout(deviceId: String?) async {
-        _ = try? await call("POST", "/api/auth/logout", body: deviceId.map { ["deviceId": $0] } ?? [:])
+    /// Takes the session off this phone at once; `logout` then ends it on the server.
+    func takeCookie() -> String? {
+        let cookie = cookie
         SessionCookie.clear(for: baseURL)
+        return cookie
+    }
+
+    func logout(cookie: String?, deviceId: String?) async {
+        guard let cookie else { return }
+        _ = try? await call("POST", "/api/auth/logout", body: deviceId.map { ["deviceId": $0] } ?? [:], cookie: cookie)
     }
 
     func registerDevice(name: String, publicKey: Data) async throws -> String {
@@ -105,18 +126,20 @@ final class WorkerAPI {
         return id
     }
 
+    func forgetDevice(_ id: String) async throws { _ = try await call("DELETE", "/api/devices/\(id)") }
+
     func desktops() async throws -> [Desktop] {
         let json = try await call("GET", "/api/desktops")
         return (json["desktops"] as? [[String: Any]] ?? []).compactMap(Desktop.init)
     }
 
     /// The directory entry the device pins: X25519 public key (base64url) and its fingerprint.
-    func directory(_ desktopId: String) async throws -> (publicKey: Data, fingerprint: String) {
+    func directory(_ desktopId: String) async throws -> DirectoryKey {
         let json = try await call("GET", "/api/desktops/\(desktopId)")
         guard let key = (json["publicKey"] as? String).flatMap(Base64URL.decode), let fp = json["fingerprint"] as? String else {
             throw APIError(status: 0, code: "invalid", message: "Unexpected desktop answer")
         }
-        return (key, fp)
+        return DirectoryKey(publicKey: key, fingerprint: fp)
     }
 
     /// `avatar` is left out when it did not change; `NSNull` goes back to initials.
@@ -132,10 +155,15 @@ final class WorkerAPI {
         try await call("GET", "/api/desktops/\(desktopId)/peers")["peers"] as? [[String: Any]] ?? []
     }
 
-    /// Asks the desktop for access (idempotent). Returns the grant state: `pending`, `confirmed` or `revoked`.
-    func requestGrant(desktopId: String, deviceId: String) async throws -> String {
-        let json = try await call("POST", "/api/desktops/\(desktopId)/grants", body: ["deviceId": deviceId])
-        return (json["grant"] as? [String: Any])?["state"] as? String ?? "pending"
+    /// Asks the desktop for access (idempotent).
+    func requestGrant(desktopId: String, deviceId: String) async throws -> GrantAnswer {
+        do {
+            let json = try await call("POST", "/api/desktops/\(desktopId)/grants", body: ["deviceId": deviceId])
+            return (json["grant"] as? [String: Any])?["state"] as? String == "revoked" ? .revoked : .granted
+        } catch let error as APIError {
+            guard let answer = GrantAnswer(status: error.status, code: error.code) else { throw error }
+            return answer
+        }
     }
 }
 

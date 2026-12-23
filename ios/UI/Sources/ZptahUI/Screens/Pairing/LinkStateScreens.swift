@@ -131,30 +131,32 @@ public struct VerifyResultScreen: View {
 /// S142.
 public struct AccessRevokedScreen: View {
     let computer: String
-    /// `nil` where the passkey check it needs cannot be done.
-    var forget: (() -> Void)?
+    /// The account no longer lists this phone, as opposed to one computer that took its access away.
+    var forgotten = false
+    /// Makes this phone a new device and asks `computer` for access.
+    let askAgain: () -> Void
     let switchComputer: () -> Void
 
-    public init(computer: String, forget: (() -> Void)?, switchComputer: @escaping () -> Void) {
+    public init(computer: String, forgotten: Bool = false, askAgain: @escaping () -> Void, switchComputer: @escaping () -> Void) {
         self.computer = computer
-        self.forget = forget
+        self.forgotten = forgotten
+        self.askAgain = askAgain
         self.switchComputer = switchComputer
     }
 
     public var body: some View {
         AuthPage(title: computer, subtitle: "No access", back: switchComputer, lift: 8) {
             EmptyState(icon: .keyhole, iconColor: Tone.danger, title: "This phone lost its access",
-                       message: forget == nil ? "\(computer) removed it. Nothing from it is kept on this phone." : "\(computer) removed it. The saved copy on this phone was deleted.",
+                       message: forgotten ? "It was removed from your account." : "\(computer) removed it.",
                        spacing: 10)
                 .padding(.top, 33)
             SectionLabel(title: "To get access again").padding(.top, 24)
             ConnectSteps(steps: [
-                .init(state: .pending, title: "Forget this phone", note: forget == nil ? "In the web app, with your passkey" : "It loses access to every computer"),
-                .init(state: .pending, title: "Open \(computer) again", note: "It asks for access as a new device"),
+                .init(state: .pending, title: "Ask as a new device", note: forgotten ? "This phone gets a new key" : "It loses access to every other computer"),
                 .init(state: .pending, title: "Compare and confirm", note: "Both fingerprints must match"),
             ])
         } buttons: {
-            if let forget { WideButton(label: "Forget this phone", variant: .destructive, action: forget) }
+            WideButton(label: "Ask for access again", action: askAgain)
             WideButton(label: "Switch computer", variant: .secondary, action: switchComputer)
         }
     }

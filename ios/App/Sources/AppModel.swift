@@ -7,8 +7,9 @@ import ZptahUI
 enum JSON {
     static func object(_ text: String) -> [String: Any] { (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] ?? [:] }
     static func array(_ text: String) -> [[String: Any]] { (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [[String: Any]] ?? [] }
+    /// Keys are sorted, so the same call gives the same text again (`CommandIds`).
     static func text(_ value: Any) -> String {
-        guard let data = try? JSONSerialization.data(withJSONObject: value) else { return "{}" }
+        guard let data = try? JSONSerialization.data(withJSONObject: value, options: .sortedKeys) else { return "{}" }
         return String(decoding: data, as: UTF8.self)
     }
 }
@@ -56,20 +57,34 @@ struct ChatTarget: Hashable, Identifiable {
     var conversationId: String { kind == "mono" && id != "chief" ? "mono:\(id)" : id }
 }
 
-/// Forwards Rust callbacks (any thread) to the main actor.
+/// Forwards Rust callbacks (any thread) to the main actor. They arrive after a hop, so each carries the ticket of its
+/// link: what a closed link still says is dropped.
 final class LinkEvents: LinkListener, @unchecked Sendable {
-    weak var model: AppModel?
-    init(model: AppModel) { self.model = model }
-    func onStatus(status: LinkStatus) {
+    private weak var model: AppModel?
+    private let ticket: LinkConnection<LinkClient>.Ticket
+
+    init(model: AppModel, ticket: LinkConnection<LinkClient>.Ticket) {
+        self.model = model
+        self.ticket = ticket
+    }
+
+    private func deliver(_ change: @escaping @MainActor (AppModel) -> Void) {
         Task { @MainActor in
-            self.model?.linkStatus = status
-            if case .needsLogin = status { self.model?.sessionLost() }
+            guard let model = self.model else { return }
+            model.connection.deliver(self.ticket) { change(model) }
         }
     }
-    func onState(stateJson: String) { Task { @MainActor in self.model?.desktopState = JSON.object(stateJson) } }
-    func onWatchFrame(rid: UInt32, frameJson: String) { Task { @MainActor in self.model?.watchFrame(rid: rid, json: frameJson) } }
-    func onWatchClosed(rid: UInt32, error: String?) { Task { @MainActor in self.model?.watchClosed(rid: rid, error: error) } }
-    func onPresence(online: Bool) { Task { @MainActor in self.model?.desktopOnline = online } }
+
+    func onStatus(status: LinkStatus) {
+        deliver {
+            $0.linkStatus = status
+            if case .needsLogin = status { $0.sessionLost() }
+        }
+    }
+    func onState(stateJson: String) { deliver { $0.desktopState = JSON.object(stateJson) } }
+    func onWatchFrame(rid: UInt32, frameJson: String) { deliver { $0.watchFrame(rid: rid, json: frameJson) } }
+    func onWatchClosed(rid: UInt32, error: String?) { deliver { $0.watchClosed(rid: rid, error: error) } }
+    func onPresence(online: Bool) { deliver { $0.desktopOnline = online } }
 }
 
 /// How checking a computer's changed key went.
@@ -104,8 +119,22 @@ final class AppModel: ObservableObject {
     @Published var pendingRoute: ChatTarget?
     @Published var deviceFingerprint: String?
 
-    private(set) var link: LinkClient?
-    private var events: LinkEvents?
+    /// The app's own settings are open.
+    @Published var showsSettings = false
+
+    /// What other parts keep for the account; see `clearAccount()`.
+    let accountData = AccountData()
+    private let commandIds = CommandIds()
+    /// Changes when the account is cleared: an answer to a question asked before is dropped.
+    private var accountTurn = 0
+    /// The computer shown last was opened by itself once, or the user picked one.
+    private var openedLast = false
+
+    /// The tests put a link here that they control.
+    var makeLink: (LinkConfig, LinkListener) throws -> LinkClient = { try LinkClient.connect(config: $0, listener: $1) }
+    private(set) lazy var connection = makeConnection()
+    var link: LinkClient? { connection.link }
+    let secrets = PhoneSecrets(store: Keychain())
     private var watches = WatchRouter()
     @Published private(set) var lastWorkspaceJson: String?
     /// When that was read.
@@ -125,9 +154,63 @@ final class AppModel: ObservableObject {
         notifications.model = self
         keepAlive.onChange = { [weak self] _ in self?.link?.wake() }
         if prefs.keepAlive { keepAlive.start() }
-        if let key = Keychain.data(KeychainKey.devicePrivateKey), let pub = try? devicePublicKey(privateKey: key) {
+        if let key = try? secrets.store.read(KeychainKey.devicePrivateKey), let pub = try? devicePublicKey(privateKey: key) {
             deviceFingerprint = keyFingerprint(publicKey: pub)
         }
+        accountData.onClear("marks") { LocalMarks().clear() }
+        accountData.onClear("shared files") { ShareFile.clear() }
+        accountData.onClear("notifications") { NotificationCenterBridge.removeAll() }
+    }
+
+    // MARK: The account
+
+    /// Removes everything of the account from this phone. The one way there: signing out, a session the server ended,
+    /// and another user signing in all come here. A part that keeps something registers with `accountData`.
+    /// The device key and the pinned computer keys stay, or signing out would be a way around the changed-key check.
+    func clearAccount() {
+        accountTurn += 1
+        disconnect()
+        currentDesktop = nil
+        desktops = []
+        pendingRoute = nil
+        visibleChat = nil
+        needsCodes = false
+        showsSettings = false
+        error = nil
+        prefs.lastDesktopId = nil
+        clearKept()
+    }
+
+    /// The stored part of `clearAccount()`.
+    private func clearKept() {
+        prefs.deviceId = nil
+        prefs.owner = nil
+        commandIds.clear()
+        accountData.clear()
+    }
+
+    /// Everything kept belongs to `user` from here on. What another user, or nobody known, left behind goes first.
+    func adopt(user: String) {
+        guard prefs.owner != user else { return }
+        if prefs.owner != nil { clearAccount() } else { clearKept() }
+        prefs.owner = user
+    }
+
+    /// The signed-in user, asked from the server unless it is known.
+    private func identify() async throws {
+        guard prefs.owner == nil else { return }
+        let turn = accountTurn
+        let me = try await api.me()
+        guard turn == accountTurn else { throw CancellationError() }
+        try adopt(me)
+    }
+
+    private func adopt(_ me: [String: Any]) throws {
+        guard let user = me["user"] as? [String: Any], let id = user["id"] as? String else {
+            throw APIError(status: 0, code: "invalid", message: "Unexpected account answer")
+        }
+        adopt(user: id)
+        if let handle = user["handle"] as? String { prefs.lastHandle = handle }
     }
 
     // MARK: Sign-in and device
@@ -160,10 +243,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Asks whether new recovery codes are due. A failed question keeps the user in the app.
-    func checkRecoveryCodes() async {
-        guard let me = try? await api.me() else { return }
-        if let handle = (me["user"] as? [String: Any])?["handle"] as? String { prefs.lastHandle = handle }
+    /// Whether new recovery codes are due.
+    private func checkRecoveryCodes(_ me: [String: Any]) {
         let due = me["recoveryAckAt"] is NSNull || (me["recoveryCodesLeft"] as? Int).map { $0 <= 2 } == true
         if me["recoveryOnly"] as? Bool != true, needsCodes != due { needsCodes = due }
     }
@@ -171,10 +252,7 @@ final class AppModel: ObservableObject {
     /// The server no longer takes this session.
     func sessionLost() {
         guard signedIn else { return }
-        disconnect()
-        currentDesktop = nil
-        desktops = []
-        needsCodes = false
+        clearAccount()
         signedOut = true
         signedIn = false
     }
@@ -185,12 +263,13 @@ final class AppModel: ObservableObject {
 
     /// Signs out of `server` (the one that issued the cookie), not whatever `prefs.baseURL` says by then.
     private func signOut(from server: WorkerAPI) async {
-        disconnect()
-        await server.logout(deviceId: prefs.deviceId)
-        needsCodes = false
+        let deviceId = prefs.deviceId
+        let cookie = server.takeCookie()
+        clearAccount()
+        prefs.lastHandle = nil
         signedOut = false
         signedIn = false
-        desktops = []
+        await server.logout(cookie: cookie, deviceId: deviceId)
     }
 
     /// Signs out of the current server first, then switches. The old cookie is only ever sent to the old server.
@@ -199,99 +278,151 @@ final class AppModel: ObservableObject {
         let old = api
         await signOut(from: old)
         prefs.baseURL = url
+    }
+
+    /// Makes this phone a new device: another key, no server id, no pinned computers, signed out. Every computer has to
+    /// confirm it again. The pins only ever go this way.
+    func forgetPhone() async {
+        let old = api
+        let id = prefs.deviceId
+        disconnect()
+        do { try secrets.forgetPhone() } catch { self.error = error.localizedDescription; return }
         prefs.deviceId = nil
+        deviceFingerprint = nil
+        // The server wants a recent sign-in for this; without one the old entry stays in the account's device list.
+        var listed = false
+        if let id { do { try await old.forgetDevice(id) } catch { listed = (error as? APIError)?.status != 404 } }
+        await signOut(from: old)
+        error = listed ? "This phone was forgotten here, but your account still lists it. Remove it in the web app under Devices." : nil
     }
 
     /// Creates the device key once (Keychain, this device only) and registers its public half with the Worker.
     func ensureDevice() async throws {
-        var privateKey = Keychain.data(KeychainKey.devicePrivateKey)
-        if privateKey == nil {
-            let key = generateDeviceKey()
-            guard Keychain.set(key.privateKey, for: KeychainKey.devicePrivateKey) else { throw APIError(status: 0, code: "keychain", message: "Could not store the device key") }
-            privateKey = key.privateKey
-            prefs.deviceId = nil
-        }
-        let publicKey = try devicePublicKey(privateKey: privateKey!)
+        // An id kept for nobody known may be another user's, which the server does not take from this one.
+        try await identify()
+        let device = try secrets.deviceKey(create: { generateDeviceKey().privateKey })
+        if device.isNew { prefs.deviceId = nil }
+        let publicKey = try devicePublicKey(privateKey: device.key)
         deviceFingerprint = keyFingerprint(publicKey: publicKey)
         if prefs.deviceId == nil {
-            prefs.deviceId = try await api.registerDevice(name: "zptah on \(UIDevice.current.model)", publicKey: publicKey)
+            let server = api
+            let session = server.cookie
+            let id = try await server.registerDevice(name: "zptah on \(UIDevice.current.model)", publicKey: publicKey)
+            // Signed out or on another server by now: the id is of no use there.
+            guard server.baseURL == prefs.baseURL, session == api.cookie else { throw CancellationError() }
+            prefs.deviceId = id
         }
     }
 
     func loadDesktops() async {
         do {
-            desktops = try await api.desktops()
+            let server = api
+            var turn = accountTurn
+            // A failed question about the account keeps the user in the app.
+            async let asked = try? server.me()
+            let listed = try await server.desktops()
+            let me = await asked
+            guard turn == accountTurn else { return }
+            if let me {
+                try adopt(me)
+                turn = accountTurn
+                checkRecoveryCodes(me)
+            }
+            desktops = listed
             error = nil
-            await checkRecoveryCodes()
+            openLast()
         } catch let e as APIError where e.needsLogin {
-            sessionLost()
+            if api.cookie == nil { sessionLost() }
         } catch {
             self.error = error.localizedDescription
         }
     }
 
+    /// Goes back to the computer shown last, once after the app started.
+    private func openLast() {
+        guard !openedLast, !needsCodes else { return }
+        openedLast = true
+        guard currentDesktop == nil, let last = desktops.first(where: { $0.id == prefs.lastDesktopId }) else { return }
+        switchTo(last)
+    }
+
     // MARK: Link
+
+    private func makeConnection() -> LinkConnection<LinkClient> {
+        LinkConnection(.init(
+            device: { [weak self] in
+                guard let self else { return nil }
+                try await self.ensureDevice()
+                guard let id = self.prefs.deviceId, let key = try self.secrets.store.read(KeychainKey.devicePrivateKey), let cookie = self.api.cookie else { return nil }
+                return LinkDevice(id: id, privateKey: key, cookie: cookie)
+            },
+            grant: { [prefs] in try await WorkerAPI(baseURL: prefs.baseURL).requestGrant(desktopId: $0, deviceId: $1.id) },
+            directory: { [prefs] in try await WorkerAPI(baseURL: prefs.baseURL).directory($0) },
+            readPin: { [secrets] in try secrets.pin($0) },
+            savePin: { [secrets] in try secrets.savePin($0, $1) },
+            checkPin: { key, pinned in
+                switch checkDesktopPin(directoryPublicKey: key.publicKey, directoryFingerprint: key.fingerprint, pinnedPublicKey: pinned) {
+                case .new: .new
+                case .match: .match
+                case .changed: .changed
+                case .invalid: .invalid
+                }
+            },
+            connect: { [weak self] desktopId, device, key, ticket in
+                guard let self else { throw CancellationError() }
+                return try self.makeLink(LinkConfig(
+                    baseUrl: self.prefs.baseURL,
+                    desktopId: desktopId,
+                    deviceId: device.id,
+                    desktopPublicKey: key.publicKey,
+                    devicePrivateKey: device.privateKey,
+                    deviceName: "zptah on \(UIDevice.current.model)",
+                    userAgent: "zptah-ios/\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0") (iOS \(UIDevice.current.systemVersion))",
+                    sessionCookie: device.cookie
+                ), LinkEvents(model: self, ticket: ticket))
+            },
+            close: { $0.close() }
+        ))
+    }
 
     func open(_ desktop: Desktop) async {
         disconnect()
         currentDesktop = desktop
         prefs.lastDesktopId = desktop.id
         linkStatus = .connecting
-        do {
-            try await ensureDevice()
-            guard let deviceId = prefs.deviceId, let privateKey = Keychain.data(KeychainKey.devicePrivateKey),
-                  let cookie = api.cookie else { sessionLost(); return }
-            async let grant = api.requestGrant(desktopId: desktop.id, deviceId: deviceId)
-            async let directory = api.directory(desktop.id)
-            if try await grant == "revoked" {
-                linkStatus = .stopped(reason: "revoked", message: "This device was revoked on the desktop. Remove it there to ask again.")
-                return
-            }
-            let entry = try await directory
-            let pinned = Keychain.data(KeychainKey.desktopPin(desktop.id))
-            switch checkDesktopPin(directoryPublicKey: entry.publicKey, directoryFingerprint: entry.fingerprint, pinnedPublicKey: pinned) {
-            case .new: Keychain.set(entry.publicKey, for: KeychainKey.desktopPin(desktop.id))
-            case .match: break
-            case .changed:
-                changedKey = (pinned.map { keyFingerprint(publicKey: $0) } ?? "", keyFingerprint(publicKey: entry.publicKey))
-                linkStatus = .stopped(reason: "key_changed", message: "This desktop's key changed since you first connected. Check the fingerprint on the desktop before trusting it again (Settings › Forget desktop keys).")
-                return
-            case .invalid:
+        await connection.open(desktop.id) { outcome in
+            switch outcome {
+            case .connected: startPolling()
+            case .signedOut: sessionLost()
+            case .revoked:
+                linkStatus = .stopped(reason: "revoked", message: "This phone lost its access to the computer.")
+            case .phoneUnknown:
+                linkStatus = .stopped(reason: "phone_unknown", message: "This phone was removed from your account.")
+            case .keyChanged(let pinned, let now):
+                changedKey = (pinned.map { keyFingerprint(publicKey: $0) } ?? "", keyFingerprint(publicKey: now))
+                linkStatus = .stopped(reason: "key_changed", message: "This desktop's key changed since you first connected, so the app does not connect to it. Check its code on the computer first.")
+            case .badDirectory:
                 linkStatus = .stopped(reason: "bad_directory", message: "The server sent a desktop key that does not match its fingerprint.")
-                return
+            case .failed(let e as APIError) where e.needsLogin: sessionLost()
+            case .failed(let e as APIError) where e.code == "not_found" || e.code == "forbidden": linkStatus = .stopped(reason: "404", message: e.message)
+            case .failed(let e as APIError) where e.code == "blocked": linkStatus = .stopped(reason: "4011", message: e.message)
+            case .failed(let error): linkStatus = .stopped(reason: "connect", message: error.localizedDescription)
             }
-            let events = LinkEvents(model: self)
-            self.events = events
-            link = try LinkClient.connect(config: LinkConfig(
-                baseUrl: prefs.baseURL,
-                desktopId: desktop.id,
-                deviceId: deviceId,
-                desktopPublicKey: entry.publicKey,
-                devicePrivateKey: privateKey,
-                deviceName: "zptah on \(UIDevice.current.model)",
-                userAgent: "zptah-ios/\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0") (iOS \(UIDevice.current.systemVersion))",
-                sessionCookie: cookie
-            ), listener: events)
-            startPolling()
-        } catch let e as APIError where e.needsLogin {
-            sessionLost()
-        } catch let e as APIError where e.code == "not_found" {
-            linkStatus = .stopped(reason: "404", message: e.message)
-        } catch let e as APIError where e.code == "blocked" {
-            linkStatus = .stopped(reason: "4011", message: e.message)
-        } catch {
-            linkStatus = .stopped(reason: "connect", message: error.localizedDescription)
         }
     }
 
     func disconnect() {
         pollTask?.cancel(); pollTask = nil
-        link?.close(); link = nil
+        connection.close()
         watches.reset()
         lastWorkspaceJson = nil
         workspaceAt = nil
         workspaceFailed = false
         monos = []; sessions = []
+        // What the last computer said about itself is not true for the next one.
+        desktopState = [:]
+        desktopOnline = true
+        changedKey = nil
     }
 
     /// The open computer got a new name or look; the link stays.
@@ -303,9 +434,35 @@ final class AppModel: ObservableObject {
     func switchTo(_ next: Desktop?) {
         disconnect()
         currentDesktop = next
+        openedLast = true
         linkStatus = .connecting
         // Not tied to the screen that asked: that one goes away.
-        if let next { Task { await open(next) } }
+        guard let next else { return }
+        let turn = accountTurn
+        Task {
+            // Another one was picked, or the user signed out, before this task got its turn.
+            guard currentDesktop?.id == next.id, turn == accountTurn else { return }
+            await open(next)
+        }
+    }
+
+    /// After this phone lost its access: it becomes a new device (another key, registered anew) and asks again. Every
+    /// computer has to confirm it anew. Their pinned keys stay, so a changed one is still noticed.
+    func askAgain(_ desktop: Desktop) async {
+        let server = api
+        let old = prefs.deviceId
+        let turn = accountTurn
+        disconnect()
+        do { try secrets.dropDeviceKey() } catch {
+            linkStatus = .stopped(reason: "connect", message: error.localizedDescription)
+            return
+        }
+        prefs.deviceId = nil
+        deviceFingerprint = nil
+        linkStatus = .connecting
+        // The server takes this only soon after a sign-in; otherwise the old entry stays in the account's list.
+        if let old { try? await server.forgetDevice(old) }
+        if turn == accountTurn, currentDesktop?.id == desktop.id { switchTo(desktop) }
     }
 
     // MARK: A changed key
@@ -338,7 +495,7 @@ final class AppModel: ObservableObject {
         do {
             guard let entry = try await directoryKey(desktop.id) else { return .unreachable }
             guard entry.fingerprint == fingerprint else { return .mismatch }
-            guard Keychain.set(entry.key, for: KeychainKey.desktopPin(desktop.id)) else { return .unreachable }
+            try secrets.savePin(desktop.id, entry.key)
             return .verified
         } catch let e as APIError where e.code == "not_found" || e.code == "forbidden" {
             return .notFound
@@ -348,14 +505,22 @@ final class AppModel: ObservableObject {
     }
 
     func request(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
-        guard let link else { throw LinkError.NotReady }
-        return JSON.object(try await link.request(method: method, paramsJson: JSON.text(params)))
+        guard let link, let desktop = currentDesktop else { throw LinkError.NotReady }
+        let text = JSON.text(params)
+        guard keepsCommandId(method: method) else { return JSON.object(try await link.request(method: method, paramsJson: text, commandId: nil)) }
+        let command = commandIds.command(desktopId: desktop.id, method: method, params: text)
+        let answer = try await link.request(method: method, paramsJson: text, commandId: command.id)
+        commandIds.succeeded(command)
+        return JSON.object(answer)
     }
 
     /// `opened` gets the rid before any frame is delivered; returning false stops the watch at once.
-    func watch(conversationId: String, tail: Int, opened: (UInt32) -> Bool, handler: @escaping (String?, String?) -> Void) async throws {
+    /// `from` is the first turn held, where the view has to start so that none is missing.
+    func watch(conversationId: String, tail: Int, from: String?, opened: (UInt32) -> Bool, handler: @escaping (String?, String?) -> Void) async throws {
         guard let link else { throw LinkError.NotReady }
-        let rid = try await link.watch(method: "conversation.watch", paramsJson: JSON.text(["conversationId": conversationId, "tail": tail]))
+        var params: [String: Any] = ["conversationId": conversationId, "tail": tail, "incremental": true]
+        if let from { params["from"] = from }
+        let rid = try await link.watch(method: "conversation.watch", paramsJson: JSON.text(params))
         // The snapshot may already have arrived (see `WatchRouter`); registering replays it in order.
         guard opened(rid) else { return stopWatch(rid) }
         watches.register(rid, handler)
@@ -379,22 +544,26 @@ final class AppModel: ObservableObject {
     // MARK: Workspace polling and local alerts
 
     func refreshWorkspace() async {
-        guard confirmed, let link else { return }
-        do {
-            let text = try await link.request(method: "workspace.list", paramsJson: "{}")
-            let json = JSON.object(text)
-            monos = (json["monos"] as? [[String: Any]] ?? []).compactMap(MonoCard.init)
-            sessions = (json["sessions"] as? [[String: Any]] ?? []).compactMap(SessionCard.init).sorted { $0.updatedAt > $1.updatedAt }
-            if let previous = lastWorkspaceJson {
-                for alert in workspaceAlerts(previousJson: previous, nextJson: text) where alert.id != visibleChat?.id || UIApplication.shared.applicationState != .active {
-                    if alert.kind == .finished ? !prefs.notifyFinished : !prefs.notifyAsks { continue }
-                    await notifications.post(alert, model: self)
+        guard confirmed else { return }
+        do { try await connection.refresh(
+            load: { try await $0.request(method: "workspace.list", paramsJson: "{}", commandId: nil) },
+            show: { text -> [Alert] in
+                let json = JSON.object(text)
+                monos = (json["monos"] as? [[String: Any]] ?? []).compactMap(MonoCard.init)
+                sessions = (json["sessions"] as? [[String: Any]] ?? []).compactMap(SessionCard.init).sorted { $0.updatedAt > $1.updatedAt }
+                let previous = lastWorkspaceJson
+                lastWorkspaceJson = text
+                workspaceAt = Date()
+                if workspaceFailed { workspaceFailed = false }
+                guard let previous else { return [] }
+                return workspaceAlerts(previousJson: previous, nextJson: text).filter { alert in
+                    (alert.id != visibleChat?.id || UIApplication.shared.applicationState != .active) && (alert.kind == .finished ? prefs.notifyFinished : prefs.notifyAsks)
                 }
+            },
+            post: { alert, ticket in
+                await notifications.post(alert, model: self) { self.connection.isCurrent(ticket) }
             }
-            workspaceAt = Date()
-            if workspaceFailed { workspaceFailed = false }
-            lastWorkspaceJson = text
-        } catch {
+        ) } catch {
             // The next poll retries; the status line shows a dropped link.
             if lastWorkspaceJson == nil, confirmed, desktopOnline { workspaceFailed = true }
         }
@@ -421,10 +590,6 @@ final class AppModel: ObservableObject {
         if on { keepAlive.start() } else { keepAlive.stop() }
     }
 
-    func forgetPins() {
-        for desktop in desktops { Keychain.set(nil as Data?, for: KeychainKey.desktopPin(desktop.id)) }
-    }
-
     // MARK: Deep links
 
     func handle(url: URL) {
@@ -433,6 +598,18 @@ final class AppModel: ObservableObject {
         case .mono(let id): pendingRoute = ChatTarget(kind: "mono", id: id, title: monos.first { $0.id == id }?.name ?? "Mono")
         case nil: break
         }
+    }
+
+    /// Opens the chat of a notification, on the computer it came from.
+    func open(url: URL, from desktopId: String?) async {
+        guard case .other(let id) = NotificationRoute.of(desktopId: desktopId, current: currentDesktop?.id) else { return handle(url: url) }
+        guard signedIn else { return }
+        openedLast = true
+        let turn = accountTurn
+        if !desktops.contains(where: { $0.id == id }) { await loadDesktops() }
+        guard turn == accountTurn, let desktop = desktops.first(where: { $0.id == id }) else { return }
+        if currentDesktop?.id != id { switchTo(desktop) }
+        handle(url: url)
     }
 
     // MARK: Answers (also used by notification actions)

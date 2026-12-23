@@ -41,7 +41,7 @@ struct RequestWell: View {
     var padding: CGFloat = 14
 
     var body: some View {
-        MarkedText(segments: HiddenText.segments(text))
+        MarkedText(segments: HiddenText.inCodeOrder(HiddenText.segments(text)))
             .type(.code, color)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)

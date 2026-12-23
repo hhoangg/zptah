@@ -157,9 +157,13 @@ struct OpenCard: View {
 }
 
 /// Sends text to another app: a file written for the moment, shared with the system sheet.
-struct ShareFile {
+public struct ShareFile {
+    private static var folder: URL { FileManager.default.temporaryDirectory.appendingPathComponent("share", isDirectory: true) }
+
+    /// Removes every file shared so far.
+    public static func clear() { try? FileManager.default.removeItem(at: folder) }
+
     static func url(name: String, data: Data) -> URL? {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("share", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent(name.replacingOccurrences(of: "/", with: "-"))
         do { try data.write(to: url, options: [.atomic, .completeFileProtection]) } catch { return nil }

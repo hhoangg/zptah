@@ -6,14 +6,16 @@ struct ApprovalScreen: View {
     let store: AppStore
     let chatRef: ChatRef
     let requestId: String?
+    private let page: AppStore.Route
     @State private var chat: ChatStore
     @State private var shown: ApprovalRequest?
     @Environment(\.dismiss) private var dismiss
 
-    init(store: AppStore, chat: ChatRef, requestId: String?) {
+    init(store: AppStore, chat: ChatRef, requestId: String?, page: AppStore.Route) {
         self.store = store
         chatRef = chat
         self.requestId = requestId
+        self.page = page
         _chat = State(initialValue: ChatStore(chat))
     }
 
@@ -38,22 +40,21 @@ struct ApprovalScreen: View {
             if current == nil, let card {
                 BrowserApprovalScreen(store: store, chat: chatRef, cardId: card.id, opened: chat)
             } else {
-                page
+                requestPage
             }
         }
-        .onAppear { store.backend?.open(chat) }
-        .onDisappear { if !store.path.contains(.chat(chatRef)) { store.backend?.close(chat) } }
+        .onAppear { store.connect(chat, on: page) }
         // Kept after it left the list, so the page can say what happened to it.
         .onChange(of: pending.first { requestId == nil || $0.id == requestId }, initial: true) { _, now in if let now { shown = now } }
     }
 
-    private var page: some View {
+    private var requestPage: some View {
         let request = current.map(store.resolved)
         return Page(title: "Needs your approval", subtitle: subtitle(request), content: {
             if !store.remoteApprovals {
                 off(request)
             } else if let request {
-                if request.truncated { cut(request) } else { detail(request) }
+                if request.isCut { cut(request) } else { detail(request) }
                 if let state = state(request) { AnswerStatusBanner(state: state, computer: store.computer.name).padding(.top, 14) }
             } else {
                 NothingWaits(chat: chat, message: "This request was answered.")
@@ -175,7 +176,7 @@ struct ApprovalScreen: View {
             }
         } else if let request {
             let answers = store.answers(for: request)
-            let done = store.state(request).map { $0 == .sent || $0 == .gone || $0 == .unconfirmed } ?? false
+            let done = store.state(request)?.locks ?? false
             if !answers.isEmpty, !done {
                 ActionFooter {
                     if answers == [.deny] {

@@ -218,6 +218,18 @@ impl LinkSession {
         params: Value,
         now: Instant,
     ) -> Result<(u32, Vec<Vec<u8>>), RequestFailure> {
+        self.request_as(None, method, params, now)
+    }
+
+    /// `request` under a command id of the caller. The desktop runs one id once and answers a repeat from its
+    /// receipts, so a retry after a lost reply must carry the id of the first try. `None` makes a new one.
+    pub fn request_as(
+        &mut self,
+        id: Option<String>,
+        method: &str,
+        params: Value,
+        now: Instant,
+    ) -> Result<(u32, Vec<Vec<u8>>), RequestFailure> {
         if self.ended {
             return Err(RequestFailure::SessionEnded);
         }
@@ -232,8 +244,10 @@ impl LinkSession {
         }
         let watch = methods::is_watch(method);
         let rid = self.allocate_rid();
-        let id = random_id();
-        debug_assert!(id.len() <= MAX_COMMAND_ID_LENGTH);
+        let id = id.unwrap_or_else(random_id);
+        if id.is_empty() || id.len() > MAX_COMMAND_ID_LENGTH {
+            return Err(RequestFailure::InvalidFrame);
+        }
         let mut envelope = json!({ "version": ENVELOPE_VERSION, "rid": rid, "id": id, "method": method, "params": params });
         if watch {
             envelope["watch"] = Value::Bool(true);

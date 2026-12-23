@@ -94,5 +94,27 @@ public enum HiddenText {
         return parts.isEmpty ? [Segment(text: "Approval needed", isMark: false)] : parts
     }
 
+    /// The same as text, for places that take no marks in color: a button, a notification.
+    public static func line(_ raw: String) -> String { plain(label(raw)) }
+
+    /// Whether showing `raw` leaves some of it out.
+    public static func isCut(_ raw: String, max: Int = maxDetail) -> Bool { raw.replacingOccurrences(of: "\r\n", with: "\n").utf16.count > max }
+
+    /// Code in the order it is written and run. Without this, right-to-left letters turn the words around them, so a
+    /// command could read differently from what it does (`bidi-override` in the web app's ApprovalCard).
+    public static func inCodeOrder(_ segments: [Segment]) -> [Segment] {
+        guard segments.contains(where: { $0.text.unicodeScalars.contains(where: isRightToLeft) }) else { return segments }
+        // An override ends with its line.
+        let lines = segments.map { Segment(text: $0.text.replacingOccurrences(of: "\n", with: "\n\u{202D}"), isMark: $0.isMark) }
+        return [Segment(text: "\u{202D}", isMark: false)] + lines
+    }
+
+    private static func isRightToLeft(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFC, 0x10800...0x10FFF, 0x1E800...0x1EFFF: true
+        default: false
+        }
+    }
+
     public static func plain(_ segments: [Segment]) -> String { segments.map(\.text).joined() }
 }

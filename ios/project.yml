@@ -63,6 +63,20 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_STRICT_CONCURRENCY: minimal
         ENABLE_BITCODE: NO
+  # The real app's models with a link and a server the tests control (scripts/test-app.sh).
+  ZptahTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - AppTests
+    dependencies:
+      - target: Zptah
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.zptah.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+        SUPPORTED_PLATFORMS: iphonesimulator
   # The interface with invented data, for the simulator: no account, no network, no Rust core. Debug only.
   ZptahSample:
     type: application
@@ -108,6 +122,9 @@ schemes:
     build:
       targets:
         Zptah: all
+    test:
+      targets:
+        - ZptahTests
   ZptahSample:
     build:
       targets:
