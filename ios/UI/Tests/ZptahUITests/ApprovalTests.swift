@@ -98,7 +98,8 @@ final class ApprovalTests: XCTestCase {
         func close(_ chat: ChatStore) { open.removeAll { $0 == chat.id } }
         func send(_ text: String, to chat: ChatStore) async throws {
             sent.append(text)
-            if holds { await withCheckedContinuation { gate = $0 } }
+            // Only the first one, so that a second send shows as sent and not as a test that never ends.
+            if holds { holds = false; await withCheckedContinuation { gate = $0 } }
             if let error { throw error }
         }
         func stop(_ chat: ChatStore) async throws {}
@@ -198,7 +199,6 @@ final class ApprovalTests: XCTestCase {
         await store.reply("No", to: "i2", with: backend)
         backend.gate?.resume()
         await first.value
-        backend.holds = false
         await store.reply("Yes", to: "i1", with: backend)
         XCTAssertEqual(backend.sent, ["Yes"])
         // After a failure the button works again.
