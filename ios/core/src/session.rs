@@ -2,7 +2,7 @@
 //! send and events come out; the async driver (client.rs) owns the socket and the timers. Keeping it pure lets
 //! the whole handshake, request and watch flow run in Linux tests against a fake desktop.
 
-use crate::channel::SecureChannel;
+use crate::channel::{SecureChannel, REKEY_AFTER, REKEY_AFTER_MESSAGES};
 use crate::frame::{bytes_to_uuid, encode_frame, Frame, FrameType};
 use crate::methods;
 use crate::noise::{prologue, Initiator};
@@ -24,8 +24,10 @@ static NEXT_RID: AtomicU32 = AtomicU32::new(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndReason {
-    /// BYE from the desktop (revoked device, wrong key, unknown channel).
+    /// BYE from the desktop (it does not know this device or session, or the key is wrong). Not authenticated.
     Bye,
+    /// The desktop said `state: revoked`, encrypted.
+    Revoked,
     DecryptFailed,
     ProtocolError,
     /// The desktop speaks a newer protocol: update the app.
@@ -40,6 +42,7 @@ impl EndReason {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Bye => "bye",
+            Self::Revoked => "revoked",
             Self::DecryptFailed => "decrypt_failed",
             Self::ProtocolError => "protocol_error",
             Self::UnsupportedProto => "unsupported_proto",
@@ -118,6 +121,7 @@ pub struct LinkSession {
     channel: u16,
     handshake: Option<Initiator>,
     crypto: Option<SecureChannel>,
+    rekey_after_messages: u64,
     state: Value,
     ready: bool,
     ended: bool,
@@ -159,6 +163,7 @@ impl LinkSession {
             channel: keys.channel,
             handshake: Some(handshake),
             crypto: None,
+            rekey_after_messages: REKEY_AFTER_MESSAGES,
             state: json!({ "type": "state", "state": "pending" }),
             ready: false,
             ended: false,
@@ -166,6 +171,11 @@ impl LinkSession {
             watches: HashMap::new(),
         };
         Ok((session, frame))
+    }
+
+    /// Rekeys after this many messages instead of `REKEY_AFTER_MESSAGES`; call it before the handshake ends.
+    pub fn rekey_after(&mut self, messages: u64) {
+        self.rekey_after_messages = messages;
     }
 
     pub fn device_id(&self) -> String {
@@ -400,7 +410,14 @@ impl LinkSession {
             _ => return self.finish(EndReason::ProtocolError, true, out),
         }
         match handshake.into_transport() {
-            Ok(transport) => self.crypto = Some(SecureChannel::new(transport, now)),
+            Ok(transport) => {
+                self.crypto = Some(SecureChannel::with_schedule(
+                    transport,
+                    now,
+                    self.rekey_after_messages,
+                    REKEY_AFTER,
+                ))
+            }
             Err(_) => self.finish(EndReason::ProtocolError, true, out),
         }
     }
@@ -443,7 +460,11 @@ impl LinkSession {
         }
         self.state = message.clone();
         self.ready = true;
+        let revoked = message["state"] == "revoked";
         out.events.push(Event::State(message));
+        if revoked {
+            self.finish(EndReason::Revoked, false, out);
+        }
     }
 
     fn on_response(&mut self, response: Value, out: &mut Output) {

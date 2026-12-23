@@ -890,6 +890,21 @@ fn rids_are_not_reused_by_a_later_session() {
     }
 }
 
+fn local_config(port: u16, desktop_public: Vec<u8>, device_private: &[u8]) -> Config {
+    Config {
+        base_url: format!("http://127.0.0.1:{port}"),
+        desktop_id: DESKTOP_ID.into(),
+        device_id: DEVICE_ID.into(),
+        channel: 1,
+        desktop_public_key: desktop_public,
+        device_private_key: Zeroizing::new(device_private.to_vec()),
+        device_name: "zptah iOS".into(),
+        user_agent: "zptah-ios/0.1".into(),
+        session_cookie: Zeroizing::new("test-cookie".into()),
+        rekey_after_messages: crate::channel::REKEY_AFTER_MESSAGES,
+    }
+}
+
 struct Statuses(tokio::sync::mpsc::UnboundedSender<Status>);
 
 impl Listener for Statuses {
@@ -946,17 +961,7 @@ async fn a_watch_reopened_after_a_reconnect_gets_a_new_rid() {
         rids
     });
 
-    let config = Config {
-        base_url: format!("http://127.0.0.1:{port}"),
-        desktop_id: DESKTOP_ID.into(),
-        device_id: DEVICE_ID.into(),
-        channel: 1,
-        desktop_public_key: desktop_public,
-        device_private_key: Zeroizing::new(device_private.to_vec()),
-        device_name: "zptah iOS".into(),
-        user_agent: "zptah-ios/0.1".into(),
-        session_cookie: Zeroizing::new("test-cookie".into()),
-    };
+    let config = local_config(port, desktop_public, &device_private);
     let (status_tx, mut statuses) = tokio::sync::mpsc::unbounded_channel();
     let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
     let client = tokio::spawn(run(
@@ -986,6 +991,178 @@ async fn a_watch_reopened_after_a_reconnect_gets_a_new_rid() {
     assert_ne!(rids[0], rids[1]);
     assert!(commands.send(Command::Close).is_ok());
     client.await.unwrap();
+}
+
+/// What the relay and the desktop do on one connection of the phone.
+#[derive(Clone, Copy, PartialEq)]
+enum Scene {
+    /// The desktop does not know the device: BYE to its HS1.
+    Refuse,
+    /// Confirmed, then BYE: the desktop restarted and has no session.
+    ConfirmThenBye,
+    /// Confirmed, then the desktop joins the relay again.
+    ConfirmThenRejoin,
+    /// Confirmed, then `state: revoked`.
+    ConfirmThenRevoke,
+    /// Confirmed, then nothing is ever answered, not even a ping.
+    ConfirmThenSilence,
+    Confirm,
+}
+
+/// Runs the client against `scenes`, one per connection, until `last`; wakes it at every Confirmed if `wake`.
+async fn play(scenes: &'static [Scene], wake: bool, last: fn(&[Status]) -> bool) -> Vec<Status> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let (desktop_private, desktop_public) = generate_keypair();
+    let (device_private, _) = generate_keypair();
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = server.local_addr().unwrap().port();
+    let relay = tokio::spawn(async move {
+        let presence = |online: bool| {
+            let body =
+                json!({ "t": "presence", "desktop": if online { "online" } else { "offline" } })
+                    .to_string();
+            let desktop = uuid_to_bytes(DESKTOP_ID).unwrap();
+            let frame = encode_frame(FrameType::Ctrl, 0, &desktop, body.as_bytes()).unwrap();
+            Message::Binary(frame.into())
+        };
+        let bye = || {
+            let device = uuid_to_bytes(DEVICE_ID).unwrap();
+            Message::Binary(
+                encode_frame(FrameType::Bye, 1, &device, &[])
+                    .unwrap()
+                    .into(),
+            )
+        };
+        let mut open = Vec::new();
+        for scene in scenes {
+            let (stream, _) = server.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.send(presence(true)).await.unwrap();
+            let Some(Ok(Message::Binary(hs1))) = ws.next().await else {
+                panic!("no HS1");
+            };
+            if *scene == Scene::Refuse {
+                ws.send(bye()).await.unwrap();
+                open.push(ws);
+                continue;
+            }
+            let mut desktop = FakeDesktop::new(&desktop_private);
+            let (_, hs2) = desktop.accept(&hs1, json!({ "proto": 1 }));
+            ws.send(Message::Binary(hs2.into())).await.unwrap();
+            let mut frames = desktop.send(&confirmed());
+            if *scene == Scene::ConfirmThenRevoke {
+                frames.extend(desktop.send(&json!({ "type": "state", "state": "revoked" })));
+            }
+            for frame in frames {
+                ws.send(Message::Binary(frame.into())).await.unwrap();
+            }
+            match scene {
+                Scene::ConfirmThenBye => ws.send(bye()).await.unwrap(),
+                Scene::ConfirmThenRejoin => {
+                    ws.send(presence(false)).await.unwrap();
+                    ws.send(presence(true)).await.unwrap();
+                }
+                _ => {}
+            }
+            // Kept open: only the client may decide that the link is over.
+            open.push(ws);
+        }
+        std::future::pending::<()>().await;
+        drop(open);
+    });
+
+    let (status_tx, mut statuses) = tokio::sync::mpsc::unbounded_channel();
+    let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = tokio::spawn(run(
+        local_config(port, desktop_public, &device_private),
+        std::sync::Arc::new(Statuses(status_tx)),
+        command_rx,
+    ));
+    let mut seen = Vec::new();
+    loop {
+        let status = tokio::time::timeout(Duration::from_secs(20), statuses.recv())
+            .await
+            .unwrap_or_else(|_| panic!("nothing new after {seen:?}"))
+            .expect("the client runs");
+        if wake && matches!(status, Status::Confirmed { .. }) {
+            assert!(commands.send(Command::Wake).is_ok());
+        }
+        seen.push(status);
+        if last(&seen) {
+            break;
+        }
+    }
+    assert!(commands.send(Command::Close).is_ok());
+    client.await.unwrap();
+    relay.abort();
+    seen
+}
+
+fn is_confirmed(status: &Status) -> bool {
+    matches!(status, Status::Confirmed { .. })
+}
+
+fn is_stopped(status: &Status) -> bool {
+    matches!(status, Status::Stopped { .. })
+}
+
+/// Right after the grant request the desktop has not heard of the device yet.
+#[tokio::test]
+async fn a_desktop_that_does_not_know_the_device_yet_is_tried_again() {
+    let scenes = &[Scene::Refuse, Scene::Refuse, Scene::Confirm];
+    play(scenes, false, |seen| {
+        assert!(!seen.iter().any(is_stopped), "gave up: {seen:?}");
+        seen.iter().any(is_confirmed)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_desktop_that_keeps_refusing_stops_the_link() {
+    let seen = play(&[Scene::Refuse; 4], false, |seen| {
+        seen.iter().any(is_stopped)
+    })
+    .await;
+    let connections = seen.iter().filter(|s| matches!(s, Status::Connecting));
+    assert_eq!(connections.count(), 4);
+}
+
+fn confirmed_twice(seen: &[Status]) -> bool {
+    assert!(!seen.iter().any(is_stopped), "gave up: {seen:?}");
+    seen.iter().filter(|s| is_confirmed(s)).count() == 2
+}
+
+#[tokio::test]
+async fn a_desktop_without_our_session_gets_a_new_handshake() {
+    let scenes = &[Scene::ConfirmThenBye, Scene::Confirm];
+    play(scenes, false, confirmed_twice).await;
+}
+
+/// An idle phone sends nothing, so only the presence tells it that its session is gone.
+#[tokio::test]
+async fn a_desktop_that_joins_again_gets_a_new_handshake() {
+    let scenes = &[Scene::ConfirmThenRejoin, Scene::Confirm];
+    play(scenes, false, confirmed_twice).await;
+}
+
+#[tokio::test]
+async fn a_wake_replaces_a_socket_that_went_silent() {
+    let scenes = &[Scene::ConfirmThenSilence, Scene::Confirm];
+    play(scenes, true, confirmed_twice).await;
+}
+
+#[tokio::test]
+async fn a_revoke_on_the_desktop_stops_the_link() {
+    let seen = play(&[Scene::ConfirmThenRevoke], false, |seen| {
+        seen.last().is_some_and(is_stopped)
+    })
+    .await;
+    let Some(Status::Stopped { reason, .. }) = seen.last() else {
+        panic!("not stopped: {seen:?}");
+    };
+    assert_eq!(reason, "revoked");
 }
 
 #[test]
