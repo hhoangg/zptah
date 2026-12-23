@@ -64,6 +64,7 @@ public enum IconName: String, CaseIterable, Sendable {
     case info
     case key
     case keyboard
+    case keyhole
     case laptop
     case layers
     case link

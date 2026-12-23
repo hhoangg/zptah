@@ -19,11 +19,20 @@ const kebab = (name) => name.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase());
 const info = { info: { author: "xcode", version: 1 } };
 const json = (file, value) => fs.writeFileSync(file, JSON.stringify(value, null, 2) + "\n");
 
+/** Drawn here: what the design uses and the free set does not have (`null` in icons.json). */
+const own = {
+  keyhole: [
+    ["circle", { cx: "12", cy: "12", r: "10", stroke: "currentColor", strokeWidth: "1.5" }],
+    ["circle", { cx: "12", cy: "10", r: "2.25", stroke: "currentColor", strokeWidth: "1.5" }],
+    ["path", { d: "M12 12.5V16", stroke: "currentColor", strokeWidth: "1.5", strokeLinecap: "round" }],
+  ],
+};
+
 fs.rmSync(catalog, { recursive: true, force: true });
 fs.mkdirSync(catalog, { recursive: true });
 json(path.join(catalog, "Contents.json"), info);
 for (const [name, source] of Object.entries(names)) {
-  const elements = (await import(pathToFileURL(path.join(pkg, `dist/esm/${source}Icon.js`)))).default;
+  const elements = own[name] ?? (await import(pathToFileURL(path.join(pkg, `dist/esm/${source}Icon.js`)))).default;
   const body = elements
     .map(([tag, attributes]) => {
       const text = Object.entries(attributes)
