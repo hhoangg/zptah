@@ -84,6 +84,8 @@ public final class AppStore {
     public var tab: Tab = .home
     public var path: [Route] = []
     public var toast: String?
+    /// The mark of a toast that has its own, by its words.
+    var toastMark: (text: String, icon: IconName)?
     /// The toast that reports something done, which gets a check.
     public var succeeded: String?
 
@@ -92,6 +94,8 @@ public final class AppStore {
 
     @ObservationIgnored public var backend: (any Backend)?
     @ObservationIgnored public var marks = LocalMarks()
+    /// What the vault pages hold, and the rules for clearing it.
+    @ObservationIgnored public let vault = VaultState()
     /// Words a page put into a chat's message box ("Ask Pixel to fix it").
     public var drafts: [ChatRef: String] = [:]
     /// Approvals on their way to the computer, so a second tap does nothing.

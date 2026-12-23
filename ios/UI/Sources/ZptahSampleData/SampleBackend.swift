@@ -31,6 +31,10 @@ public final class SampleBackend: Backend {
     var chiefIsOff = false
     /// The names and looks saved in this run, by computer id.
     var looks: [String: ComputerLook] = [:]
+    var vaultStored = Samples.vault
+    /// The samples draw the screens of a phone that has a passkey; the released app has none yet.
+    public var vaultHasPasskey = true
+    var delayForVault: Duration { delay }
     public private(set) var sent: [String] = []
     /// What was taken back from the list of allowed actions.
     var revoked: Set<String> = []

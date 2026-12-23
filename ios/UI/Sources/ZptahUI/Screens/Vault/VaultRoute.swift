@@ -13,6 +13,11 @@ struct VaultDestination: View {
     let route: VaultRoute
 
     var body: some View {
-        UpcomingScreen(title: "Vault")
+        switch route {
+        case .list: VaultScreen(store: store)
+        case .entry(let id): VaultEntryScreen(store: store, id: id)
+        case .add: VaultFormScreen(store: store, id: nil)
+        case .edit(let id): VaultFormScreen(store: store, id: id)
+        }
     }
 }

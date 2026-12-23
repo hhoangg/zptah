@@ -83,6 +83,8 @@ struct Hero: View {
 
 /// A named text box with a hint, or what is wrong with it, under it.
 struct LabeledField: View {
+    /// What an empty box says; `nil` repeats the label.
+    var placeholder: String?
     let label: String
     @Binding var text: String
     var hint: String?
@@ -90,18 +92,31 @@ struct LabeledField: View {
     /// For codes and handles: no correction, no capitals.
     var verbatim = false
     var code = false
+    /// Grows with what is typed, for a longer text.
+    var multiline = false
+    /// Takes the keyboard when it appears.
+    var autofocus = false
     @FocusState private var typing: Bool
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Text(label).type(.metaMedium, Tone.soft)
-            TextField(label, text: $text)
-                .type(.body)
+            TextField(placeholder ?? label, text: $text, axis: multiline ? .vertical : .horizontal)
+                .lineLimit(multiline ? 1...5 : 1...1)
+                .type(.body, isEnabled ? Tone.text : Tone.muted)
+                .accessibilityLabel(label)
                 .textInputAutocapitalization(verbatim ? .never : .words)
                 .autocorrectionDisabled(verbatim)
                 .textContentType(code ? .oneTimeCode : nil)
                 .focused($typing)
+                .task {
+                    guard autofocus else { return }
+                    try? await Task.sleep(for: .milliseconds(450))
+                    typing = true
+                }
                 .padding(.horizontal, 16)
+                .padding(.vertical, multiline ? 6 : 0)
                 .frame(minHeight: 50)
                 .background(Tone.surface, in: RoundedRectangle(cornerRadius: Metric.wellRadius, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: Metric.wellRadius, style: .continuous)

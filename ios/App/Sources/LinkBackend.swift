@@ -269,6 +269,8 @@ struct LinkedRoot<Chooser: View>: View {
         let id = blocked ? nil : model.currentDesktop?.id
         guard id != shown || (id != nil && backend == nil) else { return }
         shown = id
+        // Another computer, a sign-out or a stopped link: nothing of the old vault stays.
+        backend?.store.vault.wipe()
         backend = id == nil ? nil : LinkBackend(model: model)
     }
 

@@ -7,6 +7,8 @@ struct Page<Content: View, Footer: View>: View {
     var subtitle: String?
     var action: (icon: IconName, label: String, run: () -> Void)?
     var scrolls = true
+    /// In place of leaving the page, for a page that asks first. The swipe from the edge is then off.
+    var back: (() -> Void)?
     @ViewBuilder let content: Content
     @ViewBuilder let footer: Footer
 
@@ -32,18 +34,18 @@ struct Page<Content: View, Footer: View>: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             // A page that does not scroll has nothing to fade out under the header.
-            PageHeader(title: title, subtitle: subtitle, action: action).background { if scrolls { HeaderFade() } }
+            PageHeader(title: title, subtitle: subtitle, action: action, back: back).background { if scrolls { HeaderFade() } }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { footer }
         .background(Tone.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .swipeToGoBack()
+        .swipeToGoBack(back == nil)
     }
 }
 
 extension Page where Footer == EmptyView {
     init(title: String, subtitle: String? = nil, action: (icon: IconName, label: String, run: () -> Void)? = nil, scrolls: Bool = true, @ViewBuilder content: () -> Content) {
-        self.init(title: title, subtitle: subtitle, action: action, scrolls: scrolls, content: content, footer: { EmptyView() })
+        self.init(title: title, subtitle: subtitle, action: action, scrolls: scrolls, back: nil, content: content, footer: { EmptyView() })
     }
 }
 

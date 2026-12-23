@@ -43,7 +43,7 @@ struct SettingsScreen: View {
     }
 
     private func row<Label: View>(_ page: String, @ViewBuilder label: () -> Label) -> some View {
-        Button { store.path.append(.upcoming(page)) } label: { label() }.buttonStyle(RowButtonStyle())
+        Button { store.path.append(store.settingsRoute(page)) } label: { label() }.buttonStyle(RowButtonStyle())
     }
 
     private var computerEntries: [Entry] {
