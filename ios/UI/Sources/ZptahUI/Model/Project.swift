@@ -7,11 +7,14 @@ public struct ProjectRef: Hashable, Sendable {
     public var worktreePath: String?
     public var name: String
     public var branch: String
-    public init(projectId: String, worktreePath: String? = nil, name: String, branch: String = "") {
+    /// A cloud session keeps its files in the cloud: they cannot be read from the computer.
+    public var cloud: Bool
+    public init(projectId: String, worktreePath: String? = nil, name: String, branch: String = "", cloud: Bool = false) {
         self.projectId = projectId
         self.worktreePath = worktreePath
         self.name = name
         self.branch = branch
+        self.cloud = cloud
     }
 }
 

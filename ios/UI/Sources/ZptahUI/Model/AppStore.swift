@@ -96,6 +96,8 @@ public final class AppStore {
     @ObservationIgnored public var marks = LocalMarks()
     /// What the vault pages hold, and the rules for clearing it.
     @ObservationIgnored public let vault = VaultState()
+    /// What the project pages (files, changes, git) hold.
+    @ObservationIgnored public let project = ProjectState()
     /// Words a page put into a chat's message box ("Ask Pixel to fix it").
     public var drafts: [ChatRef: String] = [:]
     /// Approvals on their way to the computer, so a second tap does nothing.

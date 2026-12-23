@@ -76,7 +76,7 @@ public struct SessionSummary: Identifiable, Hashable, Sendable {
     public var worktreePath: String?
     public var branch = ""
     /// Where its files and changes are read.
-    public var projectRef: ProjectRef { ProjectRef(projectId: projectId, worktreePath: worktreePath, name: project, branch: branch) }
+    public var projectRef: ProjectRef { ProjectRef(projectId: projectId, worktreePath: worktreePath, name: project, branch: branch, cloud: isCloud) }
     /// The agent it runs on: "claude", "codex", …
     public var agent: String?
     /// "sandbox" or "codespace" for a session that runs in the cloud.
