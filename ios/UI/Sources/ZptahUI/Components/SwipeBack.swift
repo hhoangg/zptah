@@ -3,15 +3,19 @@ import UIKit
 
 extension View {
     /// Keeps the swipe from the left edge on a page whose navigation bar is hidden (the design draws its own header).
-    func swipeToGoBack() -> some View { background { SwipeBack().accessibilityHidden(true) } }
+    func swipeToGoBack(_ enabled: Bool = true) -> some View { background { SwipeBack(enabled: enabled).accessibilityHidden(true) } }
 }
 
 private struct SwipeBack: UIViewControllerRepresentable {
+    /// False while leaving would lose something, so only the back button, which asks, leaves.
+    var enabled = true
+
     func makeUIViewController(context: Context) -> Controller { Controller() }
-    func updateUIViewController(_ controller: Controller, context: Context) {}
+    func updateUIViewController(_ controller: Controller, context: Context) { controller.enabled = enabled }
 
     final class Controller: UIViewController, UIGestureRecognizerDelegate {
         private weak var previous: UIGestureRecognizerDelegate?
+        var enabled = true
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
@@ -28,7 +32,7 @@ private struct SwipeBack: UIViewControllerRepresentable {
         }
 
         func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-            (navigationController?.viewControllers.count ?? 0) > 1
+            enabled && (navigationController?.viewControllers.count ?? 0) > 1
         }
     }
 }

@@ -86,6 +86,8 @@ public final class AppStore {
     public var tab: Tab = .home
     public var path: [Route] = [] { didSet { closeLeftChats() } }
     public var toast: String?
+    /// The mark of a toast that has its own, by its words.
+    var toastMark: (text: String, icon: IconName)?
     /// The toast that reports something done, which gets a check.
     public var succeeded: String?
 
@@ -100,6 +102,8 @@ public final class AppStore {
     @ObservationIgnored private var openChats: [OpenedChat] = []
     private struct OpenedChat { let depth: Int; let page: Route?; let chat: ChatStore }
     @ObservationIgnored public var marks = LocalMarks()
+    /// What the vault pages hold, and the rules for clearing it.
+    @ObservationIgnored public let vault = VaultState()
     /// Words a page put into a chat's message box ("Ask Pixel to fix it").
     public var drafts: [ChatRef: String] = [:]
     /// Approvals on their way to the computer, so a second tap does nothing.
@@ -142,6 +146,13 @@ public final class AppStore {
         case chief(ChiefRoute)
         case approvals(ApprovalsRoute)
         case sessions(SessionsRoute)
+        case vault(VaultRoute)
+        case files(FilesRoute)
+        case changes(ChangesRoute)
+        case terminal(TerminalRoute)
+        case cloud(CloudRoute)
+        case computerSettings(ComputerSettingsRoute)
+        case preferences(PreferencesRoute)
         /// Designed, not built yet: a later phase adds the page.
         case upcoming(String)
     }
@@ -169,7 +180,7 @@ public final class AppStore {
     }
 
     func open(_ page: SettingsPage) {
-        if let openPhoneSettings, [.notifications, .profile, .connected].contains(page) { openPhoneSettings() } else { path.append(.upcoming(page.title)) }
+        if let openPhoneSettings, [.notifications, .profile, .connected].contains(page) { openPhoneSettings() } else { path.append(settingsRoute(page.title)) }
     }
 
     /// The page `page` came on screen and shows `chat`. It stays connected under the pages opened on top, and is closed

@@ -41,6 +41,7 @@ final class LinkBackend: Backend {
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.sync() } }
             .store(in: &updates)
         store.openPhoneSettings = { [weak model] in model?.showsSettings = true }
+        model.accountData.onClear("vault") { [weak store] in store?.vault.wipe() }
         sync()
         offerNotifications()
     }
@@ -49,6 +50,8 @@ final class LinkBackend: Backend {
     func close() {
         updates = []
         for id in Array(chats.keys) { close(id) }
+        // Another computer, a sign-out or a stopped link: nothing of the old vault stays.
+        store.vault.wipe()
         store.backend = nil
     }
 

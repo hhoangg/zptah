@@ -73,6 +73,8 @@ final class AppModelTests: XCTestCase {
         weak var old = shown.backend
         weak var oldStore = shown.backend?.store
         old?.open(ChatStore(ChatRef(.session, id: "s1", title: "One")))
+        let vault = shown.backend!.store.vault
+        vault.show(VaultSecret("not a real value"), of: "v1")
         await connect("B")
         // Between the switch and the new screen: the old backend must leave the route alone.
         model.pendingRoute = ChatTarget(kind: "session", id: "s2", title: "Two")
@@ -81,6 +83,7 @@ final class AppModelTests: XCTestCase {
         shown.follow("B", model)
         XCTAssertEqual(shown.backend?.store.path, [.chat(ChatRef(.session, id: "s2", title: "Two"))])
         await until("the old backend is freed") { old == nil && oldStore == nil }
+        XCTAssertNil(vault.revealed)
         shown.follow(nil, model)
         XCTAssertNil(shown.backend)
     }

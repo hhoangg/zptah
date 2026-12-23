@@ -84,4 +84,30 @@ final class NavigationTests: XCTestCase {
         let fewer = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == %d", before - 1), object: deny)
         XCTAssertEqual(XCTWaiter.wait(for: [fewer], timeout: 5), .completed)
     }
+
+    func testVaultOpensAsksBeforeLosingTextAndHidesAValue() {
+        launch("-screen", "settings")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Vault'")).firstMatch.tap()
+        let add = app.buttons["Add an entry"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        add.tap()
+        let value = app.secureTextFields["Value"]
+        XCTAssertTrue(value.waitForExistence(timeout: 5))
+        value.tap()
+        value.typeText("not-real")
+        app.buttons["Back"].firstMatch.tap()
+        XCTAssertTrue(title("Leave without saving?").waitForExistence(timeout: 5))
+        app.buttons["Leave"].tap()
+        let entry = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Staging admin'")).firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        entry.tap()
+        app.buttons["Reveal"].tap()
+        app.buttons["Continue with passkey"].tap()
+        XCTAssertTrue(title("example-value-not-real-123").waitForExistence(timeout: 5))
+        // Out of sight and back: it is hidden again.
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(app.buttons["Reveal"].waitForExistence(timeout: 5))
+        XCTAssertFalse(title("example-value-not-real-123").exists)
+    }
 }

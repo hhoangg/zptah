@@ -321,16 +321,18 @@ extension Computer.Status {
 
 /// The shape of a row while the first load runs.
 struct SkeletonRow: View {
+    var dot: CGFloat = 34
+
     var body: some View {
         HStack(spacing: 12) {
-            Circle().fill(Tone.raised).frame(width: 34, height: 34)
+            Circle().fill(Tone.raised).frame(width: dot, height: dot)
             VStack(alignment: .leading, spacing: 8) {
                 Capsule().fill(Tone.raised).frame(width: 170, height: 12)
                 Capsule().fill(Tone.raised).frame(width: 110, height: 10)
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, dot == 34 ? 14 : 16)
         .frame(minHeight: 68)
         .accessibilityHidden(true)
     }

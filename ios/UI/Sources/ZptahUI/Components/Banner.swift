@@ -79,10 +79,16 @@ struct EmptyState: View {
 struct Toast: View {
     let text: String
     var done = false
+    /// In place of the check.
+    var icon: IconName?
 
     var body: some View {
         HStack(spacing: 8) {
-            if done { Icon(.success, size: 18).foregroundStyle(Tone.success) }
+            if let icon {
+                Icon(icon, size: 18).foregroundStyle(icon == .timer ? Tone.accent : Tone.muted)
+            } else if done {
+                Icon(.success, size: 18).foregroundStyle(Tone.success)
+            }
             Text(text)
         }
             .type(.label)
@@ -97,12 +103,13 @@ private struct ToastModifier: ViewModifier {
     @Binding var text: String?
     let bottom: CGFloat
     var succeeded: String?
+    var mark: (text: String, icon: IconName)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content.overlay(alignment: .bottom) {
             if let text {
-                Toast(text: text, done: text == succeeded)
+                Toast(text: text, done: text == succeeded, icon: mark?.text == text ? mark?.icon : nil)
                     .padding(.horizontal, Metric.margin)
                     .padding(.bottom, bottom)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
@@ -118,5 +125,7 @@ private struct ToastModifier: ViewModifier {
 }
 
 extension View {
-    func toast(_ text: Binding<String?>, bottom: CGFloat, succeeded: String? = nil) -> some View { modifier(ToastModifier(text: text, bottom: bottom, succeeded: succeeded)) }
+    func toast(_ text: Binding<String?>, bottom: CGFloat, succeeded: String? = nil, mark: (text: String, icon: IconName)? = nil) -> some View {
+        modifier(ToastModifier(text: text, bottom: bottom, succeeded: succeeded, mark: mark))
+    }
 }

@@ -75,6 +75,36 @@ pub const APP_METHODS: &[&str] = &[
     "folder.rename",
     "folder.move",
     "folder.delete",
+    // 4.1 and 4.2: the vault. `vault.reveal` and `vault.remove` need a passkey ticket, which the app cannot get, so
+    // it has no way to send them. They join this list with the passkey step.
+    "vault.list",
+    "vault.add",
+    "vault.update",
+    // 4.3 files and 4.4 changes and git.
+    "project.files",
+    "project.file",
+    "project.search",
+    "project.changes",
+    "project.git",
+    "project.gitAction",
+    // 4.5 terminal: none. `terminal.*` needs a passkey ticket, like the vault's reveal.
+    // 4.6: cloud.
+    "cloud.instances",
+    "cloud.stop",
+    "cloud.retryStart",
+    "cloud.keepRunning",
+    "cloud.moveToCloud",
+    "cloud.cancelMove",
+    "cloud.moveToLocal",
+    "cloudSettings.get",
+    "cloudSettings.update",
+    "cloudSettings.removePlan",
+    "cloudSettings.removeAccount",
+    // 4.7: computer settings. `device.confirm` needs a passkey ticket. 4.8 uses only the Worker API.
+    "desktop.updateStatus",
+    "desktop.update",
+    "device.leave",
+    "device.deny",
 ];
 
 /// Classes a web device may use. `denied`, `unsupportedWeb` and `terminal` (needs a passkey ticket) are not sent.
@@ -115,9 +145,10 @@ pub fn is_allowed(method: &str) -> bool {
 }
 
 /// True for a call that changes something. Its command id is kept for the user's retry, so that the desktop answers the
-/// repeat from its receipts. A read gets a new id every time: a receipt would answer it with old data.
+/// repeat from its receipts. A read gets a new id every time: a receipt would answer it with old data. `vault.list` is
+/// a read whose class says control because it needs that permission.
 pub fn keeps_command_id(method: &str) -> bool {
-    method_class(method) == Some("control") || method == "session.start"
+    (method_class(method) == Some("control") && method != "vault.list") || method == "session.start"
 }
 
 /// Methods answered as a stream (`watch: true` in the envelope).

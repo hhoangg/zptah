@@ -43,6 +43,13 @@ public struct RootView: View {
                 case .chief(let page): ChiefDestination(store: store, route: page)
                 case .approvals(let page): ApprovalsDestination(store: store, route: page)
                 case .sessions(let page): SessionsDestination(store: store, route: page)
+                case .vault(let page): VaultDestination(store: store, route: page)
+                case .files(let page): FilesDestination(store: store, route: page)
+                case .changes(let page): ChangesDestination(store: store, route: page)
+                case .terminal(let page): TerminalDestination(store: store, route: page)
+                case .cloud(let page): CloudDestination(store: store, route: page)
+                case .computerSettings(let page): ComputerSettingsDestination(store: store, route: page)
+                case .preferences(let page): PreferencesDestination(store: store, route: page)
                 case .upcoming(let title): UpcomingScreen(title: title)
                 }
             }
@@ -50,7 +57,11 @@ public struct RootView: View {
         .bottomSheet(item: $store.sessionSheet, height: \.height) { sheet in SessionSheetView(store: store, sheet: sheet) }
         .bottomSheet(item: $store.monoSheet, height: \.height) { sheet in MonoSheetView(store: store, sheet: sheet) }
         .bottomSheet(isPresented: $store.showsControlRequest, height: 560) { ControlRequestSheet(store: store) }
-        .toast($store.toast, bottom: store.path.isEmpty ? Metric.tabBarHeight + 12 : 76, succeeded: store.succeeded)
+        .bottomSheet(item: Binding(get: { store.vault.sheet }, set: { store.vault.sheet = $0 }), height: { store.vaultSheetHeight($0) }) { sheet in VaultSheetView(store: store, sheet: sheet) }
+        .toast($store.toast, bottom: store.toastInset, succeeded: store.succeeded, mark: store.toastMark)
+        .coversWhenInactive { store.showsVault }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in store.vault.resignedActive() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in store.vault.enteredBackground() }
         .preferredColorScheme(.dark)
         .tint(Tone.accent)
         .task { await store.backend?.refresh() }
