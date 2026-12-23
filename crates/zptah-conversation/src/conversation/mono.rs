@@ -621,6 +621,7 @@ impl Conversation {
                 prepared_prompt: (prepared != message.text).then_some(prepared),
                 attachments: message.attachments.iter().map(PathBuf::from).collect(),
                 steer: true,
+                attended: !message.internal,
                 ..Default::default()
             };
             if self.controls.as_ref().is_some_and(|controls| {
@@ -651,7 +652,10 @@ impl Conversation {
         self.settings.mono_sent_at = message.sent_at;
         self.settings.internal_message = message.internal;
         self.settings.attachments = message.attachments.iter().map(PathBuf::from).collect();
-        self.launch_prompt(message.text.clone(), cx);
+        // The app's own messages (Slack, habits, peers, reports) are the internal ones.
+        self.attending(!message.internal, cx, |this, cx| {
+            this.launch_prompt(message.text.clone(), cx)
+        });
         true
     }
     pub fn mono_rows<'a>(&self, cx: &'a App) -> &'a [monocode_core::transcript::Row] {

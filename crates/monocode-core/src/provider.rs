@@ -72,6 +72,10 @@ pub(crate) fn retire_session_task(session: i64) -> thread::JoinHandle<()> {
 pub fn forget_session_grants(session: i64) {
     session_grants::forget(session);
 }
+/// Rises each time app session `session`'s grants are dropped. For tests of the callers.
+pub fn session_grants_generation(session: i64) -> u64 {
+    session_grants::generation(session)
+}
 pub fn discard_worktree(path: &Path) {
     parked::discard_worktree(path);
     opencode::discard_worktree(path);
@@ -394,6 +398,10 @@ struct Protocol {
     interrupt_id: Option<String>,
     /// Set when this run may use and add to its session's "Allow for this session" grants.
     grant: Option<session_grants::Scope>,
+    /// This Claude process was given session rules, by an answer or when it started.
+    holds_rules: bool,
+    /// This Claude process started without session grants that existed then.
+    lacks_grants: bool,
     claude_prompt_sent: bool,
     /// The run still has to write `/goal` before its prompt.
     goal_set_pending: bool,
@@ -453,6 +461,8 @@ impl Protocol {
         );
         Self {
             grant: None,
+            holds_rules: false,
+            lacks_grants: false,
             goal_set_pending: goal_run,
             goal_active: goal_run,
             goal_turns: 0,
@@ -1337,8 +1347,7 @@ impl Protocol {
         // Claude's card offers the session answer only when it would remember something.
         let can_remember = if kind == "claude" {
             self.approvals.get(&id).is_some_and(|(_, _, request)| {
-                !claude_permissions::session_updates(request.get("permission_suggestions"))
-                    .is_empty()
+                !claude_permissions::session_updates(request, &self.request.cwd).is_empty()
             })
         } else {
             self.request.kind != Kind::Codex && !file_change
@@ -1419,9 +1428,9 @@ impl Protocol {
                 json!({"behavior":"deny","message":"Denied by the user"})
             };
             if session && allow {
-                let updates =
-                    claude_permissions::session_updates(request.get("permission_suggestions"));
+                let updates = claude_permissions::session_updates(&request, &self.request.cwd);
                 if !updates.is_empty() {
+                    self.holds_rules = true;
                     if let Some(grant) = self.grant {
                         let request = &self.request;
                         grant.remember(&request.cwd, request.settings.access, &updates);
@@ -1923,13 +1932,31 @@ fn run_operation(
     let cached = eligible
         .then(|| parked::take(&parked::key(&request)))
         .flatten()
-        // A process that holds grants which were dropped since is not reused.
         .and_then(|cached| {
-            if cached.protocol.grant.is_none_or(|grant| grant.current()) {
-                Some(cached)
-            } else {
+            // Not reused: a process holding grants that were dropped since; one holding any
+            // session rule for a turn no person started, which must ask as usual; and one
+            // without some of the session's grants for a turn that should have them.
+            // Compaction runs no tools.
+            let protocol = &cached.protocol;
+            let dropped = protocol.grant.is_some_and(|grant| !grant.current());
+            let attended = request.settings.attended;
+            let unfit = !compact
+                && if attended {
+                    protocol.lacks_grants
+                        || (!protocol.holds_rules
+                            && grant.is_some_and(|grant| {
+                                !grant
+                                    .frames(&request.cwd, request.settings.access)
+                                    .is_empty()
+                            }))
+                } else {
+                    protocol.holds_rules
+                };
+            if dropped || unfit {
                 thread::spawn(move || drop(cached));
                 None
+            } else {
+                Some(cached)
             }
         });
     let (mut wire, mut protocol, warm) = if let Some(cached) = cached {
@@ -1937,6 +1964,8 @@ fn run_operation(
         protocol.acp = cached.protocol.acp;
         protocol.pi = cached.protocol.pi;
         protocol.previous_turn = cached.protocol.active_turn;
+        protocol.holds_rules = cached.protocol.holds_rules;
+        protocol.lacks_grants = cached.protocol.lacks_grants;
         (cached.wire, protocol, true)
     } else {
         if eligible {
@@ -2004,7 +2033,12 @@ fn run_operation(
             if let Some(grant) = protocol.grant {
                 let request = &protocol.request;
                 for frame in grant.frames(&request.cwd, request.settings.access) {
-                    write_json(&mut stdin, frame)?;
+                    if request.settings.attended {
+                        write_json(&mut stdin, frame)?;
+                        protocol.holds_rules = true;
+                    } else {
+                        protocol.lacks_grants = true;
+                    }
                 }
             }
         }
@@ -3752,12 +3786,12 @@ mod tests {
         assert!(card.can_remember);
         assert_eq!(reply["behavior"], "allow");
         assert_eq!(reply["updatedInput"]["command"], "touch probe.txt");
+        // The card asks about a shell command: accepted edits are not part of the answer.
         assert_eq!(
             reply["updatedPermissions"],
             json!([
                 {"type":"addRules","behavior":"allow","destination":"session",
                  "rules":[{"toolName":"Bash","ruleContent":"touch probe.txt"}]},
-                {"type":"setMode","mode":"acceptEdits","destination":"session"},
             ])
         );
         for decision in [Decision::Allow, Decision::Deny] {

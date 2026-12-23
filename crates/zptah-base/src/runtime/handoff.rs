@@ -74,7 +74,6 @@ pub(super) fn prepare(
                 service_tier: source.service_tier.clone(),
                 thinking: source.thinking,
                 access: AccessMode::Supervised,
-                no_session_grants: true,
                 ..Default::default()
             },
         };

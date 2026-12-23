@@ -166,6 +166,7 @@ impl Conversation {
         // The marks of this send travel with the message (see `launch_message`).
         message.automated = std::mem::take(&mut self.settings.automated);
         message.automatic_resume = std::mem::take(&mut self.settings.automatic_resume);
+        message.attended = self.attended;
         message.steer = message.can_steer() && self.steers_follow_up(invert, cx);
         if invert && self.busy && message.steer {
             self.follow_ups.requested = Some(message.id.clone());
@@ -259,6 +260,7 @@ impl Conversation {
             return;
         };
         if send {
+            message.attended = self.attended;
             message.steer = cx
                 .try_global::<crate::prefs::Preferences>()
                 .is_none_or(|prefs| prefs.follow_up == "steer")
@@ -362,6 +364,10 @@ impl Conversation {
         {
             return;
         }
+        // A running Claude turn holds, or may be given while it runs, what was allowed for the
+        // session: a message nobody sent is never steered into it. It waits for a turn of its
+        // own, which asks as usual.
+        let guarded = !self.is_remote() && Kind::from_id(&self.summary.provider) == Kind::Claude;
         let message = self
             .follow_ups
             .requested
@@ -369,7 +375,10 @@ impl Conversation {
             .and_then(|id| self.follow_ups.state.messages.iter().find(|m| &m.id == id))
             .or_else(|| {
                 self.busy
-                    .then(|| self.follow_ups.state.messages.iter().find(|m| m.steer))
+                    .then(|| {
+                        let mut messages = self.follow_ups.state.messages.iter();
+                        messages.find(|m| m.steer && (m.attended || !guarded))
+                    })
                     .flatten()
             })
             .or_else(|| self.follow_ups.state.messages.first());
@@ -404,6 +413,9 @@ impl Conversation {
                         .iter()
                         .any(|(card, _)| card.read(cx).blocks_steering()))
             {
+                return;
+            }
+            if !message.attended && guarded {
                 return;
             }
             if let Some(controls) = &self.controls {
@@ -472,7 +484,9 @@ impl Conversation {
         self.settings.prepared_prompt = message.prepared_prompt;
         (self.settings.automated, self.settings.automatic_resume) =
             (message.automated, message.automatic_resume);
-        self.launch_prompt(message.text, cx);
+        self.attending(message.attended, cx, |this, cx| {
+            this.launch_prompt(message.text, cx)
+        });
         self.settings.prepared_prompt = previous_prepared;
         self.attachments = composer_attachments;
         self.settings.attachments.clear();
@@ -505,7 +519,9 @@ impl Conversation {
         // Resume the interrupted provider turn before releasing its outbox,
         // matching App.tsx's queueStatus = "resuming" continuation.
         self.follow_ups.resuming = true;
-        self.launch_prompt("Continue from where you left off.".into(), cx);
+        self.attending(true, cx, |this, cx| {
+            this.launch_prompt("Continue from where you left off.".into(), cx)
+        });
         if !self.busy {
             self.follow_ups.resuming = false;
         }
@@ -650,6 +666,8 @@ impl Conversation {
                                 if !sending && let Some(message) = this.follow_ups.state.messages.iter_mut().find(|m| m.id == steer) {
                                     if !message.can_steer() && this.busy { return; }
                                     message.steer = true;
+                                    // The click is the person sending it.
+                                    message.attended = true;
                                     message.error = None;
                                     this.follow_ups.requested = Some(steer.clone());
                                     this.save_follow_ups(cx);
@@ -719,6 +737,48 @@ mod tests {
             })
             .unwrap()
         })
+    }
+
+    #[gpui::test]
+    fn a_message_nobody_sent_is_not_steered_into_a_claude_turn(cx: &mut TestAppContext) {
+        let window = conversation(cx);
+        cx.update(|cx| {
+            cx.update_global::<crate::prefs::Preferences, _>(|prefs, _| {
+                prefs.follow_up = "steer".into()
+            })
+        });
+        let (controls, received) = std::sync::mpsc::channel();
+        window
+            .update(cx, |view, _, cx| {
+                view.summary.provider = "claude".into();
+                view.busy = true;
+                view.follow_ups.ready = true;
+                view.controls = Some(controls);
+                view.install_transfer(view.settings.clone(), Some("from slack".into()), cx);
+                assert!(!view.follow_ups.state.messages[0].attended);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| view.pump_follow_ups(cx))
+            .unwrap();
+        assert!(received.try_recv().is_err(), "it waits for its own turn");
+        // What the person types is not held up behind it.
+        window
+            .update(cx, |view, _, cx| {
+                view.input
+                    .update(cx, |i, cx| i.set_text("typed".into(), cx));
+                view.attending(true, cx, |view, cx| view.send(cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| view.pump_follow_ups(cx))
+            .unwrap();
+        let Decision::Steer(steered) = received.try_recv().unwrap().decision else {
+            panic!("expected the typed message to steer")
+        };
+        assert_eq!(steered.text, "typed");
     }
 
     #[gpui::test]

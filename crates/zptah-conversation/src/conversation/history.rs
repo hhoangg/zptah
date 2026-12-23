@@ -89,7 +89,10 @@ impl Conversation {
         action: impl FnOnce(&mut Conversation, &mut Context<Conversation>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.history_actions.push_back(Box::new(action));
+        let attended = self.attended;
+        self.history_actions.push_back(Box::new(move |this, cx| {
+            this.attending(attended, cx, action);
+        }));
         self.load(cx);
     }
     pub(super) fn run_history_actions(&mut self, cx: &mut Context<Self>) {

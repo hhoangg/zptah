@@ -23,7 +23,6 @@ struct Grants {
     cwd: PathBuf,
     access: AccessMode,
     allow: BTreeSet<String>,
-    directories: BTreeSet<String>,
     accept_edits: bool,
 }
 
@@ -47,6 +46,10 @@ pub(super) fn forget(session: i64) {
     store().entry(session).or_default().drop_grants();
 }
 
+pub(super) fn generation(session: i64) -> u64 {
+    store().get(&session).map_or(0, |entry| entry.generation)
+}
+
 /// One run's right to use and add to its session's grants.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Scope {
@@ -54,9 +57,10 @@ pub(super) struct Scope {
     generation: u64,
 }
 
-/// `None` for every run that must not get grants: another provider, a run no app session owns,
-/// Mono and Chief chats, isolated and background runs, plan turns, and the access modes that
-/// never ask or must not be widened.
+/// `None` for every run that neither records nor uses grants: another provider, a run no app
+/// session owns, Mono and Chief chats, isolated and background runs, plan turns, and the access
+/// modes that never ask or must not be widened. A run no person started may record the answer
+/// someone gives on its card, but is not given the grants (`Settings::attended`).
 pub(super) fn scope(request: &Request) -> Option<Scope> {
     let session = process::owner()?;
     let settings = &request.settings;
@@ -64,16 +68,18 @@ pub(super) fn scope(request: &Request) -> Option<Scope> {
         || settings.text_only
         || settings.isolate_mcp
         || settings.mono.is_some()
-        || settings.no_session_grants
     {
         return None;
     }
     let mut store = store();
     let entry = store.entry(session).or_default();
-    if entry
-        .grants
-        .as_ref()
-        .is_some_and(|grants| grants.access != settings.access)
+    // Only a person's turn speaks for the session's access mode: the handoff recap and other
+    // app runs force their own.
+    if settings.attended
+        && entry
+            .grants
+            .as_ref()
+            .is_some_and(|grants| grants.access != settings.access)
     {
         entry.drop_grants();
     }
@@ -88,19 +94,19 @@ pub(super) fn scope(request: &Request) -> Option<Scope> {
 }
 
 /// A permission rule as Claude Code writes it in its own settings: `Tool` or `Tool(content)`,
-/// with backslashes and parentheses in the content escaped.
+/// with backslashes and parentheses in the content escaped. `None` when there is content that
+/// is not text: it must never become a rule for the whole tool.
 fn rule(value: &Value) -> Option<String> {
     let tool = value["toolName"].as_str()?;
-    Some(match value["ruleContent"].as_str() {
-        Some(content) if !content.is_empty() => {
-            let content = content
-                .replace('\\', "\\\\")
-                .replace('(', "\\(")
-                .replace(')', "\\)");
-            format!("{tool}({content})")
-        }
-        _ => tool.to_owned(),
-    })
+    let Some(content) = value.get("ruleContent") else {
+        return Some(tool.to_owned());
+    };
+    let content = content.as_str().filter(|content| !content.is_empty())?;
+    let content = content
+        .replace('\\', "\\\\")
+        .replace('(', "\\(")
+        .replace(')', "\\)");
+    Some(format!("{tool}({content})"))
 }
 
 impl Scope {
@@ -123,7 +129,7 @@ impl Scope {
         if entry
             .grants
             .as_ref()
-            .is_some_and(|grants| grants.cwd != cwd)
+            .is_some_and(|grants| grants.cwd != cwd || grants.access != access)
         {
             entry.grants = None;
         }
@@ -131,7 +137,6 @@ impl Scope {
             cwd: cwd.into(),
             access,
             allow: BTreeSet::new(),
-            directories: BTreeSet::new(),
             accept_edits: false,
         });
         let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
@@ -140,11 +145,6 @@ impl Scope {
                 Some("addRules") => grants
                     .allow
                     .extend(list(&update["rules"]).iter().filter_map(rule)),
-                Some("addDirectories") => grants.directories.extend(
-                    list(&update["directories"])
-                        .iter()
-                        .filter_map(|d| d.as_str().map(str::to_owned)),
-                ),
                 Some("setMode") => grants.accept_edits |= update["mode"] == "acceptEdits",
                 _ => {}
             }
@@ -164,12 +164,11 @@ impl Scope {
         };
         let request = |id: &str, request: Value| json!({"type":"control_request","request_id":id,"request":request});
         let mut frames = Vec::new();
-        if !grants.allow.is_empty() || !grants.directories.is_empty() {
+        if !grants.allow.is_empty() {
             frames.push(request(
                 "native-grants",
                 json!({"subtype":"apply_flag_settings","settings":{"permissions":{
                     "allow": grants.allow,
-                    "additionalDirectories": grants.directories,
                 }}}),
             ));
         }
@@ -196,7 +195,10 @@ mod tests {
             prompt: "hello".into(),
             provider_id: None,
             model: None,
-            settings: Default::default(),
+            settings: crate::agent::Settings {
+                attended: true,
+                ..Default::default()
+            },
         }
     }
     fn owned(session: i64, request: &Request) -> Option<Scope> {
@@ -208,7 +210,6 @@ mod tests {
                 {"toolName":"Bash","ruleContent":r"python3 -c 'print(1\n)'"},
                 {"toolName":"mcp__server__tool"},
             ]}),
-            json!({"type":"addDirectories","directories":["/shared"],"destination":"session"}),
             json!({"type":"setMode","mode":"acceptEdits","destination":"session"}),
         ]
     }
@@ -236,7 +237,6 @@ mod tests {
             got[0]["request"],
             json!({"subtype":"apply_flag_settings","settings":{"permissions":{
                 "allow":[r"Bash(python3 -c 'print\(1\\n\)')","mcp__server__tool"],
-                "additionalDirectories":["/shared"],
             }}})
         );
         assert_eq!(
@@ -295,7 +295,6 @@ mod tests {
             (|r: &mut Request| r.settings.plan = true) as fn(&mut Request),
             |r| r.settings.text_only = true,
             |r| r.settings.isolate_mcp = true,
-            |r| r.settings.no_session_grants = true,
             |r| {
                 r.settings.mono = Some(crate::agent::MonoContext {
                     mono: Default::default(),
@@ -315,70 +314,150 @@ mod tests {
         assert!(!frames(9105, &request).is_empty());
     }
 
-    /// The whole path through `run_with_controls`: answer once, then start new processes.
-    #[cfg(unix)]
     #[test]
-    fn a_new_claude_process_of_the_session_is_given_the_grant() {
+    fn rule_content_that_is_not_text_never_widens_to_the_whole_tool() {
+        for content in [json!(5), json!(null), json!(""), json!(["ls"])] {
+            assert_eq!(
+                rule(&json!({"toolName":"Bash","ruleContent":content})),
+                None
+            );
+        }
+        assert_eq!(rule(&json!({"toolName":"Bash"})).as_deref(), Some("Bash"));
+    }
+
+    #[cfg(unix)]
+    const ASK: &str = "ask me";
+
+    /// A fake Claude that logs its pid at start and every frame it reads. It asks for one
+    /// shell command when the prompt says so.
+    #[cfg(unix)]
+    fn fake_claude(tools: &Path, log: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let tools = tempfile::tempdir().unwrap();
-        let binary = tools.path().join("claude");
-        let log = tools.path().join("stdin.log");
+        let binary = tools.join("claude");
         std::fs::write(
             &binary,
             format!(
                 r#"#!/usr/bin/env python3
-import json,sys
+import json,os,sys
+def note(s): open({log:?},'a').write(s)
 def send(v): print(json.dumps(v),flush=True)
+note('pid %d\n' % os.getpid())
 for line in sys.stdin:
- open({log:?},'a').write(line)
+ note(line)
  v=json.loads(line)
  if v['type']=='control_request':
   send({{'type':'control_response','response':{{'subtype':'success','request_id':v['request_id']}}}})
- elif v['type']=='user':
+ elif v['type']=='user' and 'ask me' in json.dumps(v['message']):
   send({{'type':'control_request','request_id':'p','request':{{'subtype':'can_use_tool','tool_name':'Bash','input':{{}},'permission_suggestions':[{{'type':'addRules','behavior':'allow','destination':'localSettings','rules':[{{'toolName':'Bash','ruleContent':'touch probe.txt'}}]}}]}}}})
- elif v['type']=='control_response':
+ elif v['type'] in ('user','control_response'):
   send({{'type':'result','subtype':'success','num_turns':1}})
 "#
             ),
         )
         .unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mut request = request(dir.path());
-        request.binary = binary;
-        request.provider_id = Some("11111111-2222-4333-8444-555555555555".into());
-        // A different model each time, so no turn can reuse a warm process.
-        let turn = |session: i64, model: &str| {
-            let _ = std::fs::remove_file(&log);
-            let mut request = request.clone();
-            request.model = Some(model.into());
-            let (controls, receive) = mpsc::channel();
-            process::owned_by(session, || {
-                run_with_controls(
-                    request,
-                    Arc::new(AtomicBool::new(false)),
-                    Some(receive),
-                    |events| {
-                        for event in events {
-                            if let Event::Approval(card) = event {
-                                let _ = controls.send(Control {
-                                    id: card.id,
-                                    decision: Decision::Session,
-                                });
-                            }
+        binary
+    }
+
+    /// One turn of `session`, answering any card "for this session". Returns what the fake
+    /// Claude logged during the turn.
+    #[cfg(unix)]
+    fn turn(session: i64, request: Request, log: &Path) -> String {
+        let _ = std::fs::remove_file(log);
+        let (controls, receive) = mpsc::channel();
+        process::owned_by(session, || {
+            run_with_controls(
+                request,
+                Arc::new(AtomicBool::new(false)),
+                Some(receive),
+                |events| {
+                    for event in events {
+                        if let Event::Approval(card) = event {
+                            let _ = controls.send(Control {
+                                id: card.id,
+                                decision: Decision::Session,
+                            });
                         }
-                        Ok(())
-                    },
-                )
-            })
-            .unwrap();
-            std::fs::read_to_string(&log).unwrap()
+                    }
+                    Ok(())
+                },
+            )
+        })
+        .unwrap();
+        std::fs::read_to_string(log).unwrap_or_default()
+    }
+
+    /// The whole path through `run_with_controls` with the process kept warm between turns.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_fitting_warm_process_is_reused() {
+        // The idle limit and pool are process-wide: run in a process of its own.
+        const CHILD: &str = "ZPTAH_SESSION_GRANT_WARM_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "provider::session_grants::tests::only_a_fitting_warm_process_is_reused",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            return;
+        }
+        crate::provider::configure_idle_agents(1);
+        let dir = tempfile::tempdir().unwrap();
+        let tools = tempfile::tempdir().unwrap();
+        let log = tools.path().join("stdin.log");
+        let mut base = request(dir.path());
+        base.binary = fake_claude(tools.path(), &log);
+        base.provider_id = Some("11111111-2222-4333-8444-555555555555".into());
+        let run = |session: i64, prompt: &str, attended: bool| {
+            let mut request = base.clone();
+            request.prompt = prompt.into();
+            request.settings.attended = attended;
+            turn(session, request, &log)
         };
-        assert!(!turn(9106, "first").contains("apply_flag_settings"));
-        let resumed = turn(9106, "second");
-        let at = |needle: &str| resumed.find(needle).unwrap_or_else(|| panic!("{resumed}"));
+        let started = |log: &str| log.contains("pid ");
+        let given = |log: &str| log.contains("apply_flag_settings");
+
+        let first = run(9106, ASK, true);
+        assert!(started(&first) && !given(&first), "{first}");
+        // The process that was answered serves the next typed turn.
+        let typed = run(9106, "again", true);
+        assert!(!started(&typed), "{typed}");
+        // A turn no person started does not land on it, and is given nothing.
+        let unattended = run(9106, "from slack", false);
+        assert!(started(&unattended) && !given(&unattended), "{unattended}");
+        // Its process stays usable for the next such turn.
+        let unattended = run(9106, "scheduled", false);
+        assert!(!started(&unattended), "{unattended}");
+        // The next typed turn gets a process with the grants again, before its prompt.
+        let back = run(9106, "typed", true);
+        assert!(started(&back) && given(&back), "{back}");
+        let at = |needle: &str| back.find(needle).unwrap_or_else(|| panic!("{back}"));
         assert!(at("Bash(touch probe.txt)") < at("\"type\":\"user\""));
-        assert!(!turn(9107, "third").contains("apply_flag_settings"));
+        // A grant given on a process that started without the earlier ones does not make that
+        // process fit for a typed turn: it lacks them.
+        let _ = run(9106, "from slack", false);
+        let answered = run(9106, ASK, false);
+        assert!(!started(&answered) && !given(&answered), "{answered}");
+        let typed = run(9106, "typed", true);
+        assert!(started(&typed) && given(&typed), "{typed}");
+        // Cleared grants: the waiting process that holds them is not reused.
+        forget(9106);
+        let cleared = run(9106, "typed", true);
+        assert!(started(&cleared) && !given(&cleared), "{cleared}");
+        // Another session starts with nothing.
+        let other = run(9107, "typed", true);
+        assert!(!given(&other), "{other}");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        crate::provider::configure_idle_agents(0);
     }
 }

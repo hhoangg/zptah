@@ -26,6 +26,9 @@ pub struct Message {
     /// The message is the app's own resume at a usage-limit reset (nobody typed it).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub automatic_resume: bool,
+    /// A person typed or sent this message (see `Settings::attended`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub attended: bool,
 }
 impl Message {
     pub fn label(&self) -> String {
