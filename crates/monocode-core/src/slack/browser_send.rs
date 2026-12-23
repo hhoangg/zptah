@@ -5,17 +5,24 @@
 //! so its thread can be watched.
 //!
 //! The browser part sits behind [`Driver`], so the sequence is tested without a browser.
-use crate::mono::browser::ardia::{self, runner::Failure, ArdiaProfile};
+use crate::mono::browser::ardia::{
+    self, controller::SingleTab, runner::Failure, ArdiaProfile, Controller,
+};
 use serde_json::Value;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The `ardia browse` session the Slack sender uses. Its tabs are its own: no tab of the user's
-/// is ever bound, typed in or closed. Nothing here closes a tab at all: a tab id that no longer
-/// answers is only forgotten from the sender's own table (`remove_tab`), never closed, so a tab
-/// another app or Mono opened in the same Ardia is never touched.
+/// The `ardia browse` session the Slack sender uses. It works in one tab per profile, for every
+/// send. Only tabs zptah opened for this session are bound, typed in or closed: never one of the
+/// user's ([`Controller::bind_single_tab`]). The tab closes when nothing was sent for
+/// [`ardia::controller::STALE_SESSION_MINUTES`].
 pub const SESSION: &str = "zptah-slack";
 /// The owner of the sender's tabs in the Ardia controller's table.
 const TAB_OWNER: &str = "slack";
+/// The key the sender's sends run under (they are serialised).
+pub const TURN: &str = "slack-send";
+/// The pause before a bind of the sender's tab is tried again.
+const BIND_DELAY: Duration = Duration::from_millis(500);
 /// Each browser step's timeout.
 const STEP: Duration = Duration::from_secs(15);
 /// How long the composer may take to appear after the page opens.
@@ -346,6 +353,8 @@ pub fn find_posted(
 /// The Ardia driver: the process-wide controller and its `ardia browse` session.
 pub struct Ardia {
     pub profile: String,
+    pub(crate) controller: Arc<Controller>,
+    pub(crate) bind_delay: Duration,
 }
 
 fn failure(what: &str, failure: Failure) -> String {
@@ -408,53 +417,39 @@ impl Ardia {
         let profiles = profiles()?;
         Ok(Self {
             profile: pick_profile(configured, &profiles)?,
+            controller: ardia::controller().clone(),
+            bind_delay: BIND_DELAY,
         })
     }
 
     fn browse(&self, cmd: &[&str], values: &[&str]) -> Result<Value, Failure> {
-        ardia::controller()
+        self.controller
             .cli()
             .browse_timeout(SESSION, cmd, values, STEP)
-    }
-
-    fn bind(&self, tab: &str) -> Result<(), String> {
-        let data = self
-            .browse(&["tab", tab], &[])
-            .map_err(|f| failure("select the Slack tab", f))?;
-        if data["appTabId"].as_str() != Some(tab) {
-            return Err(
-                "Ardia selected another tab than the Slack one, so nothing was typed.".into(),
-            );
-        }
-        Ok(())
     }
 }
 
 impl Driver for Ardia {
     fn ready(&self) -> Result<(), String> {
-        ardia::controller()
+        self.controller
             .check_live(&self.profile, false)
             .map(drop)
             .map_err(|r| format!("Ardia is not ready: {}", r.message()))
     }
 
     fn show(&self, url: &str) -> Result<(), String> {
-        let controller = ardia::controller();
-        // Reuse the sender's own tab; one that is gone is forgotten (never a tab of the user's).
-        for tab in controller.session_tabs_in(SESSION, &self.profile) {
-            if self.bind(&tab).is_ok() {
-                return self
-                    .browse(&["open"], &[url])
-                    .map(drop)
-                    .map_err(|f| failure("open Slack", f));
-            }
-            controller.remove_tab(SESSION, &tab);
-        }
-        let tab = controller
-            .keep_focus(|| controller.cli().tabs_open(url, &self.profile))
-            .map_err(|f| failure("open a Slack tab", f))?;
-        controller.add_tab(SESSION, TAB_OWNER, &self.profile, &tab);
-        self.bind(&tab)
+        self.controller.touch_tabs(SESSION, TURN);
+        self.controller.bind_single_tab(&SingleTab {
+            session: SESSION,
+            owner: TAB_OWNER,
+            profile: &self.profile,
+            url,
+            step: STEP,
+            delay: self.bind_delay,
+        })?;
+        self.browse(&["open"], &[url])
+            .map(drop)
+            .map_err(|f| failure("open Slack", f))
     }
 
     fn refs(&self) -> Result<Value, String> {

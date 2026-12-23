@@ -76,6 +76,9 @@ pub struct Context {
     /// Who is sending, for the first line of a task for Dot: the Mono's name or the session's
     /// title.
     pub label: String,
+    /// The file that keeps the tabs zptah opened in Ardia, so one the sender opened is still
+    /// closed after a restart. `None`: not kept.
+    pub tabs_file: Option<std::path::PathBuf>,
 }
 
 impl Context {
@@ -86,6 +89,9 @@ impl Context {
             shared: Shared::for_store(store)?,
             base: None,
             label: String::new(),
+            tabs_file: store
+                .data_dir()
+                .map(|_| crate::mono::browser::tabs_file(&crate::mono::root(store))),
         })
     }
 
@@ -426,6 +432,9 @@ fn by_browser(
     };
     // A little before now, for clock skew between this machine and Slack.
     let since = format!("{}.000000", now() - 30);
+    if let Some(file) = &ctx.tabs_file {
+        crate::mono::browser::ardia::controller().set_state_file(file.clone());
+    }
     let driver = browser_send::Ardia::resolve(&dot.browser_profile)?;
     let url = browser_send::client_url(&team_id, channel, thread_ts);
     let _one = BROWSER_SEND
@@ -433,8 +442,7 @@ fn by_browser(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Counted as a browser call, so Ardia is not quit or restarted for idleness mid-message.
     let controller = crate::mono::browser::ardia::controller();
-    let turn = format!("slack-send-{}", now());
-    let call = controller.begin_call(&turn);
+    let call = controller.begin_call(browser_send::TURN);
     let mut typing = false;
     browser_send::expect_own(channel, thread_ts, &owner_id, body);
     let typed = browser_send::type_message_tracked(
@@ -446,7 +454,9 @@ fn by_browser(
         &mut typing,
     );
     drop(call);
-    controller.turn_ended(&turn);
+    controller.turn_ended(browser_send::TURN);
+    // The tab's idle time counts from the end of the send.
+    controller.touch_tabs(browser_send::SESSION, browser_send::TURN);
     match typed {
         Ok(()) => {}
         Err(error) if typing => return Ok(Typed::MaybeSent(error)),
@@ -669,6 +679,7 @@ mod tests {
             shared: Shared::open(super::super::watch::path_in(dir.path())),
             base: Some("http://127.0.0.1:9".into()),
             label: "Test Mono".into(),
+            tabs_file: None,
         };
         (dir, ctx)
     }

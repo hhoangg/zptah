@@ -36,6 +36,7 @@ const WATCH_RETRIES: u32 = 3;
 const MAX_END_ROUNDS: usize = 5;
 
 mod health;
+mod own_tab;
 #[cfg(test)]
 pub(crate) use health::restart_once;
 pub use health::{
@@ -43,6 +44,7 @@ pub use health::{
     CONFIRM_TIMEOUT, DOWN_TITLE, HEALTH_TIMEOUT, PING_AFTER, READ_CALL_TIMEOUT,
     STALE_SESSION_MINUTES,
 };
+pub use own_tab::SingleTab;
 
 // ---- readiness ----
 
@@ -263,6 +265,8 @@ pub struct Controller {
     quit_done: Condvar,
     /// One live check or launch at a time, so two Monos never start Ardia twice.
     launch_lock: Mutex<()>,
+    /// Held while the sweep closes a session's tabs ([`Controller::touch_tabs`] waits on it).
+    sweep_lock: Mutex<()>,
     launch_wait: Duration,
     poll_every: Duration,
     me: Weak<Controller>,
@@ -334,6 +338,7 @@ impl Controller {
             }),
             quit_done: Condvar::new(),
             launch_lock: Mutex::new(()),
+            sweep_lock: Mutex::new(()),
             launch_wait,
             poll_every,
             me: me.clone(),
