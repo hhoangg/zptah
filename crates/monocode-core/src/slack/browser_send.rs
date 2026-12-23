@@ -422,6 +422,13 @@ impl Ardia {
         })
     }
 
+    /// Keeps the ids of the sender's tabs in `file`, so a later run of the app closes them.
+    pub(crate) fn keep_tabs_in(&self, file: Option<&std::path::Path>) {
+        if let Some(file) = file {
+            self.controller.set_state_file(file.to_path_buf());
+        }
+    }
+
     fn browse(&self, cmd: &[&str], values: &[&str]) -> Result<Value, Failure> {
         self.controller
             .cli()

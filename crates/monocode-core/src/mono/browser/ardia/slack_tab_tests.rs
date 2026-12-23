@@ -134,13 +134,13 @@ fn a_tab_left_by_an_earlier_run_is_closed_before_the_next_send() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("_ardia").join("tabs.json");
     let r = slack_rig();
-    r.controller.set_state_file(file.clone());
+    sender(&r, PROFILE).keep_tabs_in(Some(&file));
     send(&r).unwrap();
 
     let next = slack_rig();
     next.runner.lock().tabs.push("tab-fake-1".into());
     next.runner.lock().next_tab = 1;
-    next.controller.set_state_file(file);
+    sender(&next, PROFILE).keep_tabs_in(Some(&file));
     send(&next).unwrap();
     assert_eq!(open_tabs(&next), [USER_TAB, "tab-fake-2"]);
 }

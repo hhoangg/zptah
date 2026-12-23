@@ -432,10 +432,8 @@ fn by_browser(
     };
     // A little before now, for clock skew between this machine and Slack.
     let since = format!("{}.000000", now() - 30);
-    if let Some(file) = &ctx.tabs_file {
-        crate::mono::browser::ardia::controller().set_state_file(file.clone());
-    }
     let driver = browser_send::Ardia::resolve(&dot.browser_profile)?;
+    driver.keep_tabs_in(ctx.tabs_file.as_deref());
     let url = browser_send::client_url(&team_id, channel, thread_ts);
     let _one = BROWSER_SEND
         .lock()
