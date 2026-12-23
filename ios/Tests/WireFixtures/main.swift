@@ -94,5 +94,12 @@ check(commands.contains { $0.id == "plan" && $0.isMode && $0.available } && comm
 let cards = Wire.browserApprovals(object("browserApprovals"), chat: ChatRef(.mono, id: "m", title: "M"), asker: "M")
 check(cards.cards.isEmpty && cards.remoteApprovals, "no browser card, answers allowed")
 
+// mono.profile
+let profile = Wire.monoDetails(object("monoProfile"), now: Date(timeIntervalSince1970: 1_800_000_000))
+check(profile.about == "Idle" && !profile.working && !profile.needsYou, "state and status line: \(profile.about)")
+check(profile.stats.map(\.value) == ["0", "+0", "0"] && profile.contributions.count > 100, "today and contributions")
+check(profile.heartbeatMinutes == 0 && profile.heartbeatIntervals == [15, 30, 60, 120] && profile.acceptsPeerMessages == true, "on its own")
+check(profile.hardRules.map(\.id) == ["payments-ask"] && profile.browserLabel == "Off" && profile.resetFilesLabel == "Claude Code", "rules, browser, files")
+
 print("\(count - failures)/\(count) wire fixture checks passed")
 exit(failures == 0 ? 0 : 1)
