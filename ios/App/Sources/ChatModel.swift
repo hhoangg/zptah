@@ -77,6 +77,9 @@ final class ChatModel: ObservableObject {
     @Published var turns: [Turn] = []
     @Published var busy = false
     /// The computer has turns before the ones watched.
+    /// `usageLimit` and `cloud` of the watch, as sent.
+    @Published var usageLimit: [String: Any]?
+    @Published var cloud: [String: Any]?
     @Published var older = false
     @Published var approvals: [Approval] = []
     @Published var question: QuestionPrompt?
@@ -133,6 +136,8 @@ final class ChatModel: ObservableObject {
         turns = JSON.array(update.turnsJson).compactMap(Turn.init)
         if let busy = update.busy { self.busy = busy }
         if let older = update.older { self.older = older }
+        if let limit = update.usageLimitJson.map(JSON.object) { usageLimit = limit.isEmpty ? nil : limit }
+        if let field = update.cloudJson.map(JSON.object) { cloud = field.isEmpty ? nil : field }
         if let q = update.questionJson { question = JSON.object(q).isEmpty ? nil : QuestionPrompt(JSON.object(q)) }
         if let a = update.approvalsJson {
             approvals = JSON.array(a).compactMap { item in

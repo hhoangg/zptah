@@ -89,8 +89,10 @@ final class LinkBackend: Backend {
                 MainActor.assumeIsolated { if let chat { self?.show(chat) } }
             }
         chats[ObjectIdentifier(chat)] = open
-        chat.subtitle = subtitle(chat.ref, busy: false)
+        chat.subtitle = subtitle(chat, busy: false)
         link.start()
+        // For the model and access under the chat; without it they stay hidden.
+        Task { [weak self, weak chat] in if let chat { try? await self?.loadCatalog(chat) } }
     }
 
     func close(_ chat: ChatStore) {
@@ -116,16 +118,29 @@ final class LinkBackend: Backend {
         }
         if let question = link.question { items.append(ChatItem(id: "question/\(question.requestId)", .question(Self.request(question)))) }
         if chat.items != items { chat.items = items }
+        let limit = link.usageLimit.flatMap(Wire.usageLimit)
+        if chat.usageLimit != limit { chat.usageLimit = limit }
+        let instance = link.cloud.flatMap(Wire.cloudInstance)
+        if chat.cloudInstance != instance { chat.cloudInstance = instance }
+        if chat.ref.kind == .session {
+            let context = store.sessions.first { $0.id == chat.ref.id }?.context
+            if chat.context != context { chat.context = context }
+            let chips = chat.catalog.map { SessionChips(model: $0.current?.name, access: $0.accessLabel, context: context?.percent) }
+            if chat.chips != chips { chat.chips = chips }
+        }
         if chat.isWorking != link.busy { chat.isWorking = link.busy }
-        let subtitle = subtitle(chat.ref, busy: link.busy)
+        let subtitle = subtitle(chat, busy: link.busy)
         if chat.subtitle != subtitle { chat.subtitle = subtitle }
         if chat.error != link.error { chat.error = link.error }
     }
 
-    private func subtitle(_ ref: ChatRef, busy: Bool) -> String? {
+    private func subtitle(_ chat: ChatStore, busy: Bool) -> String? {
+        let ref = chat.ref
         let place = ref.kind == .session ? store.sessions.first { $0.id == ref.id }?.subtitle : nil
         let online = ref.kind == .mono && store.computer.status == .online ? "Online" : nil
-        let parts = [busy ? "Working" : online, place].compactMap { $0 }.filter { !$0.isEmpty }
+        let readOnly = store.computer.status == .online && !store.computer.canControl ? "Read only" : nil
+        let state = chat.usageLimit != nil ? "Paused" : readOnly ?? (busy ? "Working" : online)
+        let parts = [state, place].compactMap { $0 }.filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
@@ -144,8 +159,8 @@ final class LinkBackend: Backend {
     }
 
     func send(_ text: String, to chat: ChatStore) async throws {
-        let link = try link(chat)
-        guard await link.send(text) else { throw BackendError(link.error ?? "The message was not sent") }
+        _ = try link(chat)
+        try await send(OutgoingMessage(text: text), to: chat)
     }
 
     func stop(_ chat: ChatStore) async throws { await (try link(chat)).cancel() }
