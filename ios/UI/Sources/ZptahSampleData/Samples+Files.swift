@@ -59,6 +59,8 @@ extension SampleBackend: FilesBackend {
     /// The states of 4.3.
     func showFiles(_ screen: String) -> Bool {
         let ref = Samples.storefront
+        // The tree of the design marks two files.
+        if screen == "s66" { sampleChanges = ProjectChanges(branch: ref.branch, files: Array(Samples.changes.files.prefix(2))) }
         func tree() {
             store.project.open(ref)
             store.project.expanded = ["src", "src/auth", "tests"]

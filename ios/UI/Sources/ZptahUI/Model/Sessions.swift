@@ -185,8 +185,10 @@ public struct OlderSessions: Hashable, Sendable {
 /// The session list's part of the backend: parts 3.9.
 @MainActor
 public protocol SessionsBackend: AnyObject {
-    /// Files, changes, git and moving to the cloud have pages only in the samples so far (phase 4).
+    /// Files, changes and git have pages.
     var offersProjectPages: Bool { get }
+    /// Moving to the cloud has a page only in the samples so far.
+    var offersCloudMove: Bool { get }
     /// "+43 −4" beside Changes; `nil` when not known.
     func changes(of session: SessionSummary) -> String?
     /// How many actions are allowed in it; `nil` hides the row, when that list is not there.

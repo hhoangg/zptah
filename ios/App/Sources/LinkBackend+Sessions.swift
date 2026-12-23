@@ -4,8 +4,9 @@ import ZptahWire
 
 /// The session list's actions over the real link.
 extension LinkBackend: SessionsBackend {
-    /// Files, changes, git and moving to the cloud come with phase 4; the desktop has no list of allowed actions.
-    var offersProjectPages: Bool { false }
+    /// The desktop has no list of allowed actions.
+    var offersProjectPages: Bool { true }
+    var offersCloudMove: Bool { false }
     func changes(of session: SessionSummary) -> String? { nil }
     func allowedActionCount(of session: SessionSummary) -> Int? { nil }
     func hourlyPrice(of session: SessionSummary) -> String? { nil }

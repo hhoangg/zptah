@@ -129,15 +129,15 @@ private struct SessionActionsSheet: View {
                 .padding(.top, 12)
                 if backend?.offersProjectPages == true {
                     group([
-                        Action(id: "files", icon: .folder, title: "Files") { open(.upcoming("Files")) },
-                        Action(id: "changes", icon: .code, title: "Changes", value: backend?.changes(of: session)) { open(.upcoming("Changes")) },
-                        Action(id: "git", icon: .pr, title: "Git and pull request") { open(.upcoming("Git and pull request")) },
+                        Action(id: "files", icon: .folder, title: "Files") { open(.files(.project(session.projectRef, tab: .files))) },
+                        Action(id: "changes", icon: .code, title: "Changes", value: backend?.changes(of: session)) { open(.files(.project(session.projectRef, tab: .changes))) },
+                        Action(id: "git", icon: .pr, title: "Git and pull request") { open(.files(.project(session.projectRef, tab: .git))) },
                     ])
                 }
                 group([
                     control ? Action(id: "rename", icon: .edit, title: "Rename") { store.sessionSheet = .edit(session) } : nil,
                     control ? Action(id: "move", icon: .folder, title: "Move to folder") { store.sessionSheet = .edit(session) } : nil,
-                    control && backend?.offersProjectPages == true && !session.isCloud
+                    control && backend?.offersCloudMove == true && !session.isCloud
                         ? Action(id: "cloud", icon: .cloud, title: "Move to the cloud") { open(.upcoming("Move to the cloud")) } : nil,
                     Action(id: "copy", icon: .copy, title: "Copy session ID") {
                         UIPasteboard.general.string = session.id

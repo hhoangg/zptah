@@ -547,10 +547,10 @@ private struct ChatItemView: View {
             )
         case .changes(let rows):
             if rows.count == 1, let row = rows.first, let title = row.title {
-                OpenCard(icon: row.kind == .changes ? .code : .pr, title: title, note: row.note) { store.path.append(.upcoming("Pull request")) }
+                OpenCard(icon: row.kind == .changes ? .code : .pr, title: title, note: row.note) { openProjectPage(row.kind == .changes ? .changes : .git, fallback: "Pull request") }
             } else {
                 RowGroup(rows) { row in
-                    Button { store.path.append(.upcoming(row.kind == .changes ? "Changes" : "Pull request")) } label: {
+                    Button { openProjectPage(row.kind == .changes ? .changes : .git, fallback: row.kind == .changes ? "Changes" : "Pull request") } label: {
                         ListRow(icon: row.kind == .changes ? .code : .pr, title: row.kind == .changes ? "Changes" : "Pull request", subtitle: row.note, value: row.stat)
                     }
                     .buttonStyle(RowButtonStyle())
@@ -562,6 +562,15 @@ private struct ChatItemView: View {
     }
 
     private var canSend: Bool { store.computer.status == .online && store.computer.canControl }
+
+    /// The changes or the branch of this session's working copy.
+    private func openProjectPage(_ tab: ProjectTab, fallback: String) {
+        if let session = store.sessions.first(where: { $0.id == chat.ref.id }), store.sessionsBackend?.offersProjectPages == true {
+            store.path.append(.files(.project(session.projectRef, tab: tab)))
+        } else {
+            store.path.append(.upcoming(fallback))
+        }
+    }
 
     private func send(_ text: String) {
         guard canSend, let backend = store.backend else { return }

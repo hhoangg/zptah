@@ -90,6 +90,7 @@ extension SampleBackend: SessionsBackend {
     enum SessionOptions { case plain, worktree, cloud }
 
     public var offersProjectPages: Bool { true }
+    public var offersCloudMove: Bool { true }
     public func changes(of session: SessionSummary) -> String? { "+43 −4" }
     public func allowedActionCount(of session: SessionSummary) -> Int? { 2 }
     public func hourlyPrice(of session: SessionSummary) -> String? { "about $0.36/hour" }

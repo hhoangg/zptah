@@ -34,7 +34,8 @@ extension AppStore {
     func refreshFiles(_ ref: ProjectRef) async {
         await loadFolder(ref, "")
         for path in project.expanded.sorted() { await loadFolder(ref, path) }
-        if let marks = try? await filesBackend?.projectMarks(ref), project.ref == ref { project.marks = marks }
+        // Where changes are read too, the letters come with them.
+        if changesBackend == nil, let marks = try? await filesBackend?.projectMarks(ref), project.ref == ref { project.marks = marks }
     }
 
     func searchFiles(_ ref: ProjectRef, _ query: String) async {

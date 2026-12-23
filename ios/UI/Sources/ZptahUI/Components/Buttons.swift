@@ -7,6 +7,8 @@ struct PillButtonStyle: ButtonStyle {
     var variant: Variant = .primary
     var height: CGFloat = 46
     var fillsWidth = true
+    /// At the sides of the words: less for two buttons side by side.
+    var padding: CGFloat = 18
 
     func makeBody(configuration: Configuration) -> some View {
         PillButtonBody(style: self, configuration: configuration)
@@ -21,7 +23,7 @@ struct PillButtonStyle: ButtonStyle {
             configuration.label
                 .type(.button, foreground)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 18)
+                .padding(.horizontal, style.padding)
                 .padding(.vertical, 6)
                 .frame(maxWidth: style.fillsWidth ? .infinity : nil, minHeight: style.height)
                 .background(background, in: Capsule())

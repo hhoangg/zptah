@@ -35,6 +35,8 @@ public final class SampleBackend: Backend {
     /// The samples draw the screens of a phone that has a passkey; the released app has none yet.
     public var vaultHasPasskey = true
     var delayForVault: Duration { delay }
+    var sampleChanges = Samples.changes
+    var sampleGit = Samples.git
     public private(set) var sent: [String] = []
     /// What was taken back from the list of allowed actions.
     var revoked: Set<String> = []

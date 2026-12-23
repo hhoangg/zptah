@@ -110,4 +110,19 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.buttons["Reveal"].waitForExistence(timeout: 5))
         XCTAssertFalse(title("example-value-not-real-123").exists)
     }
+
+    func testPushIsAskedAboutBeforeItHappens() {
+        launch("-screen", "s68")
+        let commit = app.buttons["Commit 1 file"]
+        XCTAssertTrue(commit.waitForExistence(timeout: 5))
+        commit.tap()
+        let message = app.textFields.firstMatch.exists ? app.textFields.firstMatch : app.textViews.firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        message.tap()
+        message.typeText("Refresh earlier")
+        app.buttons["Commit and push"].tap()
+        XCTAssertTrue(title("Push fix/login-timeout?").waitForExistence(timeout: 5))
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(commit.waitForExistence(timeout: 5))
+    }
 }

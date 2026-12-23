@@ -11,6 +11,8 @@ struct ChangesDestination: View {
     let route: ChangesRoute
 
     var body: some View {
-        UpcomingScreen(title: "Changes")
+        switch route {
+        case .diff(let ref, let path): DiffScreen(store: store, ref: ref, path: path)
+        }
     }
 }
