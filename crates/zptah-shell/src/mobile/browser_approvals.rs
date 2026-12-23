@@ -41,7 +41,7 @@ pub(crate) fn dispatch_with(
             match remote::answer(mono, card, decision) {
                 Ok(()) => Ok(json!({"ok": true})),
                 Err(Refused::NotFound) => Err(policy::Code::NotFound.failure()),
-                Err(Refused::OnTheComputer) => Err(policy::Code::Forbidden.failure()),
+                Err(Refused::OnTheComputer) => Err(policy::Code::NeedsDesktop.failure()),
                 Err(Refused::BadDecision) => Err(INVALID.into()),
             }
         }
