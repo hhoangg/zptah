@@ -6,11 +6,10 @@ struct SettingsScreen: View {
     let topRequest: Int
 
     private struct Entry: Identifiable {
-        let icon: IconName
-        let title: String
+        let page: SettingsPage
         var value: String?
         var color = Tone.muted
-        var id: String { title }
+        var id: String { page.id }
     }
 
     var body: some View {
@@ -19,7 +18,9 @@ struct SettingsScreen: View {
                 if index == 0 {
                     row("Computer settings") { ComputerRow(computer: store.computer) }
                 } else {
-                    Button { store.backend?.switchComputer() } label: { ListRow(icon: .computer, title: "All computers", value: store.settings.computers.map(String.init)) }.buttonStyle(RowButtonStyle())
+                    Button {
+                        if store.computersBackend != nil { store.path.append(.computers(.list)) } else { store.backend?.switchComputer() }
+                    } label: { ListRow(icon: .computer, title: "All computers", value: store.settings.computers.map(String.init)) }.buttonStyle(RowButtonStyle())
                 }
             }
             .padding(.top, 14)
@@ -31,7 +32,7 @@ struct SettingsScreen: View {
     @ViewBuilder private func section(_ title: String, _ entries: [Entry]) -> some View {
         SectionLabel(title: title).padding(.top, 10)
         RowGroup(entries) { entry in
-            row(entry.title) { ListRow(icon: entry.icon, title: entry.title, value: entry.value, valueColor: entry.color) }
+            row(entry.page.title) { ListRow(icon: entry.page.icon, title: entry.page.title, value: entry.value, valueColor: entry.color) }
         }
     }
 
@@ -43,21 +44,21 @@ struct SettingsScreen: View {
         let values = store.settings
         let toConfirm = values.devicesToConfirm.flatMap { $0 > 0 ? "\($0) to confirm" : nil }
         return [
-            Entry(icon: .bell, title: "Notifications", value: values.notificationsOn.map(Self.onOff)),
-            Entry(icon: .chart, title: "Accounts and usage", value: values.usagePercent.map { "\($0)% used" }),
-            Entry(icon: .key, title: "Vault", value: values.vaultEntries.map { $0 == 1 ? "1 entry" : "\($0) entries" }),
-            Entry(icon: .cloud, title: "Cloud", value: values.cloudRunning.flatMap { $0 > 0 ? "\($0) running" : nil }),
-            Entry(icon: .phone, title: "Devices and access", value: toConfirm, color: Tone.warning),
+            Entry(page: .notifications, value: values.notificationsOn.map(Self.onOff)),
+            Entry(page: .usage, value: values.usagePercent.map { "\($0)% used" }),
+            Entry(page: .vault, value: values.vaultEntries.map { $0 == 1 ? "1 entry" : "\($0) entries" }),
+            Entry(page: .cloud, value: values.cloudRunning.flatMap { $0 > 0 ? "\($0) running" : nil }),
+            Entry(page: .devices, value: toConfirm, color: Tone.warning),
         ]
     }
 
     private var accountEntries: [Entry] {
         [
-            Entry(icon: .palette, title: "Appearance", value: "Classic, dark"),
-            Entry(icon: .account, title: "Profile and security"),
-            Entry(icon: .location, title: "Stay connected", value: store.settings.staysConnected.map(Self.onOff)),
-            Entry(icon: .link, title: "Invites", value: store.settings.invitesLeft.map { "\($0) left" }),
-            Entry(icon: .bug, title: "Report a bug"),
+            Entry(page: .appearance, value: "Classic, dark"),
+            Entry(page: .profile),
+            Entry(page: .connected, value: store.settings.staysConnected.map(Self.onOff)),
+            Entry(page: .invites, value: store.settings.invitesLeft.map { "\($0) left" }),
+            Entry(page: .bug),
         ]
     }
 

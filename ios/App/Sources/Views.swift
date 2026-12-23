@@ -1,4 +1,5 @@
 import SwiftUI
+import ZptahUI
 
 @main
 struct ZptahApp: App {
@@ -60,9 +61,15 @@ struct SignInView: View {
 struct DesktopsView: View {
     @EnvironmentObject var model: AppModel
     @State private var showSettings = false
+    @State private var path: [Desktop] = []
+    @State private var loaded = false
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
+            Group {
+            if loaded, model.desktops.isEmpty, model.error == nil {
+                NoComputersView { await model.loadDesktops() }
+            } else {
             List {
                 if let error = model.error { Text(error).foregroundStyle(.red) }
                 Section("Desktops") {
@@ -77,13 +84,19 @@ struct DesktopsView: View {
                             }
                         }
                     }
-                    if model.desktops.isEmpty { Text("No desktop yet. Pair one from zptah on your computer.").foregroundStyle(.secondary) }
                 }
             }
-            .navigationTitle("zptah")
-            .navigationDestination(for: Desktop.self) { DesktopView(desktop: $0) }
             .refreshable { await model.loadDesktops() }
-            .task { await model.loadDesktops(); _ = await model.notifications.requestPermission() }
+            .navigationTitle("zptah")
+            }
+            }
+            .navigationDestination(for: Desktop.self) { DesktopView(desktop: $0) }
+            .task {
+                if let next = model.pendingDesktop { model.pendingDesktop = nil; path = [next] }
+                await model.loadDesktops()
+                loaded = true
+                _ = await model.notifications.requestPermission()
+            }
             .toolbar { Button { showSettings = true } label: { Image(systemName: "gearshape") } }
             .sheet(isPresented: $showSettings) { SettingsView() }
         }

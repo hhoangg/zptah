@@ -73,6 +73,8 @@ struct TabScreen<Content: View>: View {
     let store: AppStore
     let title: String
     var showsHeader = true
+    /// Above the title, without a header.
+    var topInset: CGFloat = 15
     let topRequest: Int
     @ViewBuilder let content: Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -87,7 +89,7 @@ struct TabScreen<Content: View>: View {
                 .frame(maxWidth: 640, alignment: .leading)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, Metric.margin)
-                .padding(.top, showsHeader ? Metric.headerHeight + 6 : 15)
+                .padding(.top, showsHeader ? Metric.headerHeight + 6 : topInset)
                 .padding(.bottom, Metric.tabBarInset)
             }
             .ignoresSafeArea(edges: .bottom)
@@ -98,7 +100,9 @@ struct TabScreen<Content: View>: View {
             if showsHeader {
                 WorkspaceHeader(
                     computer: store.computer,
-                    onSwitch: { store.backend?.switchComputer() },
+                    onSwitch: {
+                        if store.computersBackend != nil { store.sessionSheet = .switchComputer } else { store.backend?.switchComputer() }
+                    },
                     onSearch: { store.path.append(.computers(.search)) },
                     onCompose: { store.path.append(.sessions(.new)) }
                 )
@@ -115,17 +119,30 @@ struct ConnectionBanner: View {
     let store: AppStore
 
     var body: some View {
+        let name = store.computer.name
         switch store.computer.status {
-        case .online: EmptyView()
+        case .online, .connecting: EmptyView()
         case .reconnecting:
-            Banner(icon: .refresh, title: "Reconnecting…", subtitle: "Showing saved data for now.", style: .warning).padding(.top, 16)
+            Banner(icon: .refresh, title: "Reconnecting…", subtitle: store.loaded ? "Showing saved data for now." : "Waiting for \(name).", style: .warning).padding(.top, 20)
         case .offline:
-            Button { Task { await store.backend?.refresh() } } label: {
-                Banner(icon: .computerOff, title: "\(store.computer.name) is offline", subtitle: "Showing the last data it sent.", style: .danger, action: "Retry")
-            }
-            .buttonStyle(PressableStyle())
-            .padding(.top, 16)
+            retry(.computerOff, "\(name) is offline", saved ?? "It has to be on and connected.")
+        case .noRelay:
+            retry(.wifiOff, "Can't reach the relay", "Check your connection, then try again.")
         }
+    }
+
+    private var saved: String? {
+        guard store.loaded else { return nil }
+        guard let at = store.savedAt else { return "Showing the last data it sent." }
+        return "Showing data saved \(Format.ago(at, now: store.clock()))."
+    }
+
+    private func retry(_ icon: IconName, _ title: String, _ subtitle: String) -> some View {
+        Button { Task { await store.backend?.refresh() } } label: {
+            Banner(icon: icon, title: title, subtitle: subtitle, style: .danger, action: "Retry")
+        }
+        .buttonStyle(PressableStyle())
+        .padding(.top, 20)
     }
 }
 

@@ -349,7 +349,13 @@ struct ChatScreen: View {
     }
 
     private var blocked: String? {
-        if store.computer.status != .online { return store.computer.status == .offline ? "\(store.computer.name) is offline" : "Reconnecting to \(store.computer.name)…" }
+        if store.computer.status != .online {
+            return switch store.computer.status {
+            case .offline: "\(store.computer.name) is offline"
+            case .noRelay: "Can't reach the relay"
+            default: "Reconnecting to \(store.computer.name)…"
+            }
+        }
         return store.computer.canControl ? nil : "Read only. You can read, not send."
     }
 

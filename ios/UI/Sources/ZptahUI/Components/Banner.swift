@@ -64,10 +64,9 @@ struct EmptyState: View {
                 .background(Tone.surface, in: Circle())
                 .padding(.bottom, 24)
             Text(title).type(.title).accessibilityAddTraits(.isHeader)
-            Text(message).type(.body, Tone.muted).padding(.top, 8)
+            Text(message).type(.body, Tone.muted).frame(maxWidth: 300).padding(.top, 8)
         }
         .multilineTextAlignment(.center)
-        .frame(maxWidth: 300)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
     }

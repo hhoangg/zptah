@@ -8,7 +8,7 @@ struct WorkspaceHeader: View {
     let onCompose: () -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 0) {
             Button(action: onSwitch) {
                 HStack(spacing: 8) {
                     Circle().fill(computer.status.color).frame(width: 8, height: 8)
@@ -23,12 +23,16 @@ struct WorkspaceHeader: View {
             }
             .buttonStyle(GlassButtonStyle(shape: Capsule()))
             .padding(.vertical, 2)
+            .padding(.trailing, 6)
             .contentShape(Rectangle())
             .accessibilityLabel("Computer: \(computer.name), \(computer.status.label)")
             .accessibilityHint("Switches to another computer")
+            // No space of its own around the gap, so a long state still fits beside the two buttons.
             Spacer(minLength: 0)
-            GlassIconButton(icon: .search, label: "Search", action: onSearch)
-            GlassIconButton(icon: .compose, label: "New session", action: onCompose)
+            HStack(spacing: 8) {
+                GlassIconButton(icon: .search, label: "Search", action: onSearch)
+                GlassIconButton(icon: .compose, label: "New session", action: onCompose)
+            }
         }
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         .padding(.horizontal, Metric.margin)
@@ -41,11 +45,13 @@ struct PageHeader: View {
     let title: String
     var subtitle: String?
     var action: (icon: IconName, label: String, run: () -> Void)?
+    /// In place of leaving the page, for a screen that nothing is under.
+    var back: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         HStack(spacing: 8) {
-            GlassIconButton(icon: .chevronLeft, label: "Back", iconSize: 26) { dismiss() }
+            GlassIconButton(icon: .chevronLeft, label: "Back", iconSize: 26) { if let back { back() } else { dismiss() } }
             VStack(spacing: 0) {
                 Text(title).type(.headline).lineLimit(1)
                 if let subtitle { Text(subtitle).type(.caption, Tone.muted).lineLimit(1) }

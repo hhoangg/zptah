@@ -27,6 +27,8 @@ public final class SampleBackend: Backend {
     var sessionOptions = SessionOptions.plain
     /// The screen being shown, such as "s164".
     var screen: String?
+    /// The names and looks saved in this run, by computer id.
+    var looks: [String: ComputerLook] = [:]
     public private(set) var sent: [String] = []
     /// What was taken back from the list of allowed actions.
     var revoked: Set<String> = []

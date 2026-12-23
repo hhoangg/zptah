@@ -45,6 +45,8 @@ final class LinkBackend: Backend {
     private func sync() {
         let computer = Computer(name: model.currentDesktop?.name ?? store.computer.name, status: status, canControl: model.confirmed ? model.canControl : store.computer.canControl)
         if store.computer != computer { store.computer = computer }
+        if store.savedAt != model.workspaceAt { store.savedAt = model.workspaceAt }
+        if store.loadFailed != model.workspaceFailed { store.loadFailed = model.workspaceFailed }
         let settings = SettingsSummary(computers: model.desktops.count, staysConnected: model.prefs.keepAlive)
         if store.settings != settings { store.settings = settings }
         syncRemoteApprovals()
@@ -78,17 +80,23 @@ final class LinkBackend: Backend {
     private var status: Computer.Status {
         switch model.linkStatus {
         case .confirmed: model.desktopOnline ? .online : .offline
-        case .offline, .stopped, .needsLogin: .offline
-        case .connecting, .reconnecting, .pending: .reconnecting
+        case .stopped, .needsLogin: .offline
+        case .offline: .noRelay
+        case .connecting: store.loaded ? .reconnecting : .connecting
+        case .reconnecting, .pending: .reconnecting
         }
     }
 
-    func refresh() async { await model.refreshWorkspace() }
-
-    func switchComputer() {
-        model.disconnect()
-        model.currentDesktop = nil
+    func refresh() async {
+        // Retry: the link tries again now instead of waiting.
+        if !model.confirmed || !model.desktopOnline { model.link?.wake() }
+        await model.refreshWorkspace()
     }
+
+    func switchComputer() { model.switchTo(nil) }
+
+    /// The machines the Chief reads, for what is known about linked computers. Empty without a Chief.
+    var chiefMachines: [[String: Any]] = []
 
     // MARK: Chats
 
@@ -223,13 +231,29 @@ struct LinkedRoot<Chooser: View>: View {
 
     var body: some View {
         Group {
-            if let backend { ZptahUI.RootView(store: backend.store) } else { chooser }
+            if let side = tooOld {
+                TooOldView(side: side, retry: side == .app ? nil : { model.switchTo(model.currentDesktop) }, switchComputer: { model.switchTo(nil) })
+            } else if let backend {
+                ZptahUI.RootView(store: backend.store)
+            } else {
+                chooser
+            }
         }
         .onChange(of: model.confirmed, initial: true) { _, confirmed in
-            if confirmed, backend == nil { backend = LinkBackend(model: model) }
+            if confirmed, backend == nil, model.currentDesktop != nil { backend = LinkBackend(model: model) }
         }
-        .onChange(of: model.currentDesktop?.id) { backend = model.confirmed ? LinkBackend(model: model) : nil }
+        .onChange(of: model.currentDesktop?.id) { backend = model.confirmed && model.currentDesktop != nil ? LinkBackend(model: model) : nil }
         .onChange(of: accessEnded) { _, ended in if ended { backend = nil } }
+    }
+
+    /// The link stopped because this app or the computer speaks an older protocol.
+    private var tooOld: TooOldView.Side? {
+        guard case .stopped(let reason, _) = model.linkStatus, let desktop = model.currentDesktop else { return nil }
+        return switch reason {
+        case "unsupported_proto": .app
+        case "desktop_proto_older": .computer(name: desktop.name, version: desktop.appVersion)
+        default: nil
+        }
     }
 
     /// Revoked, a changed key, or signed out: the chooser explains it and offers the way back.

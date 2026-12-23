@@ -10,6 +10,9 @@ struct SessionSheetView: View {
         switch sheet {
         case .filter: FilterSheet(store: store, close: close)
         case .project: ProjectSheet(store: store, close: close)
+        case .switchComputer: SwitchComputerSheet(store: store, close: close)
+        case .revokeLink(let peer): RevokeLinkSheet(store: store, peer: peer, close: close)
+        case .linkComputer: LinkComputerSheet(store: store, close: close)
         case .actions(let session): SessionActionsSheet(store: store, session: session, close: close)
         case .edit(let session): SessionEditSheet(store: store, session: session, close: close)
         case .archive(let session): ArchiveSheet(store: store, session: session, close: close)

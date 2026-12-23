@@ -3,7 +3,13 @@ import SwiftUI
 // What the screens show. Plain values: no JSON, no Rust types. A `Backend` fills them, from the link or from samples.
 
 public struct Computer: Hashable, Sendable {
-    public enum Status: Hashable, Sendable { case online, reconnecting, offline }
+    public enum Status: Hashable, Sendable {
+        case online, reconnecting, offline
+        /// The first connection, before anything arrived.
+        case connecting
+        /// This phone cannot reach the relay.
+        case noRelay
+    }
 
     public var name: String
     public var status: Status

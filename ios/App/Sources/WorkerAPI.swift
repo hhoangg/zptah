@@ -104,6 +104,19 @@ final class WorkerAPI {
         return (key, fp)
     }
 
+    /// `avatar` is left out when it did not change; `NSNull` goes back to initials.
+    func updateDesktop(_ id: String, name: String, color: String?, avatar: Any?) async throws {
+        var body: [String: Any] = ["name": name]
+        if let color { body["color"] = color }
+        if let avatar { body["avatar"] = avatar }
+        _ = try await call("PATCH", "/api/desktops/\(id)", body: body)
+    }
+
+    /// The computers linked to this one.
+    func peers(_ desktopId: String) async throws -> [[String: Any]] {
+        try await call("GET", "/api/desktops/\(desktopId)/peers")["peers"] as? [[String: Any]] ?? []
+    }
+
     /// Asks the desktop for access (idempotent). Returns the grant state: `pending`, `confirmed` or `revoked`.
     func requestGrant(desktopId: String, deviceId: String) async throws -> String {
         let json = try await call("POST", "/api/desktops/\(desktopId)/grants", body: ["deviceId": deviceId])
@@ -117,6 +130,12 @@ struct Desktop: Identifiable, Hashable {
     let online: Bool
     let pendingCount: Int
     let os: String?
+    let color: String?
+    /// "emoji" or "image"; `nil` shows initials.
+    let avatarKind: String?
+    let emoji: String?
+    let appVersion: String?
+    let lastSeenAt: Date?
 
     init?(_ json: [String: Any]) {
         guard let id = json["id"] as? String, let name = json["name"] as? String else { return nil }
@@ -125,5 +144,11 @@ struct Desktop: Identifiable, Hashable {
         online = json["online"] as? Bool ?? false
         pendingCount = json["pendingCount"] as? Int ?? 0
         os = json["os"] as? String
+        color = json["color"] as? String
+        let avatar = json["avatar"] as? [String: Any]
+        avatarKind = avatar?["kind"] as? String
+        emoji = avatar?["emoji"] as? String
+        appVersion = json["appVersion"] as? String
+        lastSeenAt = (json["lastSeenAt"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
     }
 }

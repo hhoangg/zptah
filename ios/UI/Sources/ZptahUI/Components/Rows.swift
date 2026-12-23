@@ -90,6 +90,8 @@ private struct AdaptiveRow<Leading: View, Main: View, Trailing: View>: View {
 struct MonoRow: View {
     let mono: MonoSummary
     let now: Date
+    /// Saved data: what it was doing then is not what it does now.
+    var stale = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -98,12 +100,12 @@ struct MonoRow: View {
         } main: {
             VStack(alignment: .leading, spacing: 2) {
                 Text(mono.name).type(.headline).lineLimit(1)
-                Text(mono.line).type(.meta, mono.activity == .working ? Tone.accent : Tone.muted).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                Text(mono.line).type(.meta, mono.activity == .working && !stale ? Tone.accent : Tone.muted).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
             }
         } trailing: {
             VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 4) {
                 if let at = mono.at { Text(Format.age(at, now: now)).type(.caption, Tone.muted) }
-                switch mono.activity {
+                switch stale ? .idle : mono.activity {
                 case .needsYou: StatusPill(text: "Needs you", style: .warning)
                 case .working: Spinner().foregroundStyle(Tone.accent)
                 case .unread(let count): UnreadCount(count: count)
@@ -119,7 +121,7 @@ struct MonoRow: View {
     }
 
     private var spoken: String {
-        let state: String? = switch mono.activity {
+        let state: String? = switch stale ? .idle : mono.activity {
         case .needsYou: "Needs you"
         case .working: "Working"
         case .unread(let count): "\(count) unread"
@@ -145,13 +147,14 @@ private struct UnreadCount: View {
 struct SessionRow: View {
     let session: SessionSummary
     let now: Date
+    var stale = false
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 34
 
     var body: some View {
         AdaptiveRow(spacing: 12) {
             Group {
-                switch session.status {
+                switch shown {
                 case .working: Spinner()
                 case .needsYou: Icon(.alert, size: 18)
                 case .done: Icon(.success, size: 18)
@@ -181,8 +184,12 @@ struct SessionRow: View {
         .accessibilityLabel("\(session.title), \(status), \(session.subtitle), \(Format.spokenAge(session.at, now: now))")
     }
 
+    private var wasWorking: Bool { stale && session.status == .working }
+    private var shown: SessionSummary.Status { wasWorking ? .idle : session.status }
+
     private var status: String {
-        switch session.status {
+        if wasWorking { return "Was working" }
+        return switch session.status {
         case .working: "Working"
         case .needsYou: "Needs you"
         case .done: "Done"
@@ -192,7 +199,7 @@ struct SessionRow: View {
     }
 
     private var color: Color {
-        switch session.status {
+        switch shown {
         case .working: Tone.accent
         case .needsYou: Tone.warning
         case .done: Tone.success
@@ -212,6 +219,8 @@ struct ListRow: View {
     var value: String?
     var valueColor: Color = Tone.muted
     var iconColor: Color = Tone.text
+    var titleColor: Color = Tone.text
+    var pill: (text: String, style: StatusPill.Style)?
     var trailing: Trailing = .chevron
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -220,12 +229,13 @@ struct ListRow: View {
             Icon(icon).foregroundStyle(iconColor)
         } main: {
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).type(.row).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                Text(title).type(.row, titleColor).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                 if let subtitle { Text(subtitle).type(.meta, Tone.muted).lineLimit(typeSize.isAccessibilitySize ? 3 : 1) }
             }
         } trailing: {
             HStack(spacing: 6) {
                 if let value { Text(value).type(.labelRegular, valueColor).lineLimit(1) }
+                if let pill { StatusPill(text: pill.text, style: pill.style) }
                 switch trailing {
                 case .none: EmptyView()
                 case .chevron: Icon(.chevronRight, size: 18).foregroundStyle(Tone.faint)
@@ -238,7 +248,7 @@ struct ListRow: View {
         .padding(.vertical, 10)
         .frame(minHeight: subtitle == nil ? 54 : 66)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([title, subtitle, value].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel([title, subtitle, value, pill?.text].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(isChecked ? .isSelected : [])
     }
 
@@ -250,26 +260,42 @@ struct ComputerRow: View {
     let computer: Computer
 
     var body: some View {
+        MachineRow(icon: .laptop, name: computer.name, note: "\(computer.status.label) · \(computer.canControl ? "this phone has Control" : "this phone can read only")", dot: computer.status.color)
+    }
+}
+
+/// A computer: its picture with the state as a dot, its name and a line about it.
+struct MachineRow: View {
+    let icon: IconName
+    let name: String
+    let note: String
+    let dot: Color
+    var checked: Bool?
+    /// The colour of the group the row is in, for the ring around the dot.
+    var ground: Color = Tone.surface
+
+    var body: some View {
         AdaptiveRow(spacing: 14) {
-            Icon(.laptop)
+            Icon(icon)
                 .foregroundStyle(Tone.text)
                 .frame(width: 38, height: 38)
                 .background(Tone.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(alignment: .bottomTrailing) {
-                    Circle().fill(computer.status.color).padding(2).background(Tone.surface, in: Circle()).frame(width: 12, height: 12).offset(x: 3, y: 3)
+                    Circle().fill(dot).padding(2).background(ground, in: Circle()).frame(width: 12, height: 12).offset(x: 3, y: 3)
                 }
         } main: {
             VStack(alignment: .leading, spacing: 1) {
-                Text(computer.name).type(.row).lineLimit(1)
-                Text("\(computer.status.label) · \(computer.canControl ? "this phone has Control" : "this phone can read only")").type(.meta, Tone.muted)
+                Text(name).type(.row).lineLimit(1)
+                Text(note).type(.meta, Tone.muted)
             }
         } trailing: {
-            Icon(.chevronRight, size: 18).foregroundStyle(Tone.faint)
+            if checked == true { Icon(.check, size: 20).foregroundStyle(Tone.accent) } else { Icon(.chevronRight, size: 18).foregroundStyle(Tone.faint) }
         }
         .padding(.leading, 14)
         .padding(.vertical, 10)
         .frame(minHeight: 72)
         .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(checked == true ? .isSelected : [])
     }
 }
 
@@ -279,14 +305,16 @@ extension Computer.Status {
         case .online: "Online"
         case .reconnecting: "Reconnecting…"
         case .offline: "Offline"
+        case .connecting: "Connecting…"
+        case .noRelay: "No relay"
         }
     }
 
     var color: Color {
         switch self {
         case .online: Tone.success
-        case .reconnecting: Tone.warning
-        case .offline: Tone.danger
+        case .reconnecting, .connecting: Tone.warning
+        case .offline, .noRelay: Tone.danger
         }
     }
 }

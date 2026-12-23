@@ -4,19 +4,11 @@ import SwiftUI
 public enum ComputersRoute: Hashable, Sendable {
     case search
     case list
-    case health(computer: String)
+    case health
     case edit(computer: String)
-    case linked(computer: String)
-
-    var title: String {
-        switch self {
-        case .search: "Search"
-        case .list: "Computers"
-        case .health: "Computer health"
-        case .edit: "Name and look"
-        case .linked: "Linked computer"
-        }
-    }
+    case linked(peer: String)
+    /// One of the two "too old" screens (S146 and S147), for the sample app.
+    case tooOld(computer: Bool)
 }
 
 struct ComputersDestination: View {
@@ -24,6 +16,13 @@ struct ComputersDestination: View {
     let route: ComputersRoute
 
     var body: some View {
-        UpcomingScreen(title: route.title)
+        switch route {
+        case .search: SearchScreen(store: store)
+        case .list: ComputersScreen(store: store)
+        case .health: HealthScreen(store: store)
+        case .edit(let id): ComputerEditScreen(store: store, id: id)
+        case .linked(let peer): LinkedComputerScreen(store: store, peer: peer)
+        case .tooOld(let computer): TooOldSample(store: store, computer: computer)
+        }
     }
 }

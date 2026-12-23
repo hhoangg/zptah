@@ -89,6 +89,12 @@ final class AppModel: ObservableObject {
     private var events: LinkEvents?
     private var watches = WatchRouter()
     @Published private(set) var lastWorkspaceJson: String?
+    /// When that was read.
+    private(set) var workspaceAt: Date?
+    /// The computer is connected and did not answer, and nothing was read from it before.
+    @Published private(set) var workspaceFailed = false
+    /// A computer to open once the chooser is on screen.
+    @Published var pendingDesktop: Desktop?
     private var pollTask: Task<Void, Never>?
     private(set) var visibleChat: ChatTarget?
 
@@ -222,7 +228,22 @@ final class AppModel: ObservableObject {
         link?.close(); link = nil
         watches.reset()
         lastWorkspaceJson = nil
+        workspaceAt = nil
+        workspaceFailed = false
         monos = []; sessions = []
+    }
+
+    /// The open computer got a new name or look; the link stays.
+    func renamed(_ desktop: Desktop) {
+        if currentDesktop?.id == desktop.id { currentDesktop = desktop }
+    }
+
+    /// Leaves the computer shown. With `next`, the chooser opens that one.
+    func switchTo(_ next: Desktop?) {
+        disconnect()
+        currentDesktop = nil
+        linkStatus = .connecting
+        pendingDesktop = next
     }
 
     func request(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
@@ -269,9 +290,12 @@ final class AppModel: ObservableObject {
                     await notifications.post(alert, model: self)
                 }
             }
+            workspaceAt = Date()
+            if workspaceFailed { workspaceFailed = false }
             lastWorkspaceJson = text
         } catch {
             // The next poll retries; the status line shows a dropped link.
+            if lastWorkspaceJson == nil, confirmed, desktopOnline { workspaceFailed = true }
         }
     }
 

@@ -119,6 +119,10 @@ public struct NewSessionDraft: Hashable, Sendable {
 /// The sheets of the session list and of a session's menu. Presented over the whole app, so the list and a chat share them.
 public enum SessionSheet: Identifiable, Hashable, Sendable {
     case filter, project
+    // The sheets of the computers live here too: the app presents one sheet at a time.
+    case switchComputer
+    case revokeLink(LinkedPeer)
+    case linkComputer
     case actions(SessionSummary)
     case edit(SessionSummary)
     case archive(SessionSummary)
@@ -130,6 +134,9 @@ public enum SessionSheet: Identifiable, Hashable, Sendable {
         switch self {
         case .filter: "filter"
         case .project: "project"
+        case .switchComputer: "switch"
+        case .revokeLink(let p): "revoke/\(p.id)"
+        case .linkComputer: "link"
         case .actions(let s): "actions/\(s.id)"
         case .edit(let s): "edit/\(s.id)"
         case .archive(let s): "archive/\(s.id)"
@@ -144,6 +151,8 @@ public enum SessionSheet: Identifiable, Hashable, Sendable {
         switch self {
         case .filter: 690
         case .project: 420
+        case .switchComputer, .linkComputer: 600
+        case .revokeLink: 450
         case .actions: 724
         case .edit: 672
         case .archive(let session): session.isCloud ? 560 : 450

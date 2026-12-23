@@ -21,6 +21,20 @@ public final class AppStore {
     /// A new session opens as soon as it started. Kept on this phone.
     public var opensNewSession = true
     public var inbox: [InboxItem] = []
+    /// The computers of the account, and what is linked to the one shown.
+    public var computers: [ComputerCard] = []
+    public var peers: [LinkedPeer] = []
+    /// What the search opens with (samples).
+    public var searchDraft: String?
+    /// The computers a new link can be made with. `computers` in the app; a sample shows fewer on the list itself.
+    public var linkable: [ComputerCard] = []
+    var allComputers: [ComputerCard] { linkable.isEmpty ? computers : linkable }
+    /// When the workspace shown was read from the computer.
+    public var savedAt: Date?
+    /// The computer is connected and did not send its workspace.
+    public var loadFailed = false
+    /// The account has no computer.
+    public var noComputers = false
     public var settings = SettingsSummary()
     /// True once the first load is done: until then an empty list means "not known yet", not "nothing".
     public var loaded = false
@@ -85,6 +99,7 @@ public final class AppStore {
     }
 
     var badge: String? { Format.badge(inbox.count) }
+    var computersBackend: (any ComputersBackend)? { backend as? any ComputersBackend }
     var projects: [String] { Array(Set(sessions.map(\.project) + projectList.map(\.name))).sorted() }
 
     /// Why nothing about a session can be changed from here.

@@ -3,7 +3,8 @@ import SwiftUI
 /// The chrome of a sheet: title and a word on the right. Present it with `bottomSheet`.
 struct SheetScaffold<Content: View>: View {
     let title: String
-    var done = "Done"
+    /// The word on the right; `nil` for none.
+    var done: String? = "Done"
     var canDone = true
     /// The word on the left, if the sheet has one ("Cancel", "Clear").
     var cancel: (title: String, run: () -> Void)?
@@ -19,8 +20,10 @@ struct SheetScaffold<Content: View>: View {
                         Button(action: cancel.run) { Text(cancel.title).type(.row, Tone.muted).touchTarget(height: 21) }.buttonStyle(PressableStyle())
                     }
                     Spacer()
-                    Button(action: onDone) { Text(done).type(.button, Tone.accent).touchTarget(height: 20) }.buttonStyle(PressableStyle())
-                        .disabled(!canDone).opacity(canDone ? 1 : 0.4)
+                    if let done {
+                        Button(action: onDone) { Text(done).type(.button, Tone.accent).touchTarget(height: 20) }.buttonStyle(PressableStyle())
+                            .disabled(!canDone).opacity(canDone ? 1 : 0.4)
+                    }
                 }
             }
             .padding(.horizontal, Metric.margin)
