@@ -162,6 +162,7 @@ function MonoRow({ desktopId, mono, unread, onHide }: { desktopId: string; mono:
               {mono.lastActiveAt ? <span className="shrink-0 text-meta text-muted-text">{chatListTime(mono.lastActiveAt)}</span> : null}
             </span>
             <span className={cn("block truncate text-small text-muted-text", needsYou && "text-caution")}>{working ? "Working..." : needsYou ? "Needs you" : preview || "No messages yet"}</span>
+            {(mono.projectIds ?? []).length === 0 ? <span className="block truncate text-meta text-caution" data-testid="mono-row-no-project">No project</span> : null}
           </span>
           {unread ? <span role="img" aria-label="Unread" className="size-2.5 shrink-0 rounded-pill bg-[var(--accent-color)]" /> : null}
         </Link>

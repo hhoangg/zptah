@@ -1,0 +1,36 @@
+{
+  "items": [
+    {
+      "owner": { "display_name": "bob_s" },
+      "is_accepted": true,
+      "score": 24,
+      "creation_date": 1796810000,
+      "answer_id": 3000001,
+      "question_id": 4000001,
+      "link": "https://stackoverflow.com/questions/4000001/fighting-with-the-borrow-checker/3000001#3000001",
+      "body_markdown": "The returned reference borrows `v`, so you cannot push after taking it.\n\nPush first, then borrow:\n\n    v.push(String::new());\n    let first = &amp;v[0];"
+    },
+    {
+      "owner": { "display_name": "Cy &amp; Co" },
+      "is_accepted": false,
+      "score": 5,
+      "creation_date": 1796820000,
+      "answer_id": 3000002,
+      "question_id": 4000001,
+      "link": "https://stackoverflow.com/questions/4000001/fighting-with-the-borrow-checker/3000002#3000002",
+      "body_markdown": "You can also return an index instead of a reference."
+    },
+    {
+      "owner": { "display_name": "dee_f" },
+      "is_accepted": false,
+      "score": 1,
+      "creation_date": 1796830000,
+      "answer_id": 3000004,
+      "question_id": 4000001,
+      "link": "https://stackoverflow.com/questions/4000001/fighting-with-the-borrow-checker/3000004#3000004",
+      "body_markdown": "Clone the string if the cost is fine."
+    }
+  ],
+  "has_more": false,
+  "quota_remaining": 293
+}

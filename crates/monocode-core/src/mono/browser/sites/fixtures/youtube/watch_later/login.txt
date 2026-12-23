@@ -1,0 +1,6 @@
+- main
+  - heading "Sign in" [level=1]
+  - StaticText "to continue to YouTube"
+  - textbox "Email or phone" [ref=e4]
+  - button "Forgot email?" [ref=e5]
+  - button "Next" [ref=e6]

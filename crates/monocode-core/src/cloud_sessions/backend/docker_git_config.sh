@@ -1,8 +1,15 @@
 set -eu
 # Runs INSIDE the devcontainer (as its remote user), or in the outer sandbox when the
-# session has no devcontainer. The app prepends WANT_CRED, CLONE_URL, GIT_HOST, REPO_PATH
-# and SOCKET (empty: the outer sandbox's own cache socket, for a session without a
-# devcontainer, where this script runs in the outer sandbox).
+# session has no devcontainer.
+#
+# The app prepends these variables:
+#   WANT_CRED     1 when a credential is bound, else 0
+#   CLONE_URL     the exact repository URL
+#   GIT_HOST      the Git host, for the gh wrapper
+#   REPO_PATH     the repository path, for the gh wrapper
+#   SOCKET        the cache socket (empty: the outer sandbox's own socket)
+#   CACHE_TIMEOUT seconds the cache keeps a credential; every helper that can
+#                 store must carry it, or git's default 900 s replaces the entry
 #
 # With a bound credential it (1) points git at the credential-cache socket that is
 # bind-mounted from the outer sandbox, for the exact repository URL only, (2) for GitHub
@@ -53,7 +60,8 @@ if ! command -v git >/dev/null 2>&1; then
   exit 0
 fi
 git config --global "credential.$CLONE_URL.useHttpPath" true
-git config --global "credential.$CLONE_URL.helper" "cache --socket=$SOCKET"
+[ -n "${CACHE_TIMEOUT:-}" ] || CACHE_TIMEOUT=1728000
+git config --global "credential.$CLONE_URL.helper" "cache --socket=$SOCKET --timeout=$CACHE_TIMEOUT"
 echo 'MONOPTAH_GIT=configured'
 
 # install_gh: write the wrapper atomically. Best effort, see remove_gh.
@@ -151,7 +159,7 @@ if [ -n "$token" ]; then
   export GH_TOKEN
   token=
 else
-  echo "zptah: no Git credential for $GIT_HOST/$REPO_PATH is available to gh here (it expires after 24 h; reconnecting the session delivers it again, unless the credential socket is not readable by this user)." >&2
+  echo "zptah: no Git credential for $GIT_HOST/$REPO_PATH is available to gh here. Sending a message in the session (or Reconnect) delivers it again, unless the credential socket is not readable by this user." >&2
 fi
 exec "$real" "$@"
 WRAPPER

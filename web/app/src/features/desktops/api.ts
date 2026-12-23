@@ -17,6 +17,8 @@ import {
   LinkPeerResponse,
   MonoBrowserTicketBody,
   MonoBrowserTicketResponse,
+  ApproveTicketBody,
+  ApproveTicketResponse,
   MonoResetTicketBody,
   MonoResetTicketResponse,
   PatchDesktopBody,
@@ -35,6 +37,7 @@ import { apiFetch, endpoint, isApiError } from "@/features/accounts/api";
 import { withFreshAuth } from "@/features/accounts/queries";
 import { withRateLimitRetry } from "@/lib/rateLimit";
 import { clearPersistedCache } from "@/data/persist";
+import { noteGrantRevoked } from "./storage";
 import { forgetDesktopLocally } from "@/features/settings/desktopLink";
 import { getLinkConnection, resetLinkConnections } from "@/link";
 import { forgetDeviceKey, getDeviceKeyInfo } from "@/link/keys";
@@ -69,6 +72,7 @@ export const desktopEndpoints = {
   selectionTicket: endpoint("POST", "/api/desktops/:id/grants/:deviceId/selection-ticket", SelectionTicketResponse),
   monoResetTicket: endpoint("POST", "/api/desktops/:id/grants/:deviceId/mono-reset-ticket", MonoResetTicketResponse, MonoResetTicketBody),
   monoBrowserTicket: endpoint("POST", "/api/desktops/:id/grants/:deviceId/mono-browser-ticket", MonoBrowserTicketResponse, MonoBrowserTicketBody),
+  approveTicket: endpoint("POST", "/api/desktops/:id/grants/:deviceId/approve-ticket", ApproveTicketResponse, ApproveTicketBody),
   terminalTicket: endpoint("POST", "/api/desktops/:id/grants/:deviceId/terminal-ticket", TerminalTicketResponse, TerminalTicketBody),
 };
 
@@ -284,6 +288,7 @@ export async function setRequestedPermission(queryClient: QueryClient, desktopId
 /** Revokes one device's grant on a desktop (fresh route). */
 export async function revokeGrant(queryClient: QueryClient, desktopId: string, deviceId: string): Promise<Grant> {
   const { grant } = await withFreshAuth(() => apiFetch(desktopEndpoints.putGrant, { params: { id: desktopId, deviceId }, body: { state: "revoked" } }));
+  noteGrantRevoked(desktopId, deviceId);
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: desktopKeys.grants(desktopId) }),
     queryClient.invalidateQueries({ queryKey: desktopKeys.list, exact: true }),
@@ -361,6 +366,35 @@ export async function requestMonoResetTicket(desktopId: string, deviceId: string
  */
 export async function requestMonoBrowserTicket(desktopId: string, deviceId: string, monoId: string): Promise<string> {
   const { ticket } = await withFreshAuth(() => apiFetch(desktopEndpoints.monoBrowserTicket, { params: { id: desktopId, deviceId }, body: { monoId } }));
+  return ticket;
+}
+
+/**
+ * The scope the vault's reveal ticket is bound to in place of a Mono id: the vault is one for the whole app. The desktop
+ * checks a `vault.reveal` ticket at the Worker with this same scope.
+ */
+export const VAULT_TICKET_SCOPE = "vault";
+
+/**
+ * A single-use ticket (60 s) that proves a fresh passkey re-auth to the desktop before it reveals a vault value
+ * (`vault.reveal`). The same flow and ticket kind as a raise of a Mono's browser (`requestMonoBrowserTicket`), bound to
+ * `VAULT_TICKET_SCOPE`. Each reveal asks for a new one.
+ */
+export async function requestVaultTicket(desktopId: string, deviceId: string): Promise<string> {
+  return requestMonoBrowserTicket(desktopId, deviceId, VAULT_TICKET_SCOPE);
+}
+
+/**
+ * A single-use ticket (60 s) with which this browser's confirmed device (`deviceId`) confirms or denies the pending device
+ * `targetDeviceId` of a desktop. `confirm` is a fresh route: the passkey prompt shows when the server asks for it (userVerification
+ * required, a new challenge each time). `deny` needs only the session. The ticket is bound to this user, desktop, both devices
+ * and the decision, travels to the desktop inside `device.confirm` / `device.deny` and is never stored or logged. 403 `forbidden`
+ * means this device is not confirmed on the desktop or targets itself; 404 means the target is no longer waiting; 429 `rate_limited`
+ * means too many tickets lately (`ApiError`).
+ */
+export async function requestApproveTicket(desktopId: string, deviceId: string, targetDeviceId: string, decision: "confirm" | "deny"): Promise<string> {
+  const ask = () => apiFetch(desktopEndpoints.approveTicket, { params: { id: desktopId, deviceId }, body: { targetDeviceId, decision } });
+  const { ticket } = decision === "confirm" ? await withFreshAuth(ask) : await ask();
   return ticket;
 }
 

@@ -1,4 +1,4 @@
-//! The Settings > Connections > Web app section and its dialogs.
+//! The Settings > Devices > Web app section and its dialogs.
 use super::pages::{mobile::qr, web_app as web};
 use super::*;
 use gpui::{
@@ -126,7 +126,7 @@ pub(super) fn preview(cx: &mut TestAppContext) -> WindowHandle<Preview> {
                 cx.new(|cx| {
                     let settings = cx.new(|cx| {
                         let mut view = SettingsView::new(
-                            Section::Connections,
+                            Section::Devices,
                             Preferences::default(),
                             SettingsContext {
                                 web: Some(WebStatus::default()),
@@ -872,6 +872,40 @@ fn the_dialog_sends_exactly_what_was_ticked(cx: &mut TestAppContext) {
     );
 }
 
+/// As on a real desktop: many projects whose ids are paths, many Monos, and
+/// only Control picked. Every project stays ticked, so the device gets all.
+#[gpui::test]
+fn control_with_every_project_ticked_confirms_all_projects(cx: &mut TestAppContext) {
+    let window = preview(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let paths: Vec<(String, String)> = (0..15)
+        .map(|i| {
+            (
+                format!("/Users/someone/Code/project-{i}"),
+                format!("project-{i}"),
+            )
+        })
+        .collect();
+    let monos: Vec<(String, String)> = (0..30)
+        .map(|i| (format!("{i:032x}"), format!("Mono {i}")))
+        .collect();
+    set_web(&window, visual, |ctx| {
+        ctx.web = Some(WebStatus {
+            pending: vec![waiting()],
+            ..paired()
+        });
+        ctx.web_projects = paths;
+        ctx.web_monos = monos;
+    });
+    click(visual, "web-confirm-0123456789abcdef");
+    click(visual, "settings-web-confirm-permission-control");
+    click(visual, "web-confirm-ok");
+    assert_eq!(
+        events(&window, visual),
+        [format!("confirm:{FP}:Control:None:Some([])")]
+    );
+}
+
 #[gpui::test]
 fn deny_in_the_dialog_emits_deny_and_closes_it(cx: &mut TestAppContext) {
     let window = preview(cx);
@@ -1209,17 +1243,17 @@ fn an_access_change_reads_as_a_relative_time() {
 }
 
 #[gpui::test]
-fn the_remote_action_toggles_render_off_and_emit_the_new_state(cx: &mut TestAppContext) {
+fn the_remote_action_toggles_render_their_defaults_and_emit_the_new_state(cx: &mut TestAppContext) {
     let window = preview(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     assert!(visual.debug_bounds("web-policy-rows").is_none());
     set_web(&window, visual, |ctx| ctx.web = Some(paired()));
     assert!(visual.debug_bounds("web-policy-rows").is_some());
-    // Off by default.
+    // Git push is on by default, the other two are off.
     window
         .update(visual, |preview, _, cx| {
             let ctx = &preview.settings.read(cx).ctx;
-            assert!(!ctx.web_policy.remote_git_push);
+            assert!(ctx.web_policy.remote_git_push, "git push default on");
             assert!(!ctx.web_policy.remote_cloud_start);
             assert!(!ctx.web_policy.remote_approvals, "approvals default off");
         })
@@ -1234,32 +1268,30 @@ fn the_remote_action_toggles_render_off_and_emit_the_new_state(cx: &mut TestAppC
     assert_eq!(
         events(&window, visual),
         [
-            "policy:GitPush:true",
+            "policy:GitPush:false",
             "policy:CloudStart:true",
             "policy:Approvals:true"
         ]
     );
 }
 
+/// "Allow browser setup from the web" was retired: a Mono's browser and Full access are raised
+/// from a web device with a passkey alone, so the page has no such switch.
 #[gpui::test]
-fn the_browser_setup_toggle_defaults_off_and_emits_on(cx: &mut TestAppContext) {
+fn the_page_has_no_browser_setup_toggle(cx: &mut TestAppContext) {
     let window = preview(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     set_web(&window, visual, |ctx| ctx.web = Some(paired()));
-    window
-        .update(visual, |preview, _, cx| {
-            assert!(
-                !preview
-                    .settings
-                    .read(cx)
-                    .ctx
-                    .web_policy
-                    .remote_browser_setup
-            );
-        })
-        .unwrap();
-    click(visual, "settings-toggle-web-policy-browser-setup");
-    assert_eq!(events(&window, visual), ["policy:BrowserSetup:true"]);
+    assert!(
+        visual
+            .debug_bounds("settings-toggle-web-policy-browser-setup")
+            .is_none()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-toggle-web-policy-push-content")
+            .is_some()
+    );
 }
 
 #[gpui::test]

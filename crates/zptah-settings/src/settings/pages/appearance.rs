@@ -95,23 +95,6 @@ impl SettingsView {
                 |this, v, cx| this.update(cx, |p| p.apply_workspace_theme(v)),
             )],
         ));
-        #[cfg(target_os = "linux")]
-        if cx.compositor_name() == "Wayland" {
-            theme.push(self.row(
-                Some("wayland-window-decorations"),
-                false,
-                "Wayland window decorations",
-                Some("Show compositor decorations. zptah's title bar stays visible.".into()),
-                vec![self.toggle(
-                    "wayland-window-decorations",
-                    "Wayland window decorations",
-                    p.wayland_window_decorations,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.wayland_window_decorations = on),
-                )],
-            ));
-        }
         let accent_picker = self.accent_picker(cx);
         theme.push(self.row(
             Some("accent-color"),
@@ -262,20 +245,6 @@ impl SettingsView {
                     },
                 )],
             ),
-            self.row(
-                Some("show-excluded-files"),
-                false,
-                "Show excluded files",
-                Some("Show files and folders Git excludes, such as build output and dependencies, in the explorer.".into()),
-                vec![self.toggle(
-                    "show-excluded-files",
-                    "Show excluded files",
-                    p.show_excluded_files,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.show_excluded_files = on),
-                )],
-            ),
         ];
         if inset {
             layout.insert(
@@ -304,6 +273,20 @@ impl SettingsView {
                 ),
             );
         }
+        layout.push(self.row(
+            Some("tab-animations"),
+            false,
+            "Tab animations",
+            Some("Animate tabs as they open and close.".into()),
+            vec![self.toggle(
+                "tab-animations",
+                "Tab animations",
+                p.tab_animations,
+                false,
+                cx,
+                |this, on, cx| this.update(cx, |p| p.tab_animations = on),
+            )],
+        ));
         page.push(self.group(None, false, "Layout", None, None, layout));
         page
     }
@@ -597,6 +580,34 @@ impl SettingsView {
                 )],
             ));
         }
+        rows.push(self.row(
+            Some("composer-mascot"),
+            false,
+            "Composer mascot",
+            Some("Show the project mascot while an agent works.".into()),
+            vec![self.toggle(
+                "composer-mascot",
+                "Composer mascot",
+                p.composer_mascot,
+                false,
+                cx,
+                |this, on, cx| this.update(cx, |p| p.composer_mascot = on),
+            )],
+        ));
+        rows.push(self.row(
+            Some("empty-session"),
+            false,
+            "Empty session",
+            Some("Stir dithered ink, play a game, or leave it blank.".into()),
+            vec![self.segmented(
+                "empty-session",
+                "Empty session",
+                &p.empty_session,
+                &[("ink", "Ink"), ("games", "Games"), ("none", "Off")],
+                cx,
+                |this, v, cx| this.update(cx, |p| p.empty_session = v.into()),
+            )],
+        ));
         self.group(
             Some("chat-background"),
             false,

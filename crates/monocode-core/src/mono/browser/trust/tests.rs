@@ -1051,7 +1051,6 @@ mod queue {
             ),
             screenshot: None,
             offer_conversation: offer,
-            offer_session: None,
         }
     }
 
@@ -1358,7 +1357,54 @@ fn always_evaluation(reason: &str, categories: &[Category]) -> Evaluation {
 }
 
 #[test]
-fn no_level_answers_a_tier_always_evaluation_the_ardia_path_can_build() {
+fn full_auto_answers_an_upload_but_act_and_the_kept_categories_still_ask() {
+    use super::super::copy::{ActionDesc, CardFacts};
+    let upload = |cats: &[Category]| {
+        let mut all = vec![Category::Upload];
+        all.extend_from_slice(cats);
+        always_evaluation("upload", &all)
+    };
+    let facts = |action: ActionDesc| CardFacts::new("Mono", "shop.example", action, Vec::new());
+    let file = ActionDesc::Upload {
+        names: vec!["a.txt".into()],
+    };
+    let ev = upload(&[]);
+    assert!(BrowserLevel::FullAuto.answers_itself(&ev.categories, &facts(file.clone()), ev.tier));
+    // A drop into a drop zone is an upload too (its card is not an `Upload` action).
+    assert!(BrowserLevel::FullAuto.answers_itself(
+        &ev.categories,
+        &facts(ActionDesc::Other),
+        ev.tier
+    ));
+    for level in [BrowserLevel::ReadOnly, BrowserLevel::Act] {
+        assert!(!level.answers_itself(&ev.categories, &facts(file.clone()), ev.tier));
+    }
+    for kept in [
+        Category::Payment,
+        Category::CredentialEntry,
+        Category::SensitiveSite,
+        Category::AccountSecurity,
+        Category::SoulRule,
+        Category::Injection,
+        Category::Tainted,
+        Category::BlindPointer,
+        Category::UserBrowser,
+    ] {
+        let ev = upload(&[kept]);
+        assert!(
+            !BrowserLevel::FullAuto.answers_itself(&ev.categories, &facts(file.clone()), ev.tier),
+            "{kept:?}"
+        );
+    }
+    // A banking or payment site still asks, whatever the categories.
+    let mut on_bank = facts(file);
+    on_bank.site_kind = Some(super::super::risk::signals::SiteCategory::Banking);
+    assert!(!BrowserLevel::FullAuto.answers_itself(&ev.categories, &on_bank, ev.tier));
+}
+
+#[test]
+fn no_level_answers_a_tier_always_evaluation_the_ardia_path_can_build_except_an_upload_at_full_auto(
+) {
     use super::super::copy::{ActionDesc, CardFacts};
     let s = state();
     let args = json!({"declared_risk": []});
@@ -1376,14 +1422,26 @@ fn no_level_answers_a_tier_always_evaluation_the_ardia_path_can_build() {
             "https://shop.example/",
         ),
     );
+    // An upload is the one `Tier::Always` evaluation Full auto answers (the user chose to let
+    // the Mono upload there); Act and Read only never do.
+    assert_eq!(upload.tier, Tier::Always);
+    assert!(upload.categories.contains(&Category::Upload));
+    let file = CardFacts::new(
+        "Mono",
+        "shop.example",
+        ActionDesc::Upload {
+            names: vec!["a.pdf".into()],
+        },
+        Vec::new(),
+    );
+    for level in BrowserLevel::ALL {
+        assert_eq!(
+            level.answers_itself(&upload.categories, &file, upload.tier),
+            level == BrowserLevel::FullAuto,
+            "upload at {level:?}"
+        );
+    }
     let cases: Vec<(&str, Evaluation, ActionDesc)> = vec![
-        (
-            "upload",
-            upload,
-            ActionDesc::Upload {
-                names: vec!["a.pdf".into()],
-            },
-        ),
         ("approval tool", approval, ActionDesc::Other),
         (
             "tab takeover",
@@ -1391,17 +1449,6 @@ fn no_level_answers_a_tier_always_evaluation_the_ardia_path_can_build() {
             ActionDesc::TabTransfer {
                 title: "t".into(),
                 from: "your browser".into(),
-            },
-        ),
-        (
-            "flow save",
-            always_evaluation("a save writes into the flow store", &[]),
-            ActionDesc::FlowSave {
-                name: "f".into(),
-                site: "shop.example".into(),
-                steps: 1,
-                listed: Vec::new(),
-                replaces: false,
             },
         ),
         (
@@ -1425,39 +1472,245 @@ fn no_level_answers_a_tier_always_evaluation_the_ardia_path_can_build() {
     assert!(BrowserLevel::FullAuto.answers_itself(&BTreeSet::new(), &facts, Tier::Act));
 }
 
+fn flow_save_facts(
+    site_kind: Option<super::super::risk::signals::SiteCategory>,
+) -> super::super::copy::CardFacts {
+    use super::super::copy::{ActionDesc, CardFacts};
+    let mut f = CardFacts::new(
+        "Mono",
+        "shop.example",
+        ActionDesc::FlowSave {
+            name: "f".into(),
+            site: "shop.example".into(),
+            steps: 1,
+            listed: Vec::new(),
+            replaces: false,
+        },
+        Vec::new(),
+    );
+    f.site_kind = site_kind;
+    f
+}
+
 #[test]
-fn the_full_auto_copy_no_longer_says_uploads_run_unasked() {
+fn a_flow_save_is_answered_at_full_auto_and_asks_at_act() {
+    // The card `flow_save` builds: `Tier::Always`, no categories.
+    let ev = always_evaluation("a save writes into the flow store the user shares", &[]);
+    let facts = flow_save_facts(None);
+    assert!(BrowserLevel::FullAuto.answers_itself(&ev.categories, &facts, ev.tier));
+    for level in [BrowserLevel::Act, BrowserLevel::ReadOnly] {
+        assert!(
+            !level.answers_itself(&ev.categories, &facts, ev.tier),
+            "{level:?}"
+        );
+    }
+    // A save that replaces a flow of the same name and site still asks at Full auto.
+    let mut replacing = flow_save_facts(None);
+    if let super::super::copy::ActionDesc::FlowSave { replaces, .. } = &mut replacing.action {
+        *replaces = true;
+    }
+    assert!(!BrowserLevel::FullAuto.answers_itself(&ev.categories, &replacing, ev.tier));
+    // A save on a banking site, or one carrying a kept category, still asks at Full auto.
+    let bank = flow_save_facts(Some(super::super::risk::signals::SiteCategory::Banking));
+    assert!(!BrowserLevel::FullAuto.answers_itself(&ev.categories, &bank, ev.tier));
+    for kept in [
+        Category::Payment,
+        Category::Injection,
+        Category::Tainted,
+        Category::SoulRule,
+    ] {
+        let ev = always_evaluation("save", &[kept]);
+        assert!(
+            !BrowserLevel::FullAuto.answers_itself(&ev.categories, &facts, ev.tier),
+            "{kept:?}"
+        );
+    }
+}
+
+/// The evaluation `ask_before_history` builds for a form sent again onto `url`.
+fn resubmit(url: &str) -> (Evaluation, super::super::copy::CardFacts) {
+    use super::super::copy::{ActionDesc, CardFacts};
+    use super::super::risk::signals::{resubmit_risk, site_category};
+    let mut categories = set(&[Category::Unclear]);
+    categories.extend(resubmit_risk(url));
+    let ev = Evaluation {
+        decision: Decision::Ask(categories.iter().copied().collect()),
+        tier: Tier::Act,
+        categories,
+        site: "shop.example".into(),
+        reason: "reloading may send the form again".into(),
+    };
+    let mut facts = CardFacts::new("Mono", "shop.example", ActionDesc::Reload, Vec::new());
+    facts.url = url.into();
+    facts.site_kind = site_category(url);
+    (ev, facts)
+}
+
+#[test]
+fn an_ordinary_form_sent_again_runs_at_full_auto_and_asks_at_act() {
+    use super::super::copy::ActionDesc;
+    for url in [
+        "https://forum.example/thread/12/reply",
+        "https://search.example/results?q=shoes",
+        "https://news.example/comments",
+        "https://shop.example/account/profile",
+        // A file extension or a compound name is split into words, and only whole words match.
+        "https://forum.example/search.php",
+        "https://blog.example/comment.php",
+        "https://forum.example/posting.php?mode=reply&f=2",
+        "https://news.example/facebook-comments",
+        "https://search.example/results?q=buy+shoes",
+    ] {
+        let (ev, facts) = resubmit(url);
+        assert_eq!(ev.categories, set(&[Category::Unclear]), "{url}");
+        for action in [
+            ActionDesc::Reload,
+            ActionDesc::GoBack,
+            ActionDesc::GoForward,
+        ] {
+            let mut facts = facts.clone();
+            facts.action = action;
+            assert!(
+                BrowserLevel::FullAuto.answers_itself(&ev.categories, &facts, ev.tier),
+                "{url}"
+            );
+            for level in [BrowserLevel::Act, BrowserLevel::ReadOnly] {
+                assert!(
+                    !level.answers_itself(&ev.categories, &facts, ev.tier),
+                    "{url} at {level:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_form_sent_again_on_an_order_payment_or_security_page_still_asks_at_full_auto() {
+    for (url, wanted) in [
+        ("https://shop.example/checkout/done", Category::Payment),
+        ("https://shop.example/order/confirmation", Category::Payment),
+        ("https://shop.example/orders/123", Category::Payment),
+        ("https://travel.example/booking/complete", Category::Payment),
+        ("https://hotel.example/reservations/new", Category::Payment),
+        ("https://shop.example/cart", Category::Payment),
+        ("https://shop.example/confirm-purchase", Category::Payment),
+        ("https://shop.vn/don-hang/xac-nhan", Category::Payment),
+        (
+            "https://shop.example/index.php?route=checkout/confirm",
+            Category::Payment,
+        ),
+        (
+            "https://shop.example/index.php?action=pay",
+            Category::Payment,
+        ),
+        (
+            "https://shop.example/index.php?route=account/password",
+            Category::AccountSecurity,
+        ),
+        (
+            "https://accounts.example/security/2fa",
+            Category::AccountSecurity,
+        ),
+        (
+            "https://site.example/settings/change-password",
+            Category::AccountSecurity,
+        ),
+        (
+            "https://site.example/user/two-factor",
+            Category::AccountSecurity,
+        ),
+        (
+            "https://vietcombank.com.vn/transfer",
+            Category::SensitiveSite,
+        ),
+        // A segment with a file extension or a compound name.
+        ("https://shop.example/checkout.php", Category::Payment),
+        ("https://shop.example/cart.php", Category::Payment),
+        ("https://shop.example/order.aspx", Category::Payment),
+        ("https://shop.example/payment.do", Category::Payment),
+        (
+            "https://shop.example/checkout_process.php",
+            Category::Payment,
+        ),
+        (
+            "https://shop.example/checkout_confirmation.php",
+            Category::Payment,
+        ),
+        ("https://shop.example/order_confirm", Category::Payment),
+        ("https://shop.example/placeorder", Category::Payment),
+        ("https://shop.example/PlaceOrder.aspx", Category::Payment),
+        (
+            "https://travel.example/booking_complete.html",
+            Category::Payment,
+        ),
+        (
+            "https://shop.example/index.php?route=checkout_confirm",
+            Category::Payment,
+        ),
+        (
+            "https://site.example/change_password.php",
+            Category::AccountSecurity,
+        ),
+        (
+            "https://site.example/user/doi_mat_khau.html",
+            Category::AccountSecurity,
+        ),
+        // A percent-encoded Vietnamese path with diacritics.
+        (
+            "https://shop.vn/%C4%91%E1%BA%B7t-h%C3%A0ng/x%C3%A1c-nh%E1%BA%ADn",
+            Category::Payment,
+        ),
+        (
+            "https://shop.vn/%C4%91%E1%BB%95i-m%E1%BA%ADt-kh%E1%BA%A9u",
+            Category::AccountSecurity,
+        ),
+    ] {
+        let (ev, facts) = resubmit(url);
+        assert!(
+            ev.categories.contains(&wanted),
+            "{url}: {:?}",
+            ev.categories
+        );
+        assert!(
+            !BrowserLevel::FullAuto.answers_itself(&ev.categories, &facts, ev.tier),
+            "{url}"
+        );
+        assert!(!BrowserLevel::Act.answers_itself(&ev.categories, &facts, ev.tier));
+    }
+}
+
+#[test]
+fn the_full_auto_copy_says_uploads_run_unasked_and_act_still_asks() {
     for text in [
         BrowserLevel::FullAuto.explanation(),
         BrowserLevel::FULL_AUTO_WARNING,
     ] {
-        assert!(!text.contains("posting, uploading"), "{text}");
-        assert!(!text.contains("sending, posting, uploading"), "{text}");
+        assert!(text.contains("posting, uploading"), "{text}");
+        assert!(!text.contains("uploading a file, taking over"), "{text}");
+        assert!(!text.contains("banking sites, uploading files"), "{text}");
         assert!(text.contains("blind pointer"), "{text}");
         assert!(text.to_lowercase().contains("uploading"), "{text}");
         assert!(!text.contains('\u{2014}') && !text.contains('\u{2013}'));
     }
+    assert!(BrowserLevel::FullAuto
+        .explanation()
+        .contains("never dotfiles, credentials or app data"));
+    assert!(BrowserLevel::Act
+        .explanation()
+        .contains("an upload always asks"));
     assert!(BrowserLevel::Act
         .explanation()
         .contains("at points of the page"));
     assert!(BrowserLevel::ReadOnly.explanation().contains("drag"));
 }
 
-// ---- session grants (spec 5.1, phase 1: blind_pointer) -------------------------------------------
+// ---- the pointer and power categories -----------------------------------------------------------
 
-mod session {
-    use super::super::approval::{
-        offers_conversation, ApprovalQueue, Outcome, Request, UserAnswer,
-    };
-    use super::super::session_grants::{
-        offers_session, FrameKind, RunOrigin, SessionClass, SessionContext, SessionKey,
-        SessionOffer,
-    };
+mod pointer_categories {
+    use super::super::approval::offers_conversation;
     use super::*;
-    use crate::mono::browser::copy::{ActionDesc, CardFacts, Lang};
+    use crate::mono::browser::copy::{ActionDesc, CardFacts};
     use crate::mono::browser::risk::decide::{full_auto_asks, never_granted};
-    use crate::mono::browser::risk::signals::SiteCategory;
-    use std::time::Duration;
 
     const NEW: [Category; 4] = [
         Category::PowerTool,
@@ -1465,32 +1718,6 @@ mod session {
         Category::UnknownCommand,
         Category::BlindPointer,
     ];
-
-    fn blind_eval(extra: &[Category]) -> Evaluation {
-        let mut categories = vec![Category::BlindPointer];
-        categories.extend_from_slice(extra);
-        Evaluation {
-            decision: Decision::Ask(categories.clone()),
-            tier: Tier::Act,
-            categories: set(&categories),
-            site: "shop.example".into(),
-            reason: "blind pointer".into(),
-        }
-    }
-
-    fn key() -> SessionKey {
-        SessionKey::blind_pointer(
-            "shop.example",
-            "https://pay.other.example",
-            FrameKind::Iframe,
-        )
-    }
-
-    fn local_state() -> TrustState {
-        let mut s = state();
-        s.begin_run_origin("click the canvas", RunOrigin::Local);
-        s
-    }
 
     #[test]
     fn the_four_new_categories_are_never_granted_and_full_auto_asks() {
@@ -1508,250 +1735,29 @@ mod session {
     }
 
     #[test]
-    fn the_box_is_offered_only_when_every_condition_holds() {
-        let clean = SessionContext::clean();
-        let class = SessionClass::BlindPointer;
-        assert!(offers_session(class, &blind_eval(&[]), &clean));
-        // Condition 2: categories.
-        for blocker in [
-            Category::Injection,
-            Category::Tainted,
-            Category::Payment,
-            Category::CredentialEntry,
-            Category::AccountSecurity,
-            Category::SoulRule,
-            Category::SensitiveSite,
-        ] {
-            assert!(
-                !offers_session(class, &blind_eval(&[blocker]), &clean),
-                "{blocker:?}"
-            );
-        }
-        // A category that is not on the list does not block.
-        assert!(offers_session(
-            class,
-            &blind_eval(&[Category::Unclear]),
-            &clean
-        ));
-        // Condition 2: site kind.
-        for kind in [
-            SiteCategory::Banking,
-            SiteCategory::Brokerage,
-            SiteCategory::Crypto,
-            SiteCategory::Wallet,
-            SiteCategory::Government,
-        ] {
-            let ctx = SessionContext {
-                site_kind: Some(kind),
-                ..clean.clone()
-            };
-            assert!(!offers_session(class, &blind_eval(&[]), &ctx), "{kind:?}");
-        }
-        // Condition 3: injection and a foreign read.
-        for ctx in [
-            SessionContext {
-                injection_flagged: true,
-                ..clean.clone()
-            },
-            SessionContext {
-                foreign_read: true,
-                ..clean.clone()
-            },
-            // Condition 4: not the user's own turn.
-            SessionContext {
-                run_origin_local: false,
-                ..clean.clone()
-            },
-        ] {
-            assert!(!offers_session(class, &blind_eval(&[]), &ctx), "{ctx:?}");
-        }
-    }
-
-    #[test]
-    fn begin_run_alone_never_marks_the_run_local() {
-        let mut s = state();
-        s.begin_run("click the canvas");
-        assert!(!s.run_is_local());
-        let ev = blind_eval(&[]);
-        assert!(!s.offers_session_for(&key(), &ev, None), "fail closed");
-        s.begin_run_origin("click the canvas", RunOrigin::Local);
-        assert!(s.run_is_local());
-        assert!(s.offers_session_for(&key(), &ev, None));
-        // A relayed run, or a local one with an empty message, is not the user's own.
-        s.begin_run_origin("click the canvas", RunOrigin::Relayed);
-        assert!(!s.run_is_local());
-        s.begin_run_origin("  ", RunOrigin::Local);
-        assert!(!s.run_is_local());
-        // A new begin_run forgets the origin.
-        s.begin_run_origin("go", RunOrigin::Local);
-        s.begin_run("go");
-        assert!(!s.run_is_local());
-    }
-
-    #[test]
-    fn scopes_do_not_cover_each_other() {
-        let mut s = local_state();
-        let ev = blind_eval(&[]);
-        s.commit_with_session(
-            &ev,
-            Answer::AllowedSession,
-            Some(&SessionOffer::blind_pointer(
-                "shop.example",
-                "https://pay.other.example",
-                FrameKind::Iframe,
-            )),
-        );
-        assert!(s.session_grant_covers(&key(), &ev, None));
-        let other_frame =
-            SessionKey::blind_pointer("shop.example", "https://x.other.example", FrameKind::Iframe);
-        let other_kind = SessionKey::blind_pointer(
-            "shop.example",
-            "https://pay.other.example",
-            FrameKind::Canvas,
-        );
-        let other_site = SessionKey::blind_pointer(
-            "other.example",
-            "https://pay.other.example",
-            FrameKind::Iframe,
-        );
-        for k in [other_frame, other_kind, other_site] {
-            assert!(!s.session_grant_covers(&k, &ev, None), "{k:?}");
-        }
-        assert_eq!(key().scope, "https://pay.other.example+iframe");
-    }
-
-    #[test]
-    fn a_grant_is_not_honored_after_an_injection_or_a_foreign_read() {
-        let ev = blind_eval(&[]);
-        let offer = SessionOffer::blind_pointer(
-            "shop.example",
-            "https://pay.other.example",
-            FrameKind::Iframe,
-        );
-        let granted = || {
-            let mut s = local_state();
-            s.commit_with_session(&ev, Answer::AllowedSession, Some(&offer));
-            assert!(s.session_grant_covers(&key(), &ev, None));
-            s
-        };
-        let mut s = granted();
-        s.flag_injection();
-        assert!(!s.session_grant_covers(&key(), &ev, None));
-        let mut s = granted();
-        s.note_read("https://news.example/a", "confidential-token");
-        assert!(!s.session_grant_covers(&key(), &ev, None));
-        // A read of the tab's own site does not count.
-        let mut s = granted();
-        s.note_read("https://shop.example/a", "ownsite-vocabulary");
-        assert!(s.session_grant_covers(&key(), &ev, None));
-        // A sensitive site never honors it.
-        let s = granted();
-        assert!(!s.session_grant_covers(&key(), &ev, Some(SiteCategory::Banking)));
-        assert!(!s.session_grant_covers(&key(), &blind_eval(&[Category::Payment]), None));
-    }
-
-    #[test]
-    fn the_set_is_empty_after_the_conversation_ends_stop_and_take_back() {
-        let ev = blind_eval(&[]);
-        let offer = SessionOffer::blind_pointer(
-            "shop.example",
-            "https://pay.other.example",
-            FrameKind::Iframe,
-        );
-        let granted = || {
-            let mut s = local_state();
-            s.commit_with_session(&ev, Answer::AllowedSession, Some(&offer));
-            assert!(!s.session_grants().is_empty());
-            s
-        };
-        let mut s = granted();
-        s.end_conversation();
-        assert!(s.session_grants().is_empty());
-        assert!(!s.run_is_local());
-        let mut s = granted();
-        s.take_back("shop.example");
-        assert!(s.session_grants().is_empty());
-        let mut s = granted();
-        s.clear_session_grants();
-        assert!(s.session_grants().is_empty());
-        // A new run does not end them: they last for the conversation.
-        let mut s = granted();
-        s.begin_run_origin("again", RunOrigin::Local);
-        assert!(!s.session_grants().is_empty());
-    }
-
-    #[test]
-    fn a_session_answer_writes_nothing_to_the_store_or_the_grant_book() {
-        let f = fixture();
-        let mut s = TrustState::new(GrantBook::stored(f.secrets.clone(), "mono-a", 7));
-        s.begin_run_origin("click it", RunOrigin::Local);
-        let ev = blind_eval(&[]);
-        let offer = SessionOffer::blind_pointer(
-            "shop.example",
-            "https://pay.other.example",
-            FrameKind::Iframe,
-        );
-        let granted = s.commit_with_session(&ev, Answer::AllowedSession, Some(&offer));
-        assert!(granted.is_empty());
-        assert!(s.session_grant_covers(&key(), &ev, None));
-        assert!(f.secrets.list_grants("mono-a", None).is_empty());
-        assert!(s.grants().covered("shop.example").is_empty());
-        // Without an offer nothing is recorded.
-        let mut s2 = local_state();
-        s2.commit_with_session(&ev, Answer::AllowedSession, None);
-        assert!(s2.session_grants().is_empty());
-    }
-
-    #[test]
-    fn a_session_answer_is_refused_when_the_run_is_not_the_users() {
-        let mut s = state();
-        s.begin_run("click it");
-        let ev = blind_eval(&[]);
-        let offer = SessionOffer::blind_pointer(
-            "shop.example",
-            "https://pay.other.example",
-            FrameKind::Iframe,
-        );
-        s.commit_with_session(&ev, Answer::AllowedSession, Some(&offer));
-        assert!(s.session_grants().is_empty());
-    }
-
-    #[test]
-    fn full_auto_asks_the_first_time_and_not_the_second() {
+    fn full_auto_asks_for_a_blind_pointer_every_time() {
         let full = Config {
             level: BrowserLevel::FullAuto,
             ..act()
         };
-        let mut s = local_state();
+        let mut s = state();
+        s.begin_run("click the canvas");
         let args = json!({});
         let mut action = Action::new("browser_click", &args, "https://shop.example/");
         action.ext.insert(Category::BlindPointer);
-        let ev = s.evaluate(&full, &action);
-        assert!(matches!(ev.decision, Decision::Ask(_)), "{ev:?}");
         let facts = CardFacts::new(
             "Mono",
             "shop.example",
             ActionDesc::Other,
             vec![Category::BlindPointer],
         );
-        assert!(!BrowserLevel::FullAuto.answers_itself(&ev.categories, &facts, ev.tier));
-        assert!(s.offers_session_for(&key(), &ev, None));
-        assert!(
-            !s.session_grant_covers(&key(), &ev, None),
-            "first time: ask"
-        );
-        let offer = SessionOffer::blind_pointer(
-            "shop.example",
-            "https://pay.other.example",
-            FrameKind::Iframe,
-        );
-        s.commit_with_session(&ev, Answer::AllowedSession, Some(&offer));
-        let again = s.evaluate(&full, &action);
-        assert!(
-            s.session_grant_covers(&key(), &again, None),
-            "second time: covered"
-        );
-        // The conversation grant button is still never offered.
+        for _ in 0..2 {
+            let ev = s.evaluate(&full, &action);
+            assert!(matches!(ev.decision, Decision::Ask(_)), "{ev:?}");
+            assert!(!BrowserLevel::FullAuto.answers_itself(&ev.categories, &facts, ev.tier));
+            // Allowing it once records nothing that would answer the next one.
+            assert!(s.commit(&ev, Answer::AllowedOnce).is_empty());
+        }
         assert!(!offers_conversation(&[Category::BlindPointer], false));
     }
 
@@ -1772,89 +1778,6 @@ mod session {
         s.note_read("https://news.example/a", "something read elsewhere");
         s.end_conversation();
         assert!(!s.has_foreign_reads("shop.example"));
-    }
-
-    #[test]
-    fn the_session_label_names_the_scope_in_both_languages() {
-        let offer = SessionOffer::blind_pointer(
-            "shop.example",
-            "https://pay.other.example",
-            FrameKind::Iframe,
-        );
-        assert_eq!(
-            offer.label(Lang::En),
-            "Always allow clicks inside this frame of shop.example in this session"
-        );
-        assert!(offer.label(Lang::Vi).contains("shop.example"));
-        let canvas =
-            SessionOffer::blind_pointer("shop.example", "https://shop.example", FrameKind::Canvas);
-        assert!(canvas.label(Lang::En).contains("canvas"));
-    }
-
-    #[test]
-    fn an_allow_session_answer_is_allow_once_when_the_card_does_not_offer_it() {
-        let make = |offer: Option<SessionOffer>| {
-            let queue = ApprovalQueue::new("mono-sess");
-            let _sub = queue.subscribe(|| {});
-            let request = Request {
-                mono_id: "mono-sess".into(),
-                session_id: 1,
-                tool: "browser_mouse".into(),
-                tab: None,
-                facts: CardFacts::new(
-                    "Mira",
-                    "shop.example",
-                    ActionDesc::Hover,
-                    vec![Category::BlindPointer],
-                ),
-                screenshot: None,
-                offer_conversation: false,
-                offer_session: offer,
-            };
-            let q = queue.clone();
-            let handle = std::thread::spawn(move || {
-                q.ask(
-                    request,
-                    Duration::from_secs(5),
-                    Duration::from_millis(10),
-                    || {},
-                )
-            });
-            let card = loop {
-                if let Some(c) = queue.pending().into_iter().next() {
-                    break c;
-                }
-                std::thread::yield_now();
-            };
-            assert!(queue.answer(&card.id, UserAnswer::AllowSession));
-            handle.join().unwrap().1
-        };
-        assert_eq!(make(None), Outcome::Answered(UserAnswer::AllowOnce));
-        let offer =
-            SessionOffer::blind_pointer("shop.example", "https://a.example", FrameKind::Iframe);
-        assert_eq!(
-            make(Some(offer)),
-            Outcome::Answered(UserAnswer::AllowSession)
-        );
-    }
-
-    #[test]
-    fn the_new_audit_decisions_never_read_as_full_auto() {
-        use crate::mono::browser::trust::audit::AuditDecision;
-        assert_eq!(
-            AuditDecision::for_answer(Answer::AllowedSession, false),
-            AuditDecision::AskedAllowedSession
-        );
-        assert_eq!(
-            AuditDecision::AskedAllowedSession.as_str(),
-            "asked_allowed_session"
-        );
-        assert_eq!(AuditDecision::SessionGrant.as_str(), "session_grant");
-        assert_ne!(
-            AuditDecision::SessionGrant.as_str(),
-            AuditDecision::FullAuto.as_str()
-        );
-        assert_eq!(Tier::Always.letter(), "K");
     }
 }
 
@@ -1897,4 +1820,92 @@ fn a_pointer_row_keeps_what_it_hit_and_the_command_in_the_summary_suffix() {
     // The row writes and reads through the store.
     f.secrets.record_decision("mono-a", &long).unwrap();
     assert_eq!(f.secrets.recent_decisions("mono-a", 10).len(), 2);
+}
+
+#[test]
+fn an_injection_found_on_a_trusted_site_does_not_make_ordinary_steps_there_ask() {
+    // A chat site the user put on the trusted list answers in sentences that read like
+    // instructions. Typing the next message and clicking Send there must not ask for that.
+    let chat = "https://chatgpt.com".to_owned();
+    let mut s = state();
+    s.set_trusted_origins([&chat]);
+    s.flag_injection_from("https://chatgpt.com/c/123");
+    let args = json!({});
+    let mut typed = Action::new("browser_type", &args, "https://chatgpt.com/c/123");
+    typed.kind = Some(ActionKind::Type(FieldKind::Other));
+    typed.typed = Some("Now summarise that in three bullet points");
+    let eval = s.evaluate(&act(), &typed);
+    assert!(
+        !eval.categories.contains(&Category::Injection),
+        "typing on the trusted site: {eval:?}"
+    );
+    assert_eq!(eval.decision, Decision::Allow);
+    let send = click(&args, "https://chatgpt.com/c/123", "Send prompt");
+    assert!(!s
+        .evaluate(&act(), &send)
+        .categories
+        .contains(&Category::Injection));
+    // A hand-built card on that site does not carry it either.
+    let hand = s.hand_card_signals(
+        &Parsed::default(),
+        "https://chatgpt.com/c/123",
+        "",
+        &HandAction {
+            kind: FactKind::Click,
+            element_text: "Send",
+            send: true,
+            post: false,
+            categories: BTreeSet::new(),
+        },
+    );
+    assert!(!hand.categories.contains(&Category::Injection));
+    // A hard ask still asks there: a payment is not lifted by the trusted list.
+    let pay = click(&args, "https://chatgpt.com/checkout", "Pay now");
+    assert!(matches!(
+        s.evaluate(&act(), &pay).decision,
+        Decision::Ask(ref c) if c.contains(&Category::Payment)
+    ));
+}
+
+#[test]
+fn an_injection_still_asks_off_the_trusted_list_or_from_an_unlisted_page() {
+    let chat = "https://chatgpt.com".to_owned();
+    let args = json!({});
+    let typed_on = |url: &'static str| {
+        let mut a = Action::new("browser_type", &args, url);
+        a.kind = Some(ActionKind::Type(FieldKind::Other));
+        a.typed = Some("hello there");
+        a
+    };
+    // Found on the trusted site, the step is on another site: it asks.
+    let mut s = state();
+    s.set_trusted_origins([&chat]);
+    s.flag_injection_from("https://chatgpt.com/c/1");
+    assert!(s
+        .evaluate(&act(), &typed_on("https://mail.example/compose"))
+        .categories
+        .contains(&Category::Injection));
+    // Found on a site that is not on the list: a step on the trusted site asks too.
+    s.flag_injection_from("https://evil.example/");
+    assert!(s
+        .evaluate(&act(), &typed_on("https://chatgpt.com/c/1"))
+        .categories
+        .contains(&Category::Injection));
+    // An injection of unknown origin, or with no trusted site, asks as before.
+    let mut s = state();
+    s.set_trusted_origins([&chat]);
+    s.flag_injection();
+    assert!(s
+        .evaluate(&act(), &typed_on("https://chatgpt.com/c/1"))
+        .categories
+        .contains(&Category::Injection));
+    let mut s = state();
+    s.flag_injection_from("https://chatgpt.com/c/1");
+    assert!(s
+        .evaluate(&act(), &typed_on("https://chatgpt.com/c/1"))
+        .categories
+        .contains(&Category::Injection));
+    // A new run forgets where the pattern was found.
+    s.begin_run("next");
+    assert!(!s.injection_flagged());
 }

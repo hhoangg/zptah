@@ -48,13 +48,20 @@ pub fn prepare_prompt(
     text: &str,
     cwd: &str,
     attachments: &[PathBuf],
+    account: &crate::accounts::Profile,
 ) -> Result<String, String> {
     let text = native_prompt(kind, text);
     if matches!(kind, Kind::Omp | Kind::Devin) && text.trim_start().starts_with('/') {
         crate::composer::validate_attachments(attachments)?;
         return Ok(text);
     }
-    crate::composer::prepare_prompt(&text, cwd, attachments)
+    // Only a Claude session reads its account's folders; other providers keep the CLI login's.
+    crate::composer::prepare_prompt(
+        &text,
+        cwd,
+        attachments,
+        (kind == Kind::Claude).then_some(account),
+    )
 }
 
 pub(super) fn parse_commands(kind: Kind, rows: &Value) -> Vec<NativeCommand> {
@@ -248,7 +255,8 @@ mod tests {
                 Kind::Omp,
                 "/omp:plan @missing-file",
                 "/missing-project",
-                &[]
+                &[],
+                &Default::default()
             )
             .unwrap(),
             "/plan @missing-file"
@@ -258,11 +266,32 @@ mod tests {
                 Kind::Devin,
                 "/custom @missing-file",
                 "/missing-project",
-                &[]
+                &[],
+                &Default::default()
             )
             .unwrap(),
             "/custom @missing-file"
         );
+    }
+    #[test]
+    fn a_claude_session_sends_a_project_command_as_typed() {
+        // Claude expands `/ship` itself: zptah must not inline the command file as well.
+        let root =
+            std::env::temp_dir().join(format!("monocode-claude-command-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let commands = root.join(".claude/commands");
+        std::fs::create_dir_all(&commands).unwrap();
+        std::fs::write(commands.join("ship.md"), "Ship $ARGUMENTS now.").unwrap();
+        let prompt = prepare_prompt(
+            Kind::Claude,
+            "/ship go",
+            root.to_str().unwrap(),
+            &[],
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(prompt, "/ship go");
+        std::fs::remove_dir_all(&root).unwrap();
     }
     #[test]
     fn pi_command_probe_never_starts_or_resumes_a_user_prompt() {

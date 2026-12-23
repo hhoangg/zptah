@@ -233,7 +233,7 @@ pub(crate) fn mark_idle(pid: u32, idle: bool) {
 }
 /// Keeps a pid in the registry `shutdown_all` reaps; unregisters on drop.
 pub struct Registration(u32);
-/// Register a child spawned elsewhere (a terminal session's CLI) so quitting
+/// Register a child spawned elsewhere (a login or a terminal shell) so quitting
 /// kills its process group. Hold the value for as long as the child lives.
 pub fn track(pid: u32) -> Registration {
     register(pid)

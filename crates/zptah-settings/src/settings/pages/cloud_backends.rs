@@ -1,4 +1,4 @@
-//! Settings > Cloud > Backends: a checklist per backend (GitHub Codespaces, Docker Sandbox)
+//! Settings > Remote > Backends: a checklist per backend (GitHub Codespaces, Docker Sandbox)
 //! with Check again and Fix. Checks run on the background executor when the section opens
 //! and on Check again. Fix opens the shared fix terminal and checks again when it exits.
 use crate::{
@@ -191,11 +191,34 @@ impl SettingsView {
         Some(crate::fix_terminal::dialog(&open.view, window))
     }
 
-    pub(in crate::settings) fn backends_group(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The Docker Sandbox backend row: status chips, Fix and Check again.
+    pub(in crate::settings) fn sandbox_backend_row(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let checking = self.cloud.backends.checking;
-        let codespaces_row = self.backend_row(
+        self.backend_row(
+            Backend::Sandbox,
+            "Backend",
+            self.sandbox_chips(),
+            self.cloud
+                .backends
+                .sandbox
+                .is_some_and(|sbx| sbx.fix().is_some()),
+            checking,
+            cx,
+        )
+    }
+
+    /// The GitHub Codespaces backend row.
+    pub(in crate::settings) fn codespace_backend_row(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let checking = self.cloud.backends.checking;
+        self.backend_row(
             Backend::Codespaces,
-            "GitHub Codespaces",
+            "Backend",
             self.codespace_chips(),
             self.cloud
                 .backends
@@ -204,33 +227,37 @@ impl SettingsView {
                 .is_some_and(|gh| gh.fix().is_some()),
             checking,
             cx,
-        );
-        let sandbox_row = self.backend_row(
-            Backend::Sandbox,
-            "Docker Sandbox",
-            self.sandbox_chips(),
-            self.cloud
-                .backends
-                .sandbox
-                .is_some_and(|sbx| sbx.fix().is_some()),
-            checking,
-            cx,
-        );
-        let mut rows = vec![codespaces_row, sandbox_row];
+        )
+    }
+
+    /// Whether the Fix hint and error belong in the Docker Sandbox card: only when Docker
+    /// Sandbox is the one backend that needs a fix. Otherwise (both, or neither) they stay in
+    /// the Codespaces card, the later of the two.
+    pub(in crate::settings) fn fix_notes_in_sandbox_card(&self) -> bool {
+        let codespaces = self
+            .cloud
+            .backends
+            .codespaces
+            .as_ref()
+            .is_some_and(|gh| gh.fix().is_some());
+        let sandbox = self
+            .cloud
+            .backends
+            .sandbox
+            .is_some_and(|sbx| sbx.fix().is_some());
+        sandbox && !codespaces
+    }
+
+    /// The Fix hint and the Fix error, as note rows.
+    pub(in crate::settings) fn fix_notes(&self) -> Vec<AnyElement> {
+        let mut rows = Vec::new();
         if let Some(hint) = self.fix_hint() {
             rows.push(note(hint));
         }
         if let Some(error) = self.cloud.backends.fix_error.clone() {
             rows.push(note(error));
         }
-        self.group(
-            Some("cloud-backends"),
-            true,
-            "Backends",
-            Some("Sign-ins this Mac uses to create cloud workspaces".into()),
-            None,
-            rows,
-        )
+        rows
     }
 
     /// What Fix will run, so the user knows before pressing it. Both commands when both
@@ -352,7 +379,7 @@ impl SettingsView {
         ];
         controls.extend(fix.map(IntoElement::into_any_element));
         controls.push(check.into_any_element());
-        self.row(None, backend == Backend::Codespaces, label, None, controls)
+        self.row(None, true, label, None, controls)
     }
 }
 

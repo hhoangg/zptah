@@ -1,5 +1,5 @@
 //! A small dialog with an embedded terminal that runs one fix command, such as
-//! `gh auth login` or `sbx --cloud setup ssh`. Shared by Settings > Cloud and the project
+//! `gh auth login` or `sbx --cloud setup ssh`. Shared by Settings > Remote and the project
 //! Cloud settings dialog. The caller owns the entity, shows it with [`dialog`] (or its own
 //! modal), and re-checks what the command was fixing when it emits [`FixEvent::Exited`].
 //!

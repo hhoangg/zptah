@@ -789,6 +789,31 @@ impl Monos {
         }
         cx.notify();
     }
+    /// The last place the dock asked for.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn last_dock_placement_for_test(&self) -> Option<DockPlacement> {
+        self.last_dock_placement
+    }
+    /// Moves the shown dock panel to `rect` on `display` and nothing else: no
+    /// select, no focus, no activation, so a dock that follows the main window
+    /// to another display never takes the keyboard from it.
+    pub(crate) fn move_dock_panel(
+        &mut self,
+        display: Option<gpui::DisplayId>,
+        rect: crate::agent_dock::placement::Rect,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.dock_panel.filter(|p| p.read(cx).is_ok()) else {
+            return;
+        };
+        let app: &mut App = cx;
+        app.defer(move |cx| {
+            let _ = panel.update(cx, |_, window, cx| {
+                crate::agent_dock::platform::platform().set_alpha(window, 1.);
+                crate::agent_dock::set_window_frame(window, display, rect, cx);
+            });
+        });
+    }
     /// A seat's panel, from the dock (8.3): always the one `dock_panel` window.
     fn open_at_dock(
         &mut self,
@@ -796,6 +821,10 @@ impl Monos {
         dock: DockPlacement,
         cx: &mut Context<Self>,
     ) -> DockOpen {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.last_dock_placement = Some(dock);
+        }
         self.ensure_chat_for(&id, cx);
         // Looking at the Mono clears its failed dot (6.2.1), whoever opened it.
         self.acknowledge_dock_failures(&id, cx);
@@ -847,7 +876,7 @@ impl Monos {
                         // The window fades as a whole: the chat is fully opaque.
                         view.set_content(1., (0., 0.), cx);
                     }
-                    crate::agent_dock::set_window_frame(window, dock.panel, cx);
+                    crate::agent_dock::set_window_frame(window, dock.display, dock.panel, cx);
                     view.shown = true;
                     if view.selected != id {
                         view.select(id, window, cx);

@@ -111,9 +111,6 @@ pub struct SessionRequest {
     pub work_item: Option<monocode_core::session_groups::WorkItem>,
     /// `Some` for a cloud step: the session runs in a codespace or sandbox instead of here.
     pub target: Option<CloudRequest>,
-    /// The step's surface is the terminal: the session is the provider's own CLI (Claude), started
-    /// with `prompt` as its first prompt and kept as a background tab.
-    pub terminal: bool,
 }
 
 /// The cloud instance a step asks for, with its instance already resolved by the run.

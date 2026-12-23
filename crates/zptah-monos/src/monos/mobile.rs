@@ -176,6 +176,10 @@ impl Monos {
             "heartbeatMinutes": mono.heartbeat_minutes,
             "heartbeatIntervals": heartbeat::INTERVALS,
             "acceptPeerMessages": mono.accept_peer_messages,
+            // The two rules every Mono keeps (#316), shown read only.
+            "hardRules": mono::autonomy::HARD_RULES.iter().map(|r| json!({"id": r.id, "title": r.title, "enforced": r.enforced})).collect::<Vec<_>>(),
+            "nightlyCheck": mono::playbook::nightly_on(&habits),
+            "quickActions": mono::quick_actions::to_remote(&mono.quick_actions),
             "browser": browser::status::remote_status(mono.browser.as_ref(), &audit),
             "colors": monocode_core::mono::COLORS_MONO.iter().map(|c| format!("#{c:06x}")).collect::<Vec<_>>(),
             "mascots": MASCOTS,
@@ -305,7 +309,13 @@ impl Monos {
         }
         self.phone_resets.insert(id.to_string());
         let delete_files = (delete_files == Some(false)).then_some(false);
-        let reset = self.run_reset(id.to_string(), delete_files, None, cx);
+        let reset = self.run_reset(
+            id.to_string(),
+            delete_files,
+            None,
+            super::reset::ResetSource::Phone,
+            cx,
+        );
         cx.spawn(async move |_, _| reset.await.map(|()| Value::Null))
     }
     /// The phone's Delete Mono, confirmed there.
@@ -423,7 +433,10 @@ impl Monos {
             };
         }
         // Projects as the desktop's settings add and remove them.
-        if let Some(path) = params["addPath"].as_str() {
+        // A project already there is not added again (a web retry after a partial save resends it).
+        if let Some(path) = params["addPath"].as_str()
+            && !mono.works_on(path)
+        {
             mono.projects.push(path.into());
         }
         if let Some(paths) = params["removePaths"].as_array() {
@@ -432,7 +445,7 @@ impl Monos {
         }
         // Last, so an update refused above (a mascot, a colour, a model) leaves them as they were.
         if let Some(minutes) = heartbeat {
-            mono.heartbeat_minutes = minutes;
+            mono.set_heartbeat_minutes(minutes);
         }
         if let Some(on) = peer_messages {
             mono.accept_peer_messages = on;
@@ -442,6 +455,95 @@ impl Monos {
         self.save(cx);
         cx.notify();
         Ok(Value::Null)
+    }
+
+    /// `mono.board` (read) and `mono.boardUpdate` (the user's change to one item: done,
+    /// reopen, delete, priority or a note for the Mono), off the UI thread. The device acts as
+    /// the user, through the same rules as the desktop's Mono tasks tab.
+    pub fn mobile_board(
+        &mut self,
+        id: &str,
+        update: bool,
+        params: &Value,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Result<Value, String>> {
+        if self.roster.get(id).is_none() {
+            return gpui::Task::ready(Err("Mono is no longer available".into()));
+        }
+        let change = if update {
+            let Some(map) = params.as_object() else {
+                return gpui::Task::ready(Err("Invalid parameters".into()));
+            };
+            let item = map.get("id").and_then(Value::as_str).unwrap_or_default();
+            if item.is_empty() || item.len() > 64 {
+                return gpui::Task::ready(Err("id must be a board item id".into()));
+            }
+            match mono::board::UserAction::from_input(map) {
+                Ok(action) => Some((item.to_owned(), action)),
+                Err(error) => return gpui::Task::ready(Err(error)),
+            }
+        } else {
+            None
+        };
+        let store = self.store.clone();
+        let target = id.to_owned();
+        let work = cx.background_executor().spawn(async move {
+            let db = locked(&store)?;
+            if let Some((item, action)) = change {
+                mono::board::user_action(&db, &target, &item, action, now_ms())?;
+            }
+            mono::board::user_view(&db, &target, now_ms())
+        });
+        let id = id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            if update && result.is_ok() {
+                let _ = this.update(cx, |this, cx| {
+                    this.board_changed(&id, cx);
+                    cx.notify();
+                });
+            }
+            result
+        })
+    }
+
+    /// `mono.runAction {monoId, actionId}`: sends one of the Mono's actions to its chat.
+    pub fn mobile_run_action(
+        &mut self,
+        id: &str,
+        params: &Value,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, String> {
+        let action = params
+            .get("actionId")
+            .and_then(Value::as_str)
+            .filter(|a| !a.is_empty() && a.len() <= 64)
+            .ok_or("actionId must be one of the Mono's actions")?;
+        let message = self.run_quick_action(id, action, cx)?;
+        Ok(json!({ "queued": true, "messageId": message }))
+    }
+
+    /// `mono.actionLog`: the Mono's audit trail, newest first, filtered by `{class?, outcome?,
+    /// before?, limit?}`, read off the UI thread. Nothing can change a row from here.
+    pub fn mobile_action_log(
+        &mut self,
+        id: &str,
+        params: &Value,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Result<Value, String>> {
+        if self.roster.get(id).is_none() {
+            return gpui::Task::ready(Err("Mono is no longer available".into()));
+        }
+        let filter = match mono::action_log::Filter::from_params(params) {
+            Ok(filter) => filter,
+            Err(error) => return gpui::Task::ready(Err(error)),
+        };
+        let store = self.store.clone();
+        let target = id.to_owned();
+        cx.background_executor().spawn(async move {
+            let entries = locked(&store)?.mono_actions(&target, &filter)?;
+            Ok(mono::action_log::page_json(&entries, filter.limit))
+        })
     }
 
     /// The soul or memory whole, as the phone's editor opens it, or saved over
@@ -456,6 +558,7 @@ impl Monos {
         let path = match params["file"].as_str() {
             Some("soul") => "SOUL.md",
             Some("memory") => "MEMORY.md",
+            Some("playbook") => files::PLAYBOOK_FILE,
             _ => return gpui::Task::ready(Err("Unknown file".into())),
         };
         if self.roster.get(id).is_none() {

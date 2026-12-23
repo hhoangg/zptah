@@ -1,0 +1,40 @@
+schema = 1
+command = "gmail.thread"
+version = "1.0.0"
+summary = "Read the messages of one Gmail thread (sender, date, start of the text), read-only, no attachments"
+origins = ["mail.google.com", "accounts.google.com"]
+login = "required"
+default_enabled = false
+channel = ["browser"]
+required = ["from", "body"]
+
+[limit]
+default = 20
+max = 50
+
+[args.thread]
+type = "string"
+pattern = '[A-Za-z0-9]{10,60}'
+description = "Thread id from the Gmail address (the part after #inbox/ or #all/)"
+
+[args.account]
+type = "string"
+pattern = '[0-9]{1,2}'
+required = false
+default = "0"
+description = "Which signed-in Google account: 0 is the first one in the browser, 1 the second (the number in mail.google.com/mail/u/N/). Default 0"
+
+[browser]
+open = "https://mail.google.com/mail/u/{account}/#all/{thread}"
+read = "snapshot"
+pattern = '(?m)(?:^[ \t]*- heading "(?P<subject>[^"\n]+)" \[level=2\]\n(?:[ \t]*- (?:StaticText|link|button|generic|img|paragraph|text|time|group|listitem|list|cell|gridcell)[^\n]*\n){0,6}?)?^[ \t]*- heading "(?P<from>[^"\n]+)" \[level=3\]\n(?:[ \t]*- (?:StaticText|link|button|generic|img|paragraph|text|time|group|listitem|list|cell|gridcell)[^\n]*\n){0,6}?[ \t]*- StaticText "(?P<date>[^"\n]*\d{1,2}:\d{2}[^"\n]*)"\n(?:[ \t]*- (?:StaticText|link|button|generic|img|paragraph|text|time|group|listitem|list|cell|gridcell)[^\n]*\n){0,6}?[ \t]*- StaticText "(?P<body>[^"\n]{20,})"'
+
+[fields]
+subject = "string"
+from = "string"
+date = "string"
+body = "text"
+
+[detect]
+login_required = { text = ["to continue to Gmail", "Forgot email?"] }
+waf = { text = ["This browser or app may not be secure", "Our systems have detected unusual traffic"] }

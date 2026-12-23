@@ -3,6 +3,7 @@
 use super::{SettingsView, SliderKind};
 pub(super) use crate::prefs::{RED, red};
 pub use crate::prefs::{primary_button, secondary_button};
+pub(super) use crate::settings_pages::{icon_action, note};
 use crate::{
     popover::{Align, Anchor, AnchorSlot, Side, popover},
     theme::*,
@@ -51,18 +52,6 @@ pub(super) fn page_header(title: &'static str, description: &'static str, beta: 
         )
 }
 
-/// A muted line inside a group card: an empty state or a hint.
-pub(super) fn note(text: impl Into<SharedString>) -> AnyElement {
-    div()
-        .px_4()
-        .py(px(14.))
-        .text_size(px(12.))
-        .line_height(px(16.))
-        .text_color(content(0.45))
-        .child(text.into())
-        .into_any_element()
-}
-
 /// A 14px checkbox, like the ones in the delete dialogs. The caller adds
 /// `on_click` when it is enabled.
 pub(crate) fn checkbox(
@@ -102,43 +91,6 @@ pub(crate) fn checkbox(
         })
         .when(disabled, |d| d.opacity(0.4))
         .when(!disabled, |d| d.cursor_pointer())
-}
-
-/// Borderless, square icon actions used by SkillsPage and MonoRow.
-pub(super) fn icon_action(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    path: &'static str,
-    side: f32,
-    icon_side: f32,
-    alpha: f32,
-    disabled: bool,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.into())
-        .group("settings-icon-action")
-        .when(!disabled, |d| d.tab_index(0))
-        .size(px(side))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(if side == 20. { 4. } else { 6. }))
-        .text_color(content(alpha))
-        .when(disabled, |d| d.opacity(0.4))
-        .when(!disabled, |d| {
-            d.cursor_pointer()
-                .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-        })
-        .child(
-            icon(path, icon_side)
-                .text_color(content(alpha))
-                .when(!disabled, |i| {
-                    i.group_hover("settings-icon-action", |s| s.text_color(content(1.)))
-                }),
-        )
 }
 
 /// The small label shown on hover by the settings icon controls.

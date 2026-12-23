@@ -15,6 +15,7 @@ import {
   type ChiefMachine,
   type ChiefProposal,
   type CloudField,
+  type CompactWindow,
   type DesktopErrorCode,
   type MethodName,
   type ResultOf,
@@ -28,6 +29,7 @@ import type { METHODS } from "@monoptah/protocol";
 import { MockTerminals } from "./terminal.ts";
 import { MENTION_MESSAGE, MentionError, mentionedFile } from "./mentioned.ts";
 import { MockTransfers } from "./transfer.ts";
+import { CloudRefusal, MockCloudSettings } from "./cloudSettings.ts";
 import { MockVisual } from "./visual.ts";
 import { workflowRuns, workflowsList } from "./workflows.ts";
 import type { z } from "zod";
@@ -91,6 +93,10 @@ interface SessionRecord {
   approvals: Approval[];
   /** The usage limit the conversation waits on (a test sets it); resumed through `session.resumeUsage`. */
   usageLimit?: UsageLimit | null;
+  /** The context meter of an open conversation: only a session that has one reports it and the compact window. */
+  context?: { used: number; window: number };
+  /** The conversation's own compact window pick (`session.configure`); none means the default, 400K. */
+  compactWindow?: CompactWindow;
   /** Text of a `conversation.send` that woke the instance and waits for it. */
   pendingSend: string | null;
   script: (() => void)[];
@@ -158,6 +164,87 @@ export const CHIEF_FIXTURE_RELAY_TEXT = "Run the parser tests and report";
 
 /** The conversations of Monos and of the Chief are not coding sessions: they stay out of the session lists. */
 /** What the mock answers for a Mono's browser settings: off, one known profile, raising not allowed. */
+/** A small task board: one item waiting for the user, one waiting on CI, one closed. */
+// A Mono's audit trail: an act that ran on its own, one approved on a paired device, one refused at Observe.
+const mockMonoActionLog = () => {
+  const at = 1_783_684_800_000;
+  const choice = (id: string, label: string) => ({ id, label });
+  return {
+    entries: [
+      {
+        seq: 3,
+        at,
+        action: "terminals.send",
+        class: "terminals",
+        classLabel: "Terminals",
+        level: "observe" as const,
+        levelLabel: "Observe",
+        outcome: "refused" as const,
+        outcomeLabel: "Refused",
+        what: "type into a terminal: npm test",
+        result: "Autonomy: Terminals are set to Observe for this Mono.",
+      },
+      {
+        seq: 2,
+        at: at - 60_000,
+        action: "habits.add",
+        class: "habits",
+        classLabel: "Habits",
+        level: "propose" as const,
+        levelLabel: "Propose",
+        outcome: "done" as const,
+        outcomeLabel: "Done",
+        approver: "device" as const,
+        approverLabel: "You, on a paired device",
+        approvedAt: at - 30_000,
+        what: "run habits.add: Morning digest",
+        why: "You asked for a daily summary",
+        basedOn: "Your message this morning",
+      },
+      {
+        seq: 1,
+        at: at - 120_000,
+        action: "sessions.send",
+        class: "sessions",
+        classLabel: "Coding sessions",
+        level: "act" as const,
+        levelLabel: "Act",
+        outcome: "done" as const,
+        outcomeLabel: "Done",
+        approver: "autonomy" as const,
+        approverLabel: "No approval needed",
+        what: "send a message to session 12: Fix the lint error",
+        task: "review fixes",
+      },
+    ],
+    more: false,
+    classes: [choice("sessions", "Coding sessions"), choice("terminals", "Terminals"), choice("habits", "Habits"), choice("own", "Its own notes"), choice("vault", "Vault")],
+    outcomes: [choice("done", "Done"), choice("failed", "Failed"), choice("refused", "Refused"), choice("waiting", "Waiting for you"), choice("declined", "Declined"), choice("expired", "No answer")],
+  };
+};
+
+const mockMonoBoard = () => {
+  const at = 1_783_684_800_000;
+  return {
+    items: [
+      { id: "t0000000001", title: "Pick the database for the cache", state: "waiting" as const, priority: "high" as const, waitingOn: "user", needsUser: true, checkDue: false, links: [], notes: [], createdAt: at, updatedAt: at },
+      { id: "t0000000002", title: "PR #12 waiting for CI", state: "waiting" as const, priority: "normal" as const, waitingOn: "CI", checkAt: "2026-07-11", needsUser: false, checkDue: false, links: ["https://example.com/pr/12"], notes: [], createdAt: at, updatedAt: at },
+      { id: "t0000000003", title: "Release notes drafted", state: "done" as const, priority: "normal" as const, needsUser: false, checkDue: false, links: [], notes: [], createdAt: at, updatedAt: at, closedAt: at },
+    ],
+    open: 2,
+    closed: 1,
+  };
+};
+
+/** The one rule the desktop's browser always enforces (`mono::autonomy::HARD_RULES`): payments ask. */
+const MOCK_HARD_RULES = [
+  {
+    id: "payments-ask",
+    title: "Payments always ask.",
+    enforced: "In the browser a payment, a card number, an act on a banking or payment site, or sending a payment page again always asks you first, at every browser level.",
+  },
+];
+
 const mockBrowserSettings = (monoId: string) => ({
   monoId,
   setting: { enabled: false, profileId: "", profileName: "", trust: "act" as const, blockedOrigins: [], allowedOrigins: [] },
@@ -166,6 +253,67 @@ const mockBrowserSettings = (monoId: string) => ({
   levels: [],
   fullAutoWarning: "Text on a web page can trick a Mono into acting (prompt injection).",
 });
+
+type VaultEntry = ResultOf<"vault.list">["entries"][number];
+/** The example entry every mock vault starts with, and its obviously fake value. */
+export const MOCK_VAULT_ENTRY_NAME = "Example login";
+export const MOCK_VAULT_VALUE = "fake-vault-value-123";
+
+/** The mock's vault: entries by id, values kept apart so no listing can carry one. */
+export class MockVault {
+  readonly #entries = new Map<string, VaultEntry>();
+  readonly #values = new Map<string, string>();
+  #next = 1;
+
+  constructor() {
+    this.add({ name: MOCK_VAULT_ENTRY_NAME, value: MOCK_VAULT_VALUE, origin: "https://example.com", username: "example-user" });
+  }
+
+  list(): VaultEntry[] {
+    return [...this.#entries.values()].sort((a, b) => a.name.localeCompare(b.name)).map((entry) => ({ ...entry }));
+  }
+  #find(name: string): VaultEntry {
+    const entry = this.#entries.get(name) ?? [...this.#entries.values()].find((candidate) => candidate.name === name);
+    if (!entry) throw new FixtureError("No such vault entry", "not_found");
+    return entry;
+  }
+  #taken(name: string, except: string): boolean {
+    return [...this.#entries.values()].some((entry) => entry.name === name && entry.id !== except);
+  }
+  add(input: { name: string; value: string; origin?: string; username?: string; note?: string }): VaultEntry {
+    if (this.#taken(input.name, "")) throw new FixtureError("A vault entry with that name exists", "forbidden");
+    if (this.#entries.size >= 500) throw new FixtureError("The vault is full", "too_large");
+    const id = `v${String(this.#next++).padStart(4, "0")}`;
+    const entry: VaultEntry = { id, name: input.name, updatedAt: 1_783_684_800_000 + this.#next, ...(input.origin ? { origin: input.origin } : {}), ...(input.username ? { username: input.username } : {}), ...(input.note ? { note: input.note } : {}) };
+    this.#entries.set(id, entry);
+    this.#values.set(id, input.value);
+    return { ...entry };
+  }
+  update(input: { name: string; newName?: string; value?: string; origin?: string; username?: string; note?: string }): VaultEntry {
+    const entry = this.#find(input.name);
+    if (input.newName !== undefined && this.#taken(input.newName, entry.id)) throw new FixtureError("A vault entry with that name exists", "forbidden");
+    const next: VaultEntry = { ...entry, updatedAt: entry.updatedAt + 1 };
+    if (input.newName !== undefined) next.name = input.newName;
+    for (const key of ["origin", "username", "note"] as const) {
+      const value = input[key];
+      if (value === undefined) continue;
+      if (value === "") delete next[key];
+      else next[key] = value;
+    }
+    this.#entries.set(entry.id, next);
+    if (input.value !== undefined) this.#values.set(entry.id, input.value);
+    return { ...next };
+  }
+  remove(name: string): VaultEntry {
+    const entry = this.#find(name);
+    this.#entries.delete(entry.id);
+    this.#values.delete(entry.id);
+    return { ...entry };
+  }
+  value(name: string): string {
+    return this.#values.get(this.#find(name).id) ?? "";
+  }
+}
 
 export const isMonoConversation = (id: string): boolean => id.startsWith("mono:") || id === CHIEF_CONVERSATION;
 
@@ -197,11 +345,15 @@ const MONOS = [{ id: "mono-example", name: "Example Mono", mascot: "frog", color
 
 export class MockWorld {
   readonly now: () => number;
+  /** The desktop's shared vault (`vault.*`): one example entry (`MOCK_VAULT_ENTRY_NAME`). */
+  readonly vault = new MockVault();
   capabilities: WorldCapabilities;
   readonly sessions = new Map<string, SessionRecord>();
   /** The interactive visual of `sess-visual-controls` (`visual.dispatch`). */
   readonly visual = new MockVisual();
   readonly instances = new Map<string, CloudInstanceRecord>();
+  /** The desktop's Settings > Cloud (`cloudSettings.*`); never holds a token. */
+  readonly cloudSettings = new MockCloudSettings();
   /** Desktop app version and the newest version of the update feed; a test sets `latestVersion`. */
   appVersion: string;
   latestVersion: string;
@@ -293,7 +445,8 @@ export class MockWorld {
     this.#instance("codespace", "fake-codespace-two", "Fake codespace two", "starting", "Provisioning", 0.18);
     this.#instance("sandbox", "fake-sandbox-two", "Fake sandbox two", "stopping", "stopping", 0.05, at - 7_200_000, "takingLong");
 
-    this.#addSession({ id: "sess-local-1", projectId: "proj-alpha", title: "Fix the example parser", target: { kind: "local" } });
+    const parser = this.#addSession({ id: "sess-local-1", projectId: "proj-alpha", title: "Fix the example parser", target: { kind: "local" } });
+    parser.context = { used: 351_000, window: 1_000_000 };
     const approval = this.#addSession({ id: "sess-local-approval", projectId: "proj-alpha", title: "Run the example checks", target: { kind: "local" }, busy: true });
     approval.waiting = "approval";
     approval.approvals = [{ requestId: "41", label: "Run example command", detail: "example-cli --check (fake detail)" }];
@@ -475,6 +628,7 @@ export class MockWorld {
       updatedAt: s.updatedAt,
       busy: s.busy,
       ...(s.waiting ? { waiting: s.waiting } : {}),
+      ...(s.context ? this.#contextFields(s, s.context) : {}),
       ...(this.capabilities.cloud
         ? {
             target: { kind: s.target.kind, ...(s.target.instance ? { instance: s.target.instance } : {}), ...(s.cloudState ? { state: s.cloudState } : {}) },
@@ -483,6 +637,31 @@ export class MockWorld {
           }
         : {}),
     };
+  }
+
+  /** The meter fields of a card: Claude Code compacts at the picked window, never above the model's. */
+  #contextFields(s: SessionRecord, context: { used: number; window: number }): Partial<SessionCard> {
+    const effective = s.compactWindow ?? "standard";
+    return {
+      contextUsed: context.used,
+      contextWindow: context.window,
+      contextThreshold: effective === "standard" ? Math.min(400_000, context.window) : context.window,
+      compactWindow: effective,
+      compactWindowOverride: s.compactWindow ?? null,
+    };
+  }
+
+  /** `sessions.handoff`: a new, empty conversation of the same project, provider and model, as the desktop makes it. */
+  handoff(conversationId: string): { sessionId: string } {
+    const source = this.session(conversationId);
+    if (isMonoConversation(source.id) || source.target.kind !== "local") throw new FixtureError("Not available for this session", "unsupported_target");
+    if (source.busy) throw new FixtureError("Wait for the current turn to finish before handing off");
+    const id = `sess-new-${this.#nextSession++}`;
+    const next = this.#addSession({ id, projectId: source.projectId, title: source.title, target: { kind: "local" } });
+    next.harness = source.harness;
+    next.model = source.model;
+    next.turns = [];
+    return { sessionId: id };
   }
 
   // --- Folders (the desktop's Groups: a new folder goes first; a folder left empty goes) ---
@@ -1142,6 +1321,11 @@ export function selectionRef(kind: "project" | "mono", id: string): string {
 }
 
 /** A device narrowed to some projects or Monos never reaches the Chief. */
+/** A read-only device never changes or reveals the vault (the transport refuses it first; this keeps the handler honest). */
+function vaultGuard(ctx: HandlerContext): void {
+  if (ctx.device.permission !== "control") throw new FixtureError("Read-only device", "read_only");
+}
+
 function chiefVisible(ctx: HandlerContext): boolean {
   return ctx.device.selection.projects === null && ctx.device.selection.monos === null;
 }
@@ -1199,6 +1383,16 @@ function terminalsOf(ctx: HandlerContext): MockTerminals {
 
 const ACK = (sessionId?: string) => (sessionId === undefined ? {} : { sessionId });
 
+/** Turns the cloud settings' refusals into the desktop's error frames. */
+function cloudCall<T>(run: () => T): T {
+  try {
+    return run();
+  } catch (error) {
+    if (error instanceof CloudRefusal) throw new FixtureError(error.message, error.code);
+    throw error;
+  }
+}
+
 export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
   "conversation.read": (p, ctx) => {
     if (p.conversationId === CHIEF_CONVERSATION) chiefGuard(ctx, "read");
@@ -1249,7 +1443,10 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
     },
   }),
 
-  "session.configure": (p) => ACK(p.conversationId),
+  "session.configure": (p, { world }) => {
+    if (p.compactWindow) world.session(p.conversationId).compactWindow = p.compactWindow;
+    return ACK(p.conversationId);
+  },
   "session.start": (p, { world }) => world.startSession(p),
   "session.resumeUsage": (p, { world }) => {
     world.resumeUsage(p.conversationId, p.wake);
@@ -1282,6 +1479,7 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
     if (world.session(p.conversationId).target.kind !== "local") throw new FixtureError("Delete cloud sessions on the desktop", "unsupported_target");
     return ACK(p.conversationId);
   },
+  "sessions.handoff": (p, { world }) => world.handoff(p.conversationId),
 
   "folder.create": (p, ctx) => {
     folderProject(ctx, p.projectId);
@@ -1407,7 +1605,7 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
     return { proposal: ctx.world.cancelChiefProposal(p.proposalId) };
   },
   "mono.document": (p) => ({ id: p.documentId, title: "Example document", kind: "note" }),
-  "mono.profile": (p) => ({ id: p.monoId, name: "Example Mono", ...(p.monoId === MONO_EMOJI_FIXTURE_MONO_ID ? { resetFiles: { label: "Claude Code", supported: true } } : {}) }),
+  "mono.profile": (p) => ({ id: p.monoId, name: "Example Mono", hardRules: MOCK_HARD_RULES, ...(p.monoId === MONO_EMOJI_FIXTURE_MONO_ID ? { resetFiles: { label: "Claude Code", supported: true } } : {}) }),
   // The mock has no open browser card; an answer is acknowledged like the desktop's.
   "mono.browserApprovals": () => ({ cards: [], remoteApprovals: false }),
   "mono.answerBrowserApproval": () => ({ ok: true as const }),
@@ -1416,6 +1614,10 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
     return { hash: p.hash, mime: "image/png", encoding: "base64", data: MONO_EMOJI_PNG_BASE64 };
   },
   "mono.file": (p) => ({ text: `Example ${p.file} text.`, hash: "example-hash-0001" }),
+  "mono.actionLog": () => mockMonoActionLog(),
+  "mono.board": () => mockMonoBoard(),
+  "mono.boardUpdate": () => mockMonoBoard(),
+  "mono.runAction": () => ({ queued: true as const, messageId: "message-example-0001" }),
   "mono.create": () => ({ monoId: "mono-created" }),
   "mono.update": () => ({}),
   "mono.saveFile": () => ({ hash: "example-hash-0002" }),
@@ -1433,6 +1635,32 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
     if (raises && (p.ticket === undefined || p.ticket === "")) throw new FixtureError("Confirm with your passkey again", "fresh_required");
     if (p.trust === "full-auto" && p.confirmFullAuto !== true) throw new FixtureError("Confirm the Full auto warning first", "forbidden");
     return mockBrowserSettings(p.monoId);
+  },
+
+  // The shared vault, in memory on the world. Values never leave `vault.reveal`. Reveal, remove and a change of site or
+  // value need a ticket: the mock cannot check it with the Worker, so any non-empty ticket passes (like `mono.reset`).
+  "vault.list": (_p, ctx) => ({ entries: ctx.world.vault.list() }),
+  "vault.add": (p, ctx) => {
+    vaultGuard(ctx);
+    return { added: ctx.world.vault.add(p) };
+  },
+  "vault.update": (p, ctx) => {
+    vaultGuard(ctx);
+    if ((p.origin !== undefined || p.value !== undefined) && !p.ticket) {
+      throw new FixtureError("Confirm with your passkey to change a site or a value", "fresh_required");
+    }
+    const { ticket: _ticket, ...change } = p;
+    return { updated: ctx.world.vault.update(change) };
+  },
+  "vault.remove": (p, ctx) => {
+    vaultGuard(ctx);
+    if (!p.ticket) throw new FixtureError("Confirm with your passkey to remove an entry", "fresh_required");
+    return { removed: ctx.world.vault.remove(p.name) };
+  },
+  "vault.reveal": (p, ctx) => {
+    vaultGuard(ctx);
+    if (p.ticket === undefined || p.ticket === "") throw new FixtureError("Confirm with your passkey to reveal a value", "fresh_required");
+    return { value: ctx.world.vault.value(p.name) };
   },
 
   "workspace.list": (_p, ctx) => {
@@ -1464,6 +1692,16 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
   "device.leave": () => ({}),
   "device.push": () => ({}),
   "device.enroll": () => ({}),
+  // A real desktop spends the ticket at the Worker and decides on its own pending list; the mock keeps none, so a
+  // non-empty ticket passes and an empty one is refused like the desktop's (`fresh_required`).
+  "device.confirm": (p) => {
+    if (p.ticket === "") throw new FixtureError("Confirm with your passkey to approve this device", "fresh_required");
+    return {};
+  },
+  "device.deny": (p) => {
+    if (p.ticket === "") throw new FixtureError("Ask again to deny this device", "fresh_required");
+    return {};
+  },
   "device.selection": (p, { world, device }) => {
     const current = device.selection;
     const projectCatalog = world.projects();
@@ -1562,6 +1800,22 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
   "terminal.close": (p, ctx) => terminalsOf(ctx).close(ctx.device.fingerprint, p),
   "desktop.updateStatus": (_p, { world }) => world.updateStatus(),
   "desktop.update": (p, { world }) => world.update(p.confirm === true),
+  "cloudSettings.get": (_p, { world }) => world.cloudSettings.state(),
+  "cloudSettings.update": (p, { world }) => cloudCall(() => world.cloudSettings.update(p)),
+  "cloudSettings.removePlan": (p, { world }) => cloudCall(() => world.cloudSettings.removePlan(p.accountId)),
+  "cloudSettings.removeAccount": (p, { world }) => cloudCall(() => world.cloudSettings.removeAccount(p.accountId, p.planId, p.deleteSandboxes)),
   "workflows.list": (_p, { world }) => workflowsList(world.now()),
+  // A calm machine with one heavy build, so the footer chip and its list have something to show.
+  "host.health": (_p, { world }) => ({
+    cpuPercent: 34.2,
+    memory: { usedBytes: 9_400_000_000, totalBytes: 17_179_869_184 },
+    load: [2.1, 1.8, 1.6],
+    highUsage: { active: false, reasons: [] },
+    processes: [...world.sessions.keys()]
+      .filter((id) => !id.startsWith("mono:"))
+      .slice(0, 1)
+      .map((sessionId) => ({ pid: 4242, name: "cargo", sessionId, cpuPercent: 180.5, memoryBytes: 900_000_000, agent: false })),
+    intervalMs: 3000,
+  }),
   "workflows.runs": (p, { world }) => workflowRuns(p.workflowId, world.now(), [...world.sessions.keys()].filter((id) => !id.startsWith("mono:")).slice(0, 2)),
 };

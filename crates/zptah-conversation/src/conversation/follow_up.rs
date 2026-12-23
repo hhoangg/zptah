@@ -273,7 +273,15 @@ impl Conversation {
             );
             self.follow_ups.state.messages.push(message);
         }
-        self.summary.has_messages = !self.transcript.read(cx).source_rows().is_empty() || send;
+        // A session with a provider conversation is not blank even without stored rows: a
+        // session created by the removed terminal mode has only that id. A new chat has none.
+        self.summary.has_messages = !self.transcript.read(cx).source_rows().is_empty()
+            || send
+            || self
+                .summary
+                .provider_id
+                .as_deref()
+                .is_some_and(|id| !id.trim().is_empty());
         self.transcript
             .update(cx, |view, cx| view.set_saved_draft(None, cx));
         self.save_follow_ups(cx);

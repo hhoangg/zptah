@@ -26,6 +26,16 @@ export const FULL_ACCESS_DISPLAY = {
   hint: "This browser cannot turn full access on or off.",
 } as const;
 
+/** Full access as a choice: only on a Mono's own chat, after a warning and a passkey (capability `monoFullAccess`). */
+export const FULL_ACCESS_CHOICE = {
+  label: "Full access",
+  hint: "Runs every command and file change without asking. Needs your passkey.",
+} as const;
+
+/** The warning shown before a Mono's chat is set to Full access from this browser. */
+export const FULL_ACCESS_WARNING =
+  "With Full access this Mono and the sessions it runs act without asking first: any command, any file change, network access. A prompt injection in something it reads could make it do harm. Turn it on only for a Mono you trust, and lower it when you are done. The computer shows a notice and records the change.";
+
 /**
  * Shown under the modes this browser may pick. Full access is deliberately not one of them: the desktop refuses
  * it from every remote device, whatever its permission (`remote_access` in mobile_host.rs, H-03).

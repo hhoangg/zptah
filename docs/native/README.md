@@ -160,7 +160,7 @@ PowerShell (`powershell.exe`), with `COMSPEC`/`cmd.exe` as the fallback. A `SHEL
 environment variable pointing to an installed native executable overrides this
 order. Missing executables and Unix-only shell paths are ignored.
 
-Provider CLI paths can be changed in Settings → Providers. CLI authentication
+Provider CLI paths can be changed in Settings → Providers & accounts. CLI authentication
 continues to use each provider's existing sign-in.
 
 ## Checks and fixtures

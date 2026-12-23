@@ -15,12 +15,71 @@ use gpui::{Div, Stateful};
 use monocode_core::mono::browser::ardia;
 use monocode_core::mono::browser::ardia::{ArdiaProfile, Readiness, Report};
 use monocode_core::mono::browser::copy;
+#[cfg(not(any(test, feature = "test-support")))]
+use monocode_core::mono::browser::sites::rules;
+use monocode_core::mono::browser::sites::rules::{ToolStatus, YtDlp};
 use monocode_core::mono::browser::{self, AuditEntry, BrowserLevel, MonoBrowser, MonoBrowserStore};
 use std::sync::Arc;
 
 /// The trust levels a user can choose. `Ask every` and `Autonomous` are gone from the page; a
 /// stored legacy level already reads as `Act for me`. `Full auto` is chosen only through the
 /// warning below it ([`Monos::browser_set_trust`]).
+/// One of a Mono's origin lists on its Browser page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OriginList {
+    /// Never opened.
+    Blocked,
+    /// When any are listed, only these may be used (a restriction, nothing more).
+    Allowed,
+    /// Fully automatic: no approval card there except a payment (`trusted_sites`).
+    Trusted,
+}
+
+impl OriginList {
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Blocked => "blocked",
+            Self::Allowed => "allowed",
+            Self::Trusted => "trusted",
+        }
+    }
+    fn input_key(self) -> &'static str {
+        match self {
+            Self::Blocked => "browser-blocked-add",
+            Self::Allowed => "browser-allowed-add",
+            Self::Trusted => "browser-trusted-add",
+        }
+    }
+    fn add_id(self) -> &'static str {
+        match self {
+            Self::Blocked => "mono-browser-blocked-add",
+            Self::Allowed => "mono-browser-allowed-add",
+            Self::Trusted => "mono-browser-trusted-add",
+        }
+    }
+    fn note(self) -> &'static str {
+        match self {
+            Self::Blocked => {
+                "Blocked origins: the Mono never opens these. Banking and payment sites are not blocked by default: zptah asks before a risky step there."
+            }
+            Self::Allowed => {
+                "Allowed origins. When any are listed, only these may be used. This only limits where the Mono may go: it does not stop approval cards (see Trusted sites)."
+            }
+            Self::Trusted => TRUSTED_NOTE,
+        }
+    }
+    fn of(self, b: &mut MonoBrowser) -> &mut Vec<String> {
+        match self {
+            Self::Blocked => &mut b.blocked_origins,
+            Self::Allowed => &mut b.allowed_origins,
+            Self::Trusted => &mut b.trusted_origins,
+        }
+    }
+}
+
+/// The note of a Mono's trusted sites card.
+pub const TRUSTED_NOTE: &str = "Trusted sites (fully automatic): this Mono does every browser step on these without an approval card, including deleting, account-security changes, banking sites and steps that text on another site may be steering. A payment still asks you, and so do your own ask rules, the Mono asking you directly, saving a flow and a flow that also acts on a site you did not trust. Sites trusted for all Monos (Settings > Browser > Trusted sites) count too. Add only sites you fully trust.";
+
 pub const CHOICES: [BrowserLevel; 3] = [
     BrowserLevel::ReadOnly,
     BrowserLevel::Act,
@@ -150,6 +209,17 @@ pub trait BrowserOps: Send + Sync {
     /// Stop on the "Working in Ardia" row: ends the browser work of the conversation's turn.
     /// Non-blocking, safe on the UI thread.
     fn stop_browser(&self, mono_id: &str, conversation: i64);
+    /// Whether `yt-dlp` is installed (runs `yt-dlp --version`: call it off the UI thread).
+    fn site_tools(&self) -> ToolStatus {
+        ToolStatus {
+            ytdlp: YtDlp::Missing,
+        }
+    }
+    /// Runs the check of a bundled site adapter on its public channel and records its health
+    /// (a network read: call it off the UI thread).
+    fn site_check(&self, _command: &str) -> Result<(), String> {
+        Err("Checks are not available here.".into())
+    }
 }
 #[cfg(not(any(test, feature = "test-support")))]
 struct RealOps;
@@ -185,6 +255,12 @@ impl BrowserOps for RealOps {
     }
     fn uploads_available(&self) -> bool {
         monocode_core::mono::browser::uploads_available()
+    }
+    fn site_tools(&self) -> ToolStatus {
+        rules::local_tool_status()
+    }
+    fn site_check(&self, command: &str) -> Result<(), String> {
+        rules::check_bundled(command).map(|_| ())
     }
 }
 
@@ -240,6 +316,7 @@ fn default_ops() -> Arc<dyn BrowserOps> {
 pub struct BrowserUi {
     pub(super) ops: Arc<dyn BrowserOps>,
     pub ardia: super::browser_ardia::ArdiaUi,
+    pub sites: super::browser_sites::SitesUi,
     pub(super) audit: Vec<AuditEntry>,
     pub(super) select: Option<Choices<String>>,
     pub(super) profile_anchor: AnchorSlot,
@@ -249,12 +326,15 @@ pub struct BrowserUi {
     pub(super) confirm_full_auto: bool,
     /// The profiles Ardia listed when a web device last read the browser settings.
     pub(super) remote_profiles: Vec<ArdiaProfile>,
+    /// The error of the Trusted sites page for all Monos (an origin that could not be read).
+    pub(super) trusted_error: Option<String>,
 }
 impl BrowserUi {
     pub(super) fn new() -> Self {
         Self {
             ops: default_ops(),
             ardia: Default::default(),
+            sites: Default::default(),
             audit: Vec::new(),
             select: None,
             profile_anchor: AnchorSlot::default(),
@@ -262,6 +342,7 @@ impl BrowserUi {
             approval: super::browser_approval::ApprovalUi::new(),
             confirm_full_auto: false,
             remote_profiles: Vec::new(),
+            trusted_error: None,
         }
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -330,6 +411,8 @@ impl Monos {
             .unwrap_or_default();
         self.browser_ardia_load_idle(cx);
         self.browser_ardia_refresh(cx);
+        self.browser_sites_load();
+        self.browser_sites_refresh(cx);
         cx.notify();
     }
 
@@ -468,26 +551,15 @@ impl Monos {
         self.browser_refresh(cx);
     }
 
-    pub fn browser_add_origin(&mut self, allowed: bool, cx: &mut Context<Self>) {
-        let key = if allowed {
-            "browser-allowed-add"
-        } else {
-            "browser-blocked-add"
-        };
+    pub fn browser_add_origin(&mut self, list: OriginList, cx: &mut Context<Self>) {
+        let key = list.input_key();
         let text = self.value(key, cx);
         if text.trim().is_empty() {
             return;
         }
         match browser::normalize_origin(&text) {
             Ok(origin) => {
-                self.browser_edit(cx, |b| {
-                    let list = if allowed {
-                        &mut b.allowed_origins
-                    } else {
-                        &mut b.blocked_origins
-                    };
-                    list.push(origin);
-                });
+                self.browser_edit(cx, |b| list.of(b).push(origin));
                 if let Some(input) = self.fields.get(key).cloned() {
                     input.update(cx, |f, cx| f.set_text(String::new(), cx));
                 }
@@ -499,13 +571,14 @@ impl Monos {
         }
     }
 
-    pub fn browser_remove_origin(&mut self, allowed: bool, index: usize, cx: &mut Context<Self>) {
+    pub fn browser_remove_origin(
+        &mut self,
+        list: OriginList,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
         self.browser_edit(cx, |b| {
-            let list = if allowed {
-                &mut b.allowed_origins
-            } else {
-                &mut b.blocked_origins
-            };
+            let list = list.of(b);
             if index < list.len() {
                 list.remove(index);
             }
@@ -514,15 +587,15 @@ impl Monos {
 
     fn browser_origin_card(
         &mut self,
-        allowed: bool,
+        list: OriginList,
         origins: &[String],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let kind: &'static str = if allowed { "allowed" } else { "blocked" };
-        let key = format!("browser-{kind}-add");
+        let kind = list.kind();
+        let key = list.input_key();
         let input = self.field(
-            &key,
+            key,
             "Add an origin, for example https://example.com",
             String::new(),
             false,
@@ -531,7 +604,7 @@ impl Monos {
         if self.field_blurs.insert(input.entity_id()) {
             self.observations.push(
                 cx.subscribe(&input, move |this, _, _: &input::Submitted, cx| {
-                    this.browser_add_origin(allowed, cx)
+                    this.browser_add_origin(list, cx)
                 }),
             );
         }
@@ -555,32 +628,34 @@ impl Monos {
                         .debug_selector(move || remove.clone())
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.browser_remove_origin(allowed, ix, cx)
+                            this.browser_remove_origin(list, ix, cx)
                         })),
                 )
         });
-        let mut footer = div().flex().items_center().gap_2().px_3().py_2().child(
-            div()
-                .id(SharedString::from(format!("mono-browser-{kind}-input")))
-                .flex_1()
-                .min_w_0()
-                .h(px(28.))
-                .px_2()
-                .flex()
-                .items_center()
-                .rounded_md()
-                .border_1()
-                .border_color(content(0.1))
-                .child(input),
-        );
-        footer = footer.child(
-            if allowed {
-                action("mono-browser-allowed-add", "Add")
-            } else {
-                action("mono-browser-blocked-add", "Add")
-            }
-            .on_click(cx.listener(move |this, _, _, cx| this.browser_add_origin(allowed, cx))),
-        );
+        let footer = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .child(
+                div()
+                    .id(SharedString::from(format!("mono-browser-{kind}-input")))
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(28.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(content(0.1))
+                    .child(input),
+            )
+            .child(
+                action(list.add_id(), "Add")
+                    .on_click(cx.listener(move |this, _, _, cx| this.browser_add_origin(list, cx))),
+            );
         card()
             .child(
                 div()
@@ -588,11 +663,7 @@ impl Monos {
                     .pt_2()
                     .text_size(px(12.))
                     .text_color(content(0.45))
-                    .child(if allowed {
-                        "Allowed origins. When any are listed, only these may be used."
-                    } else {
-                        "Blocked origins: the Mono never opens these. Banking and payment sites are not blocked by default: zptah asks before a risky step there."
-                    }),
+                    .child(list.note()),
             )
             .children(rows)
             .child(footer)
@@ -643,6 +714,8 @@ impl Monos {
             sections.extend(self.browser_approval_cards(mono, &setting, cx));
             sections.push(self.browser_audit_card());
         }
+        // Last, so the settings above stay in view: the list is read only.
+        sections.push(hard_rules_card());
         div()
             .id("mono-browser-page")
             .debug_selector(|| "mono-browser-page".into())
@@ -680,8 +753,12 @@ impl Monos {
             .into_iter()
             .map(|trust| trust_row(trust, setting_.trust == trust, cx))
             .collect();
-        let blocked = self.browser_origin_card(false, &setting_.blocked_origins, window, cx);
-        let allowed = self.browser_origin_card(true, &setting_.allowed_origins, window, cx);
+        let blocked =
+            self.browser_origin_card(OriginList::Blocked, &setting_.blocked_origins, window, cx);
+        let allowed =
+            self.browser_origin_card(OriginList::Allowed, &setting_.allowed_origins, window, cx);
+        let trusted =
+            self.browser_origin_card(OriginList::Trusted, &setting_.trusted_origins, window, cx);
         div()
             .flex()
             .flex_col()
@@ -737,6 +814,7 @@ impl Monos {
             )
             .child(blocked)
             .child(allowed)
+            .child(trusted)
             .into_any_element()
     }
 
@@ -793,4 +871,45 @@ impl Monos {
             let _ = store.delete_mono(id);
         }
     }
+}
+
+/// The hard rules every Mono keeps (`mono::autonomy::HARD_RULES`), as text: no setting changes them.
+/// Saved passwords and codes are in Settings > Vault.
+fn hard_rules_card() -> AnyElement {
+    let rules = monocode_core::mono::autonomy::HARD_RULES
+        .iter()
+        .map(|rule| {
+            let id = rule.id;
+            div()
+                .debug_selector(move || format!("mono-hard-rule-{id}"))
+                .px_3()
+                .py_1()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(content(0.85))
+                        .child(rule.title),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(content(0.5))
+                        .child(rule.enforced),
+                )
+        });
+    div()
+        .id("mono-hard-rules")
+        .debug_selector(|| "mono-hard-rules".into())
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(heading(
+            "Hard rules",
+            Some("Every Mono keeps these, at every browser level."),
+        ))
+        .child(card().py_1().children(rules))
+        .into_any_element()
 }

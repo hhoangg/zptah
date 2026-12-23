@@ -1,0 +1,40 @@
+schema = 1
+command = "devto.tag"
+version = "1.0.0"
+summary = "The latest DEV articles with a tag: title, author, reactions, comments and link"
+origins = ["dev.to"]
+login = "none"
+channel = ["public"]
+required = ["id", "title"]
+
+[limit]
+default = 20
+max = 50
+
+[args.tag]
+type = "string"
+pattern = '[a-z0-9]{1,30}'
+description = "The tag, lower case, such as rust"
+
+[public]
+kind = "http"
+url = "https://dev.to/api/articles?tag={tag}&per_page={limit}"
+select = "$[*]"
+map = { author = "$.user.username", reactions = "$.public_reactions_count", comments = "$.comments_count", reading_time = "$.reading_time_minutes", published = "$.published_at", tags = "$.tag_list" }
+
+[fields]
+id = "int"
+title = "string"
+description = "string"
+author = "string"
+reactions = "int"
+comments = "int"
+reading_time = "int"
+published = "datetime"
+tags = "list"
+url = "url"
+
+[check]
+args = { tag = "rust" }
+min_count = 3
+required = ["id", "title", "url"]

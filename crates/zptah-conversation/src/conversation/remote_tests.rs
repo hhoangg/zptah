@@ -2235,7 +2235,7 @@ fn the_panel_link_is_known_only_after_the_workspace_answered_or_failed(cx: &mut 
 }
 
 /// A user's own machine keeps the manual Upgrade copy; a cloud workspace updates itself at
-/// connect, so it never points at Connections settings.
+/// connect, so it never points at Settings > Remote.
 #[gpui::test]
 fn the_host_update_copy_differs_for_cloud_and_user_machines(cx: &mut TestAppContext) {
     use crate::cloud_wake::fakes::{
@@ -2247,7 +2247,7 @@ fn the_host_update_copy_differs_for_cloud_and_user_machines(cx: &mut TestAppCont
             assert_eq!(view.cloud_noun(), None);
             assert_eq!(
                 view.host_update_copy("use Plan mode"),
-                "Update zptah Host in Connections settings to use Plan mode."
+                "Update zptah Host in Settings > Remote to use Plan mode."
             );
         })
     });
@@ -2265,7 +2265,7 @@ fn the_host_update_copy_differs_for_cloud_and_user_machines(cx: &mut TestAppCont
                 copy,
                 "zptah Host will be updated on the next connect. Then you can use Plan mode."
             );
-            assert!(!copy.contains("Connections settings"));
+            assert!(!copy.contains("Connections settings") && !copy.contains("Settings > Remote"));
         })
     });
 }

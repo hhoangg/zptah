@@ -60,7 +60,7 @@ const READY_NOTE: &str =
     "Checked when this tab opens. Every start checks sign-in and the Docker account again.";
 /// Shown when an edit changed what a checklist was computed for.
 const READY_CHANGED: &str = "Changed: Check again";
-const REPLACE_CONFIRM: &str = "Discard changes and open Settings > Cloud?";
+const REPLACE_CONFIRM: &str = "Discard changes and open Settings > Remote?";
 
 pub use crate::accounts::claude_accounts;
 
@@ -76,7 +76,7 @@ pub enum Event {
     Resized,
     /// Run a fix in a terminal; call [`CloudSettings::fix_finished`] when it ends.
     Fix(FixSlot),
-    /// The Docker account's token must be replaced: open Settings > Cloud.
+    /// The Docker account's token must be replaced: open Settings > Remote.
     ReplaceDockerToken,
 }
 

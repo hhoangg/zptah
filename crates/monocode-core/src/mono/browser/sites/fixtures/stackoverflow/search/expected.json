@@ -1,0 +1,40 @@
+[
+  {
+    "id": 4000001,
+    "title": "Fighting with the borrow checker",
+    "score": 12,
+    "answers": 2,
+    "views": 666,
+    "answered": true,
+    "accepted_answer": 3000001,
+    "tags": ["rust", "borrow-checker"],
+    "author": "Ada Example",
+    "created_utc": 1796800000,
+    "link": "https://stackoverflow.com/questions/4000001/fighting-with-the-borrow-checker"
+  },
+  {
+    "id": 4000002,
+    "title": "Why doesn&#39;t the borrow checker accept this loop?",
+    "score": 0,
+    "answers": 0,
+    "views": 324,
+    "answered": false,
+    "tags": ["rust", "lifetime", "borrow-checker"],
+    "author": "bob_s",
+    "created_utc": 1796950000,
+    "link": "https://stackoverflow.com/questions/4000002/why-doesn-t-the-borrow-checker-accept-this-loop"
+  },
+  {
+    "id": 4000003,
+    "title": "Mutable borrow in a struct method",
+    "score": 85,
+    "answers": 4,
+    "views": 12800,
+    "answered": true,
+    "accepted_answer": 3000003,
+    "tags": ["rust"],
+    "author": "Cy &amp; Co",
+    "created_utc": 1790000000,
+    "link": "https://stackoverflow.com/questions/4000003/mutable-borrow-in-a-struct-method"
+  }
+]

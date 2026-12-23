@@ -1,0 +1,4 @@
+{
+  "channel": "public",
+  "url": "https://api.openalex.org/works?search=parser&per-page=10&select=id,doi,title,publication_year,cited_by_count,authorships,primary_location,open_access,type"
+}

@@ -202,7 +202,7 @@ M=crates/monocode-gpui/Cargo.toml
 cargo fmt --manifest-path $M --all --check
 cargo clippy --locked --manifest-path $M --workspace --all-targets --profile native-dev -- -D warnings
 cargo test   --locked --manifest-path $M -p monocode-core --profile native-dev
-cargo test   --locked --manifest-path $M -p monocode-gpui --profile native-dev -- --test-threads=1
+cargo test   --locked --manifest-path $M -p zptah-shell --profile native-dev -- --test-threads=1
 ```
 
 Core fmt/clippy/tests are what the `native.yml` core job runs on Linux. For GPUI, `native.yml`
@@ -255,7 +255,7 @@ toolchain and libraries, and reports a missing token as a warning.
 
 A running workspace costs money whether or not anyone uses it. A Docker sandbox bills per runtime
 second (after the credit, to the card) until its runtime limit ends it, and a session that is
-finished or forgotten leaves it running. **Settings > Cloud > Cost control** makes the app stop such
+finished or forgotten leaves it running. The auto-stop rows in the **Settings > Remote** Docker Sandbox and GitHub Codespaces cards make the app stop such
 a workspace. It only ever **stops**: nothing is deleted, the state is kept, and the session shows the
 usual Stopped state with Resume. The next message you send resumes it, exactly as after a manual Stop.
 

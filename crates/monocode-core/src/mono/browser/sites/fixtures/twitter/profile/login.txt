@@ -1,0 +1,4 @@
+- main
+  - heading "Sign in to X" [level=1]
+  - StaticText "People on X are the first to know."
+  - link "Create account" [ref=e5]

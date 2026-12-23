@@ -223,5 +223,60 @@ pub fn apply(
     Ok(RemovalOutcome::Done(report))
 }
 
+fn count(n: usize, noun: &str) -> String {
+    match (n, noun.ends_with('x')) {
+        (1, _) => format!("1 {noun}"),
+        (_, true) => format!("{n} {noun}es"),
+        _ => format!("{n} {noun}s"),
+    }
+}
+
+/// What removing the account does, one line each, from what the plan found. Sandboxes whose
+/// records are stale (gone from the cloud) are counted with the others in the line that says
+/// their records and sessions are removed. `project_label` names a project cwd for display (the
+/// desktop shows folder names). One text for the desktop dialog and the web confirmation.
+pub fn consequences(
+    docker_id: &str,
+    plan: &RemovalPlan,
+    project_label: &dyn Fn(&str) -> String,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    if !plan.projects.is_empty() {
+        let names: Vec<String> = plan.projects.iter().map(|cwd| project_label(cwd)).collect();
+        lines.push(format!(
+            "{} will be reset to no Docker account: {}.",
+            count(plan.projects.len(), "project"),
+            names.join(", ")
+        ));
+    }
+    if !plan.live.is_empty() {
+        let names: Vec<&str> = plan.live.iter().map(|s| s.name.as_str()).collect();
+        lines.push(format!(
+            "{} still exist on the cloud: {}. They keep running and billing under {docker_id} and can no longer be managed from zptah. Delete them first to avoid that.",
+            count(plan.live.len(), "sandbox"),
+            names.join(", ")
+        ));
+    }
+    if !plan.unchecked.is_empty() {
+        lines.push(format!(
+            "Could not check the cloud, so these sandboxes may still exist and keep billing under {docker_id}: {}.{}",
+            plan.unchecked.join(", "),
+            plan.check_error
+                .as_deref()
+                .map(|e| format!(" ({e})"))
+                .unwrap_or_default()
+        ));
+    }
+    let records = plan.live.len() + plan.unchecked.len() + plan.stale.len();
+    if records > 0 {
+        lines.push(format!(
+            "{} and their sessions are removed from zptah.",
+            count(records, "sandbox record")
+        ));
+    }
+    lines.push(format!("The stored token of {docker_id} is deleted."));
+    lines
+}
+
 #[cfg(test)]
 mod tests;

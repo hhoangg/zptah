@@ -1,5 +1,5 @@
 //! The session of a step, shown beside the canvas in Runs mode. A click on a session card that has
-//! started opens the session's own chat view (or its own terminal pane) in the right column in
+//! started opens the session's own chat view in the right column in
 //! place of the inspector. The view is the shell's entity for that session, drawn the way the Mono
 //! panel draws one; nothing is copied. A bar over it names the step and offers what the step
 //! allows: Continue and Fail step while it waits for the user.
@@ -66,7 +66,7 @@ pub fn dragged_width(from: f32, start: f32, x: f32) -> f32 {
 
 impl Monos {
     /// The session the Workflows board shows now, which the shell counts as on screen (so its
-    /// history is not trimmed while watched) and keeps a terminal step's CLI alive for.
+    /// history is not trimmed while watched).
     pub fn workflow_hosted_session(&self) -> Option<i64> {
         if !self.wf.open || self.wf.focus_canvas {
             return None;
@@ -264,7 +264,7 @@ impl Monos {
     }
 
     /// Stop step: the turn of the step's session stops, which fails the step as it does when the
-    /// user stops it from the session itself; a terminal step ends with its CLI.
+    /// user stops it from the session itself.
     fn run_stop_step(&mut self, persisted: &str, cx: &mut Context<Self>) {
         let Some(workflows) = self.workflows_entity.as_ref().and_then(|w| w.upgrade()) else {
             return;

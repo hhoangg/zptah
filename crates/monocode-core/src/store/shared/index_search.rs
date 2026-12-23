@@ -23,7 +23,7 @@ impl Store {
     /// Changes whenever a session's saved transcript changes, without reading
     /// any block content: the edit time, the stored size, and for indexed
     /// Monos the number and last sequence of their blocks.
-    fn shared_fingerprints(&self) -> Result<HashMap<String, String>, String> {
+    pub(super) fn shared_fingerprints(&self) -> Result<HashMap<String, String>, String> {
         let mut monos: HashMap<String, (i64, i64)> = HashMap::new();
         if has_table(&self.conn, "mono_blocks")? {
             let mut query = sql(self.conn.prepare(
@@ -96,6 +96,32 @@ impl Store {
         Ok((messages, capped))
     }
 
+    /// Brings one session's cached messages up to date when its fingerprint changed since it
+    /// was indexed. Returns its persisted id.
+    pub(super) fn shared_index_session(
+        &self,
+        index: &Index,
+        docs: &mut HashMap<String, Doc>,
+        fingerprints: &HashMap<String, String>,
+        id: i64,
+    ) -> Result<String, String> {
+        let original = self.persisted_session_id(id)?;
+        let fingerprint = fingerprints.get(&original).cloned().unwrap_or_default();
+        if docs
+            .get(&original)
+            .is_none_or(|d| d.fingerprint != fingerprint)
+        {
+            let (messages, capped) = self.shared_index_messages(id)?;
+            let doc = Doc {
+                fingerprint,
+                capped,
+            };
+            index.replace(&original, &doc, &messages)?;
+            docs.insert(original.clone(), doc);
+        }
+        Ok(original)
+    }
+
     /// Message hits and the truncation flag, in session recency order. Errors
     /// mean the cache is unusable and the caller should scan directly.
     pub(super) fn shared_indexed_search(
@@ -110,27 +136,21 @@ impl Store {
         let mut keep = HashSet::new();
         let mut searchable = Vec::new();
         for summary in summaries {
-            if summary.archived || !summary.has_messages {
+            if !summary.has_messages {
                 continue;
             }
-            let original = self.persisted_session_id(summary.id)?;
-            keep.insert(original.clone());
+            // An archived session is not searched here, but `recall.search` indexes it: keep
+            // what is cached so the two do not rebuild each other's rows.
+            if summary.archived {
+                keep.insert(self.persisted_session_id(summary.id)?);
+                continue;
+            }
             if cancel.load(Ordering::Acquire) {
                 return Ok((Vec::new(), false));
             }
-            let fingerprint = fingerprints.get(&original).cloned().unwrap_or_default();
-            if docs
-                .get(&original)
-                .is_none_or(|d| d.fingerprint != fingerprint)
-            {
-                let (messages, capped) = self.shared_index_messages(summary.id)?;
-                let doc = Doc {
-                    fingerprint,
-                    capped,
-                };
-                index.replace(&original, &doc, &messages)?;
-                docs.insert(original.clone(), doc);
-            }
+            let original =
+                self.shared_index_session(&index, &mut docs, &fingerprints, summary.id)?;
+            keep.insert(original.clone());
             searchable.push((summary, original));
         }
         index.retain(&keep)?;

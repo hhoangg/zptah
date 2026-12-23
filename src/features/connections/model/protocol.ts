@@ -161,7 +161,13 @@ export type HostCommand =
       modelSettings: Record<string, string>;
       runtimeMode: RuntimeMode;
     }
-  | { type: "compact"; commandId: string; sessionId: string }
+  | {
+      type: "compact";
+      commandId: string;
+      sessionId: string;
+      /** False when the app's "Claude Code hooks" switch is off. */
+      claudeHooks?: boolean;
+    }
   | {
       type: "send";
       commandId: string;
@@ -171,6 +177,8 @@ export type HostCommand =
       intent?: "default" | "plan" | "build";
       draftBlockId?: string;
       planBlockId?: string;
+      /** False when the app's "Claude Code hooks" switch is off. */
+      claudeHooks?: boolean;
     }
   | {
       type: "draft";

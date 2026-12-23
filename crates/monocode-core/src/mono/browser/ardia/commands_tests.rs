@@ -33,10 +33,11 @@ const OLD_READ: [&str; 14] = [
     "flow_show",
 ];
 /// The old act group.
-const OLD_ACT: [&str; 10] = [
+const OLD_ACT: [&str; 11] = [
     "browser_click",
     "browser_type",
     "browser_fill",
+    "browser_fill_secret",
     "browser_press",
     "browser_select",
     "browser_check",
@@ -254,6 +255,9 @@ fn every_row_has_one_handler_and_every_handler_has_one_row() {
         ReadTool::Scroll,
         ReadTool::FlowList,
         ReadTool::FlowShow,
+        ReadTool::SiteList,
+        ReadTool::SiteRead,
+        ReadTool::SiteCheck,
     ];
     for tool in all {
         match tool {
@@ -270,16 +274,19 @@ fn every_row_has_one_handler_and_every_handler_has_one_row() {
             | ReadTool::Errors
             | ReadTool::Scroll
             | ReadTool::FlowList
-            | ReadTool::FlowShow => {}
+            | ReadTool::FlowShow
+            | ReadTool::SiteList
+            | ReadTool::SiteRead
+            | ReadTool::SiteCheck => {}
         }
         assert_eq!(count(Handler::Read(tool)), 1, "{tool:?}");
     }
     assert_eq!(
         ROWS.iter().filter(|r| r.handler == Handler::Act).count(),
-        8,
+        9,
         "the element actions"
     );
-    assert_eq!(ROWS.len(), all.len() + 8 + 2 + POINTER.len() + 1);
+    assert_eq!(ROWS.len(), all.len() + 9 + 2 + POINTER.len() + 1);
     // Every row is found by its own name, and aliases do not collide with names or each other.
     let mut seen: BTreeSet<&str> = names.clone();
     for r in ROWS {
@@ -369,8 +376,13 @@ fn the_level_table_holds_for_every_row_and_level() {
     use LevelRule::{AlwaysAsk, Deny, Risk, Run};
     let expect = |tool: &str| -> [LevelRule; 3] {
         match tool {
-            "browser_upload" | "flow_save" | APPROVAL_TOOL => [Deny, AlwaysAsk, AlwaysAsk],
+            "flow_save" | APPROVAL_TOOL => [Deny, AlwaysAsk, AlwaysAsk],
+            // Full auto answers an upload itself after the file checks; Act always asks.
+            "browser_upload" => [Deny, AlwaysAsk, Risk],
             t if OLD_READ.contains(&t) => [Run, Run, Run],
+            // The structured site reads: read-only adapters, refused (never carded) when the flow
+            // classifier finds anything.
+            "site_list" | "site_read" | "site_check" => [Run, Run, Run],
             t if OLD_ACT.contains(&t) || POINTER.contains(&t) => [Deny, Risk, Risk],
             t => panic!("no expectation for {t}"),
         }

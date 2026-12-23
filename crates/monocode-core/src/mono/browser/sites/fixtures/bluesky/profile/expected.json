@@ -1,0 +1,12 @@
+[
+  {
+    "did": "did:plc:abcdefghijklmnopqrstuvwx",
+    "handle": "ada.example.com",
+    "name": "Ada Example",
+    "description": "Writes parsers.\nOpinions are my own.",
+    "followers": 3120,
+    "following": 215,
+    "posts": 936,
+    "created": "2024-05-02T10:00:00.000Z"
+  }
+]

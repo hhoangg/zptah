@@ -148,39 +148,6 @@ impl SessionMode {
     }
 }
 
-/// How a session node is shown.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SessionSurface {
-    #[default]
-    Chat,
-    /// The provider's own CLI in a terminal pane (core `Surface::Tui`).
-    Terminal,
-}
-
-impl SessionSurface {
-    pub const ALL: [(&str, Self); 2] = [("chat", Self::Chat), ("terminal", Self::Terminal)];
-    /// Absent means `chat`; None for a value that is not a surface.
-    pub fn parse(text: Option<&str>) -> Option<Self> {
-        match text {
-            None => Some(Self::Chat),
-            Some(text) => Self::ALL
-                .iter()
-                .find(|(name, _)| *name == text)
-                .map(|(_, surface)| *surface),
-        }
-    }
-    pub fn is_terminal(self) -> bool {
-        self == Self::Terminal
-    }
-    /// The surface the app opens the session in.
-    pub fn core(self) -> crate::surface::Surface {
-        match self {
-            Self::Chat => crate::surface::Surface::Chat,
-            Self::Terminal => crate::surface::Surface::Tui,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Checkout {
@@ -680,7 +647,8 @@ pub enum NodeKind {
         /// so validation can name a value it does not know; see `SessionMode`.
         #[serde(skip_serializing_if = "Option::is_none")]
         mode: Option<String>,
-        /// `chat` (default) or `terminal`; see `SessionSurface`.
+        /// Legacy: older versions could open a step in a terminal (`terminal`). Kept as
+        /// written so a saved file round-trips, but every step runs as a chat now.
         #[serde(skip_serializing_if = "Option::is_none")]
         surface: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -787,15 +755,6 @@ impl NodeKind {
         match self {
             Self::Session { mode, .. } => SessionMode::parse(mode.as_deref()).unwrap_or_default(),
             _ => SessionMode::Auto,
-        }
-    }
-    /// A session node's surface; `chat` for anything else, and for a value validation reports.
-    pub fn session_surface(&self) -> SessionSurface {
-        match self {
-            Self::Session { surface, .. } => {
-                SessionSurface::parse(surface.as_deref()).unwrap_or_default()
-            }
-            _ => SessionSurface::Chat,
         }
     }
     /// A session node's access id as it runs: the default when unset or not known.

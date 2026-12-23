@@ -1,0 +1,29 @@
+[
+  {
+    "id": 3000001,
+    "body": "The returned reference borrows `v`, so you cannot push after taking it.\n\nPush first, then borrow:\n\n    v.push(String::new());\n    let first = &amp;v[0];",
+    "score": 24,
+    "accepted": true,
+    "author": "bob_s",
+    "created_utc": 1796810000,
+    "link": "https://stackoverflow.com/questions/4000001/fighting-with-the-borrow-checker/3000001#3000001"
+  },
+  {
+    "id": 3000002,
+    "body": "You can also return an index instead of a reference.",
+    "score": 5,
+    "accepted": false,
+    "author": "Cy &amp; Co",
+    "created_utc": 1796820000,
+    "link": "https://stackoverflow.com/questions/4000001/fighting-with-the-borrow-checker/3000002#3000002"
+  },
+  {
+    "id": 3000004,
+    "body": "Clone the string if the cost is fine.",
+    "score": 1,
+    "accepted": false,
+    "author": "dee_f",
+    "created_utc": 1796830000,
+    "link": "https://stackoverflow.com/questions/4000001/fighting-with-the-borrow-checker/3000004#3000004"
+  }
+]

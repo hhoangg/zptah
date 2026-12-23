@@ -1,9 +1,9 @@
-//! Session `mode`, `surface` and `outputs`: reading, writing, validation, the review text and
+//! Session `mode`, the legacy `surface` and `outputs`: reading, writing, validation, the review text and
 //! the definition fingerprint that gates a Mono's changes.
 use super::fixtures::{json, workflow_from};
 use super::model::*;
 use super::ordered::Json;
-use super::validate::{validate_workflow, validate_workflow_on};
+use super::validate::validate_workflow;
 use super::yaml::{export_workflow, preview_import};
 use serde_json::{json as value, Value};
 
@@ -42,15 +42,15 @@ fn chain(middle: Vec<Value>) -> Workflow {
     )
 }
 
-fn messages(w: &Workflow, windows: bool) -> Vec<String> {
-    validate_workflow_on(w, windows)
+fn messages(w: &Workflow) -> Vec<String> {
+    validate_workflow(w)
         .into_iter()
         .map(|i| i.message)
         .collect()
 }
 
 fn has(w: &Workflow, phrase: &str) -> bool {
-    messages(w, false).iter().any(|m| m.contains(phrase))
+    messages(w).iter().any(|m| m.contains(phrase))
 }
 
 fn fields(w: &Workflow, id: &str) -> (Option<String>, Option<String>) {
@@ -68,7 +68,6 @@ fn a_session_defaults_to_auto_and_chat_and_writes_neither() {
     assert_eq!(fields(&w, "dev"), (None, None));
     let kind = &w.node("dev").unwrap().kind;
     assert_eq!(kind.session_mode(), SessionMode::Auto);
-    assert_eq!(kind.session_surface(), SessionSurface::Chat);
     let written = serde_json::to_value(w.node("dev").unwrap()).unwrap();
     assert!(written.get("mode").is_none() && written.get("surface").is_none());
 }
@@ -112,17 +111,7 @@ fn mode_and_surface_round_trip_through_json_and_yaml() {
 }
 
 #[test]
-fn surface_maps_to_the_core_surface() {
-    assert_eq!(SessionSurface::Chat.core(), crate::surface::Surface::Chat);
-    assert_eq!(
-        SessionSurface::Terminal.core(),
-        crate::surface::Surface::Tui
-    );
-    assert_eq!(
-        SessionSurface::parse(Some("terminal")),
-        Some(SessionSurface::Terminal)
-    );
-    assert_eq!(SessionSurface::parse(Some("tui")), None);
+fn session_modes_parse_by_name() {
     assert_eq!(
         SessionMode::parse(Some("waitForMe")),
         Some(SessionMode::WaitForMe)
@@ -159,7 +148,7 @@ fn a_declared_field_may_not_shadow_a_built_in() {
         "dev",
         value!({"outputs": {"verdict": {"type": "string"}}}),
     )]);
-    assert_eq!(messages(&ok, false), Vec::<String>::new());
+    assert_eq!(messages(&ok), Vec::<String>::new());
     // The reader leaves out a field whose name is not valid; one that got in is reported.
     let mut bad = ok.clone();
     if let NodeKind::Session { output, .. } = &mut bad.nodes[1].kind {
@@ -191,7 +180,7 @@ fn built_in_outputs_are_usable_in_templates_and_conditions() {
         })
         .to_string(),
     );
-    assert_eq!(messages(&w, false), Vec::<String>::new());
+    assert_eq!(messages(&w), Vec::<String>::new());
     let unknown = chain(vec![
         session("dev", value!({})),
         session("next", value!({"prompt": "{{dev.nothing}}"})),
@@ -200,94 +189,59 @@ fn built_in_outputs_are_usable_in_templates_and_conditions() {
 }
 
 #[test]
-fn reply_exists_only_on_chat_nodes() {
-    let w = chain(vec![
-        session("dev", value!({"surface": "terminal", "harness": "claude"})),
-        session("next", value!({"prompt": "{{dev.reply}}"})),
-    ]);
-    assert!(has(
-        &w,
-        "\"dev\" has no output field \"reply\" (only a chat session has a reply)"
-    ));
-    let ok = chain(vec![
-        session("dev", value!({"surface": "terminal", "harness": "claude"})),
-        session("next", value!({"prompt": "{{dev.branch}} {{dev.verdict}}"})),
-    ]);
-    assert_eq!(messages(&ok, false), Vec::<String>::new());
-}
-
-#[test]
-fn a_terminal_step_needs_claude_a_local_project_and_not_windows() {
+fn a_legacy_terminal_step_validates_and_runs_as_chat() {
+    // Older versions opened `surface: terminal` steps in the provider's own CLI. The key is
+    // still read, and written back unchanged, but the step is a plain chat step now: it has a
+    // reply, and no terminal-only limit applies to it.
     let terminal = |extra: Value| {
         let mut v = value!({"surface": "terminal"});
         for (k, x) in extra.as_object().unwrap() {
             v[k] = x.clone();
         }
-        chain(vec![session("dev", v)])
+        chain(vec![
+            session("dev", v),
+            session("next", value!({"prompt": "{{dev.reply}} {{dev.verdict}}"})),
+        ])
     };
-    assert_eq!(messages(&terminal(value!({})), false), Vec::<String>::new());
-    assert_eq!(
-        messages(&terminal(value!({"harness": "claude"})), false),
-        Vec::<String>::new()
-    );
-    assert!(has(
-        &terminal(value!({"harness": "codex"})),
-        "a terminal step runs Claude only"
-    ));
-    assert!(has(
-        &terminal(value!({"model": "codex:gpt-5"})),
-        "a terminal step runs Claude only, but the model belongs to \"codex\""
-    ));
-    assert!(has(
-        &terminal(value!({"target": {"kind": "codespace"}})),
-        "cannot have a cloud target"
-    ));
-    let on_windows = messages(&terminal(value!({})), true);
-    assert!(on_windows
-        .iter()
-        .any(|m| m.contains("not available on Windows")));
-    // A chat step has no such limit on any platform.
-    let chat = chain(vec![session("dev", value!({"harness": "codex"}))]);
-    assert_eq!(messages(&chat, true), Vec::<String>::new());
-}
-
-#[test]
-fn a_terminal_step_on_a_remote_project_is_refused_and_a_chat_step_is_not() {
-    let mut terminal = chain(vec![session("dev", value!({"surface": "terminal"}))]);
-    terminal.input_values.insert(
+    assert_eq!(messages(&terminal(value!({}))), Vec::<String>::new());
+    for extra in [
+        value!({"harness": "claude"}),
+        value!({"harness": "codex"}),
+        value!({"model": "codex:gpt-5"}),
+    ] {
+        assert_eq!(
+            messages(&terminal(extra.clone())),
+            Vec::<String>::new(),
+            "{extra}"
+        );
+    }
+    // A remote project is fine for a chat step.
+    let mut remote = terminal(value!({}));
+    remote.input_values.insert(
         "project",
         InputValue::String("remote://env/workspaces/app".into()),
     );
-    assert!(has(&terminal, "its project is on another machine"));
-    let mut chat = chain(vec![session("dev", value!({}))]);
-    chat.input_values.insert(
-        "project",
-        InputValue::String("remote://env/workspaces/app".into()),
-    );
-    assert_eq!(messages(&chat, false), Vec::<String>::new());
+    assert_eq!(messages(&remote), Vec::<String>::new());
+    // The legacy key survives a read and a write.
+    let w = terminal(value!({}));
+    assert_eq!(fields(&w, "dev").1.as_deref(), Some("terminal"));
+    assert!(export_workflow(&w).contains("surface: terminal"));
 }
 
 #[test]
-fn mode_and_surface_values_are_checked() {
+fn mode_values_are_checked() {
     assert!(has(
         &chain(vec![session("dev", value!({"mode": "later"}))]),
         "mode \"later\" is not valid"
-    ));
-    assert!(has(
-        &chain(vec![session("dev", value!({"surface": "tui"}))]),
-        "surface \"tui\" is not valid"
     ));
     let ok = chain(vec![session(
         "dev",
         value!({"mode": "waitForMe", "surface": "chat"}),
     )]);
-    assert_eq!(messages(&ok, false), Vec::<String>::new());
-    // The default platform check is the host's.
-    assert_eq!(validate_workflow(&ok), messages_default(&ok));
-}
-
-fn messages_default(w: &Workflow) -> Vec<super::validate::WorkflowIssue> {
-    validate_workflow_on(w, cfg!(windows))
+    assert_eq!(messages(&ok), Vec::<String>::new());
+    // Any `surface` is ignored: it is a legacy key.
+    let legacy = chain(vec![session("dev", value!({"surface": "tui"}))]);
+    assert_eq!(messages(&legacy), Vec::<String>::new());
 }
 
 #[test]
@@ -299,7 +253,7 @@ fn a_cloud_step_has_only_reply_and_session_id_built_ins() {
             value!({"prompt": "{{dev.reply}} {{dev.sessionId}} {{dev.verdict}}"}),
         ),
     ]);
-    assert_eq!(messages(&w, false), Vec::<String>::new());
+    assert_eq!(messages(&w), Vec::<String>::new());
     for field in ["worktree", "branch", "commit", "changedFiles", "diffStat"] {
         let bad = chain(vec![
             session("dev", value!({"target": {"kind": "codespace"}})),
@@ -310,28 +264,6 @@ fn a_cloud_step_has_only_reply_and_session_id_built_ins() {
             "{field}"
         );
     }
-}
-
-#[test]
-fn a_terminal_step_never_reuses_its_session() {
-    use super::engine::{next_actions, start_run, EngineAction};
-    let w = chain(vec![
-        session("dev", value!({"surface": "terminal", "reuseSession": true})),
-        session(
-            "review",
-            value!({"outputs": {"verdict": {"type": "string"}}}),
-        ),
-    ]);
-    // A plain run offers dev with no session to continue.
-    let run = start_run(&w, RunCaller::new(CallerKind::Manual, "start"), 1, "r");
-    let first = next_actions(&run);
-    assert!(matches!(
-        first.as_slice(),
-        [EngineAction::StartSession {
-            reuse_session_id: None,
-            ..
-        }]
-    ));
 }
 
 // --- the prompt a reviewer reads and the fingerprint ---------------------------------------
@@ -457,25 +389,4 @@ fn a_workflow_written_with_the_old_output_key_still_parses_and_is_written_as_out
     let written = serde_json::to_value(&w).unwrap();
     assert!(written["nodes"][1].get("outputs").is_some(), "{written}");
     assert!(written["nodes"][1].get("output").is_none(), "{written}");
-}
-
-#[test]
-fn terminal_problems_lists_every_reason_a_terminal_step_cannot_run() {
-    use super::validate::terminal_problems;
-    assert_eq!(
-        terminal_problems(Some("/work/app"), None, None, false, false),
-        Vec::<String>::new()
-    );
-    let all = terminal_problems(
-        Some("remote://env/workspaces/app"),
-        Some("codex"),
-        None,
-        true,
-        true,
-    );
-    assert_eq!(all.len(), 4, "{all:?}");
-    assert!(all[0].contains("cloud target"));
-    assert!(all[1].contains("another machine"));
-    assert!(all[2].contains("Windows"));
-    assert!(all[3].contains("runs Claude only"));
 }

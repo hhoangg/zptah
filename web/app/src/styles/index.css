@@ -10,3 +10,23 @@
 .auth-backdrop {
   background: radial-gradient(900px 380px at 50% -80px, rgba(77, 163, 245, 0.14), transparent 70%), #0a0a0a;
 }
+
+/* WebKit paints the area above the document (the status bar strip of the installed iOS app) with the html background,
+   not with theme-color. Without this the strip is the flat page colour and the glow starts below it at full strength.
+   This is the glow's colour at the top centre of the document: 80px into the 380px radius, so alpha = 0.14 * (1 - (80 / 380) / 0.7)
+   = 0.098 of rgb(77, 163, 245) over #0a0a0a. authBackdrop.test.ts keeps it in step with .auth-backdrop. */
+html:has(.auth-backdrop) {
+  background: #111921;
+}
+
+/* The /d app frame is a fixed-height column that scrolls only inside its own containers (ui/Shell.tsx), so the document
+   must not be able to scroll there at all. With a scrollable document iOS 27 draws its scroll-edge blur over the top
+   band of the installed app and the header looks washed out (measured on a real iPhone 11 through Web Inspector: no
+   element of the page has a filter, backdrop-filter, mask or overlay). `overflow: hidden` on html alone does not stop
+   it, a fixed body does. Other routes (sign-in, settings, install, privacy) scroll the document and have no
+   [data-app-frame], so they are untouched. */
+html:has([data-app-frame]) body {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+}

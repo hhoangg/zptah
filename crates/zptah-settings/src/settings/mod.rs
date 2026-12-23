@@ -21,10 +21,13 @@ mod notification_preferences;
 mod pages;
 mod skill_document;
 #[cfg(test)]
+mod vault_tests;
+#[cfg(test)]
 mod web_app_tests;
 pub mod widgets;
 
 pub use crate::prefs::{ModelChoice, Preferences, UI_SCALE_PERCENTS};
+pub use crate::settings_pages::MonoSetting;
 pub use keymap::apply as apply_keybindings;
 pub use model::Section;
 pub use pages::command_shortcut;
@@ -35,13 +38,13 @@ use crate::{
     theme::*,
 };
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseButton,
+    AnyElement, AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseButton,
     MouseMoveEvent, Role, ScrollHandle, SharedString, Subscription, Task, Window, div, prelude::*,
     px,
 };
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 
-/// A session the Archive page lists.
+/// A session the Archive card of Projects lists.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArchivedSession {
     pub id: i64,
@@ -60,16 +63,13 @@ pub struct SettingsContext {
     pub monos: Vec<MonoSetting>,
     pub classic: bool,
     pub new_layout_boxy: bool,
-    /// The database cannot store a terminal session (a desktop database without
-    /// a `surface` column), so every provider's sessions open as a chat.
-    pub no_terminal_sessions: bool,
     /// The selected project, or empty outside one.
     pub cwd: String,
     pub project_label: String,
     pub archived: Vec<ArchivedSession>,
     /// Projects archived from the rail, as (path, label).
     pub archived_projects: Vec<(String, String)>,
-    /// Projects the Worktrees, Providers and Inbox pages offer.
+    /// Projects the Projects, Providers and MCP pages offer.
     pub projects: Vec<(String, String)>,
     pub sessions: Vec<(i64, String, bool)>,
     pub quick_error: Option<String>,
@@ -109,7 +109,6 @@ impl PartialEq for SettingsContext {
             && self.monos == other.monos
             && self.classic == other.classic
             && self.new_layout_boxy == other.new_layout_boxy
-            && self.no_terminal_sessions == other.no_terminal_sessions
             && self.cwd == other.cwd
             && self.project_label == other.project_label
             && self.archived == other.archived
@@ -132,26 +131,17 @@ impl PartialEq for SettingsContext {
             && self.store == other.store
     }
 }
-#[derive(Clone, Debug, PartialEq)]
-pub struct MonoSetting {
-    pub id: String,
-    pub name: String,
-    pub mascot: String,
-    pub color: u32,
-    pub projects: Vec<String>,
-    pub show: bool,
-    pub folders: bool,
-}
-
 pub enum SettingsEvent {
     WhatsNew,
-    /// "Reset position" on the Agent Dock page: the shell resets the display the dock is on.
+    /// "Reset position" on the Agent Dock card: the shell resets the display the dock is on.
     ResetDockPosition,
-    /// Restart the app, so it opens the data the Import page copied in.
+    /// Restart the app, so it opens the data the Import card copied in.
     RestartApp,
     CheckAppUpdates,
     CheckHarnessUpdates,
     ManageInboxProvider(String),
+    /// A row of Projects: open the Project settings dialog of this project path.
+    OpenProjectSettings(String),
     /// General's Work day starts at, in minutes after midnight.
     TodayRollover(u32),
     Changed(Box<Preferences>),
@@ -281,8 +271,6 @@ pub enum WebPolicyFlag {
     /// "Show message content in notifications" (not a capability: it only
     /// picks what a web push says; on by default).
     PushContent,
-    /// "Allow browser setup from the web" (capability `monoBrowserSetup`).
-    BrowserSetup,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -326,10 +314,7 @@ impl SliderKind {
             SliderKind::DarkLightness => (0, 30),
             SliderKind::SidebarOpacity => (15, 100),
             SliderKind::BackgroundEmpty | SliderKind::BackgroundSession => (5, 65),
-            SliderKind::DockSize => (
-                crate::agent_dock::settings::SIZE_MIN,
-                crate::agent_dock::settings::SIZE_MAX,
-            ),
+            SliderKind::DockSize => (crate::prefs::dock::SIZE_MIN, crate::prefs::dock::SIZE_MAX),
         }
     }
     fn get(self, p: &Preferences) -> u32 {
@@ -355,6 +340,9 @@ impl SliderKind {
         }
     }
 }
+
+/// The watched skill paths and which of them exist.
+type SkillsWatchKey = (Vec<std::path::PathBuf>, crate::fs_watch::WatchKey);
 
 pub struct SettingsView {
     pub section: Section,
@@ -394,7 +382,7 @@ pub struct SettingsView {
     recorder_focus: FocusHandle,
     recording_error: Option<String>,
     management: Option<management::Editor>,
-    /// Worktree paths ticked for bulk delete on the Worktrees page.
+    /// Worktree paths ticked for bulk delete in the Worktrees card.
     selected_trees: std::collections::HashSet<String>,
     management_generation: u64,
     binary_anchors: RefCell<HashMap<monocode_core::provider::Kind, AnchorSlot>>,
@@ -416,6 +404,9 @@ pub struct SettingsView {
     discovery: data::Discovery,
     discovery_loading: bool,
     discovery_task: Option<Task<()>>,
+    /// What the skill and command watcher watches, and the task that re-reads on a change.
+    /// Keyed by the watched paths and which of them exist (a folder made later re-arms it).
+    skills_watch: Option<(SkillsWatchKey, Task<()>)>,
     selected_project: String,
     provider_scope: String,
     mcp_filter: String,
@@ -437,10 +428,18 @@ pub struct SettingsView {
     peers_ui: pages::PeersState,
     cloud: pages::CloudState,
     import: pages::ImportState,
+    /// Settings > Vault: its entries, form, confirmation and the one value on show.
+    vault: pages::VaultState,
+    /// Settings > Integrations > Slack: token status, identity, watches and the test result.
+    slack: pages::SlackState,
     /// The emoji library page of the Monos section, once the app has installed the library.
     emoji_library: Option<Entity<crate::emoji_library::EmojiLibraryView>>,
     /// The Chief page, once the app has installed it.
-    chief: Option<Entity<crate::monos::chief_settings::ChiefSettings>>,
+    chief: Option<AnyView>,
+    /// The Site adapters page, once the app has installed it.
+    site_adapters: Option<AnyView>,
+    /// The Trusted sites page, once the app has installed it.
+    trusted_sites: Option<AnyView>,
     _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -502,7 +501,11 @@ impl SettingsView {
                 cx.notify();
             }),
             cx.subscribe(&search, |this, _, _: &input::Submitted, cx| {
-                let results = model::search(&this.search_query, cx.compositor_name());
+                let results = model::search(
+                    &this.search_query,
+                    cx.compositor_name(),
+                    this.import.visible(),
+                );
                 if let Some(result) = results.get(this.search_active).cloned() {
                     this.go(result, cx);
                 }
@@ -586,6 +589,7 @@ impl SettingsView {
             discovery: data::Discovery::default(),
             discovery_loading: false,
             discovery_task: None,
+            skills_watch: None,
             selected_project,
             provider_scope: "global".into(),
             mcp_filter: "all".into(),
@@ -607,8 +611,12 @@ impl SettingsView {
             peers_ui: pages::PeersState::default(),
             cloud: pages::CloudState::default(),
             import: pages::ImportState::default(),
+            vault: pages::VaultState::default(),
+            slack: pages::SlackState::default(),
             emoji_library,
             chief: None,
+            site_adapters: None,
+            trusted_sites: None,
             _subscriptions: subscriptions,
         };
         this.refresh_import();
@@ -632,15 +640,28 @@ impl SettingsView {
                 }
             });
         }
-        if self.section == Section::Cloud {
+        if self.section == Section::Remote {
             self.refresh_cloud(cx);
         }
+        if self.section == Section::Vault {
+            self.refresh_vault(cx);
+        }
+        if self.section == Section::Integrations {
+            self.refresh_slack(cx);
+        }
+        self.refresh_discovery(cx);
+    }
+    /// Reads the skills, MCP servers and worktrees again, and watches the skill and command
+    /// folders so a change on disk shows without reopening Settings.
+    fn refresh_discovery(&mut self, cx: &mut Context<Self>) {
         let cwd = self.selected_project.clone();
         let account = self.mcp_profile(cx);
+        self.watch_skills(&cwd, account.as_ref(), cx);
+        let codex_home = self.mcp_codex_home(cx);
         self.discovery_loading = true;
         let work = cx
             .background_executor()
-            .spawn(async move { data::discover(&cwd, account.as_ref()) });
+            .spawn(async move { data::discover(&cwd, account.as_ref(), codex_home.as_deref()) });
         self.discovery_task = Some(cx.spawn(async move |this, cx| {
             let data = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -655,6 +676,45 @@ impl SettingsView {
             });
         }));
         cx.notify();
+    }
+    fn watch_skills(
+        &mut self,
+        cwd: &str,
+        account: Option<&monocode_core::accounts::Profile>,
+        cx: &mut Context<Self>,
+    ) {
+        let targets = monocode_core::skills::watch_targets(cwd, account);
+        let key = (targets.clone(), crate::fs_watch::watch_key(&targets));
+        if self
+            .skills_watch
+            .as_ref()
+            .is_some_and(|(have, _)| *have == key)
+        {
+            return;
+        }
+        let watched = targets.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let Some((_watch, changes)) = cx
+                .background_executor()
+                .spawn(async move { crate::fs_watch::watch_targets(&watched) })
+                .await
+            else {
+                return;
+            };
+            while changes.recv().await.is_ok() {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(300))
+                    .await;
+                while changes.try_recv().is_ok() {}
+                if this
+                    .update(cx, |this, cx| this.refresh_discovery(cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        self.skills_watch = Some((key, task));
     }
     pub fn set_context(&mut self, ctx: SettingsContext, cx: &mut Context<Self>) {
         if self.ctx != ctx {
@@ -689,8 +749,12 @@ impl SettingsView {
             if let Some(center) = crate::accounts::get(cx) {
                 center.update(cx, |center, _| center.hide_emails());
             }
-            if self.section == Section::Cloud {
+            if self.section == Section::Remote {
                 self.leave_cloud(cx);
+            }
+            // A revealed value is hidden as soon as the page is left.
+            if self.section == Section::Vault {
+                self.leave_vault(cx);
             }
             // An import dialog does not keep running on a page that is not shown.
             if self.section == Section::Monos
@@ -711,8 +775,14 @@ impl SettingsView {
             if section == Section::Mcp {
                 self.refresh_mcp_health(cx);
             }
-            if section == Section::Cloud {
+            if section == Section::Remote {
                 self.refresh_cloud(cx);
+            }
+            if section == Section::Vault {
+                self.refresh_vault(cx);
+            }
+            if section == Section::Integrations {
+                self.refresh_slack(cx);
             }
             self.select_open = None;
             self.recording = None;
@@ -793,6 +863,14 @@ impl SettingsView {
             .update(cx, |input, cx| input.set_text(String::new(), cx));
         self.reveal_setting(result.setting.map(str::to_owned), cx);
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn revealed_row(&self) -> Option<&str> {
+        self.revealed.as_deref()
+    }
+    /// Land on a row of the current page, from a link or a command rather than a search result.
+    pub fn show_row(&mut self, row: &str, cx: &mut Context<Self>) {
+        self.reveal_setting(Some(row.to_owned()), cx);
+    }
     /// Scroll to a row or group and flash it for 1.8s.
     fn reveal_setting(&mut self, setting: Option<String>, cx: &mut Context<Self>) {
         self.revealed = setting;
@@ -813,19 +891,36 @@ impl SettingsView {
     pub fn emoji_library_view(&self) -> Option<Entity<crate::emoji_library::EmojiLibraryView>> {
         self.emoji_library.clone()
     }
+    /// Drops the discovery a new view may have started, so a test never reads the real home
+    /// directory (provider binaries, skills, MCP config).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn stop_discovery_for_test(&mut self) {
+        self.discovery_task = None;
+        self.discovery_loading = false;
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn close_management_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_management(window, cx);
+    }
     /// Installs the Chief's page, which the Monos manager draws and changes.
-    pub fn set_chief_settings(
-        &mut self,
-        view: Entity<crate::monos::chief_settings::ChiefSettings>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_chief_settings(&mut self, view: AnyView, cx: &mut Context<Self>) {
         self.chief = Some(view);
+        cx.notify();
+    }
+    /// Installs the Site adapters page, which the Monos manager draws and changes.
+    pub fn set_site_adapters(&mut self, view: AnyView, cx: &mut Context<Self>) {
+        self.site_adapters = Some(view);
+        cx.notify();
+    }
+    /// Installs the Trusted sites page, which the Monos manager draws and changes.
+    pub fn set_trusted_sites(&mut self, view: AnyView, cx: &mut Context<Self>) {
+        self.trusted_sites = Some(view);
         cx.notify();
     }
     /// Settings > Monos > Emoji: the Monos page, scrolled to the emoji library.
     pub fn show_emoji_library(&mut self, cx: &mut Context<Self>) {
         self.select_section(Section::Monos, cx);
-        self.reveal_setting(Some(pages::EMOJI_LIBRARY.to_owned()), cx);
+        self.reveal_setting(Some(crate::settings_pages::EMOJI_LIBRARY.to_owned()), cx);
     }
     /// Centre the revealed row in the page once it has been laid out.
     fn scroll_to_revealed(&mut self) {
@@ -938,7 +1033,12 @@ impl SettingsView {
         if self.search_query.trim().is_empty() {
             return false;
         }
-        let count = model::search(&self.search_query, cx.compositor_name()).len();
+        let count = model::search(
+            &self.search_query,
+            cx.compositor_name(),
+            self.import.visible(),
+        )
+        .len();
         let last = count.saturating_sub(1);
         self.search_active = self.search_active.saturating_add_signed(delta).min(last);
         cx.notify();
@@ -954,7 +1054,7 @@ impl SettingsView {
         )
     }
 
-    /// Whether the rail lists Import from Monoptah.
+    /// Whether Advanced shows the Import from Monoptah card.
     pub fn import_visible(&self) -> bool {
         self.import.visible()
     }
@@ -962,7 +1062,11 @@ impl SettingsView {
     /// The settings search: atop the settings nav, or in the header while
     /// the nav is collapsed.
     pub fn search_field(&mut self, in_nav: bool, cx: &mut Context<Self>) -> AnyElement {
-        let results = model::search(&self.search_query, cx.compositor_name());
+        let results = model::search(
+            &self.search_query,
+            cx.compositor_name(),
+            self.import.visible(),
+        );
         let open = !self.search_query.trim().is_empty();
         let weak = cx.weak_entity();
         if self.search_in_nav != Some(in_nav) {
@@ -1162,7 +1266,6 @@ pub fn nav(
     select: impl Fn(Section, &mut Window, &mut App) + Clone + 'static,
     back: impl Fn(&mut Window, &mut App) + 'static,
     web_waiting: usize,
-    import_visible: bool,
 ) -> AnyElement {
     let row = |id: SharedString, label: &'static str, path: &'static str, active: bool| {
         div()
@@ -1251,48 +1354,32 @@ pub fn nav(
                                 .text_color(content(0.35))
                                 .child(*group),
                         )
-                        .children(
-                            sections
-                                .iter()
-                                .copied()
-                                .chain((*group == "Agents").then_some(Section::Cloud))
-                                .chain(
-                                    (*group == "Agents"
-                                        && crate::agent_dock::platform::platform().supported())
-                                    .then_some(Section::AgentDock),
+                        .children(sections.iter().copied().map(|item| {
+                            let select = select.clone();
+                            row(
+                                format!("settings-nav-{}", item.id()).into(),
+                                item.label(),
+                                item.icon(),
+                                item == section,
+                            )
+                            .when(item == Section::Devices && web_waiting > 0, |d| {
+                                d.child(
+                                    div()
+                                        .id("settings-nav-devices-badge")
+                                        .debug_selector(|| "settings-nav-devices-badge".into())
+                                        .aria_label(format!("{web_waiting} waiting"))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .bg(accent_color())
+                                        .px(px(6.))
+                                        .text_size(px(11.))
+                                        .line_height(px(16.))
+                                        .text_color(gpui::white())
+                                        .child(web_waiting.to_string()),
                                 )
-                                .chain(
-                                    (*group == "App" && import_visible).then_some(Section::Import),
-                                )
-                                .map(|item| {
-                                    let select = select.clone();
-                                    row(
-                                        format!("settings-nav-{}", item.id()).into(),
-                                        item.label(),
-                                        item.icon(),
-                                        item == section,
-                                    )
-                                    .when(item == Section::Connections && web_waiting > 0, |d| {
-                                        d.child(
-                                            div()
-                                                .id("settings-nav-connections-badge")
-                                                .debug_selector(|| {
-                                                    "settings-nav-connections-badge".into()
-                                                })
-                                                .aria_label(format!("{web_waiting} waiting"))
-                                                .flex_shrink_0()
-                                                .rounded_full()
-                                                .bg(accent_color())
-                                                .px(px(6.))
-                                                .text_size(px(11.))
-                                                .line_height(px(16.))
-                                                .text_color(gpui::white())
-                                                .child(web_waiting.to_string()),
-                                        )
-                                    })
-                                    .on_click(move |_, window, cx| select(item, window, cx))
-                                }),
-                        )
+                            })
+                            .on_click(move |_, window, cx| select(item, window, cx))
+                        }))
                 }))
                 .into_any_element(),
         )
@@ -1440,6 +1527,7 @@ impl Render for SettingsView {
             })
             .children(self.management_overlay(window, cx))
             .children(self.docker_removal_overlay(window, cx))
+            .children(self.vault_overlay(window, cx))
             .children(self.notification_overlay(cx))
             .children(self.mcp_overlay(cx))
             .children(self.fix_overlay(window))

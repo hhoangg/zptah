@@ -127,6 +127,10 @@ export function ProjectsPicker({ desktopId, link, open, onOpenChange, mode }: Pr
   function changeOf(kind: Kind, items: Item[]): KindChange {
     const now = grantedList(kind);
     if (!current) return { params: null, widens: false };
+    // A group the user did not touch is never sent: adding a Mono must not rewrite the projects (or the
+    // reverse) from rows that may not match the granted list, which once turned "all projects" into none.
+    const touched = allOverrides[kind] !== undefined || Object.keys(overrides).some((key) => key.startsWith(`${kind}:`));
+    if (!touched) return { params: null, widens: false };
     if (legacy) {
       const changed = items.some((item) => isChecked(kind, item) !== granted(now, item.key));
       if (!changed) return { params: null, widens: false };

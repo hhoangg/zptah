@@ -27,7 +27,8 @@ npm run native:dev
 ## Where things live
 
 - `crates/monocode-core/` - the app logic shared by the native app: providers, sessions, storage, git, remote
-- `crates/monocode-gpui/` - the GPUI app
+- `crates/monocode-gpui/` - the GPUI app binary (`main.rs`, the workspace root and assets)
+- `crates/zptah-shell/` - the app itself: shell, mobile host, menus (the `zptah-*` crates below it hold the UI layers)
 - `crates/mobile-link/` - the pairing and link protocol (used by `crates/monocode-core` and the web link protocol)
 - `host/` - the remote Host (TypeScript), packaged with `npm run host:package`
 - `src/` - pruned to what `host/`, the `scripts/native-editor` and `scripts/native-settings` generators and the `crates/monocode-core` provider/kind.rs tests use, plus code kept alongside it (harness sources are in `src/integrations/harness/`). It is not an app any more and not yet the exact import closure; a follow-up should prune it and decouple `host/`.

@@ -15,7 +15,6 @@ Install and sign in to at least one supported agent first. See [provider setup](
 - Run many sessions as tabs, split panes side by side, group sessions in folders and pin tabs.
 - Supported agents: Claude Code, Codex, Cursor, Grok Build, OpenCode, Antigravity, Pi, omp, fx, Hermes Agent and Devin. Missing CLIs are detected at startup and disabled with an install hint.
 - Several accounts per provider (Claude, Codex, Devin), usage and remaining-limit footer, and a resource pressure view to stop heavy agents.
-- Per provider, open sessions as an app chat or in the provider's own terminal UI. See [terminal sessions](docs/tui-sessions.md).
 - Attach files and images, queue follow-ups, answer agent questions, rewind turns, and use slash commands and skills.
 - MCP servers and skills managed in Settings.
 - Start a message with `/operator` to let an agent open sessions, split panes and manage worktrees and notes. See [agent access](docs/agent-access.md).
@@ -24,7 +23,7 @@ Install and sign in to at least one supported agent first. See [provider setup](
 ### Projects, worktrees and code
 
 - Projects in a rail with quick open, project search and per-project settings and themes.
-- Git worktrees for parallel tasks, a worktree switcher and worktree management in Settings.
+- Git worktrees for parallel tasks, a worktree switcher and worktree management in Settings > Projects.
 - Built-in file editor with syntax highlighting, file explorer, Markdown preview and Mermaid diagrams ([Mermaid](docs/native/mermaid.md)).
 - Diff view, per-turn change recordings and session review, git status, git graph and branch picker, and git credential management.
 - Embedded terminal.
@@ -32,7 +31,7 @@ Install and sign in to at least one supported agent first. See [provider setup](
 
 ### Inbox
 
-- GitHub, GitLab, Linear, Jira, ClickUp and Azure DevOps sources, connected in Settings > Inbox. See [Jira](docs/jira.md) and [ClickUp](docs/clickup.md).
+- GitHub, GitLab, Linear, Jira, ClickUp and Azure DevOps sources, connected in Settings > Integrations. See [Jira](docs/jira.md) and [ClickUp](docs/clickup.md).
 - Browse issues and tasks with comments, ask an agent about a ticket, or start work on it in a local project.
 - Workflows that run on a schedule, by hand or when an inbox item appears (a new PR, issue or ticket).
 
@@ -55,12 +54,12 @@ Install and sign in to at least one supported agent first. See [provider setup](
 
 ### Remote machines
 
-- Run sessions on another Windows, Linux or macOS machine over SSH with `zptah-host`, installed and paired from Settings > Connections. Host sessions keep running when you close the desktop. See [remote access](docs/remote-access.md).
-- Pair the zptah web app (zptah.app) in Settings > Connections.
+- Run sessions on another Windows, Linux or macOS machine over SSH with `zptah-host`, installed and paired from Settings > Remote. Host sessions keep running when you close the desktop. See [remote access](docs/remote-access.md).
+- Pair the zptah web app (zptah.app) in Settings > Devices.
 
 ### App
 
-- Auto-update with signed updates, notifications and sounds, themes and keybindings, a quick composer, and Settings > Archive.
+- Auto-update with signed updates, notifications and sounds, themes and keyboard shortcuts, a quick composer, and archived conversations and projects under Settings > Projects.
 
 ## Install
 
@@ -82,7 +81,7 @@ Download and run the installer (`.exe`) from [GitHub Releases](https://github.co
 
 ## Coming from Monoptah?
 
-Open Settings > Import from Monoptah to copy your conversations, settings, saved sign-ins, Monos and files into zptah. Monoptah keeps its own copy and is not changed. Quit Monoptah first.
+Open Settings > Advanced > Import from Monoptah to copy your conversations, settings, saved sign-ins, Monos and files into zptah. Monoptah keeps its own copy and is not changed. Quit Monoptah first.
 
 ## Web companion
 

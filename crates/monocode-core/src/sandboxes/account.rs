@@ -164,7 +164,7 @@ pub fn removed_account_error(store: &Store, name: &str) -> Option<String> {
         return None;
     }
     Some(format!(
-        "Sandbox {name} was created with Docker account {docker_id}, which was removed. Add a token for {docker_id} again in Settings > Cloud."
+        "Sandbox {name} was created with Docker account {docker_id}, which was removed. Add a token for {docker_id} again in Settings > Remote."
     ))
 }
 

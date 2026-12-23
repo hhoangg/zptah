@@ -40,9 +40,6 @@ impl Workflows {
         let local = self
             .workflow_local_id(persisted)
             .ok_or("The session is no longer available.")?;
-        if self.live.tui.contains_key(&local) {
-            return Err("A terminal session has no conversation the app can read.".into());
-        }
         let (_, view) = self
             .workflow_view(persisted, cx)
             .ok_or("The session is no longer available.")?;

@@ -1146,7 +1146,7 @@ pub enum Prerequisites {
     /// sbx answered with something other than a login problem (network, service).
     Unreachable(String),
     /// The project's Docker account could not be used: the text says why and where to fix
-    /// it (Settings > Cloud). There is no command to run and `sbx login` is not the advice.
+    /// it (Settings > Remote). There is no command to run and `sbx login` is not the advice.
     DockerAccount(String),
     Ready,
 }
@@ -1213,7 +1213,7 @@ pub fn diagnose_as(runner: &dyn SbxRunner, home: &Path, account: Option<&str>) -
             {
                 // The CLI's own text may advise `sbx login`, which is the wrong fix here.
                 Prerequisites::DockerAccount(
-                    "Docker Sandboxes did not accept this Docker account's token. Replace it in Settings > Cloud."
+                    "Docker Sandboxes did not accept this Docker account's token. Replace it in Settings > Remote."
                         .into(),
                 )
             } else if looks_logged_out(&error) {
@@ -1240,7 +1240,9 @@ fn is_account_rejection(out: &SbxOutput) -> bool {
 /// True when `text` is the user-facing text of a Docker account failure (an error of
 /// [`crate::docker_accounts::DockerAuthError`] that tells where to fix it).
 pub fn is_account_text(text: &str) -> bool {
-    text.contains("in Settings > Cloud.") || text.contains("Choose another in Cloud settings.")
+    text.contains("in Settings > Remote.")
+        || text.contains("in Settings > Cloud.")
+        || text.contains("Choose another in Cloud settings.")
 }
 
 /// What a failed [`list`] says about this machine, for callers that already ran it: sbx

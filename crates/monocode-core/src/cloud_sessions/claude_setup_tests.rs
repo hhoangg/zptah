@@ -1124,7 +1124,7 @@ fn a_capable_host_gets_instructions_and_one_line_for_what_stayed_behind() {
     assert!(!stored
         .warnings
         .contains(&claude_setup::INSTRUCTIONS_HOST_NOTE.to_string()));
-    let line = "2 of your instruction files were not copied; see Settings > Cloud.";
+    let line = "2 of your instruction files were not copied; see Settings > Remote.";
     assert_eq!(stored.warnings.last().unwrap(), line);
     assert_eq!(
         stored

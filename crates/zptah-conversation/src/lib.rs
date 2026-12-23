@@ -46,6 +46,5 @@ pub mod search;
 pub mod sectioned_dialog;
 pub mod today;
 pub mod transcript;
-pub mod tui_session;
 pub mod usage_footer;
 pub mod workspace;

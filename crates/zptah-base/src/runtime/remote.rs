@@ -82,6 +82,12 @@ pub(crate) fn host_model(provider: &str, model: Option<&str>) -> Result<String, 
         format!("{provider}:{model}")
     })
 }
+/// `claudeHooks` for a `send` or `compact` command: Claude turns only, as the app's switch says.
+fn claude_hooks_field(provider: &str, operation: &str, settings: &Settings) -> Option<Value> {
+    (provider == "claude" && matches!(operation, "send" | "compact"))
+        .then(|| json!(!settings.disable_claude_hooks))
+}
+
 fn model_settings(provider: &str, settings: &Settings) -> HashMap<String, String> {
     monocode_core::remote::protocol::wire_model_settings(provider, settings)
 }
@@ -618,6 +624,13 @@ pub fn run_with_client(
         client, summary, None, prompt, settings, controls, store, cancel, tx,
     )
 }
+/// Makes a final update carry every row from `floor`, so a view that ignored
+/// the updates between a Stop and now still ends up contiguous.
+fn replay_from(next: &mut Update, rows: &[Row], floor: usize) {
+    let start = floor.min(next.start).min(rows.len());
+    next.start = start;
+    next.rows = rows[start..].to_vec();
+}
 #[allow(
     clippy::too_many_arguments,
     reason = "Mirrors the turn worker inputs while injecting the remote transport for isolation"
@@ -657,6 +670,9 @@ pub(crate) fn run_with_client_mirrored(
         }
         None => Vec::new(),
     };
+    // The rows the view had when this run began. After Stop the view drops every
+    // non-final update, so the final one replays from here, not from the diff.
+    let replay_floor = latest_rows.len();
     // A failed row append is shown, never allowed to hide the running turn.
     let mut sync_error: Option<String> = None;
     let mut attaching_run = false;
@@ -789,6 +805,11 @@ pub(crate) fn run_with_client_mirrored(
                 operation
             };
             let mut send = command(operation, binding.session_id.as_deref());
+            // The Host has no preferences of its own: it runs Claude with `disableAllHooks` when
+            // this app's "Claude Code hooks" switch is off (the project's hooks run in the cloud).
+            if let Some(hooks) = claude_hooks_field(&summary.provider, operation, &settings) {
+                send["claudeHooks"] = hooks;
+            }
             // The first turn after a move to the cloud (design 4.2.2, 4.9 R5): a session that
             // moved as a summary carries its handoff, and the paths of the old machine in the
             // earlier messages are explained once. Both are part of the durable command, so a
@@ -918,6 +939,9 @@ pub(crate) fn run_with_client_mirrored(
                 next.start = prefix;
                 next.rows = view[prefix..].to_vec();
                 latest_rows = view;
+            }
+            if !running && cancel.load(Ordering::Relaxed) {
+                replay_from(&mut next, &latest_rows, replay_floor);
             }
             if let Some(error) = &sync_error {
                 next.status = error.clone();
@@ -1050,6 +1074,9 @@ pub(crate) fn run_with_client_mirrored(
         // Every valid snapshot was already published. An empty error patch
         // preserves any optimistic prompt awaiting a host receipt.
         next.start = latest_rows.len();
+        if cancel.load(Ordering::Relaxed) {
+            replay_from(&mut next, &latest_rows, replay_floor);
+        }
         let _ = tx.send_blocking(next);
     }
 }

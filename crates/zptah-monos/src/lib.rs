@@ -13,14 +13,14 @@ pub(crate) use zptah_base::{
     image_memory, input, markdown_model, mobile_catalog, modal, network_monitor, os_reduce_motion,
     pane_layout, pane_motion, panel_root, particle_text, patch_perf, paths, perf_switch,
     phase_tile, popover, prefs, pulse, reflow_motion, remote_cache, response_actions, reveal,
-    runtime, segmented, send_morph, session_mark, sound, syntax, tab_label, tab_motion, tab_tile,
-    template_gallery, theme, window_state,
+    runtime, segmented, send_morph, session_mark, settings_pages, sound, syntax, tab_label,
+    tab_motion, tab_tile, template_gallery, theme, window_state,
 };
 #[allow(unused_imports)]
 pub(crate) use zptah_conversation::{
     accounts, cloud_actions, cloud_move_dialog, cloud_wake, composer_completion, conversation,
     document_lightbox, emoji_library, inbox, notes, notifications, pickers, quick_composer, search,
-    sectioned_dialog, today, transcript, tui_session, usage_footer, workspace,
+    sectioned_dialog, today, transcript, usage_footer, workspace,
 };
 #[allow(unused_imports)]
 pub(crate) use zptah_widgets::{

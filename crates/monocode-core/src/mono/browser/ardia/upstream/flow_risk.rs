@@ -330,7 +330,7 @@ impl ArdiaUpstream {
             if fresh::secret_field(key, &Attrs::default()).is_some() {
                 c.refuse_secret(
                     format!("parameter {key} is named like a password or a one-time code"),
-                    format!("Not run: parameter `{key}` is named like a password or a one-time code, which a Mono never supplies. Ask the user to enter it themselves, then continue."),
+                    format!("Not run: parameter `{key}` is named like a password or a one-time code, which a saved flow never takes. Run the steps yourself and type it with browser_fill_secret (a vault entry)."),
                 );
             }
         }
@@ -614,7 +614,7 @@ impl ArdiaUpstream {
             if let Some(why) = secret {
                 c.refuse_secret(
                     format!("step {n}: {why}"),
-                    format!("Not run: step {n} types into a field that is a password or a one-time code, which a Mono never does ({why}). Ask the user to enter it themselves, then continue."),
+                    format!("Not run: step {n} types into a field that is a password or a one-time code, which a saved flow never does ({why}). Run the steps yourself and type it with browser_fill_secret (a vault entry)."),
                 );
                 return;
             }

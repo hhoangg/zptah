@@ -1,5 +1,5 @@
 // The pixel zig-zag the desktop draws between two Mono replies that follow each other in one turn
-// (crates/monocode-gpui/src/transcript/mono_divider.rs): a 144 x 18 canvas on the 3px dither grid, six sharp teeth,
+// (crates/zptah-conversation/src/transcript/mono_divider.rs): a 144 x 18 canvas on the 3px dither grid, six sharp teeth,
 // inked at a 0.75 tone. The drawing is decorative; the wrapper is the separator that screen readers announce.
 import { CELL, cells, center, inked } from "@/features/visuals/dither";
 

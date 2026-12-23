@@ -250,7 +250,7 @@ impl Conversation {
         };
         self.attach_account(cx);
         let mut settings = self.settings.clone();
-        settings.environment.extend(self.app_environment.clone());
+        self.extend_launch_environment(&mut settings, kind, cx);
         let request = provider::Request {
             kind,
             binary,
@@ -301,6 +301,7 @@ impl Conversation {
                         this.editing_last_turn.prepared = None;
                         this.summary.provider_id = Some(binding);
                         this.settings.turns.retain(|&row,_| row < edit.start);
+                        this.resync_epoch += 1;
                         this.transcript.update(cx,|view,cx| view.replace_history(edit.rows[..edit.start].to_vec(),cx));
                         this.summary.has_messages = edit.start > 0;
                         this.context = None;

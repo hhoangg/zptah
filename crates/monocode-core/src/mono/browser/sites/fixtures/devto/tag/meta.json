@@ -1,0 +1,4 @@
+{
+  "channel": "public",
+  "url": "https://dev.to/api/articles?tag=rust&per_page=20"
+}

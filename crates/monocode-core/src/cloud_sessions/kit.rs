@@ -7,11 +7,15 @@
 //! # Sources
 //!
 //! Each item is labelled with the [`KitSource`] it came from: the account's own config dir
-//! (`CLAUDE_CONFIG_DIR`) first, then the user's `~/.claude` (with `~/.claude.json`). When
-//! both define the same item the account wins. See design 7 for what is known about how
+//! (`CLAUDE_CONFIG_DIR`) first, then the user's `~/.claude`. When both define the same item
+//! the account wins. MCP servers come from one `.claude.json` only: the account's own for a
+//! non-default account, `~/.claude.json` for the default one. See design 7 for what is known about how
 //! Claude Code merges the two.
 //!
 //! # Secrets
+//!
+//! Credentials inside `args` (`--token X`, `--api-key=X`, `API_KEY=X`, `Bearer X`) are
+//! secrets too, see `find_arg_secrets`.
 //!
 //! Every MCP `env` and `headers` value is a secret unless it is exactly a `${VAR}`
 //! reference, and so is a URL with a query string. Values live in [`Secret`], which
@@ -233,6 +237,13 @@ pub enum SecretLocation {
     UrlUserinfo,
     /// The URL carries a `#fragment`.
     UrlFragment,
+    /// A credential inside `args[index]`: the argument is `prefix` followed by the secret
+    /// (`--api-key=` + value, `Bearer ` + token), or the whole argument when `prefix` is
+    /// empty (the value after a `--token` flag). See [`find_arg_secrets`].
+    Arg {
+        index: usize,
+        prefix: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -527,7 +538,10 @@ pub fn build_inventory_budgeted(
 struct Source {
     label: KitSource,
     dir: PathBuf,
-    claude_json: PathBuf,
+    /// Where this source's MCP servers live. `None` for `~/.claude` when a non-default
+    /// account is selected: that account reads only its own `.claude.json`, so a
+    /// non-default account must not pick up the default account's servers (or secrets).
+    claude_json: Option<PathBuf>,
 }
 
 fn sources(roots: &KitRoots) -> Vec<Source> {
@@ -535,14 +549,17 @@ fn sources(roots: &KitRoots) -> Vec<Source> {
     if let Some(dir) = &roots.account_dir {
         out.push(Source {
             label: KitSource::Account,
-            claude_json: dir.join(".claude.json"),
+            claude_json: Some(dir.join(".claude.json")),
             dir: dir.clone(),
         });
     }
     out.push(Source {
         label: KitSource::User,
         dir: roots.claude_home.clone(),
-        claude_json: roots.home.join(".claude.json"),
+        claude_json: roots
+            .account_dir
+            .is_none()
+            .then(|| roots.home.join(".claude.json")),
     });
     out
 }
@@ -1295,7 +1312,10 @@ fn collect_mcp(
     workspace: Workspace,
     out: &mut Vec<KitMcpServer>,
 ) {
-    let Some(config) = crate::mcp::read_json(&source.claude_json) else {
+    let Some(claude_json) = &source.claude_json else {
+        return;
+    };
+    let Some(config) = crate::mcp::read_json(claude_json) else {
         return;
     };
     let project_key = roots.project.to_string_lossy().into_owned();
@@ -1311,21 +1331,16 @@ fn collect_mcp(
             continue;
         };
         for (name, server) in servers {
-            // The account wins over `~/.claude.json` for the same name and scope.
+            // One `.claude.json` per inventory now, so this only guards duplicate keys.
             if out
                 .iter()
                 .any(|existing| existing.name == *name && existing.scope == scope)
             {
                 continue;
             }
-            if let Some(built) = build_server(
-                name,
-                scope,
-                source.label,
-                &source.claude_json,
-                server,
-                workspace,
-            ) {
+            if let Some(built) =
+                build_server(name, scope, source.label, claude_json, server, workspace)
+            {
                 out.push(built);
             }
         }
@@ -1583,6 +1598,7 @@ pub(super) fn find_secrets(object: &serde_json::Map<String, Value>) -> Vec<Secre
             });
         }
     }
+    secrets.extend(find_arg_secrets(object));
     if let Some(raw) = object.get("url").and_then(Value::as_str) {
         let parts = url_parts(raw);
         if parts.userinfo || parts.query || parts.fragment {
@@ -1601,6 +1617,109 @@ pub(super) fn find_secrets(object: &serde_json::Map<String, Value>) -> Vec<Secre
     secrets
 }
 
+/// Whether an option or variable name names a credential, judged by its last word so
+/// `--token-file`, `--max-tokens` or `TOKEN_URL` do not count: `--token`, `--api-key`,
+/// `--apiKey`, `--client-secret`, `GITHUB_PERSONAL_ACCESS_TOKEN`, `password`, `--auth`.
+fn names_a_credential(name: &str) -> bool {
+    let words: Vec<String> = name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let Some(last) = words.last() else {
+        return false;
+    };
+    let before = words.len().checked_sub(2).map(|i| words[i].as_str());
+    [
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "apikey",
+        "credential",
+        "credentials",
+    ]
+    .iter()
+    .any(|end| last.ends_with(end))
+        || last == "auth"
+        || (last == "key"
+            && matches!(
+                before,
+                Some("api" | "access" | "private" | "secret" | "auth")
+            ))
+}
+
+/// A value that may be a credential: not empty, not another option, and not (partly) a
+/// `${VAR}` reference, which carries no secret of its own.
+fn secret_value(value: &str) -> bool {
+    !value.is_empty() && !value.starts_with('-') && !value.contains("${")
+}
+
+/// Credentials passed on the command line, conservatively: `--token X` and `--api-key=X`
+/// (an option whose name ends in a credential word, see [`names_a_credential`]),
+/// `API_KEY=X`, and `Bearer X` / `Basic X` (alone or after `Authorization:`). Anything else
+/// in `args`, such as a bare long token, is left alone here and only scrubbed from Host
+/// output.
+fn find_arg_secrets(object: &serde_json::Map<String, Value>) -> Vec<SecretField> {
+    let Some(args) = object.get("args").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut push = |index: usize, prefix: &str, value: &str| {
+        out.push(SecretField {
+            location: SecretLocation::Arg {
+                index,
+                prefix: prefix.to_owned(),
+            },
+            value: Secret::new(value),
+        });
+    };
+    let mut next_is_secret = false;
+    for (index, arg) in args.iter().enumerate() {
+        let Some(arg) = arg.as_str() else {
+            next_is_secret = false;
+            continue;
+        };
+        if std::mem::take(&mut next_is_secret) && secret_value(arg) {
+            push(index, "", arg);
+            continue;
+        }
+        // `--api-key=X`, `API_KEY=X`.
+        if let Some((name, value)) = arg.split_once('=') {
+            if !name.contains(char::is_whitespace) && names_a_credential(name) {
+                if secret_value(value) {
+                    push(index, &arg[..name.len() + 1], value);
+                }
+                continue;
+            }
+        }
+        // `Bearer X`, `Authorization: Basic X`; a lone `Bearer` takes the next argument.
+        let lower = arg.to_ascii_lowercase();
+        if lower == "bearer" || lower == "basic" {
+            next_is_secret = true;
+            continue;
+        }
+        let scheme = ["bearer ", "basic "].iter().find_map(|scheme| {
+            lower
+                .find(scheme)
+                .filter(|&at| at == 0 || lower[..at].ends_with([' ', ':']))
+                .map(|at| at + scheme.len())
+        });
+        if let Some(start) = scheme {
+            let value = arg[start..].trim_start();
+            if secret_value(value) && !value.contains(char::is_whitespace) {
+                push(index, &arg[..arg.len() - value.len()], value);
+            }
+            continue;
+        }
+        // `--token X`: an option naming a credential, the value in the next argument.
+        if arg.starts_with('-') && names_a_credential(arg) {
+            next_is_secret = true;
+        }
+    }
+    out
+}
+
 const SECRET_MARKER: &str = "<secret>";
 
 /// A copy of the config with every secret value replaced by a marker, so the plain
@@ -1616,6 +1735,15 @@ pub(super) fn mask_secrets(config: &Value, secrets: &[SecretField]) -> Value {
         match &secret.location {
             SecretLocation::Env(field) => mask_field(object, "env", field, marker),
             SecretLocation::Header(field) => mask_field(object, "headers", field, marker),
+            SecretLocation::Arg { index, prefix } => {
+                if let Some(arg) = object
+                    .get_mut("args")
+                    .and_then(Value::as_array_mut)
+                    .and_then(|args| args.get_mut(*index))
+                {
+                    *arg = Value::String(format!("{prefix}{SECRET_MARKER}"));
+                }
+            }
             SecretLocation::UrlQuery
             | SecretLocation::UrlUserinfo
             | SecretLocation::UrlFragment => {

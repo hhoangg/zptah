@@ -219,7 +219,7 @@ fn a_removed_account_names_the_sandbox_and_where_to_add_the_token_again() {
     let error = removed_account_error(&store, "box-1").unwrap();
     assert_eq!(
         error,
-        "Sandbox box-1 was created with Docker account alice, which was removed. Add a token for alice again in Settings > Cloud."
+        "Sandbox box-1 was created with Docker account alice, which was removed. Add a token for alice again in Settings > Remote."
     );
     assert!(!error.contains("Choose another"), "{error}");
     // Adding the same Docker ID again makes it usable again.

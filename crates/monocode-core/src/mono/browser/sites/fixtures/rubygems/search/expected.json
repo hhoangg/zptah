@@ -1,0 +1,33 @@
+[
+  {
+    "name": "tinyparse",
+    "version": "2.3.1",
+    "summary": "A tiny incremental parser for Ruby.",
+    "authors": "Ada Example, Bob Sample",
+    "licenses": [
+      "MIT"
+    ],
+    "downloads": 4821907,
+    "url": "https://rubygems.org/gems/tinyparse"
+  },
+  {
+    "name": "parser-kit",
+    "version": "0.9.4",
+    "summary": "Composable parser combinators.",
+    "authors": "Cy Demo",
+    "licenses": [
+      "Apache-2.0",
+      "MIT"
+    ],
+    "downloads": 1204551,
+    "url": "https://rubygems.org/gems/parser-kit"
+  },
+  {
+    "name": "grammar_tools",
+    "version": "1.1.0",
+    "summary": "Helpers to build and test grammars.",
+    "authors": "Dee Example",
+    "downloads": 98211,
+    "url": "https://rubygems.org/gems/grammar_tools"
+  }
+]

@@ -516,6 +516,19 @@ impl Monos {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.prefill_mono_draft(mono, ASK_MONO_WORKFLOW_DRAFT, window, cx);
+    }
+
+    /// Opens the Mono and adds `text` to the end of its composer draft, then focuses the composer.
+    /// It never sends: the user reads the text and presses Send. A composer that is mid
+    /// composition (an input method) is left alone.
+    pub fn prefill_mono_draft(
+        &mut self,
+        mono: &str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open(mono, window, cx);
         if self.active.as_deref() != Some(mono) {
             return;
@@ -529,7 +542,7 @@ impl Monos {
         }
         input.update(cx, |input, cx| {
             let draft = input.content.to_string();
-            let next = import::append_prefill(&draft, ASK_MONO_WORKFLOW_DRAFT);
+            let next = import::append_prefill(&draft, text);
             if next != draft {
                 input.set_text(next, cx);
             }

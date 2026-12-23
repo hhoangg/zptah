@@ -171,6 +171,11 @@ export type HarnessSessionInput = {
   codexStore?: "mono";
   intent?: TurnIntent;
   /**
+   * The "Claude Code hooks" switch of the app that sent this turn. False runs Claude with
+   * `disableAllHooks`; unset falls back to the local flag store (true on a Host).
+   */
+  claudeHooks?: boolean;
+  /**
    * This session drives MonoCode's control CLI, which reaches the app over
    * loopback. Sandboxes deny network by default, so a lead that cannot open
    * that socket cannot supervise its agents at all.

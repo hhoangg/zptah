@@ -85,6 +85,16 @@ fn publish(
         std::thread::sleep(Duration::from_millis(4));
     }
 }
+/// The row the final update starts from. A failed or stopped turn replays from
+/// its first row: the view ignores non-final updates once stopping, even when
+/// the provider ended cleanly, so rows after `turn_start` may be unseen.
+fn first_unseen_row(failed: bool, cancelled: bool, turn_start: usize, rows: usize) -> usize {
+    if failed || cancelled {
+        turn_start
+    } else {
+        rows
+    }
+}
 pub fn locked(store: &Database) -> Result<std::sync::MutexGuard<'_, Store>, String> {
     store
         .lock()
@@ -518,7 +528,13 @@ fn run_turn_using(
             let files = if chief.is_some() {
                 monocode_core::mono::load_chief_files(&mono.root)?
             } else {
-                monocode_core::mono::load_files(&mono.root, &mono.mono)?
+                let mut files = monocode_core::mono::load_files(&mono.root, &mono.mono)?;
+                // A board the store cannot read leaves the block out rather than failing the turn.
+                files.board = locked(&store)?
+                    .mono_board_items(&mono.mono.id, false)
+                    .map(|items| monocode_core::mono::board::section(&items))
+                    .unwrap_or_default();
+                files
             };
             let rotated = provider_id.is_some() && context.ratio().is_some_and(|r| r >= 0.8);
             if rotated {
@@ -572,10 +588,18 @@ fn run_turn_using(
                 ),
             };
             let fingerprint = monocode_core::mono::files::content_hash(&added);
-            mono_fingerprint = Some((fingerprint.clone(), rules.clone()));
-            let expected =
-                serde_json::json!({"provider":provider_id,"hash":fingerprint,"rules":rules})
-                    .to_string();
+            // A compaction since the last turn replaced the details, the checkpoint among them:
+            // the count differs from the one the receipt holds, so the context is sent again.
+            // A new provider session (a handoff, a rotation) has no provider id and always gets it.
+            let compactions =
+                monocode_core::mono::checkpoint::compactions(&transcript.rows[..turn_start]);
+            mono_fingerprint = Some((fingerprint.clone(), rules.clone(), compactions));
+            let expected = monocode_core::mono::checkpoint::receipt(
+                provider_id.as_deref(),
+                &fingerprint,
+                &rules,
+                compactions,
+            );
             let intro = if provider_id.is_none() || receipt.as_deref() != Some(&expected) {
                 added
             } else {
@@ -629,7 +653,8 @@ fn run_turn_using(
             });
             checkpoint = Some((cwd.to_owned(), id));
         }
-        let mut prompt = provider::prepare_prompt(kind, &prompt, cwd, &settings.attachments)?;
+        let mut prompt =
+            provider::prepare_prompt(kind, &prompt, cwd, &settings.attachments, &settings.account)?;
         if !raw_native_command && prompt.contains("@note:") {
             let notes = locked(&store)?.notes()?;
             for note in notes {
@@ -1052,12 +1077,16 @@ fn run_turn_using(
             })
         });
         if result.is_ok()
-            && let Some((fingerprint, rules)) = &mono_fingerprint
+            && let Some((fingerprint, rules, compactions)) = &mono_fingerprint
         {
             locked(&store)?.save_setting(
                 &format!("mono-context:{}", summary.id),
-                &serde_json::json!({"provider":provider_id,"hash":fingerprint,"rules":rules})
-                    .to_string(),
+                &monocode_core::mono::checkpoint::receipt(
+                    provider_id.as_deref(),
+                    fingerprint,
+                    rules,
+                    *compactions,
+                ),
             )?;
         }
         if result.is_ok()
@@ -1105,11 +1134,14 @@ fn run_turn_using(
     // A storage error or cancelled publish can leave this turn's latest rows
     // unseen by the UI. Replay the turn on failure before sending an error or
     // settled tools; starting after those missing rows would abort in patch().
-    let mut final_start = if result.is_err() {
-        turn_start
-    } else {
-        transcript.rows.len()
-    };
+    // A stop also drops the updates the view had not applied yet (it ignores
+    // non-final ones once stopping), even when the provider finished cleanly.
+    let mut final_start = first_unseen_row(
+        result.is_err(),
+        cancelled,
+        turn_start,
+        transcript.rows.len(),
+    );
     for (ix, row) in transcript.rows.iter_mut().enumerate().skip(turn_start) {
         if row.role != "tool" {
             continue;

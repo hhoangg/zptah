@@ -420,7 +420,8 @@ fn cloud_sources_never_read_the_keychain_or_claude_credentials() {
     // lines are the only allowed hits. Spawning a process is also banned in the kit files
     // (the other cloud files run `gh`, `ssh` and `sbx` legitimately).
     let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cloud_sessions");
-    let gpui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../monocode-gpui/src");
+    // The shell lives in its own crate (the app binary is a thin `main.rs`).
+    let shell = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../zptah-shell/src");
     // The base layer lives in its own crate.
     let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../zptah-base/src");
     // So does the widgets layer.
@@ -448,12 +449,12 @@ fn cloud_sources_never_read_the_keychain_or_claude_credentials() {
         settings.join("cloud_settings/mod.rs"),
         settings.join("cloud_settings/model.rs"),
         settings.join("cloud_settings/secrets.rs"),
-        gpui.join("shell/project_cloud.rs"),
-        gpui.join("shell/claude_setup.rs"),
-        gpui.join("shell.rs"),
+        shell.join("shell/project_cloud.rs"),
+        shell.join("shell/claude_setup.rs"),
+        shell.join("shell.rs"),
         base.join("panel_root.rs"),
-        gpui.join("shell/cloud_picker.rs"),
-        gpui.join("shell/sandbox_picker.rs"),
+        shell.join("shell/cloud_picker.rs"),
+        shell.join("shell/sandbox_picker.rs"),
         conversation.join("conversation/cloud_target.rs"),
         conversation.join("conversation/cloud_panel.rs"),
         base.join("cloud_presets.rs"),

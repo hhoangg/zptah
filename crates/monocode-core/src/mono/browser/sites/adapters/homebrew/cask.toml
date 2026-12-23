@@ -1,0 +1,34 @@
+schema = 1
+command = "homebrew.cask"
+version = "1.0.0"
+summary = "A Homebrew cask (macOS app): version, description, homepage and deprecation"
+origins = ["formulae.brew.sh"]
+login = "none"
+channel = ["public"]
+required = ["token", "version"]
+
+[args.token]
+type = "string"
+pattern = '[A-Za-z0-9][A-Za-z0-9@+._-]{0,63}'
+description = "The cask token, such as firefox or visual-studio-code"
+
+[public]
+kind = "http"
+url = "https://formulae.brew.sh/api/cask/{token}.json"
+map = { description = "$.desc" }
+
+[fields]
+token = "string"
+name = "list"
+tap = "string"
+version = "string"
+description = "string"
+homepage = "url"
+auto_updates = "bool"
+deprecated = "bool"
+disabled = "bool"
+
+[check]
+args = { token = "firefox" }
+min_count = 1
+required = ["token", "version", "description"]

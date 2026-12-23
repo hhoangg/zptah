@@ -1,8 +1,9 @@
-// The footer of the app, like the native footer: a thin bar at the bottom with the Terminal chip on its right (no desktop
-// name, no online status). The chip shows only when the desktop advertises `terminal` for this device (a read-only device,
+// The footer of the app, like the native footer: a thin bar at the bottom with the desktop health chip and the Terminal chip on its
+// right (no desktop name, no online status). The health chip shows only when the desktop advertises `hostHealth`. The Terminal chip shows only when the desktop advertises `terminal` for this device (a read-only device,
 // or a Control device whose "Allow web terminal" is off, never sees it). From 640px a click opens a NEW terminal as a tab
 // of the focused pane; on a phone it opens the terminal drawer. A subtle count shows how many shells are running.
 import { useRouter } from "@tanstack/react-router";
+import { HostHealthChip } from "@/features/hostHealth/HostHealthChip";
 import { openTab, terminalTab } from "@/features/layout/tabs/paneTree";
 import { updateWorkspace } from "@/features/layout/tabs/tabsStore";
 import { newTerminalId, useDrawer, useDrawerCommands, useLiveTerminalCount } from "@/features/terminal/sessions";
@@ -33,6 +34,7 @@ export function FooterBar({ desktopId, tabbed }: { desktopId: string; tabbed: bo
       data-testid="app-footer"
       className="flex min-h-[30px] shrink-0 items-center justify-end gap-2.5 border-t border-stroke bg-drawer px-2.5 pr-[max(0.625rem,env(safe-area-inset-right))] pb-[env(safe-area-inset-bottom)] pl-[max(0.625rem,env(safe-area-inset-left))] text-caption text-muted-text"
     >
+      <HostHealthChip desktopId={desktopId} />
       {allowed ? (
         <button
           type="button"

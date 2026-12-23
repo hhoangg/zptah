@@ -380,6 +380,18 @@ fn sites_and_domains() {
     assert!(is_checkout_path("https://shop.example/cart/checkout"));
     assert!(is_checkout_path("https://shop.example/vi/thanh-toan"));
     assert!(!is_checkout_path("https://shop.example/products/paying"));
+    // A file extension, a compound name or percent-encoded diacritics.
+    assert!(is_checkout_path("https://shop.example/checkout.php"));
+    assert!(is_checkout_path(
+        "https://shop.example/checkout_process.php"
+    ));
+    assert!(is_checkout_path("https://shop.example/Payment.do"));
+    assert!(is_checkout_path("https://shop.vn/thanh_toan.html"));
+    assert!(is_checkout_path(
+        "https://shop.vn/%C4%91%E1%BA%B7t-h%C3%A0ng"
+    ));
+    assert!(!is_checkout_path("https://shop.example/search.php"));
+    assert!(!is_checkout_path("https://shop.example/paypal-faq.html"));
     let s = sites();
     assert_eq!(
         s.registrable_domain("www.shop.example.com.vn"),
@@ -879,6 +891,33 @@ fn a_link_exposed_as_a_button_or_without_href_is_not_exempt() {
 }
 
 #[test]
+fn a_menu_link_to_a_checkout_or_action_page_with_an_extension_is_not_exempt() {
+    let t = task("https://shop.example/");
+    let mut el = button("Thanh toán");
+    el.tag = "a".into();
+    el.role = "link".into();
+    el.in_landmark_menu = true;
+    el.href = Some("/info.php".into());
+    assert!(cats(ActionKind::Click, &el, &FormSignals::default(), &t).is_empty());
+    // F8 still exempts a menu tab to a page whose name only starts like one.
+    el.href = Some("/thanh-toan-hoa-don".into());
+    assert!(cats(ActionKind::Click, &el, &FormSignals::default(), &t).is_empty());
+    for href in [
+        "/checkout.php",
+        "/Checkout.aspx",
+        "/thanh_toan.html",
+        "/delete.php",
+        "/%C4%91%E1%BA%B7t-h%C3%A0ng",
+    ] {
+        el.href = Some(href.into());
+        assert!(
+            cats(ActionKind::Click, &el, &FormSignals::default(), &t).contains(&Category::Payment),
+            "{href}"
+        );
+    }
+}
+
+#[test]
 fn consent_in_a_dialog_needs_a_confirmed_banner() {
     // I3 at the element level.
     let t = task("https://example.com/");
@@ -997,4 +1036,24 @@ fn the_four_new_categories_parse_and_old_ids_still_do() {
         assert!(Category::parse(id).is_some(), "{id}");
     }
     assert_eq!(Category::parse("nope"), None);
+}
+
+#[test]
+fn resend_risk_keeps_the_payment_of_the_form_behind_a_generic_answer() {
+    // The answer alone is an ordinary page.
+    assert!(resubmit_risk("https://shop.example/submit").is_empty());
+    assert!(resend_risk([
+        "https://shop.example/contact",
+        "https://shop.example/submit"
+    ])
+    .is_empty());
+    // The page the form was on, or a payment provider it went through, makes it a payment.
+    for through in [
+        "https://shop.example/checkout/payment",
+        "https://www.paypal.com/pay/approve",
+    ] {
+        let risk = resend_risk([through, "https://shop.example/submit"]);
+        assert!(risk.contains(&Category::Payment), "{through}: {risk:?}");
+    }
+    assert!(is_resend_risk(Category::Payment) && !is_resend_risk(Category::Unclear));
 }

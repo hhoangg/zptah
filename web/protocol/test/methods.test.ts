@@ -4,6 +4,8 @@ import {
   METHOD_CLASSES,
   METHOD_LIST,
   FolderCardSchema,
+  MonoProfileResultSchema,
+  SessionCardSchema,
   SessionStartTargetSchema,
   RuntimeModeSchema,
   classify,
@@ -93,7 +95,7 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
     params: { provider: "claude" },
     result: { accounts: { default: { status: { tone: "ready", label: "Ready", detail: "ok" }, updatedAt: 1, stale: false, meters: [{ title: "5h", usedPercent: 10, percent: 10, label: "10% used", reset: "in 2h" }] } } },
   },
-  "session.configure": { params: { conversationId: "s1", harness: "claude", model: "claude:opus", modelSettings: { effort: "high" }, runtimeMode: "auto-accept-edits" }, result: Ok },
+  "session.configure": { params: { conversationId: "s1", harness: "claude", model: "claude:opus", modelSettings: { effort: "high" }, runtimeMode: "auto-accept-edits", compactWindow: "full" }, result: Ok },
   "session.start": { params: { projectId: "p1", text: "Add a test", harness: "claude", runtimeMode: "supervised", workspaceMode: "worktree" }, result: Ok },
   "session.resumeUsage": { params: { conversationId: "s1", token: "tok" }, result: Ok },
   "session.resumeUsageAtReset": { params: { conversationId: "s1", token: "tok", enabled: true }, result: Ok },
@@ -107,6 +109,7 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
   "session.rename": { params: { conversationId: "s1", title: "New title" }, result: Ok },
   "session.archive": { params: { conversationId: "s1", cloud: "stop" }, result: Ok },
   "session.delete": { params: { conversationId: "s1" }, result: Ok },
+  "sessions.handoff": { params: { conversationId: "s1" }, result: { sessionId: "s2" } },
   "folder.create": { params: { projectId: "p1", conversationIds: ["s1", "s2"], name: "Docs" }, result: { folderId: "f1" } },
   "folder.rename": { params: { projectId: "p1", folderId: "f1", name: "Specs" }, result: { folderId: "f1" } },
   "folder.move": { params: { projectId: "p1", conversationId: "s1", folderId: null }, result: { folderId: null } },
@@ -151,6 +154,25 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
   "mono.document": { params: { documentId: "d1" }, result: { id: "d1", title: "Doc" } },
   "mono.profile": { params: { monoId: "m1" }, result: { id: "m1" } },
   "mono.file": { params: { monoId: "m1", file: "soul" }, result: { text: "soul", hash: "abc" } },
+  "mono.board": { params: { monoId: "m1" }, result: { items: [], open: 0, closed: 0 } },
+  "mono.actionLog": {
+    params: { monoId: "m1", outcome: "refused" },
+    result: {
+      entries: [{ seq: 1, at: 1, action: "terminals.send", class: "terminals", classLabel: "Terminals", level: "observe", levelLabel: "Observe", outcome: "refused", outcomeLabel: "Refused", what: "type into a terminal" }],
+      more: false,
+      classes: [{ id: "terminals", label: "Terminals" }],
+      outcomes: [{ id: "refused", label: "Refused" }],
+    },
+  },
+  "mono.boardUpdate": {
+    params: { monoId: "m1", id: "t1", action: "priority", priority: "high" },
+    result: {
+      items: [{ id: "t1", title: "PR #1", state: "waiting", priority: "high", waitingOn: "user", needsUser: true }],
+      open: 1,
+      closed: 0,
+    },
+  },
+  "mono.runAction": { params: { monoId: "m1", actionId: "qa1" }, result: { queued: true, messageId: "msg1" } },
   "mono.create": { params: {}, result: { monoId: "m2" } },
   "mono.update": { params: { monoId: "m1", name: "Ada", color: "#aabbcc", subsessions: { harness: "claude", model: "claude:opus" } }, result: null },
   "mono.saveFile": { params: { monoId: "m1", file: "memory", text: "x", expectedHash: "abc" }, result: { hash: "def" } },
@@ -203,6 +225,17 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
     result: { enabled: true, name: "Boss", mascot: "owl", color: "#aabbcc", status: "idle", openCount: 1, allowWebSend: false, notifyOnDelivery: false, harness: { id: "claude", ok: true, line: "Claude Code" } },
   },
   "chief.proposals": { params: {}, result: { enabled: true, proposals: [chiefProposal], openCount: 1, allowWebSend: false } },
+  "host.health": {
+    params: {},
+    result: {
+      cpuPercent: 42.5,
+      memory: { usedBytes: 8_000_000_000, totalBytes: 16_000_000_000 },
+      load: [1.2, 1.5, 1.7],
+      highUsage: { active: false, reasons: [] },
+      processes: [{ pid: 4242, name: "cargo", sessionId: "s1", cpuPercent: 180.5, memoryBytes: 900_000_000, agent: false }],
+      intervalMs: 3000,
+    },
+  },
   "chief.machines": {
     params: {},
     result: {
@@ -245,6 +278,8 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
   "device.push": { params: { token: "t" }, result: null },
   "device.enroll": { params: { invitation: "x" }, result: null },
   "device.selection": { params: {}, result: { projects: ["p1"], monos: null } },
+  "device.confirm": { params: { deviceId: "dev-2", ticket: "t" }, result: {} },
+  "device.deny": { params: { deviceId: "dev-2", ticket: "t" }, result: {} },
   "cloud.instances": {
     params: {},
     result: {
@@ -270,10 +305,58 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
   "terminal.write": { params: { terminalId: "t1", data: "bHMK" }, result: {} },
   "terminal.resize": { params: { terminalId: "t1", cols: 100, rows: 30 }, result: {} },
   "terminal.close": { params: { terminalId: "t1" }, result: {} },
+  "cloudSettings.get": {
+    params: {},
+    result: {
+      copyClaudeSetup: { enabled: false, instructions: true, noticeAccepted: false, notice: "This copies your setup." },
+      github: { signedIn: true, user: "octo", codespaceScope: true },
+      dockerAccounts: [{ id: "da1", dockerId: "alice", status: "valid", statusLabel: "Cloud Sandboxes access", expiresAt: null, usedBy: ["app", "sandbox box-1"] }],
+      projects: [
+        {
+          projectId: "p1",
+          name: "app",
+          defaultBackend: "codespace",
+          sandboxConfigured: true,
+          dockerAccount: "da1",
+          codespace: { baseRef: "", devcontainerPath: "", machine: null, idleTimeoutMinutes: 30 },
+        },
+      ],
+      codespaceIdleMinutes: { min: 5, max: 240 },
+    },
+  },
+  "cloudSettings.update": {
+    params: { projectId: "p1", dockerAccount: null, codespace: { machine: "basicLinux32gb", idleTimeoutMinutes: 60 } },
+    result: {
+      copyClaudeSetup: { enabled: true, instructions: true, noticeAccepted: true, notice: "n" },
+      github: { signedIn: false, user: null, codespaceScope: false },
+      dockerAccounts: [],
+      projects: [],
+      codespaceIdleMinutes: { min: 5, max: 240 },
+    },
+  },
+  "cloudSettings.removePlan": {
+    params: { accountId: "da1" },
+    result: { planId: "plan-1", accountId: "da1", dockerId: "alice", lines: ["The stored token of alice is deleted."], projects: ["app"], live: [{ name: "box-1", state: "running" }], unchecked: [], stale: [], checkError: null },
+  },
+  "cloudSettings.removeAccount": {
+    params: { accountId: "da1", planId: "plan-1", deleteSandboxes: false },
+    result: { outcome: "done", deleted: [], forgotten: 1, projectsReset: 1 },
+  },
   "desktop.update": {
     params: { confirm: true },
     result: { status: "confirmation_required", runningSessions: [{ id: "s1", title: "Fix bug" }] },
   },
+  "vault.list": {
+    params: {},
+    result: { entries: [{ id: "v1", name: "Staging login", origin: "https://staging.example.com", username: "tester", updatedAt: 1_700_000_000_000 }] },
+  },
+  "vault.add": {
+    params: { name: "Staging login", value: "fake-vault-value-123", origin: "https://staging.example.com", username: "tester", note: "For the release Mono" },
+    result: { added: { id: "v1", name: "Staging login", updatedAt: 1 } },
+  },
+  "vault.update": { params: { name: "v1", newName: "Staging", value: "fake-vault-value-456" }, result: { updated: { id: "v1", name: "Staging", updatedAt: 2 } } },
+  "vault.remove": { params: { name: "Staging" }, result: { removed: { id: "v1", name: "Staging", updatedAt: 2 } } },
+  "vault.reveal": { params: { name: "Staging", ticket: "t1" }, result: { value: "fake-vault-value-456" } },
   "workflows.list": {
     params: {},
     result: {
@@ -317,6 +400,8 @@ describe("every method has a typed entry", () => {
     expect(host.sort()).toEqual(
       [
         "conversation.watch",
+        "device.confirm",
+        "device.deny",
         "device.enroll",
         "device.leave",
         "device.push",
@@ -512,6 +597,31 @@ describe("param validation", () => {
     expect(archive.safeParse({ conversationId: "s", cloud: "keep" }).success).toBe(true);
     expect(archive.safeParse({ conversationId: "s", cloud: "delete" }).success).toBe(false);
   });
+  it("sessions.handoff is a control method that names one conversation and answers with the new one", () => {
+    expect(METHODS["sessions.handoff"].class).toBe("control");
+    expect(METHODS["sessions.handoff"].transport).toBe("app");
+    expect(classify("sessions.handoff", { conversationId: "s" })).toBe("control");
+    const handoff = METHODS["sessions.handoff"];
+    expect(handoff.params.safeParse({ conversationId: "s" }).success).toBe(true);
+    expect(handoff.params.safeParse({}).success).toBe(false);
+    expect(handoff.params.safeParse({ conversationId: "" }).success).toBe(false);
+    expect(handoff.result.safeParse({ sessionId: "s2" }).success).toBe(true);
+    expect(handoff.result.safeParse({}).success).toBe(false);
+  });
+  it("session.configure takes the compact window as standard or full, and a card reports the context meter", () => {
+    const configure = METHODS["session.configure"].params;
+    expect(configure.safeParse({ conversationId: "s", compactWindow: "standard" }).success).toBe(true);
+    expect(configure.safeParse({ conversationId: "s", compactWindow: "full" }).success).toBe(true);
+    expect(configure.safeParse({ conversationId: "s", compactWindow: "huge" }).success).toBe(false);
+    expect(configure.safeParse({ conversationId: "s", compactWindow: null }).success).toBe(false);
+    expect(classify("session.configure", { conversationId: "s", compactWindow: "full" })).toBe("control");
+    const metered = { ...session, contextUsed: 351_000, contextWindow: 1_000_000, contextThreshold: 400_000, compactWindow: "standard", compactWindowOverride: null };
+    expect(SessionCardSchema.parse(metered)).toMatchObject({ contextUsed: 351_000, contextThreshold: 400_000, compactWindow: "standard", compactWindowOverride: null });
+    expect(SessionCardSchema.safeParse({ ...metered, compactWindowOverride: "full" }).success).toBe(true);
+    expect(SessionCardSchema.safeParse({ ...metered, compactWindow: "huge" }).success).toBe(false);
+    // A card from an older desktop, or of a conversation it has not opened, has none of them.
+    expect(SessionCardSchema.safeParse(session).success).toBe(true);
+  });
   it("the folder methods are control class and validate ids and names", () => {
     for (const name of ["folder.create", "folder.rename", "folder.move", "folder.delete"] as const) {
       expect(METHODS[name].class).toBe("control");
@@ -579,6 +689,12 @@ describe("classify (architecture.md 7.1)", () => {
     expect(classify("nope.nope")).toBe("unknown");
     expect(classify("toString")).toBe("unknown");
   });
+  it("device.confirm and device.deny are read: any confirmed device may ask, the desktop checks the ticket and the target", () => {
+    expect(classify("device.confirm", { deviceId: "d", ticket: "t" })).toBe("read");
+    expect(classify("device.deny", { deviceId: "d", ticket: "t" })).toBe("read");
+    expect(METHODS["device.confirm"].params.safeParse({ deviceId: "d" }).success).toBe(false);
+    expect(METHODS["device.deny"].params.safeParse({ deviceId: "d", ticket: "" }).success).toBe(false);
+  });
   it("accounts.usage: refresh is control", () => {
     expect(classify("accounts.usage", { provider: "claude" })).toBe("read");
     expect(classify("accounts.usage", { provider: "claude", refresh: false })).toBe("read");
@@ -618,6 +734,22 @@ describe("classify (architecture.md 7.1)", () => {
     expect(classify("session.configure", { conversationId: "s", runtimeMode: "full-access" }, flags)).toBe("denied");
     expect(classify("session.start", { projectId: "p", text: "x", runtimeMode: "full-access" }, flags)).toBe("denied");
     expect(classify("session.configure", { conversationId: "s", runtimeMode: "auto" })).toBe("control");
+  });
+  it("full-access in session.configure is control only on a Mono's chat, confirmed and with a ticket", () => {
+    const full = { conversationId: "mono:m1", runtimeMode: "full-access", confirmFullAccess: true, ticket: "t" };
+    expect(classify("session.configure", full)).toBe("control");
+    expect(METHODS["session.configure"].params.safeParse(full).success).toBe(true);
+    for (const bad of [
+      { ...full, conversationId: "s1" },
+      { ...full, conversationId: "mono:" },
+      { ...full, conversationId: "chief" },
+      { ...full, confirmFullAccess: undefined },
+      { ...full, ticket: undefined },
+      { ...full, ticket: "" },
+    ]) {
+      expect(classify("session.configure", bad)).toBe("denied");
+      expect(METHODS["session.configure"].params.safeParse(bad).success).toBe(false);
+    }
   });
   it("cloud moves need both toggles", () => {
     for (const name of ["cloud.moveToCloud", "cloud.moveToLocal", "cloud.cancelMove"]) {
@@ -710,6 +842,44 @@ describe("mono.profile settings and browser status", () => {
     const gated = ["mono.browserApprovals", "mono.browserSettings", "mono.browserUpdate"];
     expect(Object.keys(METHODS).filter((name) => /^mono\.(set)?[bB]rowser/.test(name) && !gated.includes(name))).toEqual([]);
   });
+  it("reads the hard rules, and an older desktop's absence of them", () => {
+    const hardRules = [{ id: "payments-ask", title: "Payments always ask.", enforced: "The browser asks before any payment." }];
+    expect(result.parse({ id: "m1", hardRules, browser }).hardRules).toEqual(hardRules);
+    expect(result.parse({ id: "m1", browser }).hardRules).toBeUndefined();
+    expect(result.parse({ id: "m1", hardRules: "none" }).hardRules).toBeUndefined();
+  });
+});
+
+describe("vault", () => {
+  it("is control only, answered by the app", () => {
+    for (const name of ["vault.list", "vault.add", "vault.update", "vault.remove", "vault.reveal"] as const) {
+      expect(METHODS[name]).toMatchObject({ class: "control", transport: "app" });
+      expect(classify(name, {})).toBe("control");
+    }
+  });
+  it("never carries a value in a listed entry's schema keys", () => {
+    const parsed = METHODS["vault.list"].result.parse({ entries: [{ id: "v1", name: "A", updatedAt: 1 }] });
+    expect(Object.keys(parsed.entries[0] ?? {})).not.toContain("value");
+  });
+  it("checks the name, field and value limits", () => {
+    const add = METHODS["vault.add"].params;
+    expect(add.safeParse({ name: "A", value: "fake-vault-value-123" }).success).toBe(true);
+    expect(add.safeParse({ name: "", value: "x" }).success).toBe(false);
+    expect(add.safeParse({ name: "x".repeat(121), value: "x" }).success).toBe(false);
+    expect(add.safeParse({ name: "A", value: "" }).success).toBe(false);
+    expect(add.safeParse({ name: "A", value: "x".repeat(8192) }).success).toBe(true);
+    expect(add.safeParse({ name: "A", value: "x".repeat(8193) }).success).toBe(false);
+    // 8192 bytes, not characters: 2731 three-byte characters are 8193 bytes.
+    expect(add.safeParse({ name: "A", value: "\u20ac".repeat(2731) }).success).toBe(false);
+    expect(add.safeParse({ name: "A", value: "x", origin: "o".repeat(513) }).success).toBe(false);
+    expect(add.safeParse({ name: "A", value: "x", username: "u".repeat(513) }).success).toBe(false);
+    expect(add.safeParse({ name: "A", value: "x", note: "n".repeat(2001) }).success).toBe(false);
+    expect(add.safeParse({ name: "A", value: "x", extra: true }).success).toBe(false);
+    expect(METHODS["vault.update"].params.safeParse({ name: "A", value: "" }).success).toBe(false);
+    expect(METHODS["vault.reveal"].params.safeParse({ name: "A" }).success).toBe(true);
+    const many = Array.from({ length: 501 }, (_, i) => ({ id: `v${i}`, name: `n${i}`, updatedAt: 1 }));
+    expect(METHODS["vault.list"].result.safeParse({ entries: many }).success).toBe(false);
+  });
 });
 
 describe("chief.update", () => {
@@ -736,6 +906,27 @@ describe("chief.update", () => {
   });
 });
 
+describe("host.health", () => {
+  const result = METHODS["host.health"].result;
+  const reading = { cpuPercent: null, memory: null, load: null, highUsage: { active: false, reasons: [] }, processes: [], intervalMs: 3000 };
+  it("is a read over the app transport and takes no parameters", () => {
+    expect(METHODS["host.health"]).toMatchObject({ class: "read", transport: "app" });
+    expect(classify("host.health")).toBe("read");
+    expect(METHODS["host.health"].params.safeParse({}).success).toBe(true);
+  });
+  it("accepts a first reading with nothing measured, keeps unknown fields and reasons", () => {
+    expect(result.safeParse(reading).success).toBe(true);
+    const parsed = result.parse({ ...reading, extra: 1, highUsage: { active: true, reasons: ["cpu", "future"] } });
+    expect(parsed).toMatchObject({ extra: 1, highUsage: { reasons: ["cpu", "future"] } });
+  });
+  it("refuses a negative CPU, an empty memory total and a process without its session", () => {
+    expect(result.safeParse({ ...reading, cpuPercent: -1 }).success).toBe(false);
+    expect(result.safeParse({ ...reading, memory: { usedBytes: 1, totalBytes: 0 } }).success).toBe(false);
+    const process = { pid: 1, name: "n", cpuPercent: 1, memoryBytes: 1, agent: false };
+    expect(result.safeParse({ ...reading, processes: [process] }).success).toBe(false);
+  });
+});
+
 describe("chief.machines", () => {
   const result = METHODS["chief.machines"].result;
   it("is a read over the app transport", () => {
@@ -759,5 +950,73 @@ describe("chief.machines", () => {
   });
   it("takes no parameters", () => {
     expect(METHODS["chief.machines"].params.safeParse({}).success).toBe(true);
+  });
+});
+
+describe("mono playbook", () => {
+  it("reads the playbook like the soul and memory, and saving stays denied for web", () => {
+    expect(METHODS["mono.file"].params.safeParse({ monoId: "m1", file: "playbook" }).success).toBe(true);
+    expect(METHODS["mono.file"].params.safeParse({ monoId: "m1", file: "habits" }).success).toBe(false);
+    expect(METHODS["mono.saveFile"].class).toBe("denied");
+  });
+
+  it("reports whether the nightly check is on, and ignores a malformed value", () => {
+    expect(MonoProfileResultSchema.parse({ nightlyCheck: true }).nightlyCheck).toBe(true);
+    expect(MonoProfileResultSchema.parse({ nightlyCheck: "yes" }).nightlyCheck).toBeUndefined();
+  });
+});
+
+describe("mono actions", () => {
+  it("runs one as control on the app transport, by its id", () => {
+    expect(METHODS["mono.runAction"].class).toBe("control");
+    expect(METHODS["mono.runAction"].transport).toBe("app");
+    const params = METHODS["mono.runAction"].params;
+    expect(params.safeParse({ monoId: "m1", actionId: "qa1" }).success).toBe(true);
+    expect(params.safeParse({ monoId: "m1" }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", actionId: "x".repeat(65) }).success).toBe(false);
+  });
+
+  it("lists the actions in the profile, and ignores a malformed list", () => {
+    const profile = MonoProfileResultSchema.parse({
+      quickActions: [
+        { id: "qa1", name: "Review PRs", prompt: "Review" },
+        { id: "qa2", name: "Digest", prompt: "Summarize" },
+      ],
+    });
+    expect(profile.quickActions?.map((a) => a.name)).toEqual(["Review PRs", "Digest"]);
+    expect(MonoProfileResultSchema.parse({ quickActions: "nope" }).quickActions).toBeUndefined();
+  });
+});
+
+describe("mono.actionLog", () => {
+  it("is a read on the app transport", () => {
+    expect(METHODS["mono.actionLog"].class).toBe("read");
+    expect(METHODS["mono.actionLog"].transport).toBe("app");
+  });
+
+  it("takes only known outcomes and a bounded page", () => {
+    const params = METHODS["mono.actionLog"].params;
+    expect(params.safeParse({ monoId: "m1", class: "sessions", outcome: "done", before: 9, limit: 200 }).success).toBe(true);
+    expect(params.safeParse({ monoId: "m1", outcome: "approved" }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", limit: 201 }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", before: 0 }).success).toBe(false);
+    expect(params.safeParse({ class: "sessions" }).success).toBe(false);
+  });
+});
+
+describe("mono.board", () => {
+  it("reads as a read and changes one item as control, on the app transport", () => {
+    expect(METHODS["mono.board"].class).toBe("read");
+    expect(METHODS["mono.boardUpdate"].class).toBe("control");
+    expect(METHODS["mono.boardUpdate"].transport).toBe("app");
+  });
+
+  it("takes only the user's five changes, a known priority and a bounded note", () => {
+    const params = METHODS["mono.boardUpdate"].params;
+    expect(params.safeParse({ monoId: "m1", id: "t1", action: "note", body: "x" }).success).toBe(true);
+    expect(params.safeParse({ monoId: "m1", id: "t1", action: "archive" }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", id: "t1", action: "priority", priority: "urgent" }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", id: "t1", action: "note", body: "x".repeat(2001) }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", action: "done" }).success).toBe(false);
   });
 });

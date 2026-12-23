@@ -3,7 +3,7 @@
 //! the shell owns the preference, Settings and the main window.
 use super::*;
 
-/// "Dock settings": the shell opens Settings > Agent Dock.
+/// "Dock settings": the shell opens Settings > Monos at the Agent Dock card.
 pub struct ShowDockSettings;
 impl EventEmitter<ShowDockSettings> for Monos {}
 

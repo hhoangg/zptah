@@ -1,0 +1,43 @@
+schema = 1
+command = "wttr.forecast"
+version = "1.0.0"
+summary = "Up to 3 days of weather forecast at a place from wttr.in: min, max and average temperature, sun hours, snow, UV, sunrise and sunset"
+origins = ["wttr.in"]
+login = "none"
+channel = ["public"]
+required = ["date", "max_c", "min_c"]
+
+[limit]
+default = 3
+max = 3
+
+[args.location]
+type = "string"
+pattern = "[A-Za-z\\x{C0}-\\x{24F}0-9][A-Za-z\\x{C0}-\\x{24F}0-9 ,.+@~_-]{1,79}"
+description = "A city name, 'lat,lon', an airport code or an area, such as Paris, 48.85,2.35 or LHR"
+
+[public]
+kind = "http"
+url = "https://wttr.in/{location}?format=j1"
+select = "$.weather[*]"
+map = { date = "$.date", max_c = "$.maxtempC", min_c = "$.mintempC", avg_c = "$.avgtempC", sun_hours = "$.sunHour", uv_index = "$.uvIndex", snow_cm = "$.totalSnow_cm", sunrise = "$.astronomy[0].sunrise", sunset = "$.astronomy[0].sunset", description = "$.hourly[4].weatherDesc[0].value" }
+
+[fields]
+date = "datetime"
+max_c = "int"
+min_c = "int"
+avg_c = "int"
+sun_hours = "float"
+uv_index = "int"
+snow_cm = "float"
+sunrise = "string"
+sunset = "string"
+description = "string"
+
+[detect]
+not_found = { text = ["Unknown location"] }
+
+[check]
+args = { location = "London" }
+min_count = 3
+required = ["date", "max_c", "min_c"]

@@ -1,0 +1,56 @@
+{
+  "specials": {
+    "id": "cat_specials",
+    "name": "Specials",
+    "items": []
+  },
+  "top_sellers": {
+    "id": "cat_topsellers",
+    "name": "Top Sellers",
+    "items": [
+      {
+        "id": 9000001,
+        "type": 0,
+        "name": "Example Tycoon",
+        "discounted": true,
+        "discount_percent": 50,
+        "original_price": 1999,
+        "final_price": 999,
+        "currency": "USD",
+        "large_capsule_image": "https://example.org/capsule/9000001.jpg",
+        "windows_available": true,
+        "mac_available": false,
+        "linux_available": false
+      },
+      {
+        "id": 9000004,
+        "type": 0,
+        "name": "Sample Strategy",
+        "discounted": false,
+        "discount_percent": 0,
+        "original_price": 2999,
+        "final_price": 2999,
+        "currency": "USD",
+        "large_capsule_image": "https://example.org/capsule/9000004.jpg",
+        "windows_available": true,
+        "mac_available": false,
+        "linux_available": false
+      },
+      {
+        "id": 9000005,
+        "type": 0,
+        "name": "Placeholder Racing 2",
+        "discounted": true,
+        "discount_percent": 25,
+        "original_price": 5999,
+        "final_price": 4499,
+        "currency": "USD",
+        "large_capsule_image": "https://example.org/capsule/9000005.jpg",
+        "windows_available": true,
+        "mac_available": false,
+        "linux_available": false
+      }
+    ]
+  },
+  "status": 1
+}

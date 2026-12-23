@@ -3,6 +3,9 @@
 pub use super::super::edge_watch::{AtomicEdgeWatch, EdgeSensor, EdgeZone, Transition};
 use super::super::fullscreen::{self, ScreenWindow};
 use super::super::placement::Rect;
+use super::super::screen_frame::{
+    GlobalRect, ScreenEntry, global_frame, global_origin, pick_screen,
+};
 pub use super::{DOCK_LEVEL, DockMenuItem, DockWindowOptions, DockWindowPlatform, GHOST_LEVEL};
 use crate::traffic_lights::ns_window;
 use block2::RcBlock;
@@ -15,8 +18,8 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplicationDidChangeScreenParametersNotification, NSEvent, NSEventMask, NSMenu, NSMenuItem,
-    NSScreen, NSWindowButton, NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask,
-    NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
+    NSScreen, NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowSharingType,
+    NSWindowStyleMask, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
     NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
@@ -68,6 +71,52 @@ impl DockMenuEntry {
 /// The screen of a window that is ordered out and so reports none.
 fn main_screen() -> Option<objc2::rc::Retained<NSScreen>> {
     NSScreen::mainScreen(MainThreadMarker::new()?)
+}
+
+fn global_rect(frame: NSRect) -> GlobalRect {
+    GlobalRect::new(
+        frame.origin.x,
+        frame.origin.y,
+        frame.size.width,
+        frame.size.height,
+    )
+}
+
+/// The `CGDirectDisplayID` of a screen, which is a GPUI display id.
+fn screen_display_id(screen: &NSScreen) -> Option<u64> {
+    let key = NSString::from_str("NSScreenNumber");
+    // SAFETY: `deviceDescription` is a dictionary and `NSScreenNumber` holds an
+    // `NSNumber`; both are nullable and checked.
+    unsafe {
+        let description: Option<Retained<AnyObject>> = msg_send![screen, deviceDescription];
+        let number: Option<Retained<AnyObject>> = msg_send![&*description?, objectForKey: &*key];
+        let id: u32 = msg_send![&*number?, unsignedIntValue];
+        Some(u64::from(id))
+    }
+}
+
+/// The frame of the screen a rect relative to `display` is relative to (see
+/// `screen_frame`): the display's own screen, not the one `ns` is on now.
+fn target_screen(ns: &NSWindow, display: Option<gpui::DisplayId>) -> Option<GlobalRect> {
+    let screens: Vec<ScreenEntry> = MainThreadMarker::new()
+        .map(|mtm| {
+            NSScreen::screens(mtm)
+                .iter()
+                .filter_map(|screen| {
+                    Some(ScreenEntry {
+                        display: screen_display_id(&screen)?,
+                        frame: global_rect(screen.frame()),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    pick_screen(
+        display.map(u64::from),
+        &screens,
+        ns.screen().map(|s| global_rect(s.frame())),
+        main_screen().map(|s| global_rect(s.frame())),
+    )
 }
 
 /// The hidden edge's pointer watch as a listen-only `CGEventTap` on a dedicated
@@ -618,27 +667,32 @@ impl DockWindowPlatform for MacosDock {
         self.set_capture_hidden(window, options.capture_hidden);
     }
 
-    fn set_frame(&self, window: &Window, bounds: Bounds<Pixels>) -> bool {
+    fn set_frame(
+        &self,
+        window: &Window,
+        display: Option<gpui::DisplayId>,
+        bounds: Bounds<Pixels>,
+    ) -> bool {
         let Some(ns) = ns_window(window) else {
             return false;
         };
-        // `bounds` is relative to the top-left of the display the window is
-        // on (GPUI's window bounds are); AppKit's y runs up from the bottom
-        // of the global space.
-        let Some(screen) = ns.screen().or_else(main_screen) else {
+        // `bounds` is relative to the top-left of `display` (GPUI's window
+        // bounds are); AppKit's y runs up from the bottom of the global space.
+        let Some(area) = target_screen(&ns, display) else {
             return false;
         };
-        let area = screen.frame();
-        let (w, h) = (
-            f64::from(bounds.size.width.as_f32()),
-            f64::from(bounds.size.height.as_f32()),
+        let global = global_frame(
+            area,
+            GlobalRect::new(
+                f64::from(bounds.origin.x.as_f32()),
+                f64::from(bounds.origin.y.as_f32()),
+                f64::from(bounds.size.width.as_f32()),
+                f64::from(bounds.size.height.as_f32()),
+            ),
         );
         let frame = NSRect::new(
-            NSPoint::new(
-                area.origin.x + f64::from(bounds.origin.x.as_f32()),
-                area.origin.y + area.size.height - f64::from(bounds.origin.y.as_f32()) - h,
-            ),
-            NSSize::new(w, h),
+            NSPoint::new(global.x, global.y),
+            NSSize::new(global.w, global.h),
         );
         if ns.frame() != frame {
             ns.setFrame_display(frame, false);
@@ -729,19 +783,22 @@ impl DockWindowPlatform for MacosDock {
         true
     }
 
-    fn set_origin(&self, window: &Window, x: f32, y: f32) -> bool {
+    fn set_origin(
+        &self,
+        window: &Window,
+        display: Option<gpui::DisplayId>,
+        x: f32,
+        y: f32,
+    ) -> bool {
         let Some(ns) = ns_window(window) else {
             return false;
         };
-        let Some(screen) = ns.screen().or_else(main_screen) else {
+        let Some(area) = target_screen(&ns, display) else {
             return false;
         };
-        let area = screen.frame();
         let height = ns.frame().size.height;
-        ns.setFrameOrigin(NSPoint::new(
-            area.origin.x + f64::from(x),
-            area.origin.y + area.size.height - f64::from(y) - height,
-        ));
+        let (gx, gy) = global_origin(area, f64::from(x), f64::from(y), height);
+        ns.setFrameOrigin(NSPoint::new(gx, gy));
         true
     }
 

@@ -92,6 +92,26 @@
       "transport": "app"
     },
     {
+      "name": "cloudSettings.get",
+      "class": "read",
+      "transport": "app"
+    },
+    {
+      "name": "cloudSettings.removeAccount",
+      "class": "control",
+      "transport": "app"
+    },
+    {
+      "name": "cloudSettings.removePlan",
+      "class": "control",
+      "transport": "app"
+    },
+    {
+      "name": "cloudSettings.update",
+      "class": "control",
+      "transport": "app"
+    },
+    {
       "name": "commands.list",
       "class": "read",
       "transport": "app"
@@ -130,6 +150,16 @@
       "name": "desktop.updateStatus",
       "class": "read",
       "transport": "app"
+    },
+    {
+      "name": "device.confirm",
+      "class": "read",
+      "transport": "host"
+    },
+    {
+      "name": "device.deny",
+      "class": "read",
+      "transport": "host"
     },
     {
       "name": "device.enroll",
@@ -177,12 +207,32 @@
       "transport": "app"
     },
     {
+      "name": "host.health",
+      "class": "read",
+      "transport": "app"
+    },
+    {
       "name": "models.list",
       "class": "read",
       "transport": "app"
     },
     {
+      "name": "mono.actionLog",
+      "class": "read",
+      "transport": "app"
+    },
+    {
       "name": "mono.answerBrowserApproval",
+      "class": "control",
+      "transport": "app"
+    },
+    {
+      "name": "mono.board",
+      "class": "read",
+      "transport": "app"
+    },
+    {
+      "name": "mono.boardUpdate",
       "class": "control",
       "transport": "app"
     },
@@ -233,6 +283,11 @@
     },
     {
       "name": "mono.reset",
+      "class": "control",
+      "transport": "app"
+    },
+    {
+      "name": "mono.runAction",
       "class": "control",
       "transport": "app"
     },
@@ -342,6 +397,11 @@
       "transport": "app"
     },
     {
+      "name": "sessions.handoff",
+      "class": "control",
+      "transport": "app"
+    },
+    {
       "name": "sessions.list",
       "class": "read",
       "transport": "host"
@@ -370,6 +430,31 @@
       "name": "terminal.write",
       "class": "terminal",
       "transport": "host"
+    },
+    {
+      "name": "vault.add",
+      "class": "control",
+      "transport": "app"
+    },
+    {
+      "name": "vault.list",
+      "class": "control",
+      "transport": "app"
+    },
+    {
+      "name": "vault.remove",
+      "class": "control",
+      "transport": "app"
+    },
+    {
+      "name": "vault.reveal",
+      "class": "control",
+      "transport": "app"
+    },
+    {
+      "name": "vault.update",
+      "class": "control",
+      "transport": "app"
     },
     {
       "name": "visual.dispatch",

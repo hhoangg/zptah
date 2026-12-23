@@ -395,12 +395,14 @@ fn same_row(a: &UiRow, b: &UiRow) -> bool {
                     group,
                     tail,
                     live,
+                    ..
                 },
                 Body::Tool {
                     call: other_call,
                     group: other_group,
                     tail: other_tail,
                     live: other_live,
+                    ..
                 },
             ) => {
                 call == other_call

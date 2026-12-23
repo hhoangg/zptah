@@ -1,0 +1,4 @@
+- main
+  - heading "Join LinkedIn" [level=1]
+  - StaticText "Sign in to view more of this page."
+  - button "Continue with email" [ref=e5]

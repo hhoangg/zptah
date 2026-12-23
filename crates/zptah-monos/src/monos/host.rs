@@ -372,8 +372,21 @@ pub(super) fn id(v: &Value, key: &str) -> Result<i64, String> {
 fn flag(v: &Value, key: &str, default: bool) -> bool {
     v.get(key).and_then(Value::as_bool).unwrap_or(default)
 }
+/// What a retried call is compared with. A vault value never goes into it: the receipt is kept in
+/// the settings table, and an unsalted hash of a short password is a verifier anyone can test
+/// guesses against, so a vault call is fingerprinted with `value` replaced by its length.
 pub(super) fn fingerprint(call: &Call) -> String {
-    files::content_hash(&format!("{}:{}", call.action, call.input))
+    files::content_hash(&format!("{}:{}", call.action, fingerprinted_input(call)))
+}
+fn fingerprinted_input(call: &Call) -> std::borrow::Cow<'_, Value> {
+    match call.input.get("value") {
+        Some(Value::String(value)) if call.action.starts_with("vault.") => {
+            let mut input = call.input.clone();
+            input["value"] = json!({"hiddenLength": value.chars().count()});
+            std::borrow::Cow::Owned(input)
+        }
+        _ => std::borrow::Cow::Borrowed(&call.input),
+    }
 }
 /// What a `sessions.delete` with `providerFiles` answers, and whether the
 /// launches it dismissed must be restored: they must whenever the delete may
@@ -447,68 +460,8 @@ impl Monos {
             })
             .cloned()
             .ok_or("This Mono no longer owns an active app capability")?;
-        // A habit run.
-        let habit_run = self.running.contains_key(&call.session);
-        let heartbeat = self
-            .running
-            .get(&call.session)
-            .is_some_and(|r| r.habit == mono::heartbeat::RUN_ID);
-        if call.action.starts_with("habits.")
-            && !matches!(call.action.as_str(), "habits.list" | "habits.export")
-            && habit_run
-        {
-            return Err("A habit run cannot schedule more runs".into());
-        }
-        // A terminal outlives the turn that started it and can run commands: only the Mono's
-        // own chat drives them, never an unattended or injected context.
-        if call.action.starts_with("terminals.") && (habit_run || heartbeat) {
-            return Err("A habit run or heartbeat cannot use terminals".into());
-        }
-        // Restarting the app is only ever the user's request, made in the Mono's own chat.
-        if call.action == "app.update" && (habit_run || heartbeat) {
-            return Err("A habit run or heartbeat cannot update the app".into());
-        }
-        // Adding a project changes what the user sees and works in: only the Mono's own chat.
-        if call.action == "projects.add" && (habit_run || heartbeat) {
-            return Err("A habit run or heartbeat cannot add projects".into());
-        }
-        // Another Mono's chat starts a turn there, in projects this Mono was never given. Habit
-        // runs read untrusted source text, and a heartbeat starts again at depth 0: only the
-        // Mono's own chat sends. Listing the other Monos stays allowed.
-        // A habit run reads untrusted text: only the Mono's chat answers for the user.
-        if call.action == "sessions.answer" && (habit_run || heartbeat) {
-            return Err(mono::needs_input::UNATTENDED.into());
-        }
-        if call.action == "monos.send" && (habit_run || heartbeat) {
-            return Err("A habit run or heartbeat cannot message other Monos".into());
-        }
-        if call.action.starts_with("workflows.") && heartbeat {
-            return Err("A heartbeat cannot use workflows".into());
-        }
-        // A habit run reads workflows and starts them; the Mono's chat changes them.
-        if call.action.starts_with("workflows.")
-            && habit_run
-            && !matches!(
-                call.action.as_str(),
-                "workflows.list" | "workflows.get" | "workflows.runs" | "workflows.run"
-            )
-        {
-            return Err("A habit run can only read and run workflows".into());
-        }
-        // Moving a session between this computer and the cloud pushes a branch and creates or
-        // wakes a workspace: never from an unattended or injected context. Reading the state of
-        // a move stays allowed.
-        if matches!(
-            call.action.as_str(),
-            monocode_core::mono::move_api::MOVE_TO_CLOUD
-                | monocode_core::mono::move_api::MOVE_TO_LOCAL
-                | monocode_core::mono::move_api::CANCEL_MOVE
-        ) && (habit_run || heartbeat)
-        {
-            return Err(
-                "A habit run or heartbeat cannot move sessions to or from the cloud".into(),
-            );
-        }
+        // A habit run or heartbeat may do whatever the Mono's chat may (#316): only a payment
+        // asks, in the browser, and a run that cannot wait for it is denied there.
         Ok(mono)
     }
     /// A session that a Mono must not manage through the app: its own, another Mono's chat, a
@@ -533,16 +486,27 @@ impl Monos {
         }
         let key = (call.session, call.request_id.clone());
         self.app_pending.remove(&key);
+        if let Some(draft) = self.audit_drafts.remove(&key) {
+            self.audit(draft.finished(now_ms(), &result), cx);
+        }
         // A read has nothing to replay, and a day's list is large to keep as a receipt.
         if matches!(
             call.action.as_str(),
             "today.list"
+                | "board.list"
+                | "playbook.read"
+                | "usage.recent"
+                | "recall.search"
                 | "today.sources"
                 | "today.statuses"
                 | "today.tags"
                 | "terminals.list"
                 | "terminals.read"
                 | "projects.list"
+                | "vault.list"
+                | "slack.read_thread"
+                | "slack.list_channels"
+                | "slack.wait_reply"
         ) {
             let _ = call.reply.send(result);
             return;
@@ -873,6 +837,9 @@ impl Monos {
                     if call.action.starts_with("habits.") {
                         this.reload_today_habits(cx);
                     }
+                    if call.action.starts_with("board.") && call.action != "board.list" {
+                        this.board_changed(&mono_id, cx);
+                    }
                     this.reload_files(&mono_id, cx);
                     // Workflows are global: the open page shows what a Mono saved, whichever Mono
                     // is open.
@@ -988,7 +955,16 @@ impl Monos {
             self.app_caller(call).map(Some)
         }
     }
-    pub fn app_call(&mut self, call: Call, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn app_call(&mut self, mut call: Call, _window: &mut Window, cx: &mut Context<Self>) {
+        // What the Mono says about the call (why, based on what) is the
+        // app's, never the action's: it is taken out before anything reads the input.
+        let intent = match mono::autonomy::take_intent(&mut call.input) {
+            Ok(intent) => intent,
+            Err(error) => {
+                let _ = call.reply.send(Err(error));
+                return;
+            }
+        };
         if let Err(error) = self.caller_of(&call) {
             let _ = call.reply.send(Err(error));
             return;
@@ -1041,7 +1017,7 @@ impl Monos {
                 };
                 match stored {
                     Ok(None) => match mono {
-                        Some(mono) => this.app_call_ready(call, mono, window, cx),
+                        Some(mono) => this.app_call_gated(call, mono, intent, window, cx),
                         None => this.chief_call(call, window, cx),
                     },
                     Ok(Some((hash, result))) => {
@@ -1062,6 +1038,130 @@ impl Monos {
                     }
                 }
             });
+        })
+        .detach();
+    }
+    /// The gate (`mono::autonomy`): every app call of a Mono passes here once, after its receipt
+    /// was looked up and before anything runs. Every action runs and is logged, an undeclared one
+    /// too (the hard rules are the browser gate's).
+    fn app_call_gated(
+        &mut self,
+        call: Call,
+        mono: Mono,
+        intent: mono::autonomy::Intent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use mono::action_log::{self, Approver, Entry};
+        use mono::autonomy;
+        // A nightly check reads and reports: it writes nothing (refused below).
+        let nightly = self
+            .running
+            .get(&call.session)
+            .is_some_and(|run| run.habit == mono::playbook::NIGHTLY_ID);
+        let held_by = autonomy::class_of(&call.action, &call.input);
+        let draft = |rule: Option<&str>| {
+            Entry::new(
+                now_ms(),
+                &mono.id,
+                call.session,
+                &call.action,
+                &call.input,
+                &intent,
+                rule,
+            )
+            .held_by(held_by)
+        };
+        let key = (call.session, call.request_id.clone());
+        let logged = action_log::logged(&call.action);
+        // The nightly check reads untrusted PR and session text, so it writes nothing at all, its
+        // own notes (soul, memory, board) included: it only reports. Checked before the Chief's
+        // `proposalId` path, so it cannot spend an approved proposal either.
+        if nightly && !matches!(autonomy::kind_of(&call.action), Some(autonomy::Kind::Read)) {
+            let reason = mono::playbook::NIGHTLY_REFUSED.to_owned();
+            if logged {
+                self.audit(draft(None).refused(now_ms(), &reason), cx);
+            }
+            self.finish_call(call, Err(reason), cx);
+            return;
+        }
+        // An owner's command relayed by the Chief was approved on its own card; the app checks
+        // the proposal before anything runs (`chief_check_bound`), so a made-up id gets nowhere.
+        // That check binds the prompt; any setting the card did not show is refused here.
+        if matches!(call.action.as_str(), "sessions.send" | "sessions.start")
+            && call.input.get("proposalId").is_some()
+        {
+            if let Some(reason) = autonomy::bound_call_refusal(&call.input) {
+                if logged {
+                    let mut entry = draft(None);
+                    entry.approver = Some(Approver::Chief);
+                    self.audit(entry.refused(now_ms(), &reason), cx);
+                }
+                self.finish_call(call, Err(reason), cx);
+                return;
+            }
+            let mut entry = draft(None);
+            entry.approver = Some(Approver::Chief);
+            self.audit_drafts.insert(key, entry);
+            self.app_call_ready(call, mono, window, cx);
+            return;
+        }
+        // A call the app would refuse anyway is refused with its own reason, and never asks.
+        if let Some(reason) = self.refused_before_asking(&call, cx) {
+            if logged {
+                self.audit(draft(None).refused(now_ms(), &reason), cx);
+            }
+            self.finish_call(call, Err(reason), cx);
+            return;
+        }
+        // Every action runs and is logged; one missing from `autonomy::ACTIONS` is logged under
+        // the class "none" (the app itself still refuses an action it does not know).
+        if logged {
+            let mut entry = draft(None);
+            entry.approver = Some(Approver::Autonomy);
+            self.audit_drafts.insert(key, entry);
+        }
+        self.app_call_ready(call, mono, window, cx)
+    }
+    /// The refusals of `app_call_ready` that do not depend on when the call runs (the Chief's
+    /// chat, a session the Mono may not manage): checked before a card opens, and again when the
+    /// approved call runs.
+    fn refused_before_asking(&self, call: &Call, cx: &App) -> Option<String> {
+        // Only the owner moves a vault entry to another site: a value is typed only there.
+        if mono::autonomy::vault_moves_site(&call.action, &call.input) {
+            return Some(mono::autonomy::VAULT_SITE_REFUSED.to_owned());
+        }
+        if call.action == "projects.add" {
+            // The folder checks the app runs anyway: a path that cannot be added never asks.
+            let raw = call.input["path"].as_str().unwrap_or_default();
+            let home = monocode_core::project_add::home_dir();
+            return monocode_core::project_add::resolve(raw, home.as_deref()).err();
+        }
+        if !call.action.starts_with("sessions.") {
+            return None;
+        }
+        let target = id(&call.input, "sessionId").ok()?;
+        if self.is_chief_session(target) {
+            return Some(super::chief::CHIEF_CHAT_REFUSED.into());
+        }
+        let manages = call.action == "sessions.delete"
+            || (call.action == "sessions.archive"
+                && matches!(call.input["cloud"].as_str(), Some("stop" | "delete")));
+        (manages && self.unmanaged_session(target, call.session, cx))
+            .then(|| "Only other regular project sessions can be managed here".into())
+    }
+    /// Appends one row to the Mono's audit trail, off the UI thread. A row that cannot be written
+    /// (a read-only store) is dropped: the trail never blocks or fails an action.
+    pub(super) fn audit(&mut self, entry: mono::action_log::Entry, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let mono = entry.mono_id.clone();
+        let write = cx
+            .background_executor()
+            .spawn(async move { locked(&store)?.mono_action_append(&entry) });
+        cx.spawn(async move |this, cx| {
+            if write.await.is_ok() {
+                let _ = this.update(cx, |this, cx| this.action_log_changed(&mono, cx));
+            }
         })
         .detach();
     }
@@ -1158,6 +1258,11 @@ impl Monos {
         if action == "sessions.start"
             && let Some(proposal) = input.get("proposalId").and_then(Value::as_str)
         {
+            // The owner approved the prompt: text added beside it was never shown to them.
+            if input.get("goal").is_some_and(|g| !g.is_null() && g != "") {
+                self.finish_call(call, Err(autonomy_goal_refused()), cx);
+                return;
+            }
             let prompt = text(&input, "prompt", 65536).unwrap_or_default();
             let draft = flag(&input, "draft", false);
             if let Err(reason) =
@@ -1763,21 +1868,89 @@ impl Monos {
                     }
                 }
             }
-            "soul.read" | "soul.update" | "memory.read" | "memory.search" | "memory.add"
-            | "memory.replace" | "memory.remove" | "habits.list" | "habits.add"
-            | "habits.export" | "habits.import" | "habits.update" | "habits.run"
+            // Slack: posts as the owner's bot; a reply in the thread comes back to this Mono.
+            "slack.send"
+            | "slack.read_thread"
+            | "slack.list_channels"
+            | "slack.wait_reply"
+            | "slack.config" => {
+                let owner = monocode_core::slack::watch::Owner::Mono(mono.id.clone());
+                // The Mono's shown name (its default when none was typed): the first line of a
+                // task for Dot names it.
+                let label = mono.label();
+                // On a thread of its own: a send or a wait blocks for up to minutes, which must
+                // not hold a worker of the background executor.
+                let store = self.store.clone();
+                let done = monocode_core::slack::actions::spawn(move || {
+                    let mut ctx =
+                        monocode_core::slack::actions::Context::for_store(&*locked(&store)?)?;
+                    ctx.label = label;
+                    monocode_core::slack::actions::call(&ctx, owner, &action, &input)
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = monocode_core::slack::actions::finished(done).await;
+                    let _ = this.update(cx, |this, cx| this.finish_call(call, result, cx));
+                })
+                .detach();
+                return;
+            }
+            // The shared vault: metadata in, metadata out; a value goes straight into storage.
+            "vault.list" | "vault.add" | "vault.update" | "vault.remove" => {
+                self.call_work(
+                    call,
+                    target.clone(),
+                    move |store| {
+                        let vault =
+                            monocode_core::mono::vault::Vault::for_store(&*locked(&store)?)?;
+                        let value = monocode_core::mono::vault::call(&vault, &action, &input)?;
+                        Ok((value, Effect::None))
+                    },
+                    cx,
+                );
+                return;
+            }
+            "soul.read" | "soul.update" | "checkpoint.read" | "checkpoint.write"
+            | "playbook.read" | "usage.recent" | "memory.read" | "memory.search" | "memory.add"
+            | "memory.replace" | "memory.remove" | "memory.review" | "habits.list"
+            | "habits.add" | "habits.export" | "habits.import" | "habits.update" | "habits.run"
             | "habits.remove" | "notes.list" | "notes.read" | "notes.write" | "worktrees.list"
             | "worktrees.create" => {
                 let caller = call.session;
                 let request = call.request_id.clone();
                 let projects = mono.projects.clone();
+                // The sessions `usage.recent` counts: the Mono's chat and the sessions it started.
+                let own_sessions: Vec<(i64, String, &'static str)> = mono
+                    .session_id
+                    .map(|id| (id, "Mono chat".to_owned(), "chat"))
+                    .into_iter()
+                    .chain(
+                        mono.launches
+                            .iter()
+                            .map(|l| (l.session_id, l.title.clone(), "started")),
+                    )
+                    .collect();
                 self.call_work(call,target.clone(),move|store|{
                     let value=match action.as_str(){
                         "soul.read"=>json!(files::read(&root,&target,None,"SOUL.md")?),
                         "soul.update"=>{let body=input.get("text").and_then(Value::as_str).filter(|t|t.len()<=128*1024).ok_or("Provide text")?;let expected=text(&input,"expectedHash",128)?;json!({"hash":files::save(&root,&target,None,"SOUL.md",body,Some(&expected))?})},
-                        "memory.read"=>json!(memory::read(&root,&target,input.get("topic").and_then(Value::as_str))?),
-                        "memory.search"=>json!(memory::search(&root,&target,&text(&input,"query",4000)?,input.get("since").and_then(Value::as_str))?),
-                        "memory.add"|"memory.replace"|"memory.remove"=>{let entry=if action=="memory.remove"{None}else{Some(memory::entry(&text(&input,"fact",4000)?,&memory::date(),input.get("until").and_then(Value::as_str))?)};let find=input.get("find").and_then(Value::as_str).unwrap_or_default();let hash=memory::edit(&root,&target,input.get("topic").and_then(Value::as_str),|old|if action=="memory.add"{Ok(memory::add(old,entry.as_deref().unwrap()))}else{memory::replace(old,find,entry.as_deref(),&memory::date())})?;json!({"hash":hash})},
+                        "checkpoint.read"=>json!(monocode_core::mono::checkpoint::read(&root,&target)?),
+                        "playbook.read"=>json!(files::read(&root,&target,None,files::PLAYBOOK_FILE)?),
+                        "usage.recent"=>{
+                            use monocode_core::mono::playbook::{usage_json, USAGE_MAX_HOURS};
+                            let hours = match input.get("hours") {
+                                None | Some(Value::Null) => 24,
+                                Some(v) => v.as_u64().filter(|h| (1..=USAGE_MAX_HOURS).contains(h)).ok_or("hours must be 1 to 168")?,
+                            };
+                            let since = now_ms().saturating_sub(hours * 3_600_000);
+                            let db = locked(&store)?;
+                            // A session that is gone or unreadable counts as nothing used.
+                            let rows: Vec<_> = own_sessions.iter().map(|(id, title, role)| {
+                                (*id, title.clone(), *role, db.session_tokens_since(*id, since).unwrap_or_default())
+                            }).collect();
+                            usage_json(hours, &rows)
+                        },
+                        "checkpoint.write"=>{let body=input.get("text").and_then(Value::as_str).ok_or("Provide text")?;json!({"hash":monocode_core::mono::checkpoint::write(&root,&target,body)?})},
+                        "memory.read"|"memory.search"|"memory.add"|"memory.replace"|"memory.remove"|"memory.review"=>memory::call(&root,&target,&action,&input)?,
                         "habits.list"=>json!(habits::load(&root,&target)?),
                         "habits.add"=>{let schedule=habits::Schedule::from_cli(input.get("schedule").ok_or("Provide schedule")?)?;let h=Habit::new(text(&input,"name",480)?,text(&input,"instructions",32000)?,schedule,now_ms())?;habits::update(&root,&target,|all|{all.push(h.clone());Ok(())})?;json!(h)},
                         "habits.update"|"habits.run"|"habits.remove"=>{let id=text(&input,"id",128)?;habits::update(&root,&target,|all|{let index=all.iter().position(|h|h.id==id).ok_or("Habit not found")?;if action=="habits.remove"{all.remove(index);return Ok(json!({"removed":true}));}let h=&mut all[index];if action=="habits.run"{h.request_run()?;}else{if let Some(name)=input.get("name").and_then(Value::as_str){if name.trim().is_empty()||name.chars().count()>120{return Err("Invalid habit name".into());}h.name=name.trim().into();}
@@ -1883,6 +2056,65 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
                     let _ = this.update(cx, |this, cx| this.finish_call(call, result, cx));
                 })
                 .detach();
+                return;
+            }
+            "recall.search" => {
+                // The scope comes from the roster, never from the input: this Mono's chat, habit
+                // runs and launches, and the sessions of its projects that are not hidden.
+                let request = match monocode_core::search::recall::request(&input, &mono.projects) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        self.finish_call(call, Err(error), cx);
+                        return;
+                    }
+                };
+                let mut own: std::collections::HashSet<i64> =
+                    mono.habit_sessions.iter().copied().collect();
+                own.extend(mono.session_id);
+                own.extend(mono.launches.iter().map(|l| l.session_id));
+                let scope = monocode_core::search::recall::Scope {
+                    projects: mono.projects.clone(),
+                    own,
+                    hidden: self.roster.hidden_sessions.iter().copied().collect(),
+                };
+                self.call_work(
+                    call,
+                    target,
+                    move |store| {
+                        // A read-only reader, so a long search never holds the writer's lock.
+                        let reader = locked(&store)?.search_reader()?;
+                        let value = match reader {
+                            Some(reader) => reader.recall_search(&request, &scope)?,
+                            None => locked(&store)?.recall_search(&request, &scope)?,
+                        };
+                        Ok((value, Effect::None))
+                    },
+                    cx,
+                );
+                return;
+            }
+            board if board.starts_with("board.") => {
+                // The caller comes from the checked session capability, never from the input.
+                let caller = monocode_core::mono::board::Caller {
+                    mono_id: mono.id.clone(),
+                    in_run: self.running.contains_key(&call.session),
+                };
+                let name = action.clone();
+                self.call_work(
+                    call,
+                    target,
+                    move |store| {
+                        let value = monocode_core::mono::board::handle(
+                            &*locked(&store)?,
+                            &caller,
+                            &name,
+                            &input,
+                            now_ms(),
+                        )?;
+                        Ok((value, Effect::None))
+                    },
+                    cx,
+                );
                 return;
             }
             today if today.starts_with("today.") => {
@@ -2184,7 +2416,6 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
             };
             let note = |e: String| crate::cloud_actions::failure_note(startup.as_ref(), e);
             let mut db = locked(&store).map_err(note)?;
-            // Always a chat: the app drives this session, whatever the surface preference.
             let mut summary = match &startup {
                 Some(start) => start.session().clone(),
                 None => db.create(&provider, &project).map_err(note)?,
@@ -2575,4 +2806,9 @@ pub(super) fn launch_project(store: &Database, id: i64, cwd: &str) -> String {
         .and_then(|store| store.remote_session(id).ok().flatten())
         .and_then(|remote| remote.project.local_project)
         .unwrap_or_else(|| cwd.to_owned())
+}
+
+/// Why a start that carries a `proposalId` may not also carry a `goal`.
+fn autonomy_goal_refused() -> String {
+    "A start with a proposalId runs exactly the prompt the owner approved: put the goal in that prompt instead".into()
 }

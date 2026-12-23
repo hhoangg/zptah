@@ -1,0 +1,33 @@
+schema = 1
+command = "lobsters.front"
+version = "1.0.0"
+summary = "The hottest stories on Lobsters: title, link, score, comments and tags"
+origins = ["lobste.rs"]
+login = "none"
+channel = ["public"]
+required = ["id", "title"]
+
+[limit]
+default = 20
+max = 25
+
+[public]
+kind = "http"
+url = "https://lobste.rs/hottest.json"
+select = "$[*]"
+map = { id = "$.short_id", link = "$.url", author = "$.submitter_user", comments = "$.comment_count", created = "$.created_at", discussion = "$.comments_url" }
+
+[fields]
+id = "string"
+title = "string"
+link = "string"
+score = "int"
+author = "string"
+comments = "int"
+created = "datetime"
+tags = "list"
+discussion = "url"
+
+[check]
+min_count = 3
+required = ["id", "title", "score"]

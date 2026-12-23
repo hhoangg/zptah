@@ -279,13 +279,34 @@ fn scaled_bgra(image: image::DynamicImage, scale: f64) -> image::RgbaImage {
 }
 /// Resolve only exact, boundary-delimited known skill invocations. The original
 /// draft remains the visible user message; these instructions travel on the wire.
-pub fn prepare_prompt(text: &str, cwd: &str, attachments: &[PathBuf]) -> Result<String, String> {
+/// Skills switched off in Settings are not expanded, and `account` (a Claude session's account)
+/// picks the skills folder and plugins to read; `None` is the CLI login.
+pub fn prepare_prompt(
+    text: &str,
+    cwd: &str,
+    attachments: &[PathBuf],
+    account: Option<&crate::accounts::Profile>,
+) -> Result<String, String> {
+    prepare_prompt_with(text, cwd, attachments, |cwd| {
+        crate::skills::list_skills_for(cwd, Some(crate::skills::disabled_paths()), account)
+    })
+}
+
+fn prepare_prompt_with(
+    text: &str,
+    cwd: &str,
+    attachments: &[PathBuf],
+    skills: impl FnOnce(String) -> Result<Vec<crate::skills::DiscoveredSkill>, String>,
+) -> Result<String, String> {
     validate_attachments(attachments)?;
     let mut blocks = Vec::new();
     let mut context_bytes = 0;
     if text.split_whitespace().any(|word| word.starts_with('/')) {
-        for skill in crate::skills::list_skills(cwd.to_owned(), None)? {
-            if invoked(text, &skill) {
+        // Only real skills are expanded here. A slash command file is listed in the `/` menu but
+        // not inlined: Claude expands its own commands (with `$ARGUMENTS`, `!` lines, `@` files
+        // and frontmatter), and another harness would get the raw file with literal placeholders.
+        for skill in skills(cwd.to_owned())? {
+            if skill.source != crate::skills::COMMAND_SOURCE && invoked(text, &skill) {
                 let body = read_text(Path::new(&skill.path), 256 * 1024)?;
                 context_bytes += body.len();
                 if context_bytes > 512 * 1024 {
@@ -528,10 +549,93 @@ mod tests {
         .unwrap();
         let file = root.join("context.txt");
         std::fs::write(&file, "useful context").unwrap();
-        let prompt =
-            prepare_prompt("/native-test-skill do it", root.to_str().unwrap(), &[file]).unwrap();
+        let prompt = prepare_prompt(
+            "/native-test-skill do it",
+            root.to_str().unwrap(),
+            &[file],
+            None,
+        )
+        .unwrap();
         assert!(prompt.contains("Inspect before edits."));
         assert!(prompt.contains("useful context"));
         assert!(prompt.ends_with("/native-test-skill do it"));
+    }
+
+    #[test]
+    fn a_skill_switched_off_in_settings_is_not_expanded() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let cwd = root.to_str().unwrap();
+        std::fs::create_dir_all(root.join(".agents/skills/off-skill")).unwrap();
+        std::fs::write(
+            root.join(".agents/skills/off-skill/SKILL.md"),
+            "---\nname: off-skill\n---\nSecret skill body.",
+        )
+        .unwrap();
+        let listed = crate::skills::list_skills(cwd.to_owned(), None).unwrap();
+        let path = listed
+            .iter()
+            .find(|s| s.name == "off-skill")
+            .unwrap()
+            .path
+            .clone();
+        let on = prepare_prompt("/off-skill go", cwd, &[], None).unwrap();
+        assert!(on.contains("Secret skill body."));
+        crate::skills::set_disabled_paths(&[path]);
+        let off = prepare_prompt("/off-skill go", cwd, &[], None).unwrap();
+        crate::skills::set_disabled_paths(&[]);
+        assert_eq!(off, "/off-skill go");
+    }
+    #[test]
+    fn skills_come_from_the_account_the_caller_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let cwd = root.to_str().unwrap();
+        let skills = root.join("acct/skills/acct-skill");
+        std::fs::create_dir_all(&skills).unwrap();
+        std::fs::write(
+            skills.join("SKILL.md"),
+            "---\nname: acct-skill\n---\nAccount body.",
+        )
+        .unwrap();
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let prompt = prepare_prompt_with("/acct-skill go", cwd, &[], |cwd| {
+            Ok(crate::skills::list_skills_in(
+                Path::new(&cwd),
+                Some(&home),
+                Some(&root.join("acct")),
+                None,
+            ))
+        })
+        .unwrap();
+        assert!(prompt.contains("Account body."));
+    }
+    #[test]
+    fn a_slash_command_is_listed_but_never_inlined() {
+        let root =
+            std::env::temp_dir().join(format!("monocode-composer-command-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let commands = root.join("proj/.claude/commands");
+        std::fs::create_dir_all(&commands).unwrap();
+        std::fs::write(commands.join("ship.md"), "Ship $ARGUMENTS now.").unwrap();
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let project = root.join("proj");
+        let listed = crate::skills::list_skills_in(&project, Some(&home), None, None);
+        assert!(listed
+            .iter()
+            .any(|s| s.name == "ship" && s.source == crate::skills::COMMAND_SOURCE));
+        let prompt = prepare_prompt_with("/ship go", project.to_str().unwrap(), &[], |cwd| {
+            Ok(crate::skills::list_skills_in(
+                Path::new(&cwd),
+                Some(&home),
+                None,
+                None,
+            ))
+        })
+        .unwrap();
+        assert_eq!(prompt, "/ship go");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

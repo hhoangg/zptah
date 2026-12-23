@@ -21,6 +21,7 @@
 //! An approval is shown through the app's approval card: the gate sends an [`Ask`] to the run
 //! that is attached ([`Gate::attach`]), the provider loop turns it into an `Event::Approval` and
 //! answers it from the user's decision.
+use super::sites::SiteRules;
 use super::ALWAYS_BLOCKED_TOOLS;
 use super::{ardia, defense, output, AuditEntry, BrowserLevel, MonoBrowserStore};
 use serde_json::{json, Value};
@@ -188,9 +189,14 @@ pub struct Policy {
     pub blocked_origins: Vec<String>,
     /// When not empty, only these origins may be used (the Mono's allowed list).
     pub allowed_origins: Vec<String>,
+    /// The Mono's trusted sites: fully automatic, only a payment asks (`trusted_sites`).
+    pub trusted_origins: Vec<String>,
     /// `browser_upload` can run: there is a private folder for the copies of uploaded files
     /// ([`ardia::upstream::private_staging_dir`]). Without one the tool is not offered.
     pub uploads: bool,
+    /// What the user chose for the Mono's structured site reads (Settings > Browser > Site
+    /// adapters).
+    pub site: SiteRules,
 }
 impl Policy {
     /// The rules of a gate in front of Ardia.
@@ -199,8 +205,15 @@ impl Policy {
             trust,
             blocked_origins,
             allowed_origins: Vec::new(),
+            trusted_origins: Vec::new(),
             uploads: true,
+            site: SiteRules::default(),
         }
+    }
+    /// The same rules with the Mono's site read choices.
+    pub fn with_site(mut self, site: SiteRules) -> Self {
+        self.site = site;
+        self
     }
     /// The same rules for a system with (`true`) or without a private upload folder.
     pub fn with_uploads(mut self, uploads: bool) -> Self {
@@ -210,6 +223,11 @@ impl Policy {
     /// The same rules with the Mono's allowed origins.
     pub fn with_allowed_origins(mut self, allowed: Vec<String>) -> Self {
         self.allowed_origins = allowed;
+        self
+    }
+    /// The same rules with the Mono's trusted sites.
+    pub fn with_trusted_origins(mut self, trusted: Vec<String>) -> Self {
+        self.trusted_origins = trusted;
         self
     }
     /// The decision for one `tools/call`: the read tools are allowed at every level, the act tools
@@ -272,77 +290,6 @@ fn opened_address(tool: &str, args: &Value) -> Option<String> {
         _ => None,
     }?;
     Some(target.trim().to_owned()).filter(|t| !t.is_empty())
-}
-
-/// Words in a host that mark a bank, wallet or payment site. A match only asks for approval, so
-/// a false positive costs one card.
-const FINANCE_HOST_PARTS: &[&str] = &[
-    "paypal",
-    "stripe",
-    "venmo",
-    "revolut",
-    "wise.com",
-    "payoneer",
-    "skrill",
-    "klarna",
-    "affirm",
-    "coinbase",
-    "binance",
-    "kraken",
-    "bank",
-    "wallet",
-    "momo.vn",
-    "zalopay",
-    "vnpay",
-    "shopeepay",
-    "vietcombank",
-    "vietinbank",
-    "techcombank",
-    "bidv",
-    "mbbank",
-    "vpbank",
-    "tpbank",
-    "sacombank",
-    "agribank",
-    "chase.com",
-    "wellsfargo",
-    "citi.com",
-    "americanexpress",
-    "capitalone",
-    "schwab",
-    "robinhood",
-    "cash.app",
-    "pay.",
-];
-const FINANCE_PATH_PARTS: &[&str] = &[
-    "checkout",
-    "payment",
-    "payments",
-    "pay",
-    "billing",
-    "subscribe",
-    "wallet",
-    "transfer",
-];
-
-/// Whether a page is a bank, wallet or payment page, or one of the Mono's blocked origins.
-pub fn is_finance_url(url: &str, blocked_origins: &[String]) -> bool {
-    let Ok(parsed) = url::Url::parse(url) else {
-        return false;
-    };
-    let origin = parsed.origin().ascii_serialization();
-    if blocked_origins.iter().any(|o| o == &origin) {
-        return true;
-    }
-    let host = parsed.host_str().unwrap_or("").to_lowercase();
-    if FINANCE_HOST_PARTS.iter().any(|part| host.contains(part)) {
-        return true;
-    }
-    parsed
-        .path_segments()
-        .into_iter()
-        .flatten()
-        .any(|segment| FINANCE_PATH_PARTS.contains(&segment.to_lowercase().as_str()))
 }
 
 /// Whether any text in the arguments is a payment card number: 13 to 19 digits (spaces and
@@ -556,8 +503,9 @@ pub trait Upstream: Send + Sync {
     }
     /// The run of app session `session` ended (its approval channel was dropped).
     fn run_ended(&self, _session: i64) {}
-    /// A page read in app session `session` carried an injection pattern.
-    fn injection_found(&self, _session: i64) {}
+    /// A page read in app session `session` carried an injection pattern; `page` is the address
+    /// it came from.
+    fn injection_found(&self, _session: i64, _page: &str) {}
     /// The Mono declared an intent (`browser_declare_intent`) in app session `session`; `approved`
     /// is false for one declared after a read that the user did not approve.
     fn intent_declared(&self, _session: i64, _intent: &defense::Intent, _approved: bool) {}
@@ -1030,6 +978,14 @@ impl Inner {
     fn call_ardia_tool(&self, route: &str, name: &str, args: Value) -> Value {
         if let Err(reply) = self.authorize(name, &args) {
             return reply;
+        }
+        // What the Mono types is its own text: a page that shows it back (a chat site) is not
+        // judged by it.
+        if matches!(name, "browser_type" | "browser_fill") {
+            if let Some(text) = args["text"].as_str() {
+                let page = self.lock_state().page.clone();
+                self.with_turn(route, |turn| turn.note_typed(&page, text));
+            }
         }
         let result = {
             let _one_at_a_time = match self.take_turn() {

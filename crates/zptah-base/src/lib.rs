@@ -63,6 +63,7 @@ pub mod runtime;
 pub mod segmented;
 pub mod send_morph;
 pub mod session_mark;
+pub mod settings_pages;
 pub mod sound;
 pub mod syntax;
 pub mod tab_label;

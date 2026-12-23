@@ -12,7 +12,7 @@ import {
   type MethodName,
 } from "@monoptah/protocol";
 import methodsJson from "@monoptah/protocol/methods.json" with { type: "json" };
-import { FIXTURE_HANDLERS, MONO_EMOJI_FIXTURE_HASH, MONO_EMOJI_FIXTURE_MONO_ID, MockWorld, type HandlerContext, type MockDevice } from "../src/index.ts";
+import { FIXTURE_HANDLERS, MOCK_VAULT_ENTRY_NAME, MOCK_VAULT_VALUE, MONO_EMOJI_FIXTURE_HASH, MONO_EMOJI_FIXTURE_MONO_ID, MockWorld, type HandlerContext, type MockDevice } from "../src/index.ts";
 import { SAMPLE_PARAMS } from "./params.ts";
 import { setup } from "./harness.ts";
 
@@ -32,7 +32,8 @@ describe("every method of methods.json is served", () => {
   });
 
   // The terminal methods need an open shell, a code and a desktop that advertises `terminal`: test/terminal.test.ts walks them.
-  const withoutTerminal = names.filter((name) => !name.startsWith("terminal."));
+  // `cloudSettings.removeAccount` only applies a plan that `cloudSettings.removePlan` made: test/cloudSettings.test.ts walks it.
+  const withoutTerminal = names.filter((name) => !name.startsWith("terminal.") && name !== "cloudSettings.removeAccount");
 
   it.each(withoutTerminal)("handler of %s returns a result that matches the protocol result schema", async (name) => {
     const device: MockDevice = { fingerprint: "ff", status: "confirmed", permission: "control", selection: { projects: null, monos: null } };
@@ -268,5 +269,51 @@ describe("Mono emoji and reset", () => {
     const s = await setup();
     const response = await s.client.request("mono.profile", { monoId: MONO_EMOJI_FIXTURE_MONO_ID });
     expect(response).toMatchObject({ ok: true, result: { resetFiles: { label: "Claude Code", supported: true } } });
+  });
+
+  it("mono.profile lists the two hard rules", async () => {
+    const s = await setup();
+    const response = await s.client.request("mono.profile", { monoId: "mono-example" });
+    expect(response).toMatchObject({
+      ok: true,
+      result: {
+        hardRules: [
+          { id: "payments-ask", title: "Payments always ask." },
+        ],
+      },
+    });
+    expect((response as { result: { hardRules: unknown[] } }).result.hardRules).toHaveLength(1);
+  });
+
+  it("the vault lists entries without values and reveals a value only with a ticket", async () => {
+    const s = await setup();
+    const listed = await s.client.request("vault.list", {});
+    expect(listed).toMatchObject({ ok: true, result: { entries: [{ name: MOCK_VAULT_ENTRY_NAME, origin: "https://example.com" }] } });
+    expect(JSON.stringify(listed)).not.toContain(MOCK_VAULT_VALUE);
+    expect(await s.client.request("vault.reveal", { name: MOCK_VAULT_ENTRY_NAME })).toMatchObject({ ok: false, code: "fresh_required" });
+    expect(await s.client.request("vault.reveal", { name: MOCK_VAULT_ENTRY_NAME, ticket: "t1" })).toMatchObject({ ok: true, result: { value: MOCK_VAULT_VALUE } });
+  });
+
+  it("the vault adds, updates and removes entries, and never echoes a value", async () => {
+    const s = await setup();
+    const added = await s.client.request("vault.add", { name: "Staging", value: "fake-vault-value-789", username: "tester" });
+    expect(added).toMatchObject({ ok: true, result: { added: { name: "Staging", username: "tester" } } });
+    expect(JSON.stringify(added)).not.toContain("fake-vault-value-789");
+    expect(await s.client.request("vault.add", { name: "Staging", value: "fake-vault-value-000" })).toMatchObject({ ok: false, code: "forbidden" });
+    // A new value, a new site and a removal need a ticket; a rename does not.
+    expect(await s.client.request("vault.update", { name: "Staging", value: "fake-vault-value-790" })).toMatchObject({ ok: false, code: "fresh_required" });
+    expect(await s.client.request("vault.update", { name: "Staging", origin: "https://attacker.example" })).toMatchObject({ ok: false, code: "fresh_required" });
+    expect(await s.client.request("vault.remove", { name: "Staging" })).toMatchObject({ ok: false, code: "fresh_required" });
+    const updated = await s.client.request("vault.update", { name: "Staging", newName: "Staging login", value: "fake-vault-value-790", ticket: "t1" });
+    expect(updated).toMatchObject({ ok: true, result: { updated: { name: "Staging login" } } });
+    expect(await s.client.request("vault.reveal", { name: "Staging login", ticket: "t1" })).toMatchObject({ ok: true, result: { value: "fake-vault-value-790" } });
+    expect(await s.client.request("vault.remove", { name: "Staging login", ticket: "t1" })).toMatchObject({ ok: true, result: { removed: { name: "Staging login" } } });
+    expect(await s.client.request("vault.remove", { name: "Staging login", ticket: "t1" })).toMatchObject({ ok: false, code: "not_found" });
+  });
+
+  it("a read device can neither list nor change the vault", async () => {
+    const read = await setup({ permission: "read" });
+    expect(await read.client.request("vault.list", {})).toMatchObject({ ok: false, code: "read_only" });
+    expect(await read.client.request("vault.reveal", { name: MOCK_VAULT_ENTRY_NAME, ticket: "t1" })).toMatchObject({ ok: false, code: "read_only" });
   });
 });

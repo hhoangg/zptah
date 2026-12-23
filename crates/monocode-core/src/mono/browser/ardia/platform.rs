@@ -36,6 +36,17 @@ pub trait Platform: Send + Sync {
     fn activate(&self, _app: &AppId) -> Result<(), String> {
         Ok(())
     }
+    /// Ends Ardia at once (macOS: `forceTerminate`), for an Ardia that is hung or stopped and does
+    /// not answer the graceful quit. Its windows and tabs come back on the next launch (Ardia
+    /// restores its session).
+    fn force_quit(&self) -> Result<(), String> {
+        Err("zptah can not force Ardia to quit here.".into())
+    }
+    /// The version of the Ardia application on disk (`CFBundleShortVersionString`), which differs
+    /// from the running one after Ardia updated itself and was not restarted. `None`: unknown.
+    fn installed_version(&self) -> Option<String> {
+        None
+    }
 }
 
 /// An application as the platform names it (macOS: the process identifier, which stays right when
@@ -51,12 +62,27 @@ mod mac {
     use std::process::Command;
 
     /// The Ardia application is in one of the two usual folders. The app registers a platform
-    /// that asks LaunchServices instead (`NSWorkspace`), see `monocode-gpui/src/ardia_platform.rs`.
+    /// that asks LaunchServices instead (`NSWorkspace`), see `zptah-shell/src/ardia_platform.rs`.
     pub fn installed() -> bool {
         let home = crate::scm::shell::dirs_home().map(std::path::PathBuf::from);
         let mut places = vec![std::path::PathBuf::from("/Applications/Ardia.app")];
         places.extend(home.map(|h| h.join("Applications/Ardia.app")));
         places.iter().any(|p| p.is_dir())
+    }
+    /// `CFBundleShortVersionString` of the installed Ardia, read from the file each time (a
+    /// cached bundle would keep the old version after an update replaced the app).
+    pub fn installed_version() -> Option<String> {
+        let home = crate::scm::shell::dirs_home().map(std::path::PathBuf::from);
+        let mut places = vec![std::path::PathBuf::from("/Applications/Ardia.app")];
+        places.extend(home.map(|h| h.join("Applications/Ardia.app")));
+        let app = places.into_iter().find(|p| p.is_dir())?;
+        let out = Command::new("/usr/bin/plutil")
+            .args(["-extract", "CFBundleShortVersionString", "raw", "-o", "-"])
+            .arg(app.join("Contents/Info.plist"))
+            .output()
+            .ok()?;
+        let version = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+        (out.status.success() && !version.is_empty()).then_some(version)
     }
     pub fn launch() -> Result<(), String> {
         // `-g` background, `-j` hidden: measured not to steal focus or show a window. By bundle
@@ -106,6 +132,16 @@ impl Platform for RealPlatform {
     }
     fn is_hidden(&self) -> Option<bool> {
         None
+    }
+    fn installed_version(&self) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        {
+            mac::installed_version()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
     }
 }
 

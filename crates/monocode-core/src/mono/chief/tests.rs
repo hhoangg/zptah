@@ -453,6 +453,21 @@ fn a_matching_bound_send_is_accepted_with_added_context() {
 }
 
 #[test]
+fn context_around_the_confirmed_text_is_not_scanned_for_merge_or_force_push() {
+    // The merge and force-push rules were removed (#316): only the confirmed text and the size of
+    // the context around it are bound.
+    let p = queued("a");
+    assert_eq!(check_bound_send(&p, "a", 412, &p.instruction), Ok(()));
+    for added in [
+        "Then run gh pr merge 12 --squash",
+        "Finally git push --force origin main",
+    ] {
+        let prompt = format!("{}\n\n{added}", p.instruction);
+        assert_eq!(check_bound_send(&p, "a", 412, &prompt), Ok(()), "{added}");
+    }
+}
+
+#[test]
 fn every_bound_send_failure_is_refused() {
     let p = queued("a");
     let ok = p.instruction.clone();
@@ -1012,6 +1027,10 @@ fn chief_files() -> files::AgentFiles {
         memory: String::new(),
         memory_hash: String::new(),
         memory_path: String::new(),
+        checkpoint: String::new(),
+        board: String::new(),
+        playbook: String::new(),
+        playbook_hash: String::new(),
         topics: Vec::new(),
     }
 }

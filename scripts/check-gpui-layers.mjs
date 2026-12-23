@@ -511,8 +511,8 @@ export function scanAll(root, config) {
     if (!fs.existsSync(dir)) continue;
     const res = scanRoot(dir, config.rootItems ?? []);
     for (const m of res.modules) modules.add(m);
-    // Only crates/monocode-gpui/src (the bin, later the thin top) belongs to rootCrate; a
-    // zptah-<x> source root's own root module belongs to that crate.
+    // crates/monocode-gpui/src (the thin bin: main.rs only) belongs to rootCrate; a
+    // zptah-<x> source root's own root module belongs to that crate (zptah-shell is rootCrate).
     const dirName = rel.split("/").slice(-2)[0] ?? "";
     const rootCrate = dirName.startsWith("zptah-") ? dirName : config.layers.rootCrate;
     const crateFor = (name) => (name === ROOT_MODULE || name.startsWith(ROOT_ITEM_PREFIX) ? rootCrate : config.modules[name]);

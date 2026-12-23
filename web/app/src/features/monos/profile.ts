@@ -41,6 +41,16 @@ export interface MonoProfile {
   upNext: { id: string; name: string; schedule: string; when: string; running: boolean }[];
   habits: MonoHabit[];
   documents: MonoDocumentRow[];
+  /** Whether the opt-in nightly check is on; null when the desktop does not say. */
+  nightlyCheck: boolean | null;
+  /** The Mono's one-click actions, defined on the desktop (`mono.runAction` runs one). */
+  quickActions: MonoQuickActionRow[];
+}
+
+export interface MonoQuickActionRow {
+  id: string;
+  name: string;
+  prompt: string;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
@@ -100,6 +110,14 @@ export function readProfile(value: unknown): MonoProfile | null {
       summary: str(document.summary),
       updatedAt: num(document.updatedAt),
     })),
+    nightlyCheck: typeof value.nightlyCheck === "boolean" ? value.nightlyCheck : null,
+    quickActions: list(value.quickActions)
+      .filter((action) => typeof action.id === "string" && typeof action.name === "string")
+      .map((action) => ({
+        id: str(action.id),
+        name: str(action.name),
+        prompt: str(action.prompt),
+      })),
   };
 }
 
