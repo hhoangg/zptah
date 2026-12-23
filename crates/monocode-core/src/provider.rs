@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 mod acp;
 pub(crate) use acp::is_legacy_antigravity_server;
 mod browser_gate;
+mod claude_permissions;
 mod commands;
 pub use commands::{
     compact, discover_commands, native_invocation, native_prompt, prepare_prompt, supports_compact,
@@ -1324,11 +1325,20 @@ impl Protocol {
                 stdin,
             );
         }
+        // Claude's card offers the session answer only when it would remember something.
+        let can_remember = if kind == "claude" {
+            self.approvals.get(&id).is_some_and(|(_, _, request)| {
+                !claude_permissions::session_updates(request.get("permission_suggestions"))
+                    .is_empty()
+            })
+        } else {
+            self.request.kind != Kind::Codex && !file_change
+        };
         events.push(Event::Approval(Approval {
             id,
             title,
             detail,
-            can_remember: self.request.kind != Kind::Codex && !file_change,
+            can_remember,
             can_allow_once: true,
         }));
         Ok(())
@@ -1400,8 +1410,10 @@ impl Protocol {
                 json!({"behavior":"deny","message":"Denied by the user"})
             };
             if session && allow {
-                if let Some(suggestions) = request.get("permission_suggestions") {
-                    response["updatedPermissions"] = suggestions.clone();
+                let updates =
+                    claude_permissions::session_updates(request.get("permission_suggestions"));
+                if !updates.is_empty() {
+                    response["updatedPermissions"] = updates.into();
                 }
             }
             write_json(
@@ -3667,6 +3679,72 @@ mod tests {
         assert_eq!(response["response"]["request_id"], "permission-2");
         assert_eq!(response["response"]["response"]["behavior"], "allow");
         assert_eq!(response["response"]["response"]["updatedInput"], input);
+    }
+    /// Sends one Claude permission request, answers it, and returns the card and the reply.
+    fn claude_answer(suggestions: Option<Value>, decision: Decision) -> (Approval, Value) {
+        let mut claude = protocol(Kind::Claude);
+        let mut request = json!({"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"touch probe.txt"}});
+        if let Some(suggestions) = suggestions {
+            request["permission_suggestions"] = suggestions;
+        }
+        let mut out = Vec::new();
+        let events = claude
+            .frame(
+                json!({"type":"control_request","request_id":"permission","request":request}),
+                &mut out,
+            )
+            .unwrap();
+        let [Event::Approval(card)] = events.as_slice() else {
+            panic!("expected an approval, got {events:?}")
+        };
+        claude
+            .respond(
+                Control {
+                    id: card.id.clone(),
+                    decision,
+                },
+                &mut out,
+            )
+            .unwrap();
+        let reply: Value = serde_json::from_slice(&out).unwrap();
+        (card.clone(), reply["response"]["response"].clone())
+    }
+    #[test]
+    fn claude_session_approval_never_names_a_settings_file() {
+        let suggestions = json!([
+            {"type":"addRules","behavior":"allow","destination":"localSettings",
+             "rules":[{"toolName":"Bash","ruleContent":"touch probe.txt"}]},
+            {"type":"setMode","mode":"acceptEdits","destination":"session"},
+        ]);
+        let (card, reply) = claude_answer(Some(suggestions.clone()), Decision::Session);
+        assert!(card.can_remember);
+        assert_eq!(reply["behavior"], "allow");
+        assert_eq!(reply["updatedInput"]["command"], "touch probe.txt");
+        assert_eq!(
+            reply["updatedPermissions"],
+            json!([
+                {"type":"addRules","behavior":"allow","destination":"session",
+                 "rules":[{"toolName":"Bash","ruleContent":"touch probe.txt"}]},
+                {"type":"setMode","mode":"acceptEdits","destination":"session"},
+            ])
+        );
+        for decision in [Decision::Allow, Decision::Deny] {
+            let (_, reply) = claude_answer(Some(suggestions.clone()), decision);
+            assert!(reply.get("updatedPermissions").is_none(), "{reply}");
+        }
+    }
+    #[test]
+    fn claude_request_with_nothing_to_remember_is_allow_once() {
+        for suggestions in [
+            None,
+            Some(json!([])),
+            Some(json!([{"type":"removeRules","destination":"localSettings"}])),
+        ] {
+            let (card, reply) = claude_answer(suggestions, Decision::Session);
+            assert!(card.can_allow_once && !card.can_remember);
+            assert_eq!(reply["behavior"], "allow");
+            assert!(reply.get("updatedPermissions").is_none(), "{reply}");
+        }
     }
     #[test]
     fn selected_model_effort_and_access_reach_the_codex_turn() {

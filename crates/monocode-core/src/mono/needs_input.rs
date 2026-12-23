@@ -17,6 +17,8 @@ pub const TEXT_MAX: usize = 4000;
 pub const RULE: &str = "A session you started that stops to ask (a question card or a permission prompt) is reported to you once as \"[Session needs input]\" with the question, its options and whether free text is allowed. Answer routine technical choices inside the delegated task yourself with sessions.answer (for example merge main into the branch, or the recommended option when it matches the task and your soul). Ask the user in your chat instead only when the choice touches money (a payment or a purchase) or a rule the user gave you (in your soul or memory), or when it is unclear what the user wants. You may allow a permission prompt once, or for the session with always:true when the task keeps needing it. A request unanswered for 15 minutes is shown to the user.";
 /// Why approve:true alone is refused for a prompt that has no one-time allow.
 pub const ALLOW_ONCE_UNAVAILABLE: &str = "This prompt cannot be allowed once, only for the session: pass approve:true with always:true to allow it for the session, or approve:false to deny it.";
+/// Why always:true is refused for a prompt that has nothing to remember.
+pub const ALLOW_ALWAYS_UNAVAILABLE: &str = "This prompt cannot be allowed for the session: pass approve:true without always:true to allow it once, or approve:false to deny it.";
 /// Bounds on the texts a session makes, so one request cannot flood a Mono's context.
 const TITLE_MAX: usize = 300;
 const PROMPT_MAX: usize = 4000;
@@ -195,7 +197,11 @@ pub fn message(session: i64, title: &str, pending: &Pending) -> String {
             if !a.detail.trim().is_empty() {
                 out.push_str(&format!("Detail:\n{}\n", a.detail.trim()));
             }
-            if a.can_allow_once {
+            if a.can_allow_once && !a.can_remember {
+                out.push_str(&format!(
+                    "\nAnswer with sessions.answer {{sessionId:{session}, approve:true}} (allow once) or approve:false (deny). It cannot be allowed for the session. Ask the user only when it touches money or a rule the user gave you."
+                ));
+            } else if a.can_allow_once {
                 out.push_str(&format!(
                     "\nAnswer with sessions.answer {{sessionId:{session}, approve:true}} (allow once), approve:true with always:true (allow for the session) or approve:false (deny). Ask the user only when it touches money or a rule the user gave you."
                 ));
@@ -303,6 +309,9 @@ pub fn resolve(pending: &Pending, input: &Value) -> Result<Resolved, String> {
             // Allowing for the session is the Mono's choice (#316), but only when it says so:
             // approve:true alone is "allow once" and never widens quietly.
             if approve && always {
+                if !a.can_remember {
+                    return Err(ALLOW_ALWAYS_UNAVAILABLE.into());
+                }
                 return Ok(Resolved::AllowAlways);
             }
             if approve && !a.can_allow_once {
@@ -610,6 +619,22 @@ mod tests {
         );
         assert!(resolve(&approval(true), &json!({"approve":false,"always":true})).is_err());
         assert!(resolve(&approval(true), &json!({"approve":true,"always":"yes"})).is_err());
+    }
+
+    #[test]
+    fn a_permission_with_nothing_to_remember_is_only_allowed_once() {
+        let mut prompt = spoofed_approval();
+        prompt.can_remember = false;
+        let pending = Pending::Approval(prompt);
+        assert!(!message(3, "Ship", &pending).contains("always:true"));
+        assert_eq!(
+            resolve(&pending, &json!({"approve":true,"always":true})).unwrap_err(),
+            ALLOW_ALWAYS_UNAVAILABLE
+        );
+        assert_eq!(
+            resolve(&pending, &json!({"approve":true})).unwrap(),
+            Resolved::Approve(true)
+        );
     }
 
     #[test]
