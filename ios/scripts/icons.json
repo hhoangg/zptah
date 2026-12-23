@@ -105,6 +105,7 @@
   "task": "TaskDone01",
   "terminal": "ComputerTerminal01",
   "text": "TextFont",
+  "ticket": "Ticket01",
   "timer": "Timer01",
   "trash": "Delete02",
   "undo": "Undo02",

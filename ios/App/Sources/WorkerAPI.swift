@@ -4,6 +4,8 @@ struct APIError: LocalizedError {
     let status: Int
     let code: String?
     let message: String
+    /// Seconds, from `Retry-After`.
+    var retryAfter: Int?
     var errorDescription: String? { message }
     var needsLogin: Bool { status == 401 }
 }
@@ -52,7 +54,7 @@ final class WorkerAPI {
             let code = error?["code"] as? String ?? json["code"] as? String
             let message = error?["message"] as? String ?? json["message"] as? String ?? "Request failed (\(status))"
             if status == 401 { SessionCookie.clear(for: baseURL) }
-            throw APIError(status: status, code: code, message: message)
+            throw APIError(status: status, code: code, message: message, retryAfter: http?.value(forHTTPHeaderField: "Retry-After").flatMap { Int($0) })
         }
         return json
     }
@@ -78,6 +80,19 @@ final class WorkerAPI {
     }
 
     func me() async throws -> [String: Any] { try await call("GET", "/api/me") }
+
+    /// Ten new codes, shown once. Needs a passkey used in the last five minutes.
+    func regenerateRecoveryCodes() async throws -> (codes: [String], batch: Int) {
+        let json = try await call("POST", "/api/recovery-codes/regenerate")
+        guard let codes = json["recoveryCodes"] as? [String], !codes.isEmpty, let batch = json["batch"] as? Int else {
+            throw APIError(status: 0, code: "invalid", message: "Unexpected recovery code answer")
+        }
+        return (codes, batch)
+    }
+
+    func acknowledgeRecoveryCodes(batch: Int) async throws {
+        _ = try await call("POST", "/api/recovery-codes/ack", body: ["batch": batch])
+    }
 
     func logout(deviceId: String?) async {
         _ = try? await call("POST", "/api/auth/logout", body: deviceId.map { ["deviceId": $0] } ?? [:])

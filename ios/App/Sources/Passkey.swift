@@ -9,6 +9,7 @@ final class PasskeySignIn: NSObject, ASAuthorizationControllerDelegate, ASAuthor
 
     struct Failure: LocalizedError {
         let errorDescription: String?
+        var cancelled = false
     }
 
     @MainActor
@@ -71,14 +72,15 @@ final class PasskeySignIn: NSObject, ASAuthorizationControllerDelegate, ASAuthor
         do {
             let ns = error as NSError
             let message: String
-            if ns.domain == ASAuthorizationError.errorDomain, ns.code == ASAuthorizationError.canceled.rawValue {
+            let cancelled = ns.domain == ASAuthorizationError.errorDomain && ns.code == ASAuthorizationError.canceled.rawValue
+            if cancelled {
                 message = "Sign-in was cancelled"
             } else if ns.domain == ASAuthorizationError.errorDomain, ns.code == 1004 || ns.code == ASAuthorizationError.failed.rawValue {
                 message = "This build cannot use passkeys for this domain (Associated Domains is missing). See README: Passkeys."
             } else {
                 message = error.localizedDescription
             }
-            continuation?.resume(throwing: Failure(errorDescription: message))
+            continuation?.resume(throwing: Failure(errorDescription: message, cancelled: cancelled))
             continuation = nil
         }
     }

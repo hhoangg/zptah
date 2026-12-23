@@ -108,6 +108,7 @@ public enum IconName: String, CaseIterable, Sendable {
     case task
     case terminal
     case text
+    case ticket
     case timer
     case trash
     case undo

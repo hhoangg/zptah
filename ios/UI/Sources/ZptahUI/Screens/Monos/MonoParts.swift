@@ -61,12 +61,13 @@ struct SwitchRow: View {
     let icon: IconName
     let title: String
     var subtitle: String?
+    var iconColor: Color = Tone.text
     let isOn: Binding<Bool>
 
     var body: some View {
         Toggle(isOn: isOn) {
             HStack(spacing: 14) {
-                Icon(icon)
+                Icon(icon).foregroundStyle(iconColor)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).type(.row)
                     if let subtitle { Text(subtitle).type(.meta, Tone.muted) }

@@ -1,20 +1,12 @@
 import SwiftUI
 
-/// The pages of part 3.1 sign-in, register, recover. Add the page to `SignInDestination`; nothing outside this folder changes.
+/// The pages of part 3.1 sign-in, register, recover. They need no computer: each is a view that takes values and
+/// actions, used by the app before a computer is chosen and by the sample app.
 public enum SignInRoute: Hashable, Sendable {
     case register
     case recover
     case recoveryCodes
     case addPasskey
-
-    var title: String {
-        switch self {
-        case .register: "Create your account"
-        case .recover: "Recover your account"
-        case .recoveryCodes: "Recovery codes"
-        case .addPasskey: "Add a passkey"
-        }
-    }
 }
 
 struct SignInDestination: View {
@@ -22,6 +14,7 @@ struct SignInDestination: View {
     let route: SignInRoute
 
     var body: some View {
-        UpcomingScreen(title: route.title)
+        // Signed in already: these pages are reached only from the account screens of part 4.8.
+        UpcomingScreen(title: "Account")
     }
 }

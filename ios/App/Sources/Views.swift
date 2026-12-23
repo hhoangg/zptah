@@ -22,38 +22,12 @@ struct RootView: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
-        if model.signedIn {
-            LinkedRoot { DesktopsView() }
+        if !model.signedIn {
+            SignInFlow()
+        } else if model.needsCodes {
+            RecoveryCodesFlow()
         } else {
-            SignInView()
-        }
-    }
-}
-
-struct SignInView: View {
-    @EnvironmentObject var model: AppModel
-    @State private var showSettings = false
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 20) {
-                Spacer()
-                Image(systemName: "desktopcomputer").font(.system(size: 56)).foregroundStyle(.secondary)
-                Text("zptah").font(.largeTitle.bold())
-                Text("Sign in with the passkey of your zptah account at \(URL(string: model.prefs.baseURL)?.host ?? model.prefs.baseURL).")
-                    .multilineTextAlignment(.center).foregroundStyle(.secondary).padding(.horizontal)
-                Button {
-                    Task { await model.signIn() }
-                } label: {
-                    Label(model.busy ? "Signing in…" : "Sign in with passkey", systemImage: "person.badge.key")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent).controlSize(.large).disabled(model.busy).padding(.horizontal, 32)
-                if let error = model.error { Text(error).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center).padding(.horizontal) }
-                Spacer()
-            }
-            .toolbar { Button { showSettings = true } label: { Image(systemName: "gearshape") } }
-            .sheet(isPresented: $showSettings) { SettingsView() }
+            LinkedRoot { DesktopsView() }
         }
     }
 }

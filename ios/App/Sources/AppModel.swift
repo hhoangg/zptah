@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import ZptahUI
 
 /// JSON helpers: the Rust core passes JSON text across the boundary.
 enum JSON {
@@ -59,7 +60,12 @@ struct ChatTarget: Hashable, Identifiable {
 final class LinkEvents: LinkListener, @unchecked Sendable {
     weak var model: AppModel?
     init(model: AppModel) { self.model = model }
-    func onStatus(status: LinkStatus) { Task { @MainActor in self.model?.linkStatus = status } }
+    func onStatus(status: LinkStatus) {
+        Task { @MainActor in
+            self.model?.linkStatus = status
+            if case .needsLogin = status { self.model?.sessionLost() }
+        }
+    }
     func onState(stateJson: String) { Task { @MainActor in self.model?.desktopState = JSON.object(stateJson) } }
     func onWatchFrame(rid: UInt32, frameJson: String) { Task { @MainActor in self.model?.watchFrame(rid: rid, json: frameJson) } }
     func onWatchClosed(rid: UInt32, error: String?) { Task { @MainActor in self.model?.watchClosed(rid: rid, error: error) } }
@@ -74,6 +80,12 @@ final class AppModel: ObservableObject {
 
     @Published var signedIn = SessionCookie.value(for: Preferences.storedBaseURL) != nil
     @Published var busy = false
+    /// Why the last sign-in did not work (S118).
+    @Published var signInProblem: SignInProblem?
+    /// The server ended the session (S122), as opposed to signing out here.
+    @Published var signedOut = false
+    /// The server asks for a new set of recovery codes before anything else (S121).
+    @Published var needsCodes = false
     @Published var error: String?
     @Published var desktops: [Desktop] = []
     @Published var currentDesktop: Desktop?
@@ -115,16 +127,50 @@ final class AppModel: ObservableObject {
     // MARK: Sign-in and device
 
     func signIn() async {
-        busy = true; error = nil
+        busy = true; error = nil; signInProblem = nil
         defer { busy = false }
         do {
             try await PasskeySignIn().signIn(api: api)
             signedIn = true
+            signedOut = false
             try await ensureDevice()
             await loadDesktops()
         } catch {
-            self.error = error.localizedDescription
+            // Past the passkey the user is signed in, and the failure is about this device.
+            if signedIn { self.error = error.localizedDescription } else { signInProblem = Self.problem(error) }
         }
+    }
+
+    /// What S118 says for a failed sign-in.
+    static func problem(_ error: Error) -> SignInProblem {
+        if let failure = error as? PasskeySignIn.Failure { return failure.cancelled ? .cancelled : .other(failure.errorDescription ?? "The passkey was not used.") }
+        if error is URLError { return .unreachable }
+        guard let api = error as? APIError else { return .other(error.localizedDescription) }
+        return switch api.code {
+        case "blocked": .blocked
+        case "unauthorized", "not_found": .unknownPasskey
+        case "rate_limited": .tooMany(minutes: api.retryAfter.map { max(1, ($0 + 59) / 60) })
+        default: .other(api.message)
+        }
+    }
+
+    /// Asks whether new recovery codes are due. A failed question keeps the user in the app.
+    func checkRecoveryCodes() async {
+        guard let me = try? await api.me() else { return }
+        if let handle = (me["user"] as? [String: Any])?["handle"] as? String { prefs.lastHandle = handle }
+        let due = me["recoveryAckAt"] is NSNull || (me["recoveryCodesLeft"] as? Int).map { $0 <= 2 } == true
+        if me["recoveryOnly"] as? Bool != true, needsCodes != due { needsCodes = due }
+    }
+
+    /// The server no longer takes this session.
+    func sessionLost() {
+        guard signedIn else { return }
+        disconnect()
+        currentDesktop = nil
+        desktops = []
+        needsCodes = false
+        signedOut = true
+        signedIn = false
     }
 
     func signOut() async {
@@ -135,6 +181,8 @@ final class AppModel: ObservableObject {
     private func signOut(from server: WorkerAPI) async {
         disconnect()
         await server.logout(deviceId: prefs.deviceId)
+        needsCodes = false
+        signedOut = false
         signedIn = false
         desktops = []
     }
@@ -168,8 +216,9 @@ final class AppModel: ObservableObject {
         do {
             desktops = try await api.desktops()
             error = nil
+            await checkRecoveryCodes()
         } catch let e as APIError where e.needsLogin {
-            signedIn = false
+            sessionLost()
         } catch {
             self.error = error.localizedDescription
         }
@@ -185,7 +234,7 @@ final class AppModel: ObservableObject {
         do {
             try await ensureDevice()
             guard let deviceId = prefs.deviceId, let privateKey = Keychain.data(KeychainKey.devicePrivateKey),
-                  let cookie = api.cookie else { signedIn = false; return }
+                  let cookie = api.cookie else { sessionLost(); return }
             async let grant = api.requestGrant(desktopId: desktop.id, deviceId: deviceId)
             async let directory = api.directory(desktop.id)
             if try await grant == "revoked" {
@@ -218,7 +267,7 @@ final class AppModel: ObservableObject {
             ), listener: events)
             startPolling()
         } catch let e as APIError where e.needsLogin {
-            signedIn = false
+            sessionLost()
         } catch {
             linkStatus = .stopped(reason: "connect", message: error.localizedDescription)
         }

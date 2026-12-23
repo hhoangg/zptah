@@ -75,6 +75,8 @@ final class Preferences: ObservableObject {
     /// The server device id the Worker gave this app's key.
     @Published var deviceId: String? { didSet { defaults.set(deviceId, forKey: "deviceId") } }
     @Published var lastDesktopId: String? { didSet { defaults.set(lastDesktopId, forKey: "lastDesktopId") } }
+    /// The handle last signed in, shown on the signed-out screen. Not a secret.
+    @Published var lastHandle: String? { didSet { defaults.set(lastHandle, forKey: "lastHandle") } }
     /// Off by default. When on, low-accuracy background location keeps the relay connection alive.
     @Published var keepAlive: Bool { didSet { defaults.set(keepAlive, forKey: "keepAlive") } }
     @Published var notifyFinished: Bool { didSet { defaults.set(notifyFinished, forKey: "notifyFinished") } }
@@ -86,6 +88,7 @@ final class Preferences: ObservableObject {
         baseURL = Self.storedBaseURL
         deviceId = defaults.string(forKey: "deviceId")
         lastDesktopId = defaults.string(forKey: "lastDesktopId")
+        lastHandle = defaults.string(forKey: "lastHandle")
         keepAlive = defaults.bool(forKey: "keepAlive")
         notifyFinished = defaults.object(forKey: "notifyFinished") as? Bool ?? true
     }

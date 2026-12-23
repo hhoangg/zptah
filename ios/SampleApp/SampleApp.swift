@@ -18,7 +18,13 @@ struct SampleApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(store: backend.store)
+            Group {
+                if let screen = defaults.string(forKey: "screen"), let standalone = SampleStandalone(screen: screen) {
+                    standalone
+                } else {
+                    RootView(store: backend.store)
+                }
+            }
                 .environment(\.solidGlass, defaults.bool(forKey: "solidGlass"))
                 .overlay(alignment: .top) {
                     if !defaults.bool(forKey: "hideSampleTag") { SampleTag() }
