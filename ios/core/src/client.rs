@@ -2,10 +2,10 @@
 //! watch bookkeeping, keepalive, and reconnects that follow the close-code table of web/protocol/vectors.json.
 
 use crate::frame::{decode_frame, uuid_to_bytes};
-use crate::session::{EndReason, Event, LinkSession, RequestFailure, SessionKeys};
+use crate::session::{EndReason, Event, LinkSession, Output, RequestFailure, SessionKeys};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -20,6 +20,85 @@ pub const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DEAD_AFTER: Duration = Duration::from_secs(75);
 const TICK: Duration = Duration::from_secs(5);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
+
+/// Send pace: 90 % of the relay's device quota (`ROOM_QUOTAS.deviceRate` of web/protocol/src/limits.ts: 1 MiB/s,
+/// 40 messages/s, burst 100), as `SEND_PACE` of web/app/src/link/relay.ts. The relay drops frames over the quota
+/// without saying so and closes with 4008 after three drops.
+pub const PACE_BYTES_PER_SECOND: f64 = (1024 * 1024 * 9 / 10) as f64;
+pub const PACE_MESSAGES_PER_SECOND: f64 = 36.0;
+pub const PACE_BURST: f64 = 90.0;
+
+/// A refilling budget, the client twin of the Worker's `TokenBucket`.
+struct Budget {
+    tokens: f64,
+    last: Instant,
+    capacity: f64,
+    per_second: f64,
+}
+
+impl Budget {
+    fn new(capacity: f64, per_second: f64, now: Instant) -> Self {
+        Self {
+            tokens: capacity,
+            last: now,
+            capacity,
+            per_second,
+        }
+    }
+
+    /// How long until `cost` tokens are there.
+    fn wait(&mut self, cost: f64, now: Instant) -> Duration {
+        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
+        self.tokens = (self.tokens + elapsed * self.per_second).min(self.capacity);
+        self.last = self.last.max(now);
+        Duration::from_secs_f64(((cost - self.tokens) / self.per_second).max(0.0))
+    }
+}
+
+/// Binary frames waiting for their turn on the socket. Order is kept: transport frames carry Noise nonces.
+pub(crate) struct Pacer {
+    queue: VecDeque<Vec<u8>>,
+    queued_bytes: usize,
+    bytes: Budget,
+    messages: Budget,
+}
+
+impl Pacer {
+    pub(crate) fn new(now: Instant) -> Self {
+        Self {
+            queue: VecDeque::new(),
+            queued_bytes: 0,
+            bytes: Budget::new(PACE_BYTES_PER_SECOND, PACE_BYTES_PER_SECOND, now),
+            messages: Budget::new(PACE_BURST, PACE_MESSAGES_PER_SECOND, now),
+        }
+    }
+
+    pub(crate) fn push(&mut self, frames: Vec<Vec<u8>>) {
+        for frame in frames {
+            self.queued_bytes += frame.len();
+            self.queue.push_back(frame);
+        }
+    }
+
+    /// The next frame if it may go out now; else how long to wait (`None`: nothing is queued).
+    pub(crate) fn pop(&mut self, now: Instant) -> Result<Vec<u8>, Option<Duration>> {
+        let cost = self.queue.front().ok_or(None)?.len() as f64;
+        let wait = self.bytes.wait(cost, now).max(self.messages.wait(1.0, now));
+        if !wait.is_zero() {
+            return Err(Some(wait.max(Duration::from_millis(1))));
+        }
+        let frame = self.queue.pop_front().ok_or(None)?;
+        self.queued_bytes -= frame.len();
+        self.bytes.tokens -= cost;
+        self.messages.tokens -= 1.0;
+        Ok(frame)
+    }
+
+    /// The time pacing adds to a request behind everything queued, for its timeout (`paceDelayMs` of relay.ts).
+    pub(crate) fn delay(&self) -> Duration {
+        Duration::from_secs_f64((self.queued_bytes as f64 / PACE_BYTES_PER_SECOND - 1.0).max(0.0))
+    }
+}
 
 /// What the link is doing, for the UI.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -332,8 +411,10 @@ async fn run_once(
         tokio::time::interval_at(tokio::time::Instant::now() + PING_INTERVAL, PING_INTERVAL);
     let mut tick = tokio::time::interval(TICK);
     let mut reached_ready = false;
+    let mut pacer = Pacer::new(Instant::now());
 
-    macro_rules! send_all {
+    // Skips the pacer: only for the frames that end the session (BYE).
+    macro_rules! send_now {
         ($frames:expr) => {
             for frame in $frames {
                 if sink.send(Message::Binary(frame.into())).await.is_err() {
@@ -343,8 +424,19 @@ async fn run_once(
         };
     }
 
-    let outcome = loop {
+    let outcome = 'link: loop {
+        let pace = loop {
+            match pacer.pop(Instant::now()) {
+                Ok(frame) => {
+                    if sink.send(Message::Binary(frame.into())).await.is_err() {
+                        break 'link Outcome::RelayClosed(1006);
+                    }
+                }
+                Err(wait) => break wait,
+            }
+        };
         tokio::select! {
+            _ = tokio::time::sleep(pace.unwrap_or_default()), if pace.is_some() => {}
             message = stream.next() => {
                 let now = Instant::now();
                 let bytes = match message {
@@ -354,18 +446,19 @@ async fn run_once(
                     Some(Err(_)) | None => break Outcome::RelayClosed(1006),
                 };
                 let Ok(frame) = decode_frame(&bytes) else { continue };
-                let output = session.on_frame(&frame, now);
-                send_all!(output.frames);
-                if let Some(reason) = dispatch(output.events, listener, &mut pending, &mut watches, &mut reached_ready, now) {
+                let Output { frames, events } = session.on_frame(&frame, now);
+                if let Some(reason) = dispatch(events, listener, &mut pending, &mut watches, &mut reached_ready, now) {
+                    send_now!(frames);
                     break Outcome::Ended(reason);
                 }
+                pacer.push(frames);
             }
             command = commands.recv() => {
                 let now = Instant::now();
                 match command {
                     None | Some(Command::Close) => {
                         let output = session.close(EndReason::Closed, true);
-                        send_all!(output.frames);
+                        send_now!(output.frames);
                         dispatch(output.events, listener, &mut pending, &mut watches, &mut reached_ready, now);
                         let _ = sink.send(Message::Close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame { code: CloseCode::Normal, reason: "".into() }))).await;
                         return (Outcome::Closed, reached_ready);
@@ -373,24 +466,24 @@ async fn run_once(
                     Some(Command::Request { method, params, reply }) => match session.request(&method, params, now) {
                         Ok((rid, frames)) => {
                             let timeout = Duration::from_millis(crate::methods::request_timeout_ms(&method));
-                            pending.insert(rid, PendingRequest { deadline: now + timeout, reply });
-                            send_all!(frames);
+                            pacer.push(frames);
+                            pending.insert(rid, PendingRequest { deadline: now + timeout + pacer.delay(), reply });
                         }
                         Err(failure) => drop(reply.send(Err(failure))),
                     },
                     Some(Command::Watch { method, params, reply }) => match session.request(&method, params, now) {
                         Ok((rid, frames)) => {
-                            watches.insert(rid, WatchState { ack: Some((now + Duration::from_secs(35), reply)), last_seen: now });
-                            send_all!(frames);
+                            pacer.push(frames);
+                            watches.insert(rid, WatchState { ack: Some((now + Duration::from_secs(35) + pacer.delay(), reply)), last_seen: now });
                         }
                         Err(failure) => drop(reply.send(Err(failure))),
                     },
                     Some(Command::StopWatch(rid)) => {
                         watches.remove(&rid);
-                        send_all!(session.cancel_watch(rid, now));
+                        pacer.push(session.cancel_watch(rid, now));
                     }
                     Some(Command::Presence(target)) => {
-                        send_all!(session.presence(target.as_ref().map(|(k, i)| (k.as_str(), i.as_str())), now));
+                        pacer.push(session.presence(target.as_ref().map(|(k, i)| (k.as_str(), i.as_str())), now));
                     }
                     Some(Command::Wake) => {
                         if sink.send(Message::Text("ping".into())).await.is_err() {
@@ -408,15 +501,16 @@ async fn run_once(
                 let now = Instant::now();
                 if !session.ready() && now.duration_since(started) > READY_TIMEOUT {
                     let output = session.close(EndReason::ProtocolError, true);
-                    send_all!(output.frames);
+                    send_now!(output.frames);
                     dispatch(output.events, listener, &mut pending, &mut watches, &mut reached_ready, now);
                     break Outcome::ReadyTimeout;
                 }
-                let output = session.tick(now);
-                send_all!(output.frames);
-                if let Some(reason) = dispatch(output.events, listener, &mut pending, &mut watches, &mut reached_ready, now) {
+                let Output { frames, events } = session.tick(now);
+                if let Some(reason) = dispatch(events, listener, &mut pending, &mut watches, &mut reached_ready, now) {
+                    send_now!(frames);
                     break Outcome::Ended(reason);
                 }
+                pacer.push(frames);
                 for rid in pending.iter().filter(|(_, p)| p.deadline <= now).map(|(rid, _)| *rid).collect::<Vec<_>>() {
                     session.forget(rid);
                     if let Some(p) = pending.remove(&rid) {
@@ -429,7 +523,7 @@ async fn run_once(
                     .map(|(rid, _)| *rid)
                     .collect();
                 for rid in expired {
-                    send_all!(session.cancel_watch(rid, now));
+                    pacer.push(session.cancel_watch(rid, now));
                     if let Some(w) = watches.remove(&rid) {
                         match w.ack {
                             Some((_, reply)) => drop(reply.send(Err(RequestFailure::Desktop { message: "The desktop did not answer in time".into(), code: Some("timeout".into()), retry_after: None }))),

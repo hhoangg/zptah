@@ -10,7 +10,8 @@ import UserNotifications
 /// not a new UI path.
 enum NotificationContract {
     enum Category: String { case approval = "APPROVAL", question = "QUESTION", finished = "FINISHED" }
-    enum Action: String { case allow = "ALLOW_ONCE", deny = "DENY", reply = "REPLY" }
+    /// Approval actions are in `NotificationPolicy` (LinkRouting.swift): there is no Allow.
+    enum Action: String { case reply = "REPLY" }
     /// `userInfo` keys: `target` (session|mono), `id`, `conversationId`, optional `requestId` (approval: string,
     /// question: number), optional `desktopId`.
     static let target = "target", id = "id", conversationId = "conversationId", requestId = "requestId", desktopId = "desktopId"
@@ -23,11 +24,14 @@ final class NotificationCenterBridge: NSObject, UNUserNotificationCenterDelegate
         super.init()
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        let allow = UNNotificationAction(identifier: NotificationContract.Action.allow.rawValue, title: "Allow once", options: [.authenticationRequired])
-        let deny = UNNotificationAction(identifier: NotificationContract.Action.deny.rawValue, title: "Deny", options: [.destructive, .authenticationRequired])
+        let approvalActions = NotificationPolicy.approvalActions.map { id in
+            id == NotificationPolicy.deny
+                ? UNNotificationAction(identifier: id, title: "Deny", options: [.destructive, .authenticationRequired])
+                : UNNotificationAction(identifier: id, title: "Open", options: [.foreground])
+        }
         let reply = UNTextInputNotificationAction(identifier: NotificationContract.Action.reply.rawValue, title: "Answer", options: [.authenticationRequired], textInputButtonTitle: "Send", textInputPlaceholder: "Your answer")
         center.setNotificationCategories([
-            UNNotificationCategory(identifier: NotificationContract.Category.approval.rawValue, actions: [allow, deny], intentIdentifiers: []),
+            UNNotificationCategory(identifier: NotificationContract.Category.approval.rawValue, actions: approvalActions, intentIdentifiers: []),
             UNNotificationCategory(identifier: NotificationContract.Category.question.rawValue, actions: [reply], intentIdentifiers: []),
             UNNotificationCategory(identifier: NotificationContract.Category.finished.rawValue, actions: [], intentIdentifiers: []),
         ])
@@ -37,7 +41,7 @@ final class NotificationCenterBridge: NSObject, UNUserNotificationCenterDelegate
         (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
     }
 
-    /// Posts one alert. For an approval it reads the conversation first so Allow/Deny can answer the exact request.
+    /// Posts one alert. For an approval it reads the conversation first so Deny can answer the exact request.
     @MainActor
     func post(_ alert: Alert, model: AppModel) async {
         let content = UNMutableNotificationContent()
@@ -87,10 +91,9 @@ final class NotificationCenterBridge: NSObject, UNUserNotificationCenterDelegate
             guard let model = self.model else { return }
             Task { @MainActor in
                 switch response.actionIdentifier {
-                case NotificationContract.Action.allow.rawValue, NotificationContract.Action.deny.rawValue:
+                case let action where NotificationPolicy.answersDeny(action):
                     guard let requestId = info[NotificationContract.requestId] as? String else { return model.handle(url: Self.url(target, id)) }
-                    let allow = response.actionIdentifier == NotificationContract.Action.allow.rawValue
-                    do { try await model.answerApproval(conversationId: conversationId, requestId: requestId, allow: allow) } catch { model.handle(url: Self.url(target, id)) }
+                    do { try await model.answerApproval(conversationId: conversationId, requestId: requestId, allow: false) } catch { model.handle(url: Self.url(target, id)) }
                 case NotificationContract.Action.reply.rawValue:
                     let text = (response as? UNTextInputNotificationResponse)?.userText ?? ""
                     guard let requestId = info[NotificationContract.requestId] as? Int, !text.isEmpty else { return model.handle(url: Self.url(target, id)) }

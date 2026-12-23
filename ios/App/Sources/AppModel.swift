@@ -230,12 +230,13 @@ final class AppModel: ObservableObject {
         return JSON.object(try await link.request(method: method, paramsJson: JSON.text(params)))
     }
 
-    func watch(conversationId: String, tail: Int, handler: @escaping (String?, String?) -> Void) async throws -> UInt32 {
+    /// `opened` gets the rid before any frame is delivered; returning false stops the watch at once.
+    func watch(conversationId: String, tail: Int, opened: (UInt32) -> Bool, handler: @escaping (String?, String?) -> Void) async throws {
         guard let link else { throw LinkError.NotReady }
         let rid = try await link.watch(method: "conversation.watch", paramsJson: JSON.text(["conversationId": conversationId, "tail": tail]))
         // The snapshot may already have arrived (see `WatchRouter`); registering replays it in order.
+        guard opened(rid) else { return stopWatch(rid) }
         watches.register(rid, handler)
-        return rid
     }
 
     func stopWatch(_ rid: UInt32) {

@@ -24,6 +24,8 @@ struct Approval: Identifiable {
     let id: String // requestId
     let label: String
     let detail: String
+    /// Whether "Allow once" is offered (`approval_can_allow` in the core). Deny always is.
+    var canAllow: Bool
 }
 
 struct QuestionPrompt {
@@ -63,6 +65,11 @@ final class ChatModel: ObservableObject {
     private let transcript = Transcript()
     private var rid: UInt32?
     private var reopenTask: Task<Void, Never>?
+    /// The chat is on screen; a watch that opens after `stop()` is stopped again.
+    private var wanted = false
+    private var opening = false
+    /// Requests the desktop answered `needs_desktop` to: Allow stays off for them.
+    private var desktopOnly: Set<String> = []
 
     @Published var turns: [Turn] = []
     @Published var busy = false
@@ -77,16 +84,26 @@ final class ChatModel: ObservableObject {
     }
 
     func start() {
-        guard rid == nil, let app else { return }
+        wanted = true
+        guard rid == nil, !opening, let app else { return }
+        opening = true
         Task {
             do {
                 transcript.reset()
-                rid = try await app.watch(conversationId: target.conversationId, tail: 40) { [weak self] frame, closed in
+                try await app.watch(conversationId: target.conversationId, tail: 40, opened: { [weak self] new in
+                    guard let self else { return false }
+                    self.opening = false
+                    guard self.wanted else { return false }
+                    self.rid = new
+                    self.error = nil
+                    return true
+                }, handler: { [weak self] frame, closed in
                     guard let self else { return }
                     if let frame { self.apply(frame) } else { self.closed(closed) }
-                }
-                error = nil
+                })
             } catch {
+                opening = false
+                guard wanted else { return }
                 self.error = error.localizedDescription
                 scheduleReopen()
             }
@@ -94,6 +111,7 @@ final class ChatModel: ObservableObject {
     }
 
     func stop() {
+        wanted = false
         reopenTask?.cancel()
         if let rid { app?.stopWatch(rid) }
         rid = nil
@@ -113,7 +131,8 @@ final class ChatModel: ObservableObject {
         if let a = update.approvalsJson {
             approvals = JSON.array(a).compactMap { item in
                 guard let id = item["requestId"] as? String else { return nil }
-                return Approval(id: id, label: item["label"] as? String ?? "Approval", detail: item["detail"] as? String ?? "")
+                let canAllow = !desktopOnly.contains(id) && approvalCanAllow(approvalJson: JSON.text(item))
+                return Approval(id: id, label: item["label"] as? String ?? "Approval", detail: item["detail"] as? String ?? "", canAllow: canAllow)
             }
         }
         error = update.error
@@ -159,7 +178,13 @@ final class ChatModel: ObservableObject {
         do {
             try await app?.answerApproval(conversationId: target.conversationId, requestId: approval.id, allow: allow)
             approvals.removeAll { $0.id == approval.id }
-        } catch { self.error = describe(error) }
+        } catch {
+            if case LinkError.Desktop(_, let code, _) = error, code == "needs_desktop" {
+                desktopOnly.insert(approval.id)
+                if let index = approvals.firstIndex(where: { $0.id == approval.id }) { approvals[index].canAllow = false }
+            }
+            self.error = describe(error)
+        }
     }
 
     func answer(question: QuestionPrompt, choices: [String: [String]], custom: [String: String]) async {
@@ -182,6 +207,7 @@ final class ChatModel: ObservableObject {
     private func describe(_ error: Error) -> String {
         if case LinkError.Desktop(let message, let code, _) = error {
             if code == "read_only" { return "This device is read only on the desktop" }
+            if code == "needs_desktop" { return "Answer this one on the desktop. It cannot be allowed from here. You can still deny it." }
             if code == "wake_required" { return "The cloud instance is stopped. Wake it from the desktop or the web app." }
             return message
         }
