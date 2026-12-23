@@ -1048,3 +1048,20 @@ fn the_payment_title_is_the_desktops() {
     let line = format!("Category::Payment => \"{PAYMENT_APPROVAL_TITLE}\"");
     assert!(gate.contains(&line));
 }
+
+#[test]
+fn usage_limit_and_cloud_state_are_passed_on() {
+    let transcript = crate::ffi::Transcript::new();
+    let update = transcript
+        .apply(
+            json!({ "usageLimit": { "token": "t" }, "cloud": { "kind": "sandbox" } }).to_string(),
+        )
+        .expect("a frame without turns");
+    assert_eq!(update.usage_limit_json.as_deref(), Some(r#"{"token":"t"}"#));
+    assert_eq!(update.cloud_json.as_deref(), Some(r#"{"kind":"sandbox"}"#));
+    let update = transcript
+        .apply(json!({ "usageLimit": null }).to_string())
+        .expect("a frame that clears the limit");
+    assert_eq!(update.usage_limit_json.as_deref(), Some("null"));
+    assert_eq!(update.cloud_json, None, "not sent again, not changed");
+}

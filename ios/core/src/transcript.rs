@@ -14,6 +14,8 @@ pub struct Applied {
     /// The last `approvals` a frame carried (an empty array clears); `None` when unchanged.
     pub approvals: Option<Value>,
     pub usage_limit: Option<Value>,
+    /// The last `cloud` a frame carried; `None` when unchanged.
+    pub cloud: Option<Value>,
 }
 
 fn edit_value(
@@ -94,6 +96,9 @@ pub fn apply_frames(previous: &[Value], frames: &[Value]) -> Option<Applied> {
         out.error = None;
         if let Some(v) = frame.get("usageLimit") {
             out.usage_limit = Some(v.clone());
+        }
+        if let Some(v) = frame.get("cloud") {
+            out.cloud = Some(v.clone());
         }
         if let Some(v) = frame.get("busy").and_then(Value::as_bool) {
             out.busy = Some(v);

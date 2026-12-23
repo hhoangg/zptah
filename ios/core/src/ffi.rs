@@ -355,6 +355,10 @@ pub struct TranscriptUpdate {
     pub question_json: Option<String>,
     /// The latest approvals array, or None when unchanged.
     pub approvals_json: Option<String>,
+    /// The latest usage limit (`"null"` clears it), or None when unchanged.
+    pub usage_limit_json: Option<String>,
+    /// The latest cloud instance state (`"null"` clears it), or None when unchanged.
+    pub cloud_json: Option<String>,
     pub error: Option<String>,
 }
 
@@ -382,6 +386,8 @@ impl Transcript {
             older: applied.older,
             question_json: applied.questions.last().map(Value::to_string),
             approvals_json: applied.approvals.map(|v| v.to_string()),
+            usage_limit_json: applied.usage_limit.map(|v| v.to_string()),
+            cloud_json: applied.cloud.map(|v| v.to_string()),
             error: applied.error,
         })
     }
