@@ -55,6 +55,9 @@ struct EmptyState: View {
     var iconColor: Color = Tone.text
     let title: String
     let message: String
+    /// Between the title and the message, and the widest the message gets.
+    var spacing: CGFloat = 8
+    var width: CGFloat = 300
 
     var body: some View {
         VStack(spacing: 0) {
@@ -64,7 +67,7 @@ struct EmptyState: View {
                 .background(Tone.surface, in: Circle())
                 .padding(.bottom, 24)
             Text(title).type(.title).accessibilityAddTraits(.isHeader)
-            Text(message).type(.body, Tone.muted).frame(maxWidth: 300).padding(.top, 8)
+            Text(message).type(.body, Tone.muted).frame(maxWidth: width).padding(.top, spacing)
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)

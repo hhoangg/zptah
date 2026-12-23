@@ -25,6 +25,12 @@ struct SettingsScreen: View {
             }
             .padding(.top, 14)
             section(store.computer.name, computerEntries)
+            if store.selectionBackend?.listsInSettings == true {
+                Button { store.path.append(.pairing(.selection)) } label: { ListRow(icon: .folder, title: "On this phone") }
+                    .buttonStyle(RowButtonStyle())
+                    .background(Tone.surface, in: RoundedRectangle(cornerRadius: Metric.groupRadius, style: .continuous))
+                    .padding(.top, 10)
+            }
             section("This phone and account", accountEntries)
         }
     }

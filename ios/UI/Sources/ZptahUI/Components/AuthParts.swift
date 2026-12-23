@@ -4,6 +4,7 @@ import SwiftUI
 /// The buttons sit at the bottom, `lift` points above the safe area.
 struct AuthPage<Content: View, Buttons: View>: View {
     var title: String?
+    var subtitle: String?
     var back: (() -> Void)?
     var lift: CGFloat = 0
     @ViewBuilder let content: Content
@@ -21,7 +22,7 @@ struct AuthPage<Content: View, Buttons: View>: View {
         .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .top, spacing: 0) {
-            if let title { PageHeader(title: title, back: back).opacity(1) }
+            if let title { PageHeader(title: title, subtitle: subtitle, back: back) }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 10) { buttons }
@@ -64,11 +65,12 @@ struct Hero: View {
     let fill: Color
     let title: String
     let message: String
+    var size: CGFloat = 88
 
     var body: some View {
         VStack(spacing: 0) {
-            Icon(icon, size: 38).foregroundStyle(color)
-                .frame(width: 88, height: 88)
+            Icon(icon, size: size > 80 ? 38 : 35).foregroundStyle(color)
+                .frame(width: size, height: size)
                 .background(fill, in: Circle())
                 .accessibilityHidden(true)
             Text(title).type(.title).padding(.top, 16).accessibilityAddTraits(.isHeader)

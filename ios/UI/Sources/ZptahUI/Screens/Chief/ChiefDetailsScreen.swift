@@ -55,7 +55,7 @@ struct ChiefDetailsScreen: View {
             Text("Turn it on in zptah on \(store.computer.name).\nIt is also hidden when this phone sees\nonly some of your projects.")
                 .type(.body, Tone.muted).multilineTextAlignment(.center).padding(.top, 8)
             if store.chiefBackend?.offersPhoneSelection == true {
-                Button { store.toast = "Change this on \(store.computer.name)" } label: {
+                Button { store.path.append(.pairing(.selection)) } label: {
                     HStack(spacing: 8) { Icon(.folder, size: 18); Text("Change what this phone sees") }
                 }
                 .buttonStyle(PillButtonStyle(variant: .secondary, height: 50))

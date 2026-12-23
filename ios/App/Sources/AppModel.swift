@@ -72,6 +72,12 @@ final class LinkEvents: LinkListener, @unchecked Sendable {
     func onPresence(online: Bool) { Task { @MainActor in self.model?.desktopOnline = online } }
 }
 
+/// How checking a computer's changed key went.
+enum VerifyOutcome: Equatable {
+    case confirm(String)
+    case verified, mismatch, incomplete, notFound, unreachable
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     let prefs = Preferences()
@@ -106,8 +112,8 @@ final class AppModel: ObservableObject {
     private(set) var workspaceAt: Date?
     /// The computer is connected and did not answer, and nothing was read from it before.
     @Published private(set) var workspaceFailed = false
-    /// A computer to open once the chooser is on screen.
-    @Published var pendingDesktop: Desktop?
+    /// The pinned and the new fingerprint, while the link is stopped on a changed key.
+    @Published private(set) var changedKey: (pinned: String, now: String)?
     private var pollTask: Task<Void, Never>?
     private(set) var visibleChat: ChatTarget?
 
@@ -247,6 +253,7 @@ final class AppModel: ObservableObject {
             case .new: Keychain.set(entry.publicKey, for: KeychainKey.desktopPin(desktop.id))
             case .match: break
             case .changed:
+                changedKey = (pinned.map { keyFingerprint(publicKey: $0) } ?? "", keyFingerprint(publicKey: entry.publicKey))
                 linkStatus = .stopped(reason: "key_changed", message: "This desktop's key changed since you first connected. Check the fingerprint on the desktop before trusting it again (Settings › Forget desktop keys).")
                 return
             case .invalid:
@@ -268,6 +275,10 @@ final class AppModel: ObservableObject {
             startPolling()
         } catch let e as APIError where e.needsLogin {
             sessionLost()
+        } catch let e as APIError where e.code == "not_found" {
+            linkStatus = .stopped(reason: "404", message: e.message)
+        } catch let e as APIError where e.code == "blocked" {
+            linkStatus = .stopped(reason: "4011", message: e.message)
         } catch {
             linkStatus = .stopped(reason: "connect", message: error.localizedDescription)
         }
@@ -288,12 +299,52 @@ final class AppModel: ObservableObject {
         if currentDesktop?.id == desktop.id { currentDesktop = desktop }
     }
 
-    /// Leaves the computer shown. With `next`, the chooser opens that one.
+    /// Leaves the computer shown. With `next`, opens that one at once.
     func switchTo(_ next: Desktop?) {
         disconnect()
-        currentDesktop = nil
+        currentDesktop = next
         linkStatus = .connecting
-        pendingDesktop = next
+        // Not tied to the screen that asked: that one goes away.
+        if let next { Task { await open(next) } }
+    }
+
+    // MARK: A changed key
+
+    /// The full fingerprint of the computer's key as the server has it now, checked against its own record.
+    private func directoryKey(_ desktopId: String) async throws -> (key: Data, fingerprint: String)? {
+        let entry = try await api.directory(desktopId)
+        guard checkDesktopPin(directoryPublicKey: entry.publicKey, directoryFingerprint: entry.fingerprint, pinnedPublicKey: nil) != .invalid else { return nil }
+        return (entry.publicKey, keyFingerprint(publicKey: entry.publicKey))
+    }
+
+    /// Compares the computer's own check-code link with the key the server has. Writes nothing.
+    func verifyKey(link: String) async -> VerifyOutcome {
+        guard let desktop = currentDesktop else { return .notFound }
+        guard let expected = VerifyLink.fingerprint(link, server: prefs.baseURL, desktopId: desktop.id) else { return .incomplete }
+        do {
+            guard let entry = try await directoryKey(desktop.id) else { return .unreachable }
+            return entry.fingerprint == expected ? .confirm(expected) : .mismatch
+        } catch let e as APIError where e.code == "not_found" || e.code == "forbidden" {
+            return .notFound
+        } catch {
+            return .unreachable
+        }
+    }
+
+    /// The only way a pin is replaced: after the person compared `fingerprint`, and only if the key read again
+    /// right now still has it.
+    func trustKey(fingerprint: String) async -> VerifyOutcome {
+        guard let desktop = currentDesktop else { return .notFound }
+        do {
+            guard let entry = try await directoryKey(desktop.id) else { return .unreachable }
+            guard entry.fingerprint == fingerprint else { return .mismatch }
+            guard Keychain.set(entry.key, for: KeychainKey.desktopPin(desktop.id)) else { return .unreachable }
+            return .verified
+        } catch let e as APIError where e.code == "not_found" || e.code == "forbidden" {
+            return .notFound
+        } catch {
+            return .unreachable
+        }
     }
 
     func request(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
@@ -336,7 +387,7 @@ final class AppModel: ObservableObject {
             sessions = (json["sessions"] as? [[String: Any]] ?? []).compactMap(SessionCard.init).sorted { $0.updatedAt > $1.updatedAt }
             if let previous = lastWorkspaceJson {
                 for alert in workspaceAlerts(previousJson: previous, nextJson: text) where alert.id != visibleChat?.id || UIApplication.shared.applicationState != .active {
-                    if alert.kind == .finished && !prefs.notifyFinished { continue }
+                    if alert.kind == .finished ? !prefs.notifyFinished : !prefs.notifyAsks { continue }
                     await notifications.post(alert, model: self)
                 }
             }

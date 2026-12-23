@@ -113,3 +113,19 @@ enum CookieScope {
         return result
     }
 }
+
+/// The link the computer shows under "Verify on another device": `<server>/desktops/<id>/verify#fp=<64 hex>`.
+/// Only a link of this server, for this computer, with the full fingerprint counts (web VerifyScreen.tsx).
+enum VerifyLink {
+    static func fingerprint(_ input: String, server: String, desktopId: String) -> String? {
+        guard let url = URLComponents(string: input.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let base = URLComponents(string: server),
+              url.scheme?.lowercased() == base.scheme?.lowercased(), url.host?.lowercased() == base.host?.lowercased(), url.port == base.port,
+              url.user == nil, url.password == nil,
+              url.path == "/desktops/\(desktopId)/verify" || url.path == "/desktops/\(desktopId)/verify/",
+              let fragment = url.fragment, fragment.hasPrefix("fp=") else { return nil }
+        let value = fragment.dropFirst(3).lowercased()
+        guard value.count == 64, value.allSatisfy({ "0123456789abcdef".contains($0) }) else { return nil }
+        return value
+    }
+}

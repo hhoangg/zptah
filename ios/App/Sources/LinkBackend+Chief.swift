@@ -5,7 +5,7 @@ import ZptahWire
 /// Part 3.7 over the link. The computer decides whether a phone may send: `chief.proposal.send` needs control and the
 /// computer's own "Send from the web" switch.
 extension LinkBackend: ChiefBackend {
-    var offersPhoneSelection: Bool { false }
+    var offersPhoneSelection: Bool { true }
 
     func chiefProfile() async throws -> ChiefProfile? { Wire.chiefProfile(try await ask("chief.profile", [:])) }
 

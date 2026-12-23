@@ -131,5 +131,19 @@ check(CookieScope.value(stored: "s", storedOrigin: nil, for: "https://zptah.app"
 check(CookieScope.value(stored: "", storedOrigin: "https://zptah.app", for: "https://zptah.app") == nil, "empty cookie")
 check(CookieScope.value(stored: nil, storedOrigin: "https://zptah.app", for: "https://zptah.app") == nil, "no cookie")
 
+// The check-code link: this server, this computer, the whole fingerprint, nothing else.
+let fp = String(repeating: "ab", count: 32)
+func verify(_ link: String) -> String? { VerifyLink.fingerprint(link, server: "https://zptah.app", desktopId: "d1") }
+check(verify("https://zptah.app/desktops/d1/verify#fp=\(fp)") == fp, "a verify link")
+check(verify(" https://zptah.app/desktops/d1/verify#fp=\(fp.uppercased()) ") == fp, "spaces and capitals")
+check(verify("https://evil.example/desktops/d1/verify#fp=\(fp)") == nil, "another server")
+check(verify("http://zptah.app/desktops/d1/verify#fp=\(fp)") == nil, "plain http")
+check(verify("https://zptah.app:8443/desktops/d1/verify#fp=\(fp)") == nil, "another port")
+check(verify("https://zptah.app@evil.example/desktops/d1/verify#fp=\(fp)") == nil, "user in the address")
+check(verify("https://zptah.app/desktops/d2/verify#fp=\(fp)") == nil, "another computer")
+check(verify("https://zptah.app/desktops/d1/verify#fp=\(fp.dropLast())") == nil, "short fingerprint")
+check(verify("https://zptah.app/desktops/d1/verify?fp=\(fp)") == nil, "not in the fragment")
+check(verify(fp) == nil, "a bare fingerprint")
+
 print("\(count - failures)/\(count) checks passed")
 exit(failures == 0 ? 0 : 1)

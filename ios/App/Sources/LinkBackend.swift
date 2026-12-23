@@ -1,5 +1,6 @@
 import Combine
 import SwiftUI
+import UserNotifications
 import ZptahUI
 import ZptahWire
 
@@ -38,6 +39,20 @@ final class LinkBackend: Backend {
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.sync() } }
             .store(in: &updates)
         sync()
+        offerNotifications()
+    }
+
+    /// For who said "Not now" at first run: one row on Home until iOS has been asked.
+    private func offerNotifications() {
+        store.turnOnNotifications = { [weak self] in
+            Task {
+                _ = await self?.model.notifications.requestPermission()
+                self?.store.nextSteps = []
+            }
+        }
+        Task { [weak self] in
+            if await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .notDetermined { self?.store.nextSteps = [.notifications] }
+        }
     }
 
     private var shownWorkspace: String?
@@ -231,22 +246,38 @@ struct LinkedRoot<Chooser: View>: View {
     @EnvironmentObject private var model: AppModel
     @ViewBuilder let chooser: Chooser
     @State private var backend: LinkBackend?
+    @State private var shown: String?
 
     var body: some View {
         Group {
             if let side = tooOld {
                 TooOldView(side: side, retry: side == .app ? nil : { model.switchTo(model.currentDesktop) }, switchComputer: { model.switchTo(nil) })
+            } else if let desktop = model.currentDesktop, blocked {
+                LinkBlockedView(desktop: desktop)
             } else if let backend {
-                ZptahUI.RootView(store: backend.store)
+                ZptahUI.RootView(store: backend.store).id(ObjectIdentifier(backend))
             } else {
                 chooser
             }
         }
-        .onChange(of: model.confirmed, initial: true) { _, confirmed in
-            if confirmed, backend == nil, model.currentDesktop != nil { backend = LinkBackend(model: model) }
+        .onChange(of: model.currentDesktop?.id, initial: true) { follow() }
+        .onChange(of: blocked) { follow() }
+    }
+
+    /// The screens of a computer show from the moment it is picked (loading, then live), and go when the link stops.
+    private func follow() {
+        let id = blocked ? nil : model.currentDesktop?.id
+        guard id != shown || (id != nil && backend == nil) else { return }
+        shown = id
+        backend = id == nil ? nil : LinkBackend(model: model)
+    }
+
+    /// Waiting for the computer's confirmation, refused, or signed out.
+    private var blocked: Bool {
+        switch model.linkStatus {
+        case .stopped, .needsLogin, .pending: true
+        default: false
         }
-        .onChange(of: model.currentDesktop?.id) { backend = model.confirmed && model.currentDesktop != nil ? LinkBackend(model: model) : nil }
-        .onChange(of: accessEnded) { _, ended in if ended { backend = nil } }
     }
 
     /// The link stopped because this app or the computer speaks an older protocol.
@@ -256,14 +287,6 @@ struct LinkedRoot<Chooser: View>: View {
         case "unsupported_proto": .app
         case "desktop_proto_older": .computer(name: desktop.name, version: desktop.appVersion)
         default: nil
-        }
-    }
-
-    /// Revoked, a changed key, or signed out: the chooser explains it and offers the way back.
-    private var accessEnded: Bool {
-        switch model.linkStatus {
-        case .stopped, .needsLogin, .pending: true
-        default: false
         }
     }
 }

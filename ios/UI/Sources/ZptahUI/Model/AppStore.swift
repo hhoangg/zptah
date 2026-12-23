@@ -47,6 +47,12 @@ public final class AppStore {
     /// The account has no computer.
     public var noComputers = false
     public var settings = SettingsSummary()
+    /// What the first Home offers to do next.
+    public var nextSteps: [NextStep] = []
+    @ObservationIgnored public var turnOnNotifications: (() -> Void)?
+    /// Set where this phone can ask the computer for Control; it cannot on a real link yet.
+    public var controlRequest: ControlRequest?
+    public var showsControlRequest = false
     /// True once the first load is done: until then an empty list means "not known yet", not "nothing".
     public var loaded = false
     /// Whether the computer can keep an approval for the rest of the session. No computer can today.
@@ -108,6 +114,14 @@ public final class AppStore {
         if let at = monos.firstIndex(where: { $0.chat.kind == chat.kind && $0.id == chat.id }), case .unread = monos[at].activity { monos[at].activity = .idle }
     }
 
+    public enum NextStep: Hashable, Sendable { case notifications, selection }
+
+    public struct ControlRequest: Hashable, Sendable {
+        /// This phone's fingerprint, as the computer shows it.
+        public var fingerprint: String
+        public init(fingerprint: String) { self.fingerprint = fingerprint }
+    }
+
     /// Pages that open on top of the tabs.
     public enum Route: Hashable, Sendable {
         case chat(ChatRef)
@@ -125,6 +139,7 @@ public final class AppStore {
     }
 
     var badge: String? { Format.badge(inbox.count) }
+    var selectionBackend: (any SelectionBackend)? { backend as? any SelectionBackend }
     var computersBackend: (any ComputersBackend)? { backend as? any ComputersBackend }
     var projects: [String] { Array(Set(sessions.map(\.project) + projectList.map(\.name))).sorted() }
 

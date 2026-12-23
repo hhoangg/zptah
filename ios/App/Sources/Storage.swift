@@ -80,6 +80,9 @@ final class Preferences: ObservableObject {
     /// Off by default. When on, low-accuracy background location keeps the relay connection alive.
     @Published var keepAlive: Bool { didSet { defaults.set(keepAlive, forKey: "keepAlive") } }
     @Published var notifyFinished: Bool { didSet { defaults.set(notifyFinished, forKey: "notifyFinished") } }
+    @Published var notifyAsks: Bool { didSet { defaults.set(notifyAsks, forKey: "notifyAsks") } }
+    /// The two first-run steps were shown.
+    @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
 
     /// The saved server address, or the default.
     static var storedBaseURL: String { UserDefaults.standard.string(forKey: "baseURL") ?? defaultBaseURL }
@@ -91,6 +94,8 @@ final class Preferences: ObservableObject {
         lastHandle = defaults.string(forKey: "lastHandle")
         keepAlive = defaults.bool(forKey: "keepAlive")
         notifyFinished = defaults.object(forKey: "notifyFinished") as? Bool ?? true
+        notifyAsks = defaults.object(forKey: "notifyAsks") as? Bool ?? true
+        onboarded = defaults.bool(forKey: "onboarded")
     }
 
     /// `https://host[:port]` without a trailing slash, or nil when the text is not an https URL (http only for localhost).

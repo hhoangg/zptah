@@ -52,7 +52,7 @@ struct ComputersScreen: View {
         .refreshable { await store.computersBackend?.loadComputers() }
     }
 
-    private func pair() { store.path.append(.upcoming("Pair a computer")) }
+    private func pair() { store.path.append(.pairing(.pair)) }
 
     private static func about(_ peer: LinkedPeer) -> String {
         if peer.state == .pending { return "Waiting for confirmation there" }

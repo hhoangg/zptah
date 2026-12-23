@@ -14,7 +14,7 @@ struct HomeScreen: View {
         TabScreen(store: store, title: "Home", showsHeader: !store.noComputers, topInset: 19, topRequest: topRequest) {
             if store.noComputers {
                 NoComputers(
-                    pair: store.computersBackend?.canPair == true ? { store.path.append(.upcoming("Pair a computer")) } : nil,
+                    pair: store.computersBackend?.canPair == true ? { store.path.append(.pairing(.pair)) } : nil,
                     how: store.computersBackend?.canPair == true ? { store.path.append(.upcoming("How pairing works")) } : nil
                 )
                 .padding(.top, 97)
@@ -28,6 +28,9 @@ struct HomeScreen: View {
                     .accessibilityHint("Opens the Inbox")
                     .padding(.top, 20)
                 }
+                if readOnly {
+                    readOnlyBanner.padding(.top, 14)
+                }
                 if !store.loaded {
                     if store.loadFailed { failed } else {
                         skeleton("Monos", rows: 3).padding(.top, 14)
@@ -40,21 +43,65 @@ struct HomeScreen: View {
         }
     }
 
+    private var readOnly: Bool { store.loaded && store.computer.status == .online && !store.computer.canControl }
+
+    private var readOnlyBanner: some View {
+        let ask = store.controlRequest != nil
+        let banner = Banner(icon: .keyhole, title: "This phone can only read",
+                            subtitle: ask ? "Ask \(store.computer.name) for Control to send." : "Choose Control for it on \(store.computer.name) to send.",
+                            style: .info, action: ask ? "Ask" : nil)
+        return Group {
+            if ask {
+                Button { store.showsControlRequest = true } label: { banner }.buttonStyle(PressableStyle())
+            } else {
+                banner
+            }
+        }
+    }
+
     @ViewBuilder private func lists(now: Date, stale: Bool) -> some View {
         if !store.shownMonos.isEmpty {
-            SectionLabel(title: title("Monos", stale: stale), link: stale ? nil : "See all") { store.path.append(.monos(.list)) }.padding(.top, 28)
+            SectionLabel(title: title("Monos", stale: stale), link: stale || readOnly ? nil : "See all") { store.path.append(.monos(.list)) }.padding(.top, readOnly ? 16 : 28)
             RowGroup(store.shownMonos.prefix(Self.shown)) { mono in
                 Button { store.open(mono.chat) } label: { MonoRow(mono: mono, now: now, stale: stale) }.buttonStyle(RowButtonStyle()).modifier(MonoHold(store: store, mono: mono))
             }
         }
         if !store.sessions.isEmpty {
-            SectionLabel(title: title("Recent sessions", stale: stale), link: stale ? nil : "See all") { store.tab = .sessions }.padding(.top, 29)
+            SectionLabel(title: title("Recent sessions", stale: stale), link: stale || readOnly ? nil : "See all") { store.tab = .sessions }.padding(.top, readOnly ? 14 : 29)
             RowGroup(store.sessions.sorted { $0.at > $1.at }.prefix(Self.shown)) { session in
                 Button { store.open(session.chat) } label: { SessionRow(session: session, now: now, stale: stale) }.buttonStyle(RowButtonStyle())
             }
         }
+        if !store.nextSteps.isEmpty, !stale {
+            SectionLabel(title: "Next").padding(.top, 14)
+            RowGroup(store.nextSteps, id: \.self) { step in
+                Button {
+                    switch step {
+                    case .notifications: store.turnOnNotifications?()
+                    case .selection: store.path.append(.pairing(.selection))
+                    }
+                } label: {
+                    switch step {
+                    case .notifications: ListRow(icon: .bell, title: "Turn on notifications")
+                    case .selection: ListRow(icon: .folder, title: "Change what this phone shows")
+                    }
+                }
+                .buttonStyle(RowButtonStyle())
+            }
+        }
         if store.monos.isEmpty && store.sessions.isEmpty {
-            EmptyState(icon: .terminal, title: "Nothing here yet", message: "Monos and sessions this phone may see show up here.").padding(.top, 80)
+            if store.selectionBackend != nil, !stale {
+                EmptyState(icon: .folder, title: "Make yourself at home", message: "This phone does not show any projects or Monos yet.", spacing: 10, width: 260)
+                    .padding(.top, 53)
+                VStack(spacing: 10) {
+                    Button { store.path.append(.pairing(.selection)) } label: { Label { Text("Choose projects") } icon: { Icon(.folder, size: 18) } }
+                        .buttonStyle(PillButtonStyle(height: 50))
+                    Button("Refresh") { Task { await store.backend?.refresh() } }.buttonStyle(PillButtonStyle(variant: .ghost))
+                }
+                .padding(.top, 24)
+            } else {
+                EmptyState(icon: .terminal, title: "Nothing here yet", message: "Monos and sessions this phone may see show up here.").padding(.top, 80)
+            }
         }
     }
 
