@@ -7,6 +7,7 @@ import ZptahUI
 ///
 /// Launch arguments, for `ios/scripts/screenshots.sh`:
 ///   -screen home|sessions|inbox|settings|chat   what to open
+///   -screen s05 … s187                          the state of one design screen
 ///   -scenario full|homeFrame|empty|loading|offline|readOnly
 ///   -hideSampleTag YES                          leaves out the "Sample data" tag, to compare with the design
 ///   -solidGlass YES                             the Reduce Transparency look
@@ -34,6 +35,7 @@ struct SampleApp: App {
         )
         if let tab = AppStore.Tab(rawValue: screen) { backend.store.tab = tab }
         if screen == "chat", let mono = backend.store.monos.first { backend.store.open(mono.chat) }
+        backend.show(screen)
         return backend
     }
 }

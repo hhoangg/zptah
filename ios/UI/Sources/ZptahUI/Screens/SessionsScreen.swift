@@ -30,7 +30,7 @@ struct SessionsScreen: View {
                 }
             }
         }
-        .sheet(isPresented: $choosesProject) {
+        .bottomSheet(isPresented: $choosesProject, height: 420) {
             SheetScaffold(title: "Project", onDone: { choosesProject = false }) {
                 RowGroup([nil] + store.projects.map(Optional.some), id: \.self) { project in
                     Button {

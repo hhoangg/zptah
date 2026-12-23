@@ -47,15 +47,17 @@ final class WireTests: XCTestCase {
         let turns = try object("""
         {"turns":[{"id":"t1","stampAt":1800000000000,"items":[
           {"type":"user","id":"u","text":"Run it","attachments":2},
-          {"type":"header","id":"h","live":false,"durationMs":124000,"entries":[{"type":"phase","steps":[{"id":"1"},{"id":"2"}]},{"type":"prose","text":"x"},{"type":"phase","steps":[{"id":"3"}]}]},
+          {"type":"header","id":"h","live":false,"durationMs":124000,"entries":[{"type":"phase","title":"Read files","steps":[{"id":"1"},{"id":"2"}]},{"type":"prose","text":"x"},{"type":"phase","steps":[{"id":"3"}]}]},
           {"type":"text","id":"x","text":"Done"},
           {"type":"notice","id":"n","text":"Boom","error":true},
           {"type":"hologram","id":"z"}]},
          {"id":"t2","items":[{"type":"header","id":"h","live":true,"entries":[]}]}]}
         """)["turns"] as? [Wire.Object]
         let session = Wire.chat(turns: try XCTUnwrap(turns), speaker: nil, now: now)
+        guard case .work(_, _, let detail) = session[3].content else { return XCTFail("no work line") }
+        XCTAssertEqual(detail?.headline, "Worked for 2m 4s")
         XCTAssertEqual(session.map(\.content), [
-            .day("Today"), .user("Run it"), .notice("2 attachments", isError: false), .work("Worked for 2m 4s · 3 steps", running: false),
+            .day("Today"), .user("Run it"), .notice("2 attachments", isError: false), .work("Worked for 2m 4s · 3 steps", running: false, detail: detail),
             .text("Done"), .notice("Boom", isError: true), .work("Working…", running: true),
         ])
         XCTAssertEqual(Set(session.map(\.id)).count, session.count, "ids are unique across turns")

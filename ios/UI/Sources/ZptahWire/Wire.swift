@@ -57,60 +57,12 @@ public enum Wire {
         return result
     }
 
-    /// The turns of a watch, in order. `speaker` is the Mono whose chat it is; a session has none.
-    public static func chat(turns: [Object], speaker: MonoSummary?, now: Date, calendar: Calendar = .current) -> [ChatItem] {
-        var result: [ChatItem] = []
-        for turn in turns {
-            guard let turnId = string(turn["id"]) else { continue }
-            if let at = date(turn["stampAt"]) { result.append(ChatItem(id: "\(turnId)/day", .day(day(at, now: now, calendar: calendar)))) }
-            for (index, item) in objects(turn["items"]).enumerated() {
-                let id = "\(turnId)/\(string(item["id"]) ?? "")#\(index)"
-                let text = string(item["text"]) ?? ""
-                switch string(item["type"]) {
-                case "user":
-                    if !text.isEmpty { result.append(ChatItem(id: id, .user(text))) }
-                    if let files = number(item["attachments"]), files > 0 { result.append(ChatItem(id: "\(id)/files", .notice(files == 1 ? "1 attachment" : "\(Int(files)) attachments", isError: false))) }
-                case "header":
-                    if let speaker {
-                        result.append(ChatItem(id: "\(id)/who", .speaker(name: speaker.name, look: speaker.look, time: date(item["startedAt"]).map { $0.formatted(date: .omitted, time: .shortened) } ?? "")))
-                    }
-                    if let label = work(item) { result.append(ChatItem(id: id, .work(label, running: item["live"] as? Bool == true))) }
-                case "work":
-                    if item["live"] as? Bool == true, let phase = objects(item["phases"]).last.flatMap({ string($0["title"]) }) { result.append(ChatItem(id: id, .work(phase, running: true))) }
-                case "text":
-                    if !text.isEmpty { result.append(ChatItem(id: id, .text(text))) }
-                case "notice":
-                    if !text.isEmpty { result.append(ChatItem(id: id, .notice(text, isError: item["error"] as? Bool == true))) }
-                case "document", "visual":
-                    result.append(ChatItem(id: id, .notice("\(string(item["title"]) ?? "Document"). Open it on the computer or in the web app.", isError: false)))
-                case "choices":
-                    result.append(ChatItem(id: id, .notice((item["options"] as? [String] ?? []).joined(separator: " · "), isError: false)))
-                case "sessions":
-                    let titles = objects(item["sessions"]).compactMap { string($0["title"]) }
-                    if !titles.isEmpty { result.append(ChatItem(id: id, .notice("Started: \(titles.joined(separator: ", "))", isError: false))) }
-                default:
-                    if !text.isEmpty { result.append(ChatItem(id: id, .notice(text, isError: false))) }
-                }
-            }
-        }
-        return result
-    }
-
     /// `#rrggbb` and a mascot name; an older computer sends neither, and gets the first ones.
     public static func look(_ json: Object) -> MonoLook {
         MonoLook(string(json["mascot"]).flatMap(Mascot.init) ?? .ghost, string(json["color"]).flatMap { Color(hexString: $0) } ?? MonoLook.blue)
     }
 
-    private static func work(_ header: Object) -> String? {
-        if header["live"] as? Bool == true { return string(header["label"]) ?? "Working…" }
-        let steps = objects(header["entries"]).reduce(0) { $0 + objects($1["steps"]).count }
-        let elapsed = number(header["durationMs"]).map { "Worked for \(Format.elapsed(milliseconds: $0))" }
-        let count = steps > 0 ? "\(steps) step\(steps == 1 ? "" : "s")" : nil
-        let parts = [elapsed, count].compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
-    private static func day(_ date: Date, now: Date, calendar: Calendar) -> String {
+    static func day(_ date: Date, now: Date, calendar: Calendar) -> String {
         if calendar.isDate(date, inSameDayAs: now) { return "Today" }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) { return "Yesterday" }
         return date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
@@ -121,9 +73,9 @@ public enum Wire {
         text.replacing(#/:emo\[[^\]\n]*\]/#, with: "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    private static func objects(_ value: Any?) -> [Object] { value as? [Object] ?? [] }
-    private static func string(_ value: Any?) -> String? { value as? String }
-    private static func number(_ value: Any?) -> Double? { (value as? NSNumber)?.doubleValue }
+    static func objects(_ value: Any?) -> [Object] { value as? [Object] ?? [] }
+    static func string(_ value: Any?) -> String? { value as? String }
+    static func number(_ value: Any?) -> Double? { (value as? NSNumber)?.doubleValue }
     /// Times are milliseconds since 1970.
-    private static func date(_ value: Any?) -> Date? { number(value).flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0 / 1000) : nil } }
+    static func date(_ value: Any?) -> Date? { number(value).flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0 / 1000) : nil } }
 }

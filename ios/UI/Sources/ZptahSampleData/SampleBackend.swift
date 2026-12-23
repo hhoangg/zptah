@@ -21,6 +21,10 @@ public final class SampleBackend: Backend {
     /// How long an answer takes. Tests use zero.
     private let delay: Duration
     private var chats: [ChatRef: ChatStore] = [:]
+    /// What a chat shows when a design screen asks for a particular state.
+    var setups: [ChatRef: (ChatStore) -> Void] = [:]
+    /// The screen being shown, such as "s164".
+    var screen: String?
     public private(set) var sent: [String] = []
 
     /// `chatsOpenAtTop` shows a chat from its first message, as the design does.
@@ -30,6 +34,7 @@ public final class SampleBackend: Backend {
         self.delay = delay
         store = AppStore(computer: Computer(name: "Studio Mac", status: scenario == .offline ? .offline : .online, canControl: scenario != .readOnly))
         store.clock = { Self.now }
+        store.marks = LocalMarks(defaults: nil)
         store.supportsAlwaysAllow = true
         store.backend = self
         if scenario != .loading { load() }
@@ -51,7 +56,9 @@ public final class SampleBackend: Backend {
         guard chats[chat.ref] !== chat else { return }
         chats[chat.ref] = chat
         chat.opensAtTop = chatsOpenAtTop
-        if chat.ref == Samples.pixel {
+        if let setup = setups[chat.ref] {
+            setup(chat)
+        } else if chat.ref == Samples.pixel {
             chat.subtitle = "Working · storefront"
             chat.isWorking = true
             chat.items = Samples.pixelChat

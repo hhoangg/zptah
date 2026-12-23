@@ -26,6 +26,9 @@ public final class AppStore {
     public var clock: () -> Date = { Date() }
 
     @ObservationIgnored public var backend: (any Backend)?
+    @ObservationIgnored public var marks = LocalMarks()
+    /// Words a page put into a chat's message box ("Ask Pixel to fix it").
+    public var drafts: [ChatRef: String] = [:]
     /// Approvals on their way to the computer, so a second tap does nothing.
     private(set) var answering: Set<String> = []
 
@@ -50,7 +53,22 @@ public final class AppStore {
     var badge: String? { Format.badge(inbox.count) }
     var projects: [String] { Array(Set(sessions.map(\.project))).sorted() }
 
-    public func open(_ chat: ChatRef) { path.append(.chat(chat)) }
+    public func open(_ chat: ChatRef) {
+        marks.setUnread(false, chat)
+        path.append(.chat(chat))
+    }
+
+    /// Shows a Mono as unread on this phone until it is opened again.
+    func markUnread(_ chat: ChatRef) {
+        marks.setUnread(true, chat)
+        if let at = monos.firstIndex(where: { $0.chat.kind == chat.kind && $0.id == chat.id }) { monos[at].activity = .unread(1) }
+    }
+
+    /// Goes back to the chat under the pages that are open, with `text` in its box.
+    func reply(_ text: String, in chat: ChatRef) {
+        drafts[chat] = text
+        if let at = path.lastIndex(of: .chat(chat)) { path.removeSubrange((at + 1)...) }
+    }
 
     func mono(_ id: String) -> MonoSummary? { monos.first { $0.id == id } }
 
@@ -83,8 +101,22 @@ public final class ChatStore: Identifiable {
     public var error: String?
     /// Opens at the first message instead of the last one.
     public var opensAtTop = false
-    var draft = ""
+    public var draft = ""
     private(set) var sending = false
+    public var sheet: ChatSheet?
+    /// There are turns before the first one shown.
+    public var hasOlder = false
+    public var loadingOlder = false
+    /// The message being replied to.
+    public var replyTo: String?
+    /// Too many taps reached the computer at once; goes away by itself.
+    public var throttled = false
+    /// The latest message is further down although the list did not scroll there yet.
+    public var jumpVisible = false
+    /// The model, access and context of a session, under its last message.
+    public var chips: SessionChips?
+    /// This phone's reactions, by item.
+    public var reactions: [String: String] = [:]
 
     public init(_ ref: ChatRef) { self.ref = ref }
 
@@ -94,15 +126,25 @@ public final class ChatStore: Identifiable {
     func send(with backend: any Backend) async {
         guard canSend else { return }
         let sent = draft
+        let quoted = replyTo
         sending = true
         defer { sending = false }
         do {
-            try await backend.send(sent.trimmingCharacters(in: .whitespacesAndNewlines), to: self)
+            try await backend.send(Self.message(sent, replyingTo: quoted), to: self)
             if draft == sent { draft = "" }
+            if replyTo == quoted { replyTo = nil }
             error = nil
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    /// The quoted words above the answer, as the web app sends a reply.
+    static func message(_ text: String, replyingTo quoted: String?) -> String {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let quoted else { return text }
+        let short = quoted.count > 280 ? String(quoted.prefix(280)) + "…" : quoted
+        return short.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }.joined(separator: "\n") + "\n\n" + text
     }
 
     func run(_ action: () async throws -> Void) async {

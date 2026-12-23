@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
 # Rebuilds the screenshots of the sample app and puts each one next to its Figma export.
-#   ios/scripts/screenshots.sh [--design DIR] [--out DIR] [--no-build]
+#   ios/scripts/screenshots.sh [--design DIR] [--out DIR] [--no-build] [--screens "s05 s27"]
+#     --screens only these design screens of phase 3 (without the five main ones and the extra states)
 #     --design  folder with the exports S01.png, S02.png, ... (without it: screenshots only)
 #     --out     default ios/.local/screens
-# Writes <screen>.png, <screen>-vs-figma.png, five-screens.png and, for the states without a comparison, extra-*.png.
+# Writes <screen>.png, <screen>-vs-figma.png, overview.png and, for the states without a comparison, extra-*.png.
 # Mac only. Uses one simulator, shuts it down when done, and refuses to run next to another build.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/build-dir.sh"
-design=; out=$IOS/.local/screens; build=1
+design=; out=$IOS/.local/screens; build=1; only=
+# The design screens of phase 3 that are built, by part.
+parts="s05 s27 s29 s30 s31 s38 s62 s154 s155 s156 s157 s160 s161 s162 s163 s164"
 while [ $# -gt 0 ]; do
   case $1 in
     --design) design=$2; shift 2 ;;
     --out) out=$2; shift 2 ;;
     --no-build) build=0; shift ;;
+    --screens) only=$2; shift 2 ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -46,6 +50,7 @@ shot() { # file, then launch arguments
 }
 xcrun simctl launch "$sim" app.zptah.ios.sample >/dev/null; sleep 6 # the first launch after an install is slow
 pairs=()
+if [ -z "$only" ]; then
 for entry in home:S01 sessions:S02 inbox:S03 settings:S06 chat:S04; do
   screen=${entry%%:*}
   scenario=full; [ "$screen" = home ] && scenario=homeFrame
@@ -60,6 +65,13 @@ shot extra-read-only-chat -screen chat -scenario readOnly
 xcrun simctl ui "$sim" content_size accessibility-large
 shot extra-large-text -screen home
 xcrun simctl ui "$sim" content_size large
+fi
+for screen in ${only:-$parts}; do
+  shot "$screen" -screen "$screen"
+  number=${screen#s}
+  # The exports are S05.png, S154.png: two digits at least.
+  pairs+=("$out/$screen.png" "$design/S$number.png")
+done
 if [ -n "$design" ]; then
   xcrun swift "$IOS/scripts/compare-screens.swift" "$out" "${pairs[@]}"
 fi

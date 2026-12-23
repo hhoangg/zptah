@@ -59,4 +59,16 @@ public enum Format {
         if total < 60 { return "\(total)s" }
         return total % 60 == 0 ? "\(total / 60)m" : "\(total / 60)m \(total % 60)s"
     }
+
+    /// "84 KB", "1.2 MB".
+    public static func bytes(_ count: Int) -> String {
+        if count < 1024 { return "\(count) B" }
+        if count < 1024 * 1024 { return "\(count / 1024) KB" }
+        return String(format: "%.1f MB", Double(count) / 1_048_576)
+    }
+
+    /// "12,480"
+    static func grouped(_ count: Int) -> String {
+        count.formatted(.number.grouping(.automatic).locale(Locale(identifier: "en_US")))
+    }
 }

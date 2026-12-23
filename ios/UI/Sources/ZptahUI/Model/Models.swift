@@ -243,11 +243,25 @@ public struct ChatItem: Identifiable, Hashable, Sendable {
         case speaker(name: String, look: MonoLook, time: String)
         case text(String)
         /// "Worked for 2m 4s · 12 steps"
-        case work(String, running: Bool)
+        case work(String, running: Bool, detail: ActivityDetail? = nil)
+        case live(LiveWork)
         case files([FileNote])
         case notice(String, isError: Bool)
         case approval(ApprovalRequest)
         case question(QuestionRequest)
+        case document(DocumentCard)
+        case sessions([SessionCardNote])
+        /// Replies a Mono suggests; `chosen` once one was sent.
+        case choices([String], chosen: String? = nil)
+        case visual(VisualCard)
+        case fromMono(MonoNote)
+        case monoMessages(on: Bool)
+        /// "Stopped after 2m 4s"
+        case stopped(String)
+        case failure(Failure)
+        case changes([ChangeRow])
+        /// A short line above the parts it is about.
+        case caption(String)
     }
 
     public var id: String
