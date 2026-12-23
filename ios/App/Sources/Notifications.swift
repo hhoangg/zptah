@@ -42,8 +42,9 @@ final class NotificationCenterBridge: NSObject, UNUserNotificationCenterDelegate
     }
 
     /// Posts one alert. For an approval it reads the conversation first so Deny can answer the exact request.
+    /// Reading waits, so `stillOpen` is asked before it is posted: the computer may have been left meanwhile.
     @MainActor
-    func post(_ alert: Alert, model: AppModel) async {
+    func post(_ alert: Alert, model: AppModel, stillOpen: () -> Bool) async {
         let content = UNMutableNotificationContent()
         let conversationId = alert.target == "mono" ? "mono:\(alert.id)" : alert.id
         var info: [String: Any] = [NotificationContract.target: alert.target, NotificationContract.id: alert.id, NotificationContract.conversationId: conversationId]
@@ -74,6 +75,7 @@ final class NotificationCenterBridge: NSObject, UNUserNotificationCenterDelegate
             content.categoryIdentifier = NotificationContract.Category.finished.rawValue
             content.body = "Finished"
         }
+        guard stillOpen() else { return }
         content.userInfo = info
         let request = UNNotificationRequest(identifier: "\(alert.target)-\(alert.id)-\(content.categoryIdentifier)", content: content, trigger: nil)
         try? await UNUserNotificationCenter.current().add(request)

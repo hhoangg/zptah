@@ -90,18 +90,20 @@ final class WorkerAPI {
         return id
     }
 
+    func forgetDevice(_ id: String) async throws { _ = try await call("DELETE", "/api/devices/\(id)") }
+
     func desktops() async throws -> [Desktop] {
         let json = try await call("GET", "/api/desktops")
         return (json["desktops"] as? [[String: Any]] ?? []).compactMap(Desktop.init)
     }
 
     /// The directory entry the device pins: X25519 public key (base64url) and its fingerprint.
-    func directory(_ desktopId: String) async throws -> (publicKey: Data, fingerprint: String) {
+    func directory(_ desktopId: String) async throws -> DirectoryKey {
         let json = try await call("GET", "/api/desktops/\(desktopId)")
         guard let key = (json["publicKey"] as? String).flatMap(Base64URL.decode), let fp = json["fingerprint"] as? String else {
             throw APIError(status: 0, code: "invalid", message: "Unexpected desktop answer")
         }
-        return (key, fp)
+        return DirectoryKey(publicKey: key, fingerprint: fp)
     }
 
     /// Asks the desktop for access (idempotent). Returns the grant state: `pending`, `confirmed` or `revoked`.
