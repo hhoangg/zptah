@@ -83,8 +83,8 @@ extension LinkBackend: ComposerBackend {
         if let chat { params["conversationId"] = ChatTarget(kind: chat.ref.kind == .mono ? "mono" : "session", id: chat.ref.id, title: "").conversationId }
         do {
             return try await model.request(method, params)
-        } catch LinkError.Desktop(let message, let code, _) {
-            throw SendRefused(code: code ?? "", message: message)
+        } catch {
+            throw Self.refusal(error)
         }
     }
 }

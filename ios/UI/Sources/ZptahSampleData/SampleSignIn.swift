@@ -57,7 +57,7 @@ public struct SampleStandalone: View {
         case "s140": VerifyKeyScreen(computer: "Studio Mac", fingerprint: "a80d41bc09f7", compared: true, back: say("back"), trust: say("trust"), reject: say("reject"))
         case "s141": VerifyResultScreen(computer: "Studio Mac", results: [.verified, .mismatch, .incomplete, .notFound, .unreachable],
                                         back: say("back"), actionLabel: "Open Studio Mac", action: say("open"))
-        case "s142": AccessRevokedScreen(computer: "Studio Mac", forget: say("forget this phone"), switchComputer: say("switch"))
+        case "s142": AccessRevokedScreen(computer: "Studio Mac", askAgain: say("ask again as a new device"), switchComputer: say("switch"))
         case "s143": ComputerGoneScreen(computer: "Studio Mac", pair: say("pair"), computers: say("see computers"))
         case "s144": RefusedScreen(computer: "Studio Mac", reasons: [.requestFailed, .notAccepted, .closed, .accountBlocked], retry: say("try again"), switchComputer: say("switch"))
         default: NewCodesScreen(back: say("back"), generate: say("make codes"), signOut: say("sign out"))

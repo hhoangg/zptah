@@ -15,8 +15,8 @@ extension LinkBackend: ApprovalsBackend {
                     let asker = self.store.monos.first { $0.id == ref.id }?.name ?? ref.title
                     let reply = Wire.browserApprovals(try await self.model.request("mono.browserApprovals", ["monoId": ref.id]), chat: ref, asker: asker)
                     guard !Task.isCancelled, let chat, let open else { return }
-                    self.browserAnswersOff = !reply.remoteApprovals
-                    self.syncRemoteApprovals()
+                    if self.store.browserApprovals != reply.remoteApprovals { self.store.browserApprovals = reply.remoteApprovals }
+                    for card in reply.cards { self.store.stillWaits(card) }
                     if open.cards != reply.cards {
                         open.cards = reply.cards
                         self.show(chat)
@@ -38,8 +38,8 @@ extension LinkBackend: ApprovalsBackend {
         }
         do {
             _ = try await model.request("mono.answerBrowserApproval", ["monoId": card.chat.id, "approvalId": card.id, "decision": decision])
-        } catch LinkError.Desktop(let message, let code, _) {
-            throw SendRefused(code: code ?? "", message: message)
+        } catch {
+            throw Self.refusal(error)
         }
         for open in chats.values where open.cards.contains(where: { $0.id == card.id }) {
             open.cards.removeAll { $0.id == card.id }

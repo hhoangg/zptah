@@ -104,7 +104,7 @@ struct SearchScreen: View {
         if !results.pages.isEmpty {
             SectionLabel(title: "Go to")
             RowGroup(results.pages) { page in
-                Button { store.path.append(.upcoming(page.title)) } label: {
+                Button { store.open(page) } label: {
                     ListRow(icon: page.searchIcon ?? page.icon, title: page.search, value: "Settings")
                 }
                 .buttonStyle(RowButtonStyle())

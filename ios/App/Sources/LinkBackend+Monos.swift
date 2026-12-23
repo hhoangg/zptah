@@ -130,8 +130,8 @@ extension LinkBackend: MonosBackend {
     func ask(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
         do {
             return try await model.request(method, params)
-        } catch LinkError.Desktop(let message, let code, _) {
-            throw SendRefused(code: code ?? "", message: message)
+        } catch {
+            throw Self.refusal(error)
         }
     }
 }

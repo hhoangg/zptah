@@ -15,8 +15,11 @@ ios/
   SampleApp/     ZptahSample: the same screens with sample data, for the simulator. Never part of the released app.
   SampleUITests/ taps through the sample app: tabs, scrolling, keyboard, sending, back
   project.yml    XcodeGen project (the .xcodeproj is generated, not committed).
-  scripts/       build-rust.sh, build-ipa.sh, test-core.sh, test-live.sh, test-swift.sh, test-ui.sh, screenshots.sh, build-icons.mjs
-  Tests/         Swift tests of the app's pure logic (watch routing, cookie origin, mapping of real samples), run by test-swift.sh
+  scripts/       build-rust.sh, build-ipa.sh, test-core.sh, test-live.sh, test-swift.sh, test-app.sh, test-ui.sh,
+                 screenshots.sh, build-icons.mjs
+  AppTests/      tests of the app target itself with a link and a server the tests control, run by test-app.sh
+  Tests/         Swift tests of the app's pure logic, run by test-swift.sh: watch routing, cookie origin, opening and
+                 leaving a computer, device key and pins, command ids, joining earlier turns, mapping of real samples
 ```
 
 ## Architecture
@@ -77,13 +80,16 @@ ios/scripts/build-rust.sh --sim    # also the simulator slice (rustup target add
 To work in Xcode: `ios/scripts/build-rust.sh && (cd ios && xcodegen generate) && open ios/Zptah.xcodeproj`.
 
 Swift tests of the app's pure logic, on a Mac without a simulator: `ios/scripts/test-swift.sh`.
+Tests of `AppModel`, `LinkBackend` and `ChatModel` in the simulator, without an account or a network:
+`ios/scripts/build-rust.sh --sim && ios/scripts/test-app.sh`.
 Linux checks of the core (what CI runs): `ios/scripts/test-core.sh` (fmt, clippy `-D warnings`, tests).
 
 ### Against a real relay and a real desktop
 
 `ios/scripts/test-live.sh` runs the core against a Worker started with `wrangler dev --local` and two real desktops:
 the scripted `web_link_headless`, then the zptah app itself without a display. It covers pairing, the handshake,
-reads, live chats, approvals, questions, reconnects and lost access, and prints PASS or FAIL per case. The account is
+reads, live chats, approvals, questions, reconnects, a command sent again after its answer was lost, and lost access
+(revoked, forgotten, signed out), and prints PASS or FAIL per case. The account is
 a throwaway one with a software passkey, and `scripts/live/fake-claude.mjs` stands in for the agent, so no model is
 called. It talks to localhost only and deletes its temp folder at the end.
 
@@ -180,6 +186,17 @@ Extension; the action handling stays as it is.
 - The session cookie is stored with the origin that issued it and only sent back to that origin, so changing
   the server address never sends the old session anywhere else; the app signs out of the old server first.
   The Rust core only uses the cookie for the relay upgrade's `Cookie` header.
+- Everything kept for the account goes when the user signs out, when the server ends the session, and when another user
+  signs in: `AppModel.clearAccount()` is the one place. It is bound to the user id of `/api/me`. A part that keeps
+  something of the account (vault, widgets, the shared container of an extension) registers how to remove it with
+  `accountData.onClear("name") { ... }`; the cleaner must work without a link, without a session and at once. The
+  device key and the pins are not account data and stay, or signing out would get around the changed-key check.
+- A phone that lost its access (409 on the grant) or that the account forgot (403 or 404 while the computer is still
+  listed) can ask again: it gets a new device key and registers anew. Its pins stay.
+- A command that changes something keeps its id while its answer is missing (`CommandIds`), so the user's retry of the
+  same call is answered from the desktop's receipts and does not run twice. The app calls it "may have been sent" then.
+- What is allowed was on screen: a browser card shows its purpose, lines and site next to the buttons, right-to-left text
+  cannot reorder a command, and a text longer than the phone shows can only be denied.
 - The desktop key is pinned on first use, and a changed key stops the connection. No setting drops a pin: the only way
   past it is **Forget this phone**, which makes the phone a new device (new key, no server id, signed out) that every
   desktop has to confirm again.

@@ -1,6 +1,7 @@
 import CoreLocation
 import Foundation
 import UserNotifications
+import ZptahUI
 
 /// Local notifications posted by the app while it runs (no APNs: a free Apple ID has no Push capability).
 ///
@@ -37,6 +38,12 @@ final class NotificationCenterBridge: NSObject, UNUserNotificationCenterDelegate
         ])
     }
 
+    /// What was shown for an account that is gone.
+    static func removeAll() {
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+    }
+
     func requestPermission() async -> Bool {
         (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
     }
@@ -57,7 +64,7 @@ final class NotificationCenterBridge: NSObject, UNUserNotificationCenterDelegate
             if let read = try? await model.request("conversation.read", ["conversationId": conversationId]),
                let first = (read["approvals"] as? [[String: Any]])?.first, let requestId = first["requestId"] as? String {
                 info[NotificationContract.requestId] = requestId
-                content.body = "\(first["label"] as? String ?? "Approval"): \(first["detail"] as? String ?? "")"
+                content.body = "\(HiddenText.line(first["label"] as? String ?? "Approval")): \(HiddenText.plain(HiddenText.segments(first["detail"] as? String ?? "", max: 400)))"
             } else {
                 content.body = "Waiting for your approval"
             }
@@ -68,7 +75,7 @@ final class NotificationCenterBridge: NSObject, UNUserNotificationCenterDelegate
             if let read = try? await model.request("conversation.read", ["conversationId": conversationId]),
                let q = read["question"] as? [String: Any], let requestId = q["requestId"] as? Int {
                 info[NotificationContract.requestId] = requestId
-                if let first = (q["questions"] as? [[String: Any]])?.first, let prompt = first["prompt"] as? String { content.body = prompt }
+                if let first = (q["questions"] as? [[String: Any]])?.first, let prompt = first["prompt"] as? String { content.body = HiddenText.plain(HiddenText.segments(prompt, max: 400)) }
             }
             if !model.canControl { content.categoryIdentifier = NotificationContract.Category.finished.rawValue }
         case .finished:
@@ -92,23 +99,27 @@ final class NotificationCenterBridge: NSObject, UNUserNotificationCenterDelegate
         await MainActor.run {
             guard let model = self.model else { return }
             Task { @MainActor in
+                let desktopId = info[NotificationContract.desktopId] as? String
+                let open = { await model.open(url: Self.url(target, id), from: desktopId) }
+                // An answer is only for the computer that asked. From another one, its chat opens and shows the request.
+                guard NotificationRoute.of(desktopId: desktopId, current: model.currentDesktop?.id) == .here else { return await open() }
                 switch response.actionIdentifier {
                 case let action where NotificationPolicy.answersDeny(action):
-                    guard let requestId = info[NotificationContract.requestId] as? String else { return model.handle(url: Self.url(target, id)) }
-                    do { try await model.answerApproval(conversationId: conversationId, requestId: requestId, allow: false) } catch { model.handle(url: Self.url(target, id)) }
+                    guard let requestId = info[NotificationContract.requestId] as? String else { return await open() }
+                    do { try await model.answerApproval(conversationId: conversationId, requestId: requestId, allow: false) } catch { await open() }
                 case NotificationContract.Action.reply.rawValue:
                     let text = (response as? UNTextInputNotificationResponse)?.userText ?? ""
-                    guard let requestId = info[NotificationContract.requestId] as? Int, !text.isEmpty else { return model.handle(url: Self.url(target, id)) }
+                    guard let requestId = info[NotificationContract.requestId] as? Int, !text.isEmpty else { return await open() }
                     // A typed reply answers the first question as its custom answer (when allowed; else open the app).
                     do {
                         let read = try await model.request("conversation.read", ["conversationId": conversationId])
                         guard let q = read["question"] as? [String: Any], (q["requestId"] as? Int) == requestId,
                               let first = (q["questions"] as? [[String: Any]])?.first, let qid = first["id"] as? String,
-                              first["allowCustom"] as? Bool == true else { return model.handle(url: Self.url(target, id)) }
+                              first["allowCustom"] as? Bool == true else { return await open() }
                         try await model.answerQuestion(conversationId: conversationId, requestId: requestId, reply: ["kind": "answered", "answers": [qid: [String]()], "custom": [qid: text]])
-                    } catch { model.handle(url: Self.url(target, id)) }
+                    } catch { await open() }
                 default:
-                    model.handle(url: Self.url(target, id))
+                    await open()
                 }
             }
         }

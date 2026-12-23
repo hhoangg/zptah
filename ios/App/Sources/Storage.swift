@@ -83,6 +83,8 @@ final class Preferences: ObservableObject {
     @Published var baseURL: String { didSet { defaults.set(baseURL, forKey: "baseURL") } }
     /// The server device id the Worker gave this app's key.
     @Published var deviceId: String? { didSet { defaults.set(deviceId, forKey: "deviceId") } }
+    /// The user id everything kept on this phone belongs to. `nil` after signing out.
+    @Published var owner: String? { didSet { defaults.set(owner, forKey: "owner") } }
     @Published var lastDesktopId: String? { didSet { defaults.set(lastDesktopId, forKey: "lastDesktopId") } }
     /// The handle last signed in, shown on the signed-out screen. Not a secret.
     @Published var lastHandle: String? { didSet { defaults.set(lastHandle, forKey: "lastHandle") } }
@@ -99,6 +101,7 @@ final class Preferences: ObservableObject {
     init() {
         baseURL = Self.storedBaseURL
         deviceId = defaults.string(forKey: "deviceId")
+        owner = defaults.string(forKey: "owner")
         lastDesktopId = defaults.string(forKey: "lastDesktopId")
         lastHandle = defaults.string(forKey: "lastHandle")
         keepAlive = defaults.bool(forKey: "keepAlive")

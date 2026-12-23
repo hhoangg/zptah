@@ -47,8 +47,10 @@ struct Refused: Error {}
 final class World {
     let steps = Steps()
     var signedIn = true
-    var grants: [String: String] = [:]
+    var grants: [String: GrantAnswer] = [:]
     var failing: Set<String> = []
+    /// The computers the server's directory does not have.
+    var gone: Set<String> = []
     var pins: [String: Data] = [:]
     var keys: [String: Data] = [:]
     var pinError: Error?
@@ -68,10 +70,11 @@ final class World {
             self.asked.append(desktop)
             await self.steps.hold("grant \(desktop)")
             if self.failing.contains(desktop) { throw Refused() }
-            return self.grants[desktop] ?? "pending"
+            return self.grants[desktop] ?? .granted
         },
         directory: { desktop in
             await self.steps.hold("directory \(desktop)")
+            if self.gone.contains(desktop) { throw Refused() }
             return DirectoryKey(publicKey: self.keys[desktop] ?? Data(desktop.utf8), fingerprint: "")
         },
         readPin: { if let error = self.pinError { throw error }; return self.pins[$0] },
@@ -90,6 +93,7 @@ final class World {
         case .connected: "connected"
         case .signedOut: "signedOut"
         case .revoked: "revoked"
+        case .phoneUnknown: "phoneUnknown"
         case .badDirectory: "badDirectory"
         case .keyChanged: "keyChanged"
         case .failed(let error): "failed \(type(of: error))"
@@ -121,7 +125,7 @@ do {
 // A failure or a revoke of the computer left behind is not shown for the next one.
 for revoked in [true, false] {
     let world = World()
-    if revoked { world.grants["A"] = "revoked" } else { world.failing = ["A"] }
+    if revoked { world.grants["A"] = .revoked } else { world.failing = ["A"] }
     let a = world.open("A")
     await world.steps.release("device")
     await world.steps.reached("directory A")
@@ -224,6 +228,21 @@ do {
     check(failed, "a failed read of the open link is one")
 }
 
+// Access: taken away by the computer, a phone the server does not know, a computer it does not know.
+do {
+    let world = World()
+    world.steps.free = true
+    world.grants = ["A": .revoked, "B": .missing, "C": .missing]
+    world.gone = ["C"]
+    for desktop in ["A", "B", "C"] { await world.open(desktop).value }
+    check(world.reports == ["A revoked", "B phoneUnknown", "C failed Refused"], "who lost what: \(world.reports)")
+    check(world.opened.isEmpty && world.pins.isEmpty, "no link and no pin without access")
+}
+check(GrantAnswer(status: 409, code: "conflict") == .revoked, "409 is a revoke")
+check(GrantAnswer(status: 409, code: "quota_exceeded") == nil, "a full device list is not")
+check(GrantAnswer(status: 404, code: "not_found") == .missing && GrantAnswer(status: 403, code: "forbidden") == .missing, "403 and 404 are a missing entry")
+check(GrantAnswer(status: 401, code: "unauthorized") == nil && GrantAnswer(status: 500, code: nil) == nil && GrantAnswer(status: 0, code: nil) == nil, "other failures say nothing about access")
+
 // Pins: a changed key stops, and stays stopped however often it is tried.
 do {
     let world = World()
@@ -282,6 +301,9 @@ do {
 
     try? secrets.savePin("d1", Data([7])); try? secrets.savePin("d2", Data([8]))
     store.items[KeychainKey.sessionCookie] = Data("c".utf8)
+    try? secrets.dropDeviceKey()
+    check((try? secrets.pin("d1")) == Data([7]) && (try? secrets.pin("d2")) == Data([8]), "asking for access again keeps the pins")
+    check((try? secrets.deviceKey(create: create)).map { $0.key == Data([2]) && $0.isNew } == true, "with a new key")
     store.stuck = [KeychainKey.devicePrivateKey]
     check((try? secrets.forgetPhone()) == nil && store.items.count == 4, "the pins stay while the device key does")
     store.stuck = []

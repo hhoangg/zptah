@@ -49,8 +49,8 @@ struct LinkBlockedView: View {
         case .stopped(let reason, _):
             switch reason {
             case "key_changed": KeyChangedFlow(desktop: desktop)
-            // Forgetting this phone needs a passkey check.
-            case "revoked", "403", "4003": AccessRevokedScreen(computer: desktop.name, forget: nil, switchComputer: leave)
+            case "revoked", "403", "4003": AccessRevokedScreen(computer: desktop.name, askAgain: { Task { await model.askAgain(desktop) } }, switchComputer: leave)
+            case "phone_unknown": AccessRevokedScreen(computer: desktop.name, forgotten: true, askAgain: { Task { await model.askAgain(desktop) } }, switchComputer: leave)
             case "404": ComputerGoneScreen(computer: desktop.name, pair: nil, computers: leave)
             default: RefusedScreen(computer: desktop.name, reasons: [refusal(reason)], retry: { model.switchTo(desktop) }, switchComputer: leave)
             }

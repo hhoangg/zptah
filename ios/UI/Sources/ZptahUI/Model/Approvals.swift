@@ -49,6 +49,10 @@ public struct BrowserApproval: Identifiable, Hashable, Sendable {
 
     /// Money, card numbers, bank, wallet and vault steps, from the computer's categories.
     public var isAboutMoney: Bool { risk == .payment || categories.contains { ["payment", "credential_entry", "sensitive_site"].contains($0) } }
+    /// Longer than this phone shows: what is not on screen cannot be allowed.
+    public var isCut: Bool {
+        HiddenText.isCut(headline, max: HiddenText.maxLabel) || HiddenText.isCut(site, max: HiddenText.maxLabel) || ([purpose].compactMap { $0 } + lines).contains { HiddenText.isCut($0) }
+    }
     public var isVault: Bool { categories.contains("credential_entry") }
 }
 
@@ -65,6 +69,9 @@ public enum AnswerState: Hashable, Sendable {
     case readOnly
     /// The Allow has to happen on the computer.
     case needsDesktop
+
+    /// Nothing can be answered now: an answer is on its way, may have arrived, or was given elsewhere.
+    var locks: Bool { self == .sent || self == .gone || self == .unconfirmed }
 }
 
 /// A plan an agent wrote and wants a go for. No computer sends this yet.

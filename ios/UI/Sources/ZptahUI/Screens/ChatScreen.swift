@@ -113,7 +113,7 @@ struct ChatScreen: View {
         .swipeToGoBack()
         .onAppear {
             chat.reactions = store.marks.reactions(in: chat.ref)
-            store.backend?.open(chat)
+            store.connect(chat, on: .chat(chat.ref))
             takeDraft()
         }
         .task(id: chat.wantsKeyboard) {
@@ -133,11 +133,8 @@ struct ChatScreen: View {
             Button("Skills and commands") { chat.sheet = .commands }
         }
         .attachmentPicker($source, chat: chat)
-        // A page opened over the chat leaves it connected; only leaving it closes it.
-        .onDisappear {
-            if chat.dictation != nil { dictation.stop(chat) }
-            if !store.path.contains(.chat(chat.ref)) { store.backend?.close(chat) }
-        }
+        // A page opened over the chat leaves it connected; `AppStore` closes it when it leaves the path.
+        .onDisappear { if chat.dictation != nil { dictation.stop(chat) } }
         .onChange(of: store.drafts[chat.ref]) { takeDraft() }
         .bottomSheet(item: Binding(get: { acted == nil ? chat.sheet : nil }, set: { if acted == nil { chat.sheet = $0 } }), height: ChatSheetView.height) { sheet in
             ChatSheetView(store: store, chat: chat, sheet: sheet) { chat.sheet = nil }
@@ -467,6 +464,7 @@ private struct ChatItemView: View {
             let request = store.resolved(request)
             ApprovalCard(
                 request: request, now: store.clock(), answers: store.answers(for: request), canControl: store.computer.canControl,
+                state: store.state(request), computer: store.computer.name,
                 onDetails: { store.path.append(.approvals(.request(chat.ref, id: request.id))) },
                 onAlways: { chat.sheet = .alwaysAllow(request) }
             ) { answer in
@@ -490,7 +488,7 @@ private struct ChatItemView: View {
                 if let backend = store.backend { Task { await chat.run { try await backend.answer(request, in: chat, with: answer) } } }
             }
             .simultaneousGesture(TapGesture().onEnded {
-                if request.deadline != nil, let backend = store.backend as? any ApprovalsBackend { Task { try? await backend.keepOpen(request, in: chat) } }
+                if store.canAnswerNow, request.deadline != nil, let backend = store.backend as? any ApprovalsBackend { Task { try? await backend.keepOpen(request, in: chat) } }
             })
             .id(request.id)
         case .document(let card):
@@ -505,7 +503,7 @@ private struct ChatItemView: View {
             FlowRow {
                 ForEach(options, id: \.self) { option in
                     Chip(label: option, chosen: option == chosen) { send(option) }
-                        .disabled(chosen != nil || !canSend)
+                        .disabled(chosen != nil || !canSend || replied)
                         .opacity(chosen != nil && option != chosen ? 0.45 : 1)
                 }
             }
@@ -543,7 +541,7 @@ private struct ChatItemView: View {
                 failure: failure,
                 onDetails: { chat.sheet = .failure(failure) },
                 onSwitchAccount: canSend && store.composer != nil ? { chat.sheet = .model } : nil,
-                onRetry: failure.canRetry && canSend ? { send("Try again") } : nil
+                onRetry: failure.canRetry && canSend && !replied ? { send("Try again") } : nil
             )
         case .changes(let rows):
             if rows.count == 1, let row = rows.first, let title = row.title {
@@ -565,8 +563,11 @@ private struct ChatItemView: View {
 
     private func send(_ text: String) {
         guard canSend, let backend = store.backend else { return }
-        Task { await chat.run { try await backend.send(text, to: chat) } }
+        Task { await chat.reply(text, to: item.id, with: backend) }
     }
+
+    /// Its button was used, or a message is on its way.
+    private var replied: Bool { chat.sending || chat.repliedTo.contains(item.id) }
 
     private var isActed: Bool { chat.sheet == .actions(item: item.id) }
 

@@ -2,8 +2,8 @@
 //! vectors the PWA and desktop also use, and a full link session against a fake desktop built on snow.
 
 use crate::client::{
-    close_action, origin_of, relay_url, run, CloseAction, Command, Config, Listener, Pacer, Status,
-    PACE_BYTES_PER_SECOND,
+    close_action, origin_of, relay_url, run, wait_or_wake, CloseAction, Command, Config, Listener,
+    Pacer, Status, PACE_BYTES_PER_SECOND,
 };
 use crate::ffi::{
     approval_can_allow, check_desktop_pin, parse_deep_link, workspace_alerts, AlertKind, DeepLink,
@@ -905,6 +905,60 @@ fn local_config(port: u16, desktop_public: Vec<u8>, device_private: &[u8]) -> Co
     }
 }
 
+#[test]
+fn a_repeated_command_keeps_the_id_it_was_given() {
+    let (mut session, mut desktop, _) = start_pair(json!({ "proto": 1 }));
+    feed(&mut session, desktop.send(&confirmed()));
+    let mut send = |id: Option<&str>| {
+        let params = json!({ "conversationId": "c1", "text": "hi" });
+        let id = id.map(str::to_owned);
+        let (rid, frames) = session
+            .request_as(id, "conversation.send", params, Instant::now())
+            .unwrap();
+        let sent = desktop.receive(&frames).remove(0);
+        (rid, sent["id"].as_str().unwrap().to_owned())
+    };
+    let (first, id) = send(Some("abc"));
+    let (second, again) = send(Some("abc"));
+    assert_eq!((id.as_str(), again.as_str()), ("abc", "abc"));
+    assert_ne!(first, second, "each try has its own rid");
+    let (a, b) = (send(None).1, send(None).1);
+    assert_ne!(a, b);
+    for bad in [String::new(), "x".repeat(129)] {
+        let sent = session.request_as(Some(bad), "workspace.list", json!({}), Instant::now());
+        assert_eq!(sent.err(), Some(RequestFailure::InvalidFrame));
+    }
+}
+
+#[test]
+fn only_a_call_that_changes_something_keeps_its_command_id() {
+    for method in [
+        "conversation.send",
+        "session.start",
+        "session.answerApproval",
+    ] {
+        assert!(methods::keeps_command_id(method), "{method}");
+    }
+    for method in ["workspace.list", "conversation.read", "device.selection"] {
+        assert!(!methods::keeps_command_id(method), "{method}");
+    }
+}
+
+/// Close codes 4008 and 4010 ask for a minute; only leaving ends that wait early.
+#[tokio::test(start_paused = true)]
+async fn a_wake_does_not_cut_a_pause_the_relay_asked_for() {
+    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let minute = Duration::from_secs(60);
+    for wakes in [true, false] {
+        assert!(commands.send(Command::Wake).is_ok());
+        let start = tokio::time::Instant::now();
+        assert!(wait_or_wake(minute, wakes, &mut receiver).await);
+        assert_eq!(start.elapsed() >= minute, !wakes);
+    }
+    assert!(commands.send(Command::Close).is_ok());
+    assert!(!wait_or_wake(minute, false, &mut receiver).await);
+}
+
 struct Statuses(tokio::sync::mpsc::UnboundedSender<Status>);
 
 impl Listener for Statuses {
@@ -950,6 +1004,7 @@ async fn close_ends_a_link_that_is_still_connecting() {
 
     let (reply, answer) = tokio::sync::oneshot::channel();
     let request = Command::Request {
+        id: None,
         method: "workspace.list".into(),
         params: json!({}),
         reply,

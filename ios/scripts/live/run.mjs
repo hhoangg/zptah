@@ -147,8 +147,9 @@ class Phone {
       if ("question" in line.frame && line.frame.question === null) watch.question = null;
     }
   }
-  request(method, params = {}) {
-    return core("request", { client: this.name, method, params });
+  /** `commandId` repeats an earlier try, as AppModel does for a command whose answer was lost. */
+  request(method, params = {}, commandId) {
+    return core("request", { client: this.name, method, params, commandId });
   }
   async watch(conversationId, params = {}) {
     const rid = await core("watch", { client: this.name, method: "conversation.watch", params: { conversationId, tail: 40, ...params } });
@@ -172,6 +173,7 @@ const refused = async (promise) => {
   }
   throw new Error("the request was accepted");
 };
+const codeOf = (error) => error.json?.error?.code ?? error.json?.code;
 const textOf = (watch) => watch.turns.flatMap((turn) => turn.items).map((item) => item.text ?? "").join("\n");
 
 // --- The run ---
@@ -193,17 +195,17 @@ function database(file, use) {
   }
 }
 
-/** A TCP hop to the Worker that can go silent without closing, like a phone that changed networks. It gives the
- *  Worker its own address back in Host and Origin. */
+/** A TCP hop to the Worker that can go silent without closing, like a phone that changed networks, or lose only what
+ *  comes back. It gives the Worker its own address back in Host and Origin. */
 async function hop(port) {
-  const state = { dead: [], sockets: [] };
+  const state = { dead: [], deaf: [], sockets: [] };
   const proxy = createServer((near) => {
     const far = createConnection(port, "127.0.0.1");
     const silent = () => state.dead.includes(near);
     state.sockets.push(near);
     const own = `localhost:${proxy.address().port}`;
     near.on("data", (chunk) => silent() || far.write(chunk.includes(own) ? chunk.toString("latin1").replaceAll(own, `localhost:${port}`) : chunk, "latin1"));
-    far.on("data", (chunk) => silent() || near.write(chunk));
+    far.on("data", (chunk) => silent() || state.deaf.includes(near) || near.write(chunk));
     for (const socket of [near, far]) socket.on("error", () => {}).on("close", () => silent() || (near.destroy(), far.destroy()));
   });
   await new Promise((done) => proxy.listen(0, "127.0.0.1", done));
@@ -211,6 +213,8 @@ async function hop(port) {
     origin: `http://localhost:${proxy.address().port}`,
     /** The open connections go silent; new ones work. */
     drop: () => (state.dead = [...state.sockets]),
+    /** What the phone sends still arrives; the answers do not. */
+    loseAnswers: () => (state.deaf = [...state.sockets]),
     close: () => proxy.close(),
   };
 }
@@ -531,6 +535,39 @@ async function main() {
       await phone.request("session.answerQuestion", { conversationId: session, requestId: question.requestId, reply: { kind: "answered", answers: { [color.id]: [], [pages.id]: pages.options.map((o) => o.id) }, custom: { [color.id]: "Orange, please" } } });
       await until(() => `the answers in ${textOf(watched.live).slice(-300)}`, () => /Answers: .*Orange, please.*Home.*Pricing/.test(textOf(watched.live)) && !watched.live.question);
     });
+    await step("app: a command whose answer was lost runs once when it is sent again with its id", async () => {
+      const network = await hop(Number(new URL(server.origin).port));
+      const lossy = await connect("spare-lossy", "spare", { skipGrant: true, baseUrl: network.origin });
+      await lossy.confirmed("control", 45_000);
+      const send = [{ conversationId: session, text: "Only once please" }, "livetest-only-once"];
+      network.loseAnswers();
+      const lost = refused(lossy.request("conversation.send", ...send));
+      await until("the reply on the other phone", () => textOf(watched.live).includes("Echo: Only once please") && watched.live.busy === false);
+      const before = lossy.statuses.length;
+      await core("wake", { client: "spare-lossy" });
+      const error = await lost;
+      check(["SessionEnded", "timeout"].includes(error.code), `the lost answer is ${error.code}: ${error.message}`);
+      await until("the link back", () => lossy.statuses.length > before && lossy.status.status === "confirmed", 45_000);
+      await lossy.request("conversation.send", ...send);
+      await sleep(2000);
+      const times = async () => (await phone.request("conversation.read", { conversationId: session })).turns.filter((turn) => turn.items.some((item) => item.text?.includes("Echo: Only once please"))).length;
+      check((await times()) === 1, `it ran ${await times()} times`);
+      const other = await refused(lossy.request("conversation.send", { ...send[0], text: "Something else" }, send[1]));
+      return `lost as ${error.code}; the id with other words: ${other.message}`;
+    });
+    await step("app: a chat watched again from its first turn has no gap", async () => {
+      const first = watched.live.turns[0].id;
+      check(watched.live.turns.length > 3, "too few turns to tell");
+      const short = await phone.watch(session, { tail: 2 });
+      check(short.live.turns.length === 2 && short.live.turns[0].id !== first, `the tail alone starts at turn ${short.live.turns[0]?.id}`);
+      const whole = await phone.watch(session, { tail: 2, from: first, incremental: true });
+      check(JSON.stringify(whole.live.turns.map((t) => t.id)) === JSON.stringify(watched.live.turns.map((t) => t.id)), "turns are missing");
+      const start = short.live.turns[0].id;
+      const page = await phone.request("conversation.older", { conversationId: session, before: start, limit: 1 });
+      check(page.turns.length === 1 && page.older === true, "no page before the tail");
+      for (const { rid } of [short, whole]) await core("stopWatch", { client: "phone", rid });
+      return `${whole.live.turns.length} turns`;
+    });
     let mono;
     await step("app: create a Mono, watch its chat, send a message", async () => {
       mono = (await phone.request("mono.create")).monoId;
@@ -618,7 +655,22 @@ async function main() {
     const status = await phone.reaches("stopped");
     const again = await connect("phone-revoked", "phone", { skipGrant: true });
     const refusal = await again.reaches("stopped");
+    // What GrantAnswer reads as revoked.
+    const grant = await refused(api("POST", `/api/desktops/${desktopId}/grants`, { deviceId: devices.phone.deviceId }));
+    check(grant.status === 409 && codeOf(grant) === "conflict", `asking again answered ${grant.status} ${codeOf(grant)}`);
     return `${status.reason}: ${status.message}; then ${refusal.reason}`;
+  });
+  await step("a phone forgotten by the account: 404 with the computer still listed, then access as a new device", async () => {
+    check((await owner.login()).status === 200, "login failed");
+    await api("DELETE", `/api/devices/${devices.spare.deviceId}`);
+    const grant = await refused(api("POST", `/api/desktops/${desktopId}/grants`, { deviceId: devices.spare.deviceId }));
+    check(grant.status === 404, `asking again answered ${grant.status} ${codeOf(grant)}`);
+    check((await api("GET", `/api/desktops/${desktopId}`)).publicKey === directory.publicKey, "the computer is gone too");
+    const old = devices.spare.deviceId;
+    await register("spare");
+    check(devices.spare.deviceId !== old, "the same device came back");
+    const asks = await connect("spare-new", "spare");
+    check(asks.grant === "pending", `the grant is ${asks.grant}`);
   });
   await step("a device revoked on the desktop is told so and stops", async () => {
     await desktop.kill("SIGTERM");

@@ -9,7 +9,7 @@ public enum ApprovalPolicy {
         // Payments and a saved password on another site are approved on the computer.
         if isAboutMoney(request) { return [.deny] }
         // The computer refuses Allow from a phone, for example when the whole request could not be sent.
-        if request.desktopOnly || request.truncated || request.needsDesktop { return [.deny] }
+        if request.desktopOnly || request.isCut || request.needsDesktop { return [.deny] }
         var answers: [Answer] = [.deny, .allowOnce]
         // File edits of low risk only; a request without a risk level counts as high.
         if supportsAlwaysAllow, request.kind == .editFiles, request.risk == .low { answers.append(.allowForSession) }
@@ -24,7 +24,7 @@ public enum ApprovalPolicy {
     /// it says. "Allow in this conversation" lasts, so like Always allow it needs a risk the computer called low.
     public static func answers(for card: BrowserApproval, canControl: Bool, remoteApprovals: Bool) -> [BrowserAnswer] {
         guard canControl, remoteApprovals else { return [] }
-        if !card.answerable || card.needsDesktop || card.isAboutMoney { return [.deny] }
+        if !card.answerable || card.isCut || card.needsDesktop || card.isAboutMoney { return [.deny] }
         var answers: [BrowserAnswer] = [.deny, .allowOnce]
         if card.allowConversation != nil, card.risk == .low { answers.append(.allowConversation) }
         return answers
@@ -40,7 +40,7 @@ public enum ApprovalPolicy {
         if !canControl { return "This phone can read, not answer." }
         if isAboutMoney(request) { return "Approve it on the computer. You can deny it here." }
         if request.needsDesktop { return "Allow this one on the computer. You can still deny it here." }
-        if request.truncated { return "Allow once is off: read it all on the computer. You can deny it here." }
+        if request.isCut { return "Allow once is off: read it all on the computer. You can deny it here." }
         return request.desktopOnly ? "Only the computer can allow this one. You can deny it here." : nil
     }
 }

@@ -16,7 +16,7 @@ struct QuestionScreen: View {
     }
 
     private var request: QuestionRequest? {
-        chat.items.lazy.compactMap { item in if case .question(let request) = item.content { request } else { nil } }.first
+        chat.items.lazy.compactMap { item in if case .question(let request) = item.content, !request.questions.isEmpty { request } else { nil } }.first
     }
 
     private var canAnswer: Bool { store.canAnswerNow }
@@ -40,8 +40,7 @@ struct QuestionScreen: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .onAppear { store.backend?.open(chat) }
-        .onDisappear { if !store.path.contains(.chat(chatRef)) { store.backend?.close(chat) } }
+        .onAppear { store.connect(chat, on: .approvals(.question(chatRef))) }
         .onChange(of: request != nil, initial: true) { if request != nil { seen = true } }
         .task(id: chat.wantsKeyboard) {
             guard chat.wantsKeyboard else { return }

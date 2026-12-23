@@ -19,6 +19,24 @@ struct DirectoryKey {
 /// `check_desktop_pin` of the core.
 enum PinVerdict { case new, match, changed, invalid }
 
+/// What the server says to a request for access (`requestOnce` in web/app/src/features/desktops/useLazyGrant.ts).
+enum GrantAnswer: Equatable {
+    case granted
+    /// 409: the computer took this device's access away.
+    case revoked
+    /// 403 or 404: the server does not know the computer, or does not know this phone.
+    case missing
+
+    /// `nil` for a failure that says nothing about access.
+    init?(status: Int, code: String?) {
+        switch (status, code) {
+        case (409, "conflict"): self = .revoked
+        case (403, _), (404, _): self = .missing
+        default: return nil
+        }
+    }
+}
+
 /// Owns the one link of the app. Everything that waits (the requests before the link, its events, a reload) carries
 /// the ticket of the computer it was started for, and is dropped once another one was opened or the link was closed.
 @MainActor
@@ -28,7 +46,7 @@ final class LinkConnection<Link> {
     struct Steps {
         /// `nil` when there is no session to connect with.
         var device: () async throws -> LinkDevice?
-        var grant: (_ desktopId: String, _ device: LinkDevice) async throws -> String
+        var grant: (_ desktopId: String, _ device: LinkDevice) async throws -> GrantAnswer
         var directory: (_ desktopId: String) async throws -> DirectoryKey
         var readPin: (_ desktopId: String) throws -> Data?
         var savePin: (_ desktopId: String, _ key: Data) throws -> Void
@@ -39,6 +57,8 @@ final class LinkConnection<Link> {
 
     enum Outcome {
         case connected, signedOut, revoked, badDirectory
+        /// The computer is there and the server does not know this phone: it was forgotten.
+        case phoneUnknown
         case keyChanged(pinned: Data?, now: Data)
         case failed(Error)
     }
@@ -97,11 +117,13 @@ final class LinkConnection<Link> {
         try check(ticket)
         async let grant = steps.grant(desktopId, device)
         async let directory = steps.directory(desktopId)
-        let state = try await grant
+        let answer = try await grant
         try check(ticket)
-        if state == "revoked" { return .revoked }
+        if answer == .revoked { return .revoked }
+        // Throws when it is the computer that is gone.
         let key = try await directory
         try check(ticket)
+        if answer == .missing { return .phoneUnknown }
         // Nothing waits from here on, so no other computer can come in between.
         let pinned = try steps.readPin(desktopId)
         switch steps.checkPin(key, pinned) {

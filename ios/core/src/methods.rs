@@ -114,6 +114,12 @@ pub fn is_allowed(method: &str) -> bool {
         && method_class(method).is_some_and(|class| ALLOWED_CLASSES.contains(&class))
 }
 
+/// True for a call that changes something. Its command id is kept for the user's retry, so that the desktop answers the
+/// repeat from its receipts. A read gets a new id every time: a receipt would answer it with old data.
+pub fn keeps_command_id(method: &str) -> bool {
+    method_class(method) == Some("control") || method == "session.start"
+}
+
 /// Methods answered as a stream (`watch: true` in the envelope).
 pub fn is_watch(method: &str) -> bool {
     method == "conversation.watch"

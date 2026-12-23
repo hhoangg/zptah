@@ -14,9 +14,8 @@ final class LinkBackend: Backend {
     final class OpenChat {
         let link: ChatModel
         var updates: AnyCancellable?
-        var older: [[String: Any]] = []
-        /// What the last page said; `nil` until one was asked for.
-        var moreOlder: Bool?
+        /// The last list of approvals that was shown.
+        var approvalList = 0
         weak var store: ChatStore?
         /// A Mono's browser cards, read every few seconds while it is open.
         var cards: [BrowserApproval] = []
@@ -24,13 +23,16 @@ final class LinkBackend: Backend {
 
         init(_ link: ChatModel) { self.link = link }
     }
-    private(set) var chats: [ObjectIdentifier: OpenChat] = [:]
-    /// The last browser card list said the computer takes no answers from here.
-    var browserAnswersOff = false
+    /// The computer this one shows; events of another one are not for it.
+    let desktopId: String?
+    let id = UUID()
+    /// By the id of the `ChatStore`.
+    private(set) var chats: [UUID: OpenChat] = [:]
     private var updates: Set<AnyCancellable> = []
 
     init(model: AppModel) {
         self.model = model
+        desktopId = model.currentDesktop?.id
         store = AppStore(computer: Computer(name: model.currentDesktop?.name ?? "Computer", status: .reconnecting, canControl: false))
         store.backend = self
         // `objectWillChange` fires before the change; one hop later the values are the new ones.
@@ -38,8 +40,16 @@ final class LinkBackend: Backend {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.sync() } }
             .store(in: &updates)
+        store.openPhoneSettings = { [weak model] in model?.showsSettings = true }
         sync()
         offerNotifications()
+    }
+
+    /// The computer is not shown any more: everything stops, and nothing keeps this object or its store.
+    func close() {
+        updates = []
+        for id in Array(chats.keys) { close(id) }
+        store.backend = nil
     }
 
     /// For who said "Not now" at first run: one row on Home until iOS has been asked.
@@ -58,6 +68,7 @@ final class LinkBackend: Backend {
     private var shownWorkspace: String?
 
     private func sync() {
+        guard model.currentDesktop?.id == desktopId else { return }
         let computer = Computer(name: model.currentDesktop?.name ?? store.computer.name, status: status, canControl: model.confirmed ? model.canControl : store.computer.canControl)
         if store.computer != computer { store.computer = computer }
         if store.savedAt != model.workspaceAt { store.savedAt = model.workspaceAt }
@@ -89,7 +100,7 @@ final class LinkBackend: Backend {
     /// The computer lists "approvals" among what it can do only while its "Remote approvals" toggle is on.
     func syncRemoteApprovals() {
         let capabilities = model.desktopState["capabilities"] as? [String]
-        let on = !(model.confirmed && capabilities.map { !$0.contains("approvals") } == true) && !browserAnswersOff
+        let on = !(model.confirmed && capabilities.map { !$0.contains("approvals") } == true)
         if store.remoteApprovals != on { store.remoteApprovals = on }
     }
 
@@ -119,7 +130,7 @@ final class LinkBackend: Backend {
     func open(_ chat: ChatStore) {
         let target = ChatTarget(kind: chat.ref.kind == .mono ? "mono" : "session", id: chat.ref.id, title: chat.ref.title)
         model.setVisible(target)
-        if let open = chats[ObjectIdentifier(chat)] { open.link.start(); return }
+        if let open = chats[chat.id] { open.link.start(); return }
         let link = ChatModel(target: target, app: model)
         let open = OpenChat(link)
         open.store = chat
@@ -128,7 +139,7 @@ final class LinkBackend: Backend {
             .sink { [weak self, weak chat] _ in
                 MainActor.assumeIsolated { if let chat { self?.show(chat) } }
             }
-        chats[ObjectIdentifier(chat)] = open
+        chats[chat.id] = open
         chat.subtitle = subtitle(chat, busy: false)
         link.start()
         if chat.ref.kind == .mono { pollCards(chat, open) }
@@ -137,23 +148,33 @@ final class LinkBackend: Backend {
     }
 
     func close(_ chat: ChatStore) {
-        let open = chats.removeValue(forKey: ObjectIdentifier(chat))
-        open?.cardPoll?.cancel()
-        open?.link.stop()
-        if model.visibleChat?.id == chat.ref.id { model.setVisible(nil) }
+        close(chat.id)
+    }
+
+    private func close(_ id: UUID) {
+        guard let open = chats.removeValue(forKey: id) else { return }
+        open.updates = nil
+        open.cardPoll?.cancel()
+        open.link.stop()
+        // The same chat may still be open on a page below.
+        let target = open.link.target
+        if model.visibleChat?.conversationId == target.conversationId, !chats.values.contains(where: { $0.link.target.conversationId == target.conversationId }) {
+            model.setVisible(nil)
+        }
     }
 
     func show(_ chat: ChatStore) {
-        guard let open = chats[ObjectIdentifier(chat)] else { return }
+        guard let open = chats[chat.id] else { return }
         let link = open.link
         let mono = chat.ref.kind == .mono ? chat.ref.isChief ? store.chief : store.monos.first { $0.id == chat.ref.id } : nil
-        let watched = Set(link.turns.map(\.id))
-        let turns = open.older.filter { !watched.contains($0["id"] as? String ?? "") } + link.turns.map(\.json)
+        let turns = link.earlier.turns + link.turns.map(\.json)
         var items = Wire.chat(turns: turns, speaker: mono, ref: chat.ref, now: Date())
-        let hasOlder = open.moreOlder ?? link.older
+        let hasOlder = link.earlier.more ?? link.older
         if chat.hasOlder != hasOlder { chat.hasOlder = hasOlder }
         let project = store.sessions.first { $0.id == chat.ref.id }?.project
         let listed = Set(open.cards.map(\.id))
+        let isNewList = open.approvalList != link.approvalLists
+        open.approvalList = link.approvalLists
         // A request the browser card list covers is shown from that list, which says who may answer it.
         for approval in link.approvals where !listed.contains(approval.id) {
             // The computer sends a title and a text, no kind: shown as they are, never guessed. `risk` is optional.
@@ -163,6 +184,7 @@ final class LinkBackend: Backend {
             )
             request.truncated = approval.truncated
             request.project = chat.ref.kind == .session ? project : nil
+            if isNewList { store.stillWaits(request) }
             items.append(ChatItem(id: "approval/\(approval.id)", .approval(request)))
         }
         for card in open.cards { items.append(ChatItem(id: "browser/\(card.id)", .browser(card))) }
@@ -200,14 +222,14 @@ final class LinkBackend: Backend {
     private static func request(_ prompt: QuestionPrompt) -> QuestionRequest {
         QuestionRequest(id: String(prompt.requestId), questions: prompt.questions.map { question in
             .init(
-                id: question.id, prompt: question.prompt, options: question.options.map { .init(id: $0.id, label: $0.label) },
+                id: question.id, prompt: question.prompt, options: question.options.map { .init(id: $0.id, label: $0.label, detail: $0.detail) },
                 allowsSeveral: question.multiSelect, allowsOwnAnswer: question.allowCustom, header: question.header
             )
         }, deadline: prompt.autoResolveAt.map { Date(timeIntervalSince1970: $0 / 1000) })
     }
 
     private func link(_ chat: ChatStore) throws -> ChatModel {
-        guard let link = chats[ObjectIdentifier(chat)]?.link else { throw BackendError("This chat is not connected") }
+        guard let link = chats[chat.id]?.link else { throw BackendError("This chat is not connected") }
         return link
     }
 
@@ -225,11 +247,22 @@ final class LinkBackend: Backend {
         }
         do {
             try await model.answerApproval(conversationId: link.target.conversationId, requestId: request.id, allow: answer == .allowOnce)
-        } catch LinkError.Desktop(let message, let code, _) {
-            if code == "needs_desktop" { link.requireDesktop(request.id) }
-            throw SendRefused(code: code ?? "", message: message)
+        } catch {
+            let refused = Self.refusal(error)
+            if (refused as? SendRefused)?.code == "needs_desktop" { link.requireDesktop(request.id) }
+            throw refused
         }
         link.approvals.removeAll { $0.id == request.id }
+    }
+
+    /// What the computer refused, with its code. A lost answer is `timeout` whether the wait or the connection ended.
+    static func refusal(_ error: Error) -> Error {
+        switch error {
+        case LinkError.Desktop(_, let code, _) where code == "timeout": SendRefused(code: "timeout", message: "The computer did not answer. It may have done this.")
+        case LinkError.SessionEnded: SendRefused(code: "timeout", message: "The connection was lost before the computer answered. It may have done this.")
+        case LinkError.Desktop(let message, let code, _): SendRefused(code: code ?? "", message: message)
+        default: error
+        }
     }
 
     func answer(_ question: QuestionRequest, in chat: ChatStore, with answer: QuestionAnswer?) async throws {
@@ -240,37 +273,47 @@ final class LinkBackend: Backend {
     }
 }
 
+/// Owns the backend of the computer on screen: there is one at a time, and the one before is closed.
+@MainActor
+final class ShownComputer: ObservableObject {
+    @Published private(set) var backend: LinkBackend?
+
+    /// `id` is the model's current computer, or `nil` to show none.
+    func follow(_ id: String?, _ model: AppModel) {
+        guard id != backend?.desktopId else { return }
+        backend?.close()
+        backend = id == nil ? nil : LinkBackend(model: model)
+    }
+}
+
 /// Shows the workspace once a computer has confirmed this phone, and `chooser` until then. It stays through a lost
 /// connection, so the last data can still be read, and goes when the user switches computers or is signed out.
 struct LinkedRoot<Chooser: View>: View {
     @EnvironmentObject private var model: AppModel
     @ViewBuilder let chooser: Chooser
-    @State private var backend: LinkBackend?
-    @State private var shown: String?
+    @StateObject private var shown = ShownComputer()
 
     var body: some View {
-        Group {
+        // Not a Group: that one would run `onDisappear` for each view it swaps.
+        ZStack {
             if let side = tooOld {
                 TooOldView(side: side, retry: side == .app ? nil : { model.switchTo(model.currentDesktop) }, switchComputer: { model.switchTo(nil) })
             } else if let desktop = model.currentDesktop, blocked {
                 LinkBlockedView(desktop: desktop)
-            } else if let backend {
-                ZptahUI.RootView(store: backend.store).id(ObjectIdentifier(backend))
+            } else if let backend = shown.backend {
+                ZptahUI.RootView(store: backend.store).id(backend.id)
             } else {
                 chooser
             }
         }
         .onChange(of: model.currentDesktop?.id, initial: true) { follow() }
         .onChange(of: blocked) { follow() }
+        .onDisappear { shown.follow(nil, model) }
+        .sheet(isPresented: $model.showsSettings) { SettingsView() }
     }
 
     /// The screens of a computer show from the moment it is picked (loading, then live), and go when the link stops.
-    private func follow() {
-        let id = blocked ? nil : model.currentDesktop?.id
-        guard id != shown || (id != nil && backend == nil) else { return }
-        shown = id
-        backend = id == nil ? nil : LinkBackend(model: model)
-    }
+    private func follow() { shown.follow(blocked ? nil : model.currentDesktop?.id, model) }
 
     /// Waiting for the computer's confirmation, refused, or signed out.
     private var blocked: Bool {

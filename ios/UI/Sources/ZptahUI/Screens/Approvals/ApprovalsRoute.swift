@@ -19,7 +19,7 @@ struct ApprovalsDestination: View {
 
     var body: some View {
         switch route {
-        case .request(let chat, let id): ApprovalScreen(store: store, chat: chat, requestId: id)
+        case .request(let chat, let id): ApprovalScreen(store: store, chat: chat, requestId: id, page: .approvals(route))
         case .browser(let chat, let id): BrowserApprovalScreen(store: store, chat: chat, cardId: id)
         case .question(let chat): QuestionScreen(store: store, chat: chat)
         case .plan: PlanScreen(store: store)

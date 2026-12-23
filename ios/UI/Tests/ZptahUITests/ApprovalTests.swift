@@ -85,4 +85,155 @@ final class ApprovalTests: XCTestCase {
         XCTAssertEqual(store.state(asked), .needsDesktop)
         XCTAssertEqual(store.answers(for: asked), [.deny])
     }
+
+    /// A computer whose answers are chosen, and that says which chats are open.
+    @MainActor private final class FakeComputer: ApprovalsBackend {
+        var error: Error?
+        var sent: [String] = []
+        var open: [UUID] = []
+        var gate: CheckedContinuation<Void, Never>?
+        var holds = false
+        func refresh() async {}
+        func open(_ chat: ChatStore) { if !open.contains(chat.id) { open.append(chat.id) } }
+        func close(_ chat: ChatStore) { open.removeAll { $0 == chat.id } }
+        func send(_ text: String, to chat: ChatStore) async throws {
+            sent.append(text)
+            if holds { await withCheckedContinuation { gate = $0 } }
+            if let error { throw error }
+        }
+        func stop(_ chat: ChatStore) async throws {}
+        func answer(_ request: ApprovalRequest, with answer: ApprovalPolicy.Answer) async throws { if let error { throw error } }
+        func answer(_ card: BrowserApproval, with answer: ApprovalPolicy.BrowserAnswer) async throws { if let error { throw error } }
+        func answer(_ question: QuestionRequest, in chat: ChatStore, with answer: QuestionAnswer?) async throws {}
+        func keepOpen(_ question: QuestionRequest, in chat: ChatStore) async throws {}
+        func switchComputer() {}
+    }
+
+    @MainActor private func connected() -> (AppStore, FakeComputer) {
+        let store = AppStore(computer: Computer(name: "Studio Mac", status: .online, canControl: true))
+        let backend = FakeComputer()
+        store.backend = backend
+        return (store, backend)
+    }
+
+    @MainActor func testAnAnswerThatTimedOutLocksTheRequestUntilItIsListedAgain() async {
+        let (store, backend) = connected()
+        backend.error = SendRefused(code: "timeout", message: "late")
+        let asked = request(nil), browser = card(["answerable": true])
+        await store.answer(asked, with: .allowOnce)
+        await store.answer(browser, with: .allowOnce)
+        XCTAssertEqual(store.state(asked), .unconfirmed)
+        XCTAssertEqual(store.state(browser), .unconfirmed)
+        XCTAssertTrue(AnswerState.unconfirmed.locks && AnswerState.gone.locks && AnswerState.sent.locks)
+        XCTAssertFalse(AnswerState.needsDesktop.locks || AnswerState.readOnly.locks)
+        store.stillWaits(asked)
+        store.stillWaits(browser)
+        XCTAssertNil(store.state(asked))
+        XCTAssertNil(store.state(browser))
+    }
+
+    func testWhatIsNotShownInFullCannotBeAllowed() {
+        var long = request(.low, kind: .editFiles)
+        long.detail = String(repeating: "a", count: HiddenText.maxDetail)
+        XCTAssertEqual(ApprovalPolicy.answers(for: long, canControl: true, supportsAlwaysAllow: false), [.deny, .allowOnce])
+        long.detail += "; rm -rf /"
+        XCTAssertEqual(ApprovalPolicy.answers(for: long, canControl: true, supportsAlwaysAllow: false), [.deny])
+        XCTAssertNotNil(ApprovalPolicy.note(for: long, canControl: true))
+        var title = request(nil)
+        title.title = String(repeating: "a", count: HiddenText.maxLabel + 1)
+        XCTAssertEqual(ApprovalPolicy.answers(for: title, canControl: true, supportsAlwaysAllow: false), [.deny])
+        let lines = card(["answerable": true, "lines": [String(repeating: "a", count: HiddenText.maxDetail + 1)]])
+        XCTAssertEqual(ApprovalPolicy.answers(for: lines, canControl: true, remoteApprovals: true), [.deny])
+    }
+
+    func testRightToLeftLettersDoNotReorderACommand() {
+        let shown = HiddenText.plain(HiddenText.inCodeOrder(HiddenText.segments("rm \u{05D0} build\nls")))
+        XCTAssertEqual(shown, "\u{202D}rm \u{05D0} build\n\u{202D}ls")
+        XCTAssertEqual(HiddenText.plain(HiddenText.inCodeOrder(HiddenText.segments("rm build\nls"))), "rm build\nls")
+        // An override the sender put there is a mark, not ours.
+        XCTAssertEqual(HiddenText.plain(HiddenText.inCodeOrder(HiddenText.segments("a\u{202D}b"))), "a<U+202D>b")
+    }
+
+    func testTheWordsOfABrowserButtonShowHiddenCharacters() {
+        let named = card(["allowOnce": "Allow\u{202E}yneD", "deny": ""])
+        XCTAssertEqual(named.allowOnce, "Allow<U+202E>yneD")
+        XCTAssertEqual(named.deny, "Deny")
+    }
+
+    @MainActor func testBrowserAnswersOffLeavesTheOtherRequestsAlone() {
+        let (store, _) = connected()
+        store.browserApprovals = false
+        XCTAssertEqual(store.answers(for: card(["answerable": true])), [])
+        XCTAssertEqual(store.answers(for: request(nil)), [.deny, .allowOnce])
+    }
+
+    @MainActor func testAPageClosesItsOwnChatWhenItLeavesThePath() {
+        let (store, backend) = connected()
+        let below = ChatStore(chat), above = ChatStore(chat), again = ChatStore(chat)
+        let page = AppStore.Route.approvals(.request(chat, id: "r1"))
+        store.path = [.chat(chat)]
+        store.connect(below, on: .chat(chat))
+        store.path.append(page)
+        store.connect(above, on: page)
+        XCTAssertEqual(backend.open, [below.id, above.id], "the chat stays connected under the page")
+        store.path.append(.chat(chat))
+        store.connect(again, on: .chat(chat))
+        store.path.removeLast()
+        XCTAssertEqual(backend.open, [below.id, above.id], "the same chat a second time")
+        store.path.removeLast()
+        XCTAssertEqual(backend.open, [below.id])
+        store.connect(below, on: .chat(chat))
+        XCTAssertEqual(backend.open, [below.id])
+        store.path = [.chat(ChatRef(.session, id: "s1", title: "Other"))]
+        XCTAssertEqual(backend.open, [], "replaced by another chat")
+    }
+
+    @MainActor func testAChoiceIsSentOnce() async {
+        let (_, backend) = connected()
+        let store = ChatStore(chat)
+        backend.holds = true
+        let first = Task { await store.reply("Yes", to: "i1", with: backend) }
+        while backend.gate == nil { await Task.yield() }
+        await store.reply("Yes", to: "i1", with: backend)
+        await store.reply("No", to: "i2", with: backend)
+        backend.gate?.resume()
+        await first.value
+        backend.holds = false
+        await store.reply("Yes", to: "i1", with: backend)
+        XCTAssertEqual(backend.sent, ["Yes"])
+        // After a failure the button works again.
+        backend.error = BackendError("no")
+        await store.reply("Later", to: "i3", with: backend)
+        backend.error = nil
+        await store.reply("Later", to: "i3", with: backend)
+        XCTAssertEqual(backend.sent, ["Yes", "Later", "Later"])
+    }
+
+    @MainActor func testALostAnswerSaysMayHaveBeenSent() async {
+        let (_, backend) = connected()
+        let store = ChatStore(chat)
+        for (code, may) in [("timeout", true), ("busy", false)] {
+            backend.error = SendRefused(code: code, message: "")
+            store.draft = "hi"
+            await store.send(with: backend)
+            XCTAssertEqual(store.unsent?.mayHaveArrived, may, code)
+            store.unsent = nil
+        }
+    }
+
+    @MainActor func testTheSettingsThatExistOpenAndTheOthersSayNotYet() {
+        let (store, _) = connected()
+        var opened = 0
+        store.openPhoneSettings = { opened += 1 }
+        for page in [SettingsPage.profile, .connected, .notifications] { store.open(page) }
+        XCTAssertEqual(opened, 3)
+        XCTAssertTrue(store.path.isEmpty)
+        store.open(.vault)
+        XCTAssertEqual(store.path, [.upcoming("Vault")])
+        // The sample app has no settings of its own.
+        store.openPhoneSettings = nil
+        store.path = []
+        store.open(.profile)
+        XCTAssertEqual(store.path.count, 1)
+    }
 }

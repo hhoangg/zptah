@@ -35,8 +35,7 @@ struct BrowserApprovalScreen: View {
         }, footer: {
             if let card { footer(card) }
         })
-        .onAppear { if opens { store.backend?.open(chat) } }
-        .onDisappear { if opens, !store.path.contains(.chat(chatRef)) { store.backend?.close(chat) } }
+        .onAppear { if opens { store.connect(chat, on: .approvals(.browser(chatRef, id: cardId))) } }
         .onChange(of: live, initial: true) { _, now in if let now { shown = now } }
     }
 
@@ -61,11 +60,11 @@ struct BrowserApprovalScreen: View {
         ] : card.facts
         FactGroup(facts: facts).padding(.top, card.amount == nil && card.isAboutMoney ? 18 : 16)
         ForEach(Array(card.lines.enumerated()), id: \.offset) { _, line in
-            MarkedText(segments: HiddenText.segments(line, max: 400)).type(.labelRegular, Tone.soft).fixedSize(horizontal: false, vertical: true).padding(.top, 18)
+            MarkedText(segments: HiddenText.segments(line)).type(.labelRegular, Tone.soft).fixedSize(horizontal: false, vertical: true).padding(.top, 18)
         }
         if let purpose = card.purpose {
             PartLabel(text: "Why \(card.asker) asks").padding(.top, card.isAboutMoney ? 18 : 14)
-            MarkedText(segments: HiddenText.segments(purpose, max: 400))
+            MarkedText(segments: HiddenText.segments(purpose))
                 .type(card.isAboutMoney ? .labelRegular : .body, Tone.soft)
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
         }
@@ -80,7 +79,10 @@ struct BrowserApprovalScreen: View {
                 Banner(icon: .keyhole, title: "Approve it on the computer", subtitle: reason, style: .info).padding(.top, 16)
             }
         }
-        if !store.remoteApprovals {
+        if card.isCut, card.answerable, !card.isAboutMoney {
+            Banner(icon: .keyhole, title: "Allow once is off", subtitle: "Read it all on the computer.", style: .warning).padding(.top, 16)
+        }
+        if !store.remoteApprovals || !store.browserApprovals {
             Banner(icon: .keyhole, title: "Answering from here is off", subtitle: "Turn on Remote approvals in zptah.", style: .warning).padding(.top, 16)
         }
         if card.waitingBehind > 0 { Text("\(card.waitingBehind) more waiting.").type(.meta, Tone.muted).padding(.top, 16) }
@@ -99,7 +101,7 @@ struct BrowserApprovalScreen: View {
             .background(Tone.surface, in: RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous))
             .accessibilityElement(children: .combine)
         } else if card.isAboutMoney {
-            RequestTitle(icon: card.isVault ? .key : .card, color: Tone.danger, fill: Tone.dangerFill, title: HiddenText.label(card.headline), subtitle: card.isVault ? "On a site it was not saved for" : card.site)
+            RequestTitle(icon: card.isVault ? .key : .card, color: Tone.danger, fill: Tone.dangerFill, title: HiddenText.label(card.headline), subtitle: card.isVault ? "On a site it was not saved for" : HiddenText.line(card.site))
         } else {
             VStack(spacing: 0) {
                 Icon(.globe, size: 28).foregroundStyle(Tone.accent).frame(width: 64, height: 64).background(Tone.accentFill, in: Circle())
@@ -115,7 +117,7 @@ struct BrowserApprovalScreen: View {
 
     @ViewBuilder private func footer(_ card: BrowserApproval) -> some View {
         let answers = store.answers(for: card)
-        let done = store.state(card).map { $0 == .sent || $0 == .gone || $0 == .unconfirmed } ?? false
+        let done = store.state(card)?.locks ?? false
         if !answers.isEmpty, !done, live != nil {
             ActionFooter {
                 if answers == [.deny] {
@@ -141,7 +143,8 @@ struct BrowserApprovalScreen: View {
     }
 }
 
-/// The card in the chat: what and where, the two plain answers, and the way to the full page.
+/// The card in the chat: all of what is asked and where, the two plain answers, and the way to the full page. Whoever
+/// can allow it here has read it here.
 struct BrowserCardView: View {
     let store: AppStore
     let card: BrowserApproval
@@ -157,9 +160,10 @@ struct BrowserCardView: View {
                         .frame(width: 40, height: 40)
                         .background(card.isAboutMoney ? Tone.dangerFill : Tone.accentFill, in: Circle())
                     VStack(alignment: .leading, spacing: 0) {
-                        MarkedText(segments: HiddenText.label(card.headline)).type(.headline).multilineTextAlignment(.leading)
-                        Text(card.site).type(.caption, Tone.muted).lineLimit(1).truncationMode(.middle)
+                        MarkedText(segments: HiddenText.label(card.headline)).type(.headline).fixedSize(horizontal: false, vertical: true)
+                        if !card.site.isEmpty { MarkedText(segments: HiddenText.label(card.site)).type(.caption, Tone.muted).fixedSize(horizontal: false, vertical: true) }
                     }
+                    .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Icon(.chevronRight, size: 18).foregroundStyle(Tone.faint)
                 }
@@ -167,12 +171,26 @@ struct BrowserCardView: View {
             }
             .buttonStyle(PressableStyle())
             .accessibilityHint("Shows the whole card")
+            ForEach(Array(card.lines.enumerated()), id: \.offset) { _, line in
+                MarkedText(segments: HiddenText.segments(line)).type(.labelRegular, Tone.soft).fixedSize(horizontal: false, vertical: true)
+            }
+            if let purpose = card.purpose {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Why \(card.asker) asks").type(.metaMedium, Tone.muted)
+                    MarkedText(segments: HiddenText.segments(purpose)).type(.labelRegular, Tone.soft).fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+            }
             if card.needsDesktop {
                 Text("Allow this one on the computer. You can still deny it here.").type(.meta, Tone.warning)
             } else if let reason = card.readOnlyReason, !card.answerable {
                 Text(reason).type(.meta, Tone.muted)
+            } else if card.isCut {
+                Text("Allow once is off: read it all on the computer. You can deny it here.").type(.meta, Tone.muted)
             }
-            if !answers.isEmpty {
+            if let state = store.state(card), state.locks {
+                AnswerStatusBanner(state: state, computer: store.computer.name)
+            } else if !answers.isEmpty {
                 HStack(spacing: 9) {
                     Button(card.deny) { Task { await store.answer(card, with: .deny) } }.buttonStyle(PillButtonStyle(variant: .secondary))
                     if answers.contains(.allowOnce) {

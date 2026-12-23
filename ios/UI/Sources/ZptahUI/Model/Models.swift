@@ -162,6 +162,8 @@ public struct ApprovalRequest: Identifiable, Hashable, Sendable {
     public var at: Date?
     /// The computer cut the text: what is shown is only its start.
     public var truncated = false
+    /// Not all of the request is on screen, whoever cut it.
+    public var isCut: Bool { truncated || HiddenText.isCut(detail) || HiddenText.isCut(title, max: HiddenText.maxLabel) }
     /// The length of the whole text, when known.
     public var totalCharacters: Int?
     /// The computer answered `needs_desktop` to an Allow: it has to be allowed there.

@@ -159,6 +159,8 @@ pub struct Config {
 
 pub enum Command {
     Request {
+        /// The command id of an earlier try, to repeat it; `None` for a new one.
+        id: Option<String>,
         method: String,
         params: Value,
         reply: oneshot::Sender<Result<Value, RequestFailure>>,
@@ -339,14 +341,20 @@ pub async fn run(
         listener.on_status(Status::Reconnecting {
             in_seconds: wait.as_secs() as u32,
         });
-        if !wait_or_wake(wait, &mut commands).await {
+        // The relay asked for this pause, so coming back to the app does not cut it short.
+        let wakes = !matches!(action, CloseAction::Wait60);
+        if !wait_or_wake(wait, wakes, &mut commands).await {
             return;
         }
     }
 }
 
 /// Between connections: requests fail at once with `NotReady`. Returns false on Close.
-async fn wait_or_wake(wait: Duration, commands: &mut mpsc::UnboundedReceiver<Command>) -> bool {
+pub(crate) async fn wait_or_wake(
+    wait: Duration,
+    wakes: bool,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+) -> bool {
     let sleep = tokio::time::sleep(wait);
     tokio::pin!(sleep);
     loop {
@@ -354,7 +362,7 @@ async fn wait_or_wake(wait: Duration, commands: &mut mpsc::UnboundedReceiver<Com
             _ = &mut sleep => return true,
             command = commands.recv() => match command {
                 None | Some(Command::Close) => return false,
-                Some(Command::Wake) => return true,
+                Some(Command::Wake) if wakes => return true,
                 Some(command) => refuse(command, RequestFailure::NotReady),
             },
         }
@@ -520,7 +528,7 @@ async fn run_once(
                         let _ = sink.send(Message::Close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame { code: CloseCode::Normal, reason: "".into() }))).await;
                         return (Outcome::Closed, reached_ready);
                     }
-                    Some(Command::Request { method, params, reply }) => match session.request(&method, params, now) {
+                    Some(Command::Request { id, method, params, reply }) => match session.request_as(id, &method, params, now) {
                         Ok((rid, frames)) => {
                             let timeout = Duration::from_millis(crate::methods::request_timeout_ms(&method));
                             pacer.push(frames);

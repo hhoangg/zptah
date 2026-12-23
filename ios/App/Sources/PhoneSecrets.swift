@@ -54,10 +54,14 @@ struct PhoneSecrets {
     func pin(_ desktopId: String) throws -> Data? { try store.read(KeychainKey.desktopPin(desktopId)) }
     func savePin(_ desktopId: String, _ key: Data) throws { try store.write(key, for: KeychainKey.desktopPin(desktopId)) }
 
+    /// Makes the next `deviceKey` a new one. The pins stay: this is about who the phone is, not whom it trusts, and
+    /// the server can bring it about by saying it does not know the phone.
+    func dropDeviceKey() throws { try store.remove(KeychainKey.devicePrivateKey) }
+
     /// Forgets this phone: its key, and with it every pinned computer key. There is no way to drop a pin alone, because
     /// the next key would be accepted without a check. The device key goes first: while it is there the pins stay.
     func forgetPhone() throws {
-        try store.remove(KeychainKey.devicePrivateKey)
+        try dropDeviceKey()
         for account in try store.accounts() where account.hasPrefix(KeychainKey.pinPrefix) { try store.remove(account) }
     }
 }
