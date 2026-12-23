@@ -88,13 +88,4 @@ extension LinkBackend: SessionsBackend {
         _ = try await ask(method, params)
         await refresh()
     }
-
-    /// A refusal keeps its code, and reads as the computer's own sentence.
-    private func ask(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
-        do {
-            return try await model.request(method, params)
-        } catch LinkError.Desktop(let message, let code, _) {
-            throw SendRefused(code: code ?? "", message: message)
-        }
-    }
 }

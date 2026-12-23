@@ -22,6 +22,9 @@ struct ChatScreen: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if let reason = chat.unavailable { UnavailableBanner(reason: reason) }
+                    if chat.isNew, chat.items.isEmpty, chat.ref.kind == .mono, let mono = store.mono(chat.ref.id) {
+                        NewMonoChat(mono: mono) { chat.draft = $0; typing = true }
+                    }
                     if chat.hasOlder {
                         HStack(spacing: 8) {
                             Spinner(size: 16)
@@ -202,10 +205,10 @@ struct ChatScreen: View {
         }
     }
 
-    /// A session's menu (S63); a Mono's details come with part 3.6.
+    /// A session's menu (S63), or a Mono's details (S42).
     private var detailsAction: (icon: IconName, label: String, run: () -> Void)? {
         guard chat.unavailable == nil else { return nil }
-        if chat.ref.kind == .mono { return (.info, "Details", { store.path.append(.upcoming("Details")) }) }
+        if chat.ref.kind == .mono { return store.monosBackend == nil ? nil : (.info, "Details", { store.path.append(.monos(.details(mono: chat.ref.id))) }) }
         guard let session = store.sessions.first(where: { $0.id == chat.ref.id }), store.sessionsBackend != nil else { return nil }
         return (.more, "Session actions", { typing = false; store.sessionSheet = .actions(session) })
     }

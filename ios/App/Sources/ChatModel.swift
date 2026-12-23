@@ -83,6 +83,8 @@ final class ChatModel: ObservableObject {
     private var desktopOnly: Set<String> = []
 
     @Published var turns: [Turn] = []
+    /// A first frame arrived: no turns then means an empty chat.
+    @Published var loaded = false
     @Published var busy = false
     /// The computer has turns before the ones watched.
     /// `usageLimit` and `cloud` of the watch, as sent.
@@ -140,6 +142,7 @@ final class ChatModel: ObservableObject {
     }
 
     private func apply(_ frame: String) {
+        loaded = true
         guard let update = transcript.apply(frameJson: frame) else {
             // A frame named a turn this client never got: watch again from a fresh snapshot.
             if let rid { app?.stopWatch(rid) }

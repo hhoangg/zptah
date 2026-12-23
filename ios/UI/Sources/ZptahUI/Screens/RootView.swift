@@ -48,6 +48,7 @@ public struct RootView: View {
             }
         }
         .bottomSheet(item: $store.sessionSheet, height: \.height) { sheet in SessionSheetView(store: store, sheet: sheet) }
+        .bottomSheet(item: $store.monoSheet, height: \.height) { sheet in MonoSheetView(store: store, sheet: sheet) }
         .toast($store.toast, bottom: store.path.isEmpty ? Metric.tabBarHeight + 12 : 76, succeeded: store.succeeded)
         .preferredColorScheme(.dark)
         .tint(Tone.accent)

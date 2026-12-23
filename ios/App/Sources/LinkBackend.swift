@@ -152,6 +152,8 @@ final class LinkBackend: Backend {
         for card in open.cards { items.append(ChatItem(id: "browser/\(card.id)", .browser(card))) }
         if let question = link.question { items.append(ChatItem(id: "question/\(question.requestId)", .question(Self.request(question)))) }
         if chat.items != items { chat.items = items }
+        let isNew = link.loaded && turns.isEmpty
+        if chat.isNew != isNew { chat.isNew = isNew }
         let limit = link.usageLimit.flatMap(Wire.usageLimit)
         if chat.usageLimit != limit { chat.usageLimit = limit }
         let instance = link.cloud.flatMap(Wire.cloudInstance)

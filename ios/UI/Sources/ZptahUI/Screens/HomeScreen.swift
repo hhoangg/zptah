@@ -41,10 +41,10 @@ struct HomeScreen: View {
     }
 
     @ViewBuilder private func lists(now: Date, stale: Bool) -> some View {
-        if !store.monos.isEmpty {
-            SectionLabel(title: title("Monos", stale: stale), link: stale ? nil : "See all") { store.path.append(.upcoming("All Monos")) }.padding(.top, 28)
-            RowGroup(store.monos.prefix(Self.shown)) { mono in
-                Button { store.open(mono.chat) } label: { MonoRow(mono: mono, now: now, stale: stale) }.buttonStyle(RowButtonStyle())
+        if !store.shownMonos.isEmpty {
+            SectionLabel(title: title("Monos", stale: stale), link: stale ? nil : "See all") { store.path.append(.monos(.list)) }.padding(.top, 28)
+            RowGroup(store.shownMonos.prefix(Self.shown)) { mono in
+                Button { store.open(mono.chat) } label: { MonoRow(mono: mono, now: now, stale: stale) }.buttonStyle(RowButtonStyle()).modifier(MonoHold(store: store, mono: mono))
             }
         }
         if !store.sessions.isEmpty {

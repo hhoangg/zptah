@@ -51,7 +51,7 @@ public enum Format {
     /// "3 things need you", "1 thing needs you"
     static func needsYou(_ count: Int) -> String { count == 1 ? "1 thing needs you" : "\(count) things need you" }
 
-    static func plural(_ count: Int, _ noun: String) -> String { "\(count) \(noun)\(count == 1 ? "" : "s")" }
+    public static func plural(_ count: Int, _ noun: String) -> String { "\(count) \(noun)\(count == 1 ? "" : "s")" }
 
     /// "2m 4s", as the web and the desktop write it.
     public static func elapsed(milliseconds: Double) -> String {

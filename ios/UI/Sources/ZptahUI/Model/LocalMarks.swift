@@ -15,6 +15,11 @@ public struct LocalMarks {
         nonmutating set { defaults?.set(newValue.sorted(), forKey: "zptah.hiddenAgents") }
     }
 
+    var hiddenMonos: Set<String> {
+        get { Set(defaults?.stringArray(forKey: "zptah.hiddenMonos") ?? []) }
+        nonmutating set { defaults?.set(newValue.sorted(), forKey: "zptah.hiddenMonos") }
+    }
+
     func reactions(in chat: ChatRef) -> [String: String] {
         (defaults?.dictionary(forKey: "zptah.reactions") as? [String: [String: String]])?[Self.key(chat)] ?? [:]
     }

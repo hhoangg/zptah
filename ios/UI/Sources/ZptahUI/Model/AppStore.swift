@@ -10,6 +10,16 @@ public final class AppStore {
     public var computer: Computer
     public var monos: [MonoSummary] = []
     public var sessions: [SessionSummary] = []
+    /// The Chief's row on the Monos page; `nil` when it is off or the computer did not say.
+    public var chief: MonoSummary?
+    /// Monos left out of the lists, on this phone only.
+    public private(set) var hiddenMonos: Set<String> = []
+    public var monoSheet: MonoSheet?
+    /// The task board of each Mono read so far.
+    public var monoBoards: [String: MonoBoard] = [:]
+    /// The part of the details page to start at, and the name a new Mono starts with (samples).
+    public var monoAnchor: String?
+    public var monoDraftName: String?
     public var folders: [SessionFolder] = []
     public var projectList: [ProjectSummary] = []
     public var sessionFilter = SessionFilter()
@@ -80,7 +90,22 @@ public final class AppStore {
     /// Approvals on their way to the computer, so a second tap does nothing.
     private(set) var answering: Set<String> = []
 
-    public init(computer: Computer) { self.computer = computer }
+    public init(computer: Computer) {
+        self.computer = computer
+        hiddenMonos = marks.hiddenMonos
+    }
+
+    var shownMonos: [MonoSummary] { monos.filter { !hiddenMonos.contains($0.id) } }
+
+    public func setHidden(_ hidden: Bool, mono id: String) {
+        if hidden { hiddenMonos.insert(id) } else { hiddenMonos.remove(id) }
+        marks.hiddenMonos = hiddenMonos
+    }
+
+    func markRead(_ chat: ChatRef) {
+        marks.setUnread(false, chat)
+        if let at = monos.firstIndex(where: { $0.chat.kind == chat.kind && $0.id == chat.id }), case .unread = monos[at].activity { monos[at].activity = .idle }
+    }
 
     /// Pages that open on top of the tabs.
     public enum Route: Hashable, Sendable {
@@ -218,6 +243,8 @@ public final class AppStore {
 public final class ChatStore: Identifiable {
     public nonisolated let ref: ChatRef
     public var items: [ChatItem] = []
+    /// The computer said there is nothing in this chat yet.
+    public var isNew = false
     /// "Working · storefront"
     public var subtitle: String?
     public var isWorking = false

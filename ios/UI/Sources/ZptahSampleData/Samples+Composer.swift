@@ -160,7 +160,9 @@ extension SampleBackend: ComposerBackend {
     }
 
     public func loadCatalog(_ chat: ChatStore) async throws {
-        if chat.catalog == nil { chat.catalog = Samples.catalog(access: "supervised") }
+        // The settings of a Mono (S49) show another access than the chats do.
+        let editing = if case .monos(.edit) = store.path.last { true } else { false }
+        if chat.catalog == nil { chat.catalog = Samples.catalog(access: editing ? "auto-accept-edits" : "supervised") }
     }
 
     public func loadUsage(_ chat: ChatStore) async throws {
