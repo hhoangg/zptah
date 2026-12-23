@@ -1,0 +1,23 @@
+{
+ "available": {
+  "monos": [
+   {
+    "id": "00000000000000000000000000000003",
+    "name": "MonoInvader",
+    "ref": "00000000000000000000000000000004",
+    "shared": true
+   }
+  ],
+  "projects": [
+   {
+    "id": "%2Fhome%2Fexample%2Fexample-site",
+    "name": "example-site",
+    "ref": "00000000000000000000000000000005",
+    "shared": true
+   }
+  ]
+ },
+ "canWiden": true,
+ "monos": null,
+ "projects": null
+}

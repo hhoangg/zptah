@@ -18,6 +18,15 @@ pub const PING_INTERVAL: Duration = Duration::from_secs(30);
 pub const READY_TIMEOUT: Duration = Duration::from_secs(30);
 pub const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DEAD_AFTER: Duration = Duration::from_secs(75);
+/// A wake pings the relay and gives the pong this long: a socket the OS or a network change killed still looks open.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Waits before the reconnects after a BYE that came before any `state`. A desktop that has not heard of a new grant
+/// yet answers like that (`REFUSED_RETRY_DELAYS_MS` of web/app/src/features/desktops/useLazyGrant.ts).
+pub const REFUSED_RETRIES: [Duration; 3] = [
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+];
 const TICK: Duration = Duration::from_secs(5);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
@@ -144,6 +153,8 @@ pub struct Config {
     pub user_agent: String,
     /// The `__Host-mc_session` cookie value.
     pub session_cookie: Zeroizing<String>,
+    /// `REKEY_AFTER_MESSAGES`; the live test lowers it to see the desktop follow.
+    pub rekey_after_messages: u64,
 }
 
 pub enum Command {
@@ -214,9 +225,9 @@ pub fn close_action(code: u16) -> CloseAction {
 /// What to do after a session ended for `reason`.
 pub fn end_action(reason: EndReason) -> CloseAction {
     match reason {
-        EndReason::Bye => {
-            CloseAction::Stop("The desktop ended the link (this device may be revoked)")
-        }
+        // Before any `state`, `run` first tries again (`REFUSED_RETRIES`). After it, the desktop restarted.
+        EndReason::Bye => CloseAction::Stop("The desktop refused this device (it may be revoked)"),
+        EndReason::Revoked => CloseAction::Stop("Access revoked on the desktop"),
         EndReason::UnsupportedProto => {
             CloseAction::Stop("Update the zptah app: the desktop is newer")
         }
@@ -251,6 +262,10 @@ enum Outcome {
     Refused(u16),
     Unreachable,
     ReadyTimeout,
+    /// The desktop joined the relay again: it starts without sessions, so this one is dead.
+    DesktopRejoined,
+    /// The socket looks open but nothing comes back.
+    Silent,
     Closed,
 }
 
@@ -261,16 +276,25 @@ pub async fn run(
 ) {
     let mut attempt = 0u32;
     let mut immediate_used = false;
+    let mut refusals = REFUSED_RETRIES.iter();
     loop {
         listener.on_status(Status::Connecting);
         let (outcome, reached_ready) = run_once(&config, &*listener, &mut commands).await;
         if reached_ready {
             attempt = 0;
             immediate_used = false;
+            refusals = REFUSED_RETRIES.iter();
         }
+        let mut refused_wait = None;
         let action = match outcome {
             Outcome::Closed => return,
+            Outcome::Ended(EndReason::Bye) if reached_ready => CloseAction::Backoff,
+            Outcome::Ended(EndReason::Bye) => {
+                refused_wait = refusals.next().copied();
+                end_action(EndReason::Bye)
+            }
             Outcome::Ended(reason) => end_action(reason),
+            Outcome::DesktopRejoined | Outcome::Silent => CloseAction::Immediate,
             Outcome::RelayClosed(code) => close_action(code),
             Outcome::Refused(401) => CloseAction::Login,
             Outcome::Refused(403) => CloseAction::Stop(
@@ -282,6 +306,7 @@ pub async fn run(
             }
         };
         let wait = match action {
+            CloseAction::Stop(_) if refused_wait.is_some() => refused_wait.unwrap_or_default(),
             CloseAction::Login => {
                 listener.on_status(Status::NeedsLogin);
                 return drain_until_close(&mut commands).await;
@@ -400,6 +425,7 @@ async fn run_once(
         Ok(started) => started,
         Err(reason) => return (Outcome::Ended(reason), false),
     };
+    session.rekey_after(config.rekey_after_messages);
     if sink.send(Message::Binary(hs1.into())).await.is_err() {
         return (Outcome::Unreachable, false);
     }
@@ -412,6 +438,9 @@ async fn run_once(
     let mut tick = tokio::time::interval(TICK);
     let mut reached_ready = false;
     let mut pacer = Pacer::new(Instant::now());
+    let mut last_heard = started;
+    let mut probe: Option<tokio::time::Instant> = None;
+    let mut desktop_joined = false;
 
     // Skips the pacer: only for the frames that end the session (BYE).
     macro_rules! send_now {
@@ -437,8 +466,13 @@ async fn run_once(
         };
         tokio::select! {
             _ = tokio::time::sleep(pace.unwrap_or_default()), if pace.is_some() => {}
+            _ = tokio::time::sleep_until(probe.unwrap_or_else(tokio::time::Instant::now)), if probe.is_some() => {
+                break Outcome::Silent;
+            }
             message = stream.next() => {
                 let now = Instant::now();
+                last_heard = now;
+                probe = None;
                 let bytes = match message {
                     Some(Ok(Message::Binary(bytes))) => bytes,
                     Some(Ok(Message::Close(frame))) => break Outcome::RelayClosed(frame.map_or(1005, |f| u16::from(f.code))),
@@ -447,11 +481,22 @@ async fn run_once(
                 };
                 let Ok(frame) = decode_frame(&bytes) else { continue };
                 let Output { frames, events } = session.on_frame(&frame, now);
+                // The relay sends the presence once at the join, then only when the desktop leaves or joins.
+                let presence = events.iter().find_map(|event| match event {
+                    Event::Presence { online } => Some(*online),
+                    _ => None,
+                });
                 if let Some(reason) = dispatch(events, listener, &mut pending, &mut watches, &mut reached_ready, now) {
                     send_now!(frames);
                     break Outcome::Ended(reason);
                 }
                 pacer.push(frames);
+                if let Some(online) = presence {
+                    if online && desktop_joined {
+                        break Outcome::DesktopRejoined;
+                    }
+                    desktop_joined = true;
+                }
             }
             command = commands.recv() => {
                 let now = Instant::now();
@@ -489,6 +534,7 @@ async fn run_once(
                         if sink.send(Message::Text("ping".into())).await.is_err() {
                             break Outcome::RelayClosed(1006);
                         }
+                        probe.get_or_insert(tokio::time::Instant::now() + PROBE_TIMEOUT);
                     }
                 }
             }
@@ -499,6 +545,10 @@ async fn run_once(
             }
             _ = tick.tick() => {
                 let now = Instant::now();
+                // Every ping is answered, so this much silence means the socket is dead.
+                if now.duration_since(last_heard) > DEAD_AFTER {
+                    break Outcome::Silent;
+                }
                 if !session.ready() && now.duration_since(started) > READY_TIMEOUT {
                     let output = session.close(EndReason::ProtocolError, true);
                     send_now!(output.frames);
@@ -569,10 +619,11 @@ fn dispatch(
                             .unwrap_or("read")
                             .to_owned(),
                     },
-                    Some("revoked") => Status::Stopped {
-                        reason: "revoked".into(),
-                        message: "Access revoked on the desktop".into(),
-                    },
+                    // The session ends with it, and `run` reports that.
+                    Some("revoked") => {
+                        listener.on_state(state);
+                        continue;
+                    }
                     _ => Status::Pending,
                 };
                 listener.on_state(state);

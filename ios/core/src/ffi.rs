@@ -141,6 +141,15 @@ pub struct LinkClient {
     commands: mpsc::UnboundedSender<Command>,
 }
 
+impl LinkClient {
+    /// What `connect` does with a checked `Config`. Not exported to Swift.
+    pub fn start(config: Config, listener: Arc<dyn LinkListener>) -> Arc<Self> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        runtime().spawn(client::run(config, Arc::new(Bridge(listener)), rx));
+        Arc::new(Self { commands: tx })
+    }
+}
+
 #[uniffi::export(async_runtime = "tokio")]
 impl LinkClient {
     #[uniffi::constructor]
@@ -165,10 +174,9 @@ impl LinkClient {
             device_name: config.device_name,
             user_agent: config.user_agent,
             session_cookie: Zeroizing::new(config.session_cookie),
+            rekey_after_messages: crate::channel::REKEY_AFTER_MESSAGES,
         };
-        let (tx, rx) = mpsc::unbounded_channel();
-        runtime().spawn(client::run(config, Arc::new(Bridge(listener)), rx));
-        Ok(Arc::new(Self { commands: tx }))
+        Ok(Self::start(config, listener))
     }
 
     /// Sends one request; resolves with the `result` JSON.

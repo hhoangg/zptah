@@ -1,0 +1,14 @@
+{
+ "accounts": {
+  "default": {
+   "meters": [],
+   "stale": true,
+   "status": {
+    "detail": null,
+    "label": "Sign in with claude auth login, then refresh usage.",
+    "tone": "unknown"
+   },
+   "updatedAt": 0
+  }
+ }
+}

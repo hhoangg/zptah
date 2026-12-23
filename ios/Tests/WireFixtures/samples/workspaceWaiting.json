@@ -1,0 +1,50 @@
+{
+ "chief": {
+  "enabled": false,
+  "openCount": 0
+ },
+ "folders": [],
+ "monoFiles": true,
+ "monoTools": true,
+ "monos": [],
+ "projects": [
+  {
+   "additions": 0,
+   "branch": "main",
+   "color": "#ea603e",
+   "defaultHarness": "codex",
+   "defaultModelName": "Codex",
+   "defaultRuntimeMode": "supervised",
+   "deletions": 0,
+   "id": "%2Fhome%2Fexample%2Fexample-site",
+   "machine": "Desktop",
+   "name": "example-site",
+   "path": "/home/example/example-site"
+  }
+ ],
+ "push": true,
+ "sessions": [
+  {
+   "branch": "main",
+   "busy": true,
+   "compactWindow": "standard",
+   "compactWindowOverride": null,
+   "contextThreshold": 200000,
+   "contextUsed": 1280,
+   "contextWindow": 200000,
+   "harness": "claude",
+   "id": "00000000-0000-4000-8000-000000000001",
+   "live": true,
+   "model": "claude:test",
+   "modelName": "claude-test",
+   "projectId": "%2Fhome%2Fexample%2Fexample-site",
+   "runtimeMode": "supervised",
+   "target": {
+    "kind": "local"
+   },
+   "title": "Say hello",
+   "updatedAt": 1799999964000,
+   "waiting": "approval"
+  }
+ ]
+}

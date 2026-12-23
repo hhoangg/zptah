@@ -15,8 +15,8 @@ ios/
   SampleApp/     ZptahSample: the same screens with sample data, for the simulator. Never part of the released app.
   SampleUITests/ taps through the sample app: tabs, scrolling, keyboard, sending, back
   project.yml    XcodeGen project (the .xcodeproj is generated, not committed).
-  scripts/       build-rust.sh, build-ipa.sh, test-core.sh, test-swift.sh, test-ui.sh, screenshots.sh, build-icons.mjs
-  Tests/         Swift tests of the app's pure logic (watch routing, cookie origin), run by test-swift.sh
+  scripts/       build-rust.sh, build-ipa.sh, test-core.sh, test-live.sh, test-swift.sh, test-ui.sh, screenshots.sh, build-icons.mjs
+  Tests/         Swift tests of the app's pure logic (watch routing, cookie origin, mapping of real samples), run by test-swift.sh
 ```
 
 ## Architecture
@@ -78,6 +78,29 @@ To work in Xcode: `ios/scripts/build-rust.sh && (cd ios && xcodegen generate) &&
 
 Swift tests of the app's pure logic, on a Mac without a simulator: `ios/scripts/test-swift.sh`.
 Linux checks of the core (what CI runs): `ios/scripts/test-core.sh` (fmt, clippy `-D warnings`, tests).
+
+### Against a real relay and a real desktop
+
+`ios/scripts/test-live.sh` runs the core against a Worker started with `wrangler dev --local` and two real desktops:
+the scripted `web_link_headless`, then the zptah app itself without a display. It covers pairing, the handshake,
+reads, live chats, approvals, questions, reconnects and lost access, and prints PASS or FAIL per case. The account is
+a throwaway one with a software passkey, and `scripts/live/fake-claude.mjs` stands in for the agent, so no model is
+called. It talks to localhost only and deletes its temp folder at the end.
+
+It runs on Linux, in a sandbox (see `docs/native/sandbox-build-box.md`), with the packages the native app needs, Node
+22.12 or later and pnpm:
+
+```bash
+ios/scripts/test-live.sh                          # builds the desktop (long the first time), then runs every case
+LIVE_SKIP_BUILD=1 ios/scripts/test-live.sh        # the desktop is built already
+ios/scripts/test-live.sh --verbose                # also what the phone sees; LIVE_KEEP=1 keeps the temp folder
+ios/scripts/test-live.sh --fixtures ios/Tests/WireFixtures/samples   # also saves what the desktop sent
+```
+
+The samples get made-up ids, paths and times (`scripts/live/anonymise.mjs`); read them before you commit them.
+`test-swift.sh` maps them with `ZptahWire`. Not covered: a payment card of a Mono's browser (it needs a real browser
+session; unit tests cover the guard), the desktop's own rekey (after 2^16 messages or an hour) and everything of iOS
+itself, such as passkeys, the Keychain, and suspending the app.
 
 ## Install on an iPhone
 
