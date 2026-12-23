@@ -32,6 +32,16 @@ enum Samples {
         session("roadmap", "Draft the roadmap", "notes-app", "main", .done, 360),
     ]
 
+    /// Home as S01 draws it. The design's Home and Sessions disagree about the same sessions (S01 has the date picker
+    /// idle for an hour, S02 has it waiting for 4 minutes), so one list cannot be both.
+    static let homeSessions = [
+        session("login", "Fix flaky login test", "storefront", "fix/login-timeout", .working, 2),
+        session("notes", "Write release notes", "notes-app", "main", .done, 18),
+        session("dates", "Upgrade the date picker", "storefront", "chore/dates", .idle, 60),
+        session("orders", "Import old orders", "infra", "main", .done, 120),
+        session("copy", "Checkout copy", "storefront", "main", .done, 180),
+    ]
+
     static let folders = [SessionFolder(id: "sample-checkout", name: "Checkout redesign", sessionIds: ["sample-login", "sample-cart", "sample-copy"])]
 
     static let inbox: [InboxItem] = [

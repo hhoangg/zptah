@@ -29,6 +29,11 @@ fi
 
 trap 'xcrun simctl shutdown "$sim" 2>/dev/null || true' EXIT
 xcrun simctl bootstatus "$sim" -b >/dev/null
+# The design's clock is 12-hour ("9:41"); the status bar takes it from the simulator's region at boot.
+if [ "$(xcrun simctl spawn "$sim" defaults read -g AppleLocale 2>/dev/null)" != en_US ]; then
+  xcrun simctl spawn "$sim" defaults write -g AppleLocale en_US
+  xcrun simctl shutdown "$sim"; xcrun simctl bootstatus "$sim" -b >/dev/null
+fi
 xcrun simctl ui "$sim" appearance dark
 xcrun simctl status_bar "$sim" override --time 9:41 --dataNetwork 5g --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 80
 xcrun simctl install "$sim" "$APP"
@@ -43,7 +48,8 @@ xcrun simctl launch "$sim" app.zptah.ios.sample >/dev/null; sleep 6 # the first 
 pairs=()
 for entry in home:S01 sessions:S02 inbox:S03 settings:S06 chat:S04; do
   screen=${entry%%:*}
-  shot "$screen" -screen "$screen"
+  scenario=full; [ "$screen" = home ] && scenario=homeFrame
+  shot "$screen" -screen "$screen" -scenario "$scenario"
   pairs+=("$out/$screen.png" "$design/${entry##*:}.png")
 done
 shot extra-solid-glass -screen home -solidGlass YES

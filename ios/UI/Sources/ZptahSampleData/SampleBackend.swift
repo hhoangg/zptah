@@ -9,7 +9,8 @@ import ZptahUI
 /// request leaves the Inbox, a sent message appears in the chat and gets a reply.
 @MainActor
 public final class SampleBackend: Backend {
-    public enum Scenario: String, CaseIterable, Sendable { case full, empty, loading, offline, readOnly }
+    /// `homeFrame` is `full` with the sessions of the design's Home (S01).
+    public enum Scenario: String, CaseIterable, Sendable { case full, homeFrame, empty, loading, offline, readOnly }
 
     /// The moment every sample is told from: 23 December 2026, 9:41.
     public static let now = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 9, minute: 41))!
@@ -38,8 +39,8 @@ public final class SampleBackend: Backend {
         store.loaded = true
         guard scenario != .empty else { return }
         store.monos = Samples.monos
-        store.sessions = Samples.sessions
-        store.folders = Samples.folders
+        store.sessions = scenario == .homeFrame ? Samples.homeSessions : Samples.sessions
+        store.folders = scenario == .homeFrame ? [] : Samples.folders
         store.inbox = Samples.inbox
         store.settings = Samples.settings
     }

@@ -98,8 +98,7 @@ struct HeaderFade: View {
         LinearGradient(
             stops: [
                 .init(color: Tone.background, location: 0),
-                .init(color: Tone.background.opacity(0.98), location: 0.6),
-                .init(color: Tone.background.opacity(0.95), location: 0.85),
+                .init(color: Tone.background, location: 0.86),
                 .init(color: Tone.background.opacity(0), location: 1),
             ],
             startPoint: .top, endPoint: .bottom

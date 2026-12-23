@@ -7,7 +7,7 @@ import ZptahUI
 ///
 /// Launch arguments, for `ios/scripts/screenshots.sh`:
 ///   -screen home|sessions|inbox|settings|chat   what to open
-///   -scenario full|empty|loading|offline|readOnly
+///   -scenario full|homeFrame|empty|loading|offline|readOnly
 ///   -hideSampleTag YES                          leaves out the "Sample data" tag, to compare with the design
 ///   -solidGlass YES                             the Reduce Transparency look
 @main
