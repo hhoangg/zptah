@@ -7,8 +7,7 @@ extension LinkBackend: ComposerBackend {
     /// Asking for control is done on the computer or the web app; the phone only says so.
     var canRequestControl: Bool { false }
     func requestControl() async throws { throw BackendError("Give this phone control on the computer") }
-    /// Folders come with the session list (part 3.9).
-    var canAddToFolder: Bool { false }
+    var canAddToFolder: Bool { store.computer.canControl && store.computer.status == .online }
 
     func send(_ message: OutgoingMessage, to chat: ChatStore) async throws {
         var params: [String: Any] = ["text": message.text]

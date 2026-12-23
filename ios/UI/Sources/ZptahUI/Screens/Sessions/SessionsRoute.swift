@@ -3,12 +3,8 @@ import SwiftUI
 /// The pages of part 3.9 sessions. Add the page to `SessionsDestination`; nothing outside this folder changes.
 public enum SessionsRoute: Hashable, Sendable {
     case new
-
-    var title: String {
-        switch self {
-        case .new: "New session"
-        }
-    }
+    /// The states of a session that cannot be shown, side by side (S197, samples only).
+    case unavailable
 }
 
 struct SessionsDestination: View {
@@ -16,6 +12,9 @@ struct SessionsDestination: View {
     let route: SessionsRoute
 
     var body: some View {
-        UpcomingScreen(title: route.title)
+        switch route {
+        case .new: NewSessionScreen(store: store)
+        case .unavailable: UnavailableScreen(store: store)
+        }
     }
 }

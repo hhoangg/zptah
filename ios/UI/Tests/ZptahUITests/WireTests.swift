@@ -30,7 +30,7 @@ final class WireTests: XCTestCase {
         XCTAssertEqual(workspace.sessions.map(\.id), ["s1", "s2", "s3"], "what a Mono started is not in the list")
         XCTAssertEqual(workspace.sessions.map(\.status), [.working, .needsYou, .idle])
         XCTAssertEqual(workspace.sessions.map(\.subtitle), ["storefront · main", "storefront · cloud", ""])
-        XCTAssertEqual(workspace.folders, [SessionFolder(id: "f", name: "Folder", sessionIds: ["s1"])])
+        XCTAssertEqual(workspace.folders, [SessionFolder(id: "f", name: "Folder", sessionIds: ["s1"], projectId: "p")])
         XCTAssertEqual(workspace.inbox.map(\.id), ["waiting:mono:m1", "waiting:session:s2", "waiting:session:s4"])
         XCTAssertEqual(workspace.inbox.filter(\.isQuestion).count, 1)
     }

@@ -36,12 +36,19 @@ extension RowGroup where Data.Element: Identifiable, ID == Data.Element.ID {
 /// The small title above a group, with an optional link on the right.
 struct SectionLabel: View {
     let title: String
+    var suffix: String?
     var link: String?
     var action: (() -> Void)?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(title).type(.metaMedium, Tone.muted).accessibilityAddTraits(.isHeader)
+            HStack(spacing: 4) {
+                // With a suffix the title is a name, which is cut rather than wrapped.
+                Text(title).type(.metaMedium, Tone.muted).lineLimit(suffix == nil ? nil : 1)
+                if let suffix { Text(suffix).type(.metaMedium, Tone.muted).fixedSize() }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             if let link {
                 if let action {

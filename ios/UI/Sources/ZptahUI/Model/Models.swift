@@ -65,6 +65,12 @@ public struct SessionSummary: Identifiable, Hashable, Sendable {
     public var at: Date
     /// How full its context is, once the computer knows.
     public var context: ContextUse?
+    public var projectId = ""
+    /// The agent it runs on: "claude", "codex", …
+    public var agent: String?
+    /// "sandbox" or "codespace" for a session that runs in the cloud.
+    public var cloudKind: String?
+    public var isCloud: Bool { cloudKind != nil }
 
     public init(id: String, title: String, project: String, place: String, status: Status, at: Date, context: ContextUse? = nil) {
         self.context = context
@@ -84,8 +90,12 @@ public struct SessionFolder: Identifiable, Hashable, Sendable {
     public var id: String
     public var name: String
     public var sessionIds: [String]
+    public var projectId = ""
+    /// How many it holds when not all of them are loaded; `nil` counts the ones shown.
+    public var total: Int?
 
-    public init(id: String, name: String, sessionIds: [String]) {
+    public init(id: String, name: String, sessionIds: [String], projectId: String = "") {
+        self.projectId = projectId
         self.id = id
         self.name = name
         self.sessionIds = sessionIds

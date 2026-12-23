@@ -4,6 +4,9 @@ import SwiftUI
 struct SheetScaffold<Content: View>: View {
     let title: String
     var done = "Done"
+    var canDone = true
+    /// The word on the left, if the sheet has one ("Cancel", "Clear").
+    var cancel: (title: String, run: () -> Void)?
     let onDone: () -> Void
     @ViewBuilder let content: Content
 
@@ -12,8 +15,12 @@ struct SheetScaffold<Content: View>: View {
             ZStack {
                 Text(title).type(.headline).lineLimit(1).padding(.horizontal, 56).accessibilityAddTraits(.isHeader)
                 HStack {
+                    if let cancel {
+                        Button(action: cancel.run) { Text(cancel.title).type(.row, Tone.muted).touchTarget(height: 21) }.buttonStyle(PressableStyle())
+                    }
                     Spacer()
                     Button(action: onDone) { Text(done).type(.button, Tone.accent).touchTarget(height: 20) }.buttonStyle(PressableStyle())
+                        .disabled(!canDone).opacity(canDone ? 1 : 0.4)
                 }
             }
             .padding(.horizontal, Metric.margin)
@@ -109,6 +116,7 @@ struct ConfirmSheet<Extra: View, Buttons: View>: View {
     var top: CGFloat = 18
     let title: String
     let message: String
+    var messageAlignment = TextAlignment.center
     @ViewBuilder let extra: Extra
     @ViewBuilder let buttons: Buttons
 
@@ -121,7 +129,8 @@ struct ConfirmSheet<Extra: View, Buttons: View>: View {
                     .background(fill, in: Circle())
                     .padding(.top, top)
                 Text(title).type(.title).multilineTextAlignment(.center).padding(.top, 16).accessibilityAddTraits(.isHeader)
-                Text(message).type(.body, Tone.soft).multilineTextAlignment(.center).padding(.top, 10)
+                Text(message).type(.body, Tone.soft).multilineTextAlignment(messageAlignment)
+                    .frame(maxWidth: .infinity, alignment: messageAlignment == .leading ? .leading : .center).padding(.top, 10)
                 extra
                 VStack(spacing: 10) { buttons }.padding(.top, 22)
             }

@@ -10,7 +10,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/build-dir.sh"
 design=; out=$IOS/.local/screens; build=1; only=
 # The design screens of phase 3 that are built, by part.
-parts="s05 s27 s29 s30 s31 s38 s62 s154 s155 s156 s157 s160 s161 s162 s163 s164 s08 s26 s28 s32 s33 s34 s35 s36 s158 s159 s187 s15 s53 s54 s55 s56 s57 s58 s59 s92 s93 s94 s95 s96 s97 s98 s173 s174 s175 s176"
+parts="s05 s27 s29 s30 s31 s38 s62 s154 s155 s156 s157 s160 s161 s162 s163 s164 s08 s26 s28 s32 s33 s34 s35 s36 s158 s159 s187 s15 s53 s54 s55 s56 s57 s58 s59 s92 s93 s94 s95 s96 s97 s98 s173 s174 s175 s176 s14 s60 s61 s63 s64 s65 s190 s191 s192 s193 s194 s195 s196 s197"
 while [ $# -gt 0 ]; do
   case $1 in
     --design) design=$2; shift 2 ;;

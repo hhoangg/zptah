@@ -21,6 +21,7 @@ struct ChatScreen: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
+                    if let reason = chat.unavailable { UnavailableBanner(reason: reason) }
                     if chat.hasOlder {
                         HStack(spacing: 8) {
                             Spinner(size: 16)
@@ -85,7 +86,7 @@ struct ChatScreen: View {
             .defaultScrollAnchor(chat.opensAtTop ? .top : .bottom)
             .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .top, spacing: 0) {
-                PageHeader(title: chat.ref.title, subtitle: chat.subtitle, action: (chat.ref.kind == .mono ? .info : .more, "Details", { store.path.append(.upcoming("Details")) }))
+                PageHeader(title: chat.unavailable == nil ? chat.ref.title : "Session", subtitle: chat.unavailable == nil ? chat.subtitle : nil, action: detailsAction)
                     .background { if acted == nil { HeaderFade() } }
                     .opacity(acted == nil ? 1 : 0.35)
             }
@@ -201,7 +202,19 @@ struct ChatScreen: View {
         }
     }
 
-    private func footer(_ proxy: ScrollViewProxy) -> some View {
+    /// A session's menu (S63); a Mono's details come with part 3.6.
+    private var detailsAction: (icon: IconName, label: String, run: () -> Void)? {
+        guard chat.unavailable == nil else { return nil }
+        if chat.ref.kind == .mono { return (.info, "Details", { store.path.append(.upcoming("Details")) }) }
+        guard let session = store.sessions.first(where: { $0.id == chat.ref.id }), store.sessionsBackend != nil else { return nil }
+        return (.more, "Session actions", { typing = false; store.sessionSheet = .actions(session) })
+    }
+
+    @ViewBuilder private func footer(_ proxy: ScrollViewProxy) -> some View {
+        if chat.unavailable != nil { BackToSessions(store: store) } else { bar(proxy) }
+    }
+
+    private func bar(_ proxy: ScrollViewProxy) -> some View {
         VStack(alignment: .trailing, spacing: 16) {
             if !atBottom || chat.jumpVisible {
                 GlassIconButton(icon: .arrowDown, label: "Go to the latest message") { scrollToEnd(proxy) }

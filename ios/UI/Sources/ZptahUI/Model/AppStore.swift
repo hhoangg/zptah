@@ -11,6 +11,15 @@ public final class AppStore {
     public var monos: [MonoSummary] = []
     public var sessions: [SessionSummary] = []
     public var folders: [SessionFolder] = []
+    public var projectList: [ProjectSummary] = []
+    public var sessionFilter = SessionFilter()
+    public var sessionSheet: SessionSheet?
+    /// The row whose Archive and Delete are swiped open.
+    public var swipedSession: String?
+    /// By project id.
+    public var olderSessions: [String: OlderSessions] = [:]
+    /// A new session opens as soon as it started. Kept on this phone.
+    public var opensNewSession = true
     public var inbox: [InboxItem] = []
     public var settings = SettingsSummary()
     /// True once the first load is done: until then an empty list means "not known yet", not "nothing".
@@ -76,7 +85,24 @@ public final class AppStore {
     }
 
     var badge: String? { Format.badge(inbox.count) }
-    var projects: [String] { Array(Set(sessions.map(\.project))).sorted() }
+    var projects: [String] { Array(Set(sessions.map(\.project) + projectList.map(\.name))).sorted() }
+
+    /// Why nothing about a session can be changed from here.
+    var sessionsBackend: (any SessionsBackend)? { backend as? any SessionsBackend }
+
+    /// Runs one change to the session list and says how it went.
+    func change(_ done: String, _ action: @escaping (any SessionsBackend) async throws -> Void) {
+        guard canAnswerNow, let backend = sessionsBackend else { toast = "\(computer.name) cannot be changed from here now"; return }
+        Task {
+            do {
+                try await action(backend)
+                succeeded = done
+                toast = done
+            } catch {
+                toast = error.localizedDescription
+            }
+        }
+    }
 
     public func open(_ chat: ChatRef) {
         marks.setUnread(false, chat)
@@ -181,6 +207,10 @@ public final class ChatStore: Identifiable {
     public var subtitle: String?
     public var isWorking = false
     public var error: String?
+    /// The computer will not show this conversation, and why.
+    public var unavailable: Unavailable?
+
+    public enum Unavailable: Hashable, Sendable { case notAvailable, notSelected }
     /// Opens at the first message instead of the last one.
     public var opensAtTop = false
     public var draft = ""

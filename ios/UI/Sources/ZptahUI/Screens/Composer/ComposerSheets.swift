@@ -136,6 +136,16 @@ struct CommandsSheet: View {
             chat.wantsKeyboard = true
             return close()
         }
+        if item.id == "folder" {
+            guard let session = store.sessions.first(where: { $0.id == chat.ref.id }) else { return close() }
+            close()
+            // One sheet goes before the next one comes.
+            Task {
+                try? await Task.sleep(for: .milliseconds(350))
+                store.sessionSheet = .edit(session)
+            }
+            return
+        }
         guard let composer = store.composer else { return }
         close()
         Task {

@@ -58,6 +58,7 @@ final class LinkBackend: Backend {
             }
             store.sessions = workspace.sessions
             store.folders = workspace.folders
+            store.projectList = workspace.projects
             store.inbox = workspace.inbox
             store.loaded = true
         }
@@ -157,6 +158,7 @@ final class LinkBackend: Backend {
         let subtitle = subtitle(chat, busy: link.busy)
         if chat.subtitle != subtitle { chat.subtitle = subtitle }
         if chat.error != link.error { chat.error = link.error }
+        if chat.unavailable != link.unavailable { chat.unavailable = link.unavailable }
     }
 
     private func subtitle(_ chat: ChatStore, busy: Bool) -> String? {

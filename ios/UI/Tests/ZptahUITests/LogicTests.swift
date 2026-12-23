@@ -96,7 +96,8 @@ final class SessionListTests: XCTestCase {
         let sections = SessionList.sections([session("inFolder"), session("today", hours: 2), session("waits", .needsYou), session("old", hours: 90), session("yesterday", hours: 20)], folders: [folder], filter: .init(), now: now, calendar: calendar)
         XCTAssertEqual(sections.map(\.id), ["needs-you", "folder:f", "today", "yesterday", "earlier"])
         XCTAssertEqual(sections.flatMap { $0.sessions.map(\.id) }, ["waits", "inFolder", "today", "yesterday", "old"])
-        XCTAssertEqual(sections[1].title, "Folder · folder")
+        XCTAssertEqual(sections[1].title, "Folder")
+        XCTAssertEqual(sections[1].suffix, "· folder")
         XCTAssertEqual(sections[1].count, "1 session")
     }
 

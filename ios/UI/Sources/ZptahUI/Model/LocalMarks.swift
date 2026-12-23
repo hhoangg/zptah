@@ -9,6 +9,12 @@ public struct LocalMarks {
 
     private static func key(_ chat: ChatRef) -> String { "\(chat.kind == .mono ? "mono" : "session")/\(chat.id)" }
 
+    /// The agents the session list leaves out, kept for every project.
+    var hiddenAgents: Set<String> {
+        get { Set(defaults?.stringArray(forKey: "zptah.hiddenAgents") ?? []) }
+        nonmutating set { defaults?.set(newValue.sorted(), forKey: "zptah.hiddenAgents") }
+    }
+
     func reactions(in chat: ChatRef) -> [String: String] {
         (defaults?.dictionary(forKey: "zptah.reactions") as? [String: [String: String]])?[Self.key(chat)] ?? [:]
     }

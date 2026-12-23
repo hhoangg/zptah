@@ -1,4 +1,5 @@
 import Foundation
+import ZptahUI
 
 struct TurnItem: Identifiable {
     let id: String
@@ -91,6 +92,8 @@ final class ChatModel: ObservableObject {
     @Published var approvals: [Approval] = []
     @Published var question: QuestionPrompt?
     @Published var error: String?
+    /// The computer will not show this conversation: it is not watched again.
+    @Published var unavailable: ChatStore.Unavailable?
     @Published var sending = false
 
     init(target: ChatTarget, app: AppModel) {
@@ -116,6 +119,10 @@ final class ChatModel: ObservableObject {
                     guard let self else { return }
                     if let frame { self.apply(frame) } else { self.closed(closed) }
                 })
+            } catch LinkError.Desktop(_, let code, _) where code == "not_found" || code == "not_selected" {
+                opening = false
+                unavailable = code == "not_selected" ? .notSelected : .notAvailable
+                self.error = nil
             } catch {
                 opening = false
                 guard wanted else { return }

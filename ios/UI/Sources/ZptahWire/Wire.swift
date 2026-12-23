@@ -11,12 +11,17 @@ public enum Wire {
         public var sessions: [SessionSummary] = []
         public var folders: [SessionFolder] = []
         public var inbox: [InboxItem] = []
+        public var projects: [ProjectSummary] = []
     }
 
     /// `workspace.list`
     public static func workspace(_ json: Object) -> Workspace {
         var result = Workspace()
         let projects = Dictionary(objects(json["projects"]).compactMap { project in string(project["id"]).map { ($0, string(project["name"]) ?? "") } }, uniquingKeysWith: { first, _ in first })
+
+        result.projects = objects(json["projects"]).compactMap { project in
+            string(project["id"]).map { ProjectSummary(id: $0, name: string(project["name"]) ?? "", branch: string(project["branch"])) }
+        }
 
         for json in objects(json["monos"]) {
             guard let id = string(json["id"]), let name = string(json["name"]) else { continue }
@@ -31,20 +36,9 @@ public enum Wire {
             }
         }
         for json in objects(json["sessions"]) {
-            guard let id = string(json["id"]) else { continue }
-            let title = string(json["title"]) ?? "Session"
-            let waiting = string(json["waiting"])
-            let target = (json["target"] as? Object).flatMap { string($0["kind"]) }
-            let session = SessionSummary(
-                id: id, title: title,
-                project: string(json["projectId"]).flatMap { projects[$0] } ?? "",
-                place: target == "codespace" || target == "sandbox" ? "cloud" : string(json["branch"]) ?? "",
-                // The computer does not say whether a quiet session finished or failed.
-                status: waiting != nil ? .needsYou : json["busy"] as? Bool == true ? .working : .idle,
-                at: date(json["updatedAt"]) ?? .distantPast,
-                context: context(json)
-            )
-            if let waiting {
+            guard let session = session(json, projects: projects) else { continue }
+            let title = session.title
+            if let waiting = string(json["waiting"]) {
                 let isQuestion = waiting == "question"
                 result.inbox.append(.waiting(.init(kind: isQuestion ? .question : .approval, chat: session.chat, title: title, subtitle: [session.project, isQuestion ? "Question" : "Approval"].filter { !$0.isEmpty }.joined(separator: " · "))))
             }
@@ -53,9 +47,29 @@ public enum Wire {
         }
         result.folders = objects(json["folders"]).compactMap { json in
             guard let id = string(json["id"]), let name = string(json["name"]) else { return nil }
-            return SessionFolder(id: id, name: name, sessionIds: json["sessionIds"] as? [String] ?? [])
+            return SessionFolder(id: id, name: name, sessionIds: json["sessionIds"] as? [String] ?? [], projectId: string(json["projectId"]) ?? "")
         }
         return result
+    }
+
+    /// One session card. `projects` names them by id.
+    static func session(_ json: Object, projects: [String: String]) -> SessionSummary? {
+        guard let id = string(json["id"]) else { return nil }
+        let target = (json["target"] as? Object).flatMap { string($0["kind"]) }
+        let cloud = target == "codespace" || target == "sandbox" ? target : nil
+        var session = SessionSummary(
+            id: id, title: string(json["title"]) ?? "Session",
+            project: string(json["projectId"]).flatMap { projects[$0] } ?? "",
+            place: cloud != nil ? "cloud" : string(json["branch"]) ?? "",
+            // The computer does not say whether a quiet session finished or failed.
+            status: string(json["waiting"]) != nil ? .needsYou : json["busy"] as? Bool == true ? .working : .idle,
+            at: date(json["updatedAt"]) ?? .distantPast,
+            context: context(json)
+        )
+        session.projectId = string(json["projectId"]) ?? ""
+        session.agent = string(json["harness"])
+        session.cloudKind = cloud
+        return session
     }
 
     /// `#rrggbb` and a mascot name; an older computer sends neither, and gets the first ones.

@@ -8,7 +8,7 @@ enum Samples {
     static let atlas = ChatRef(.mono, id: "sample-atlas", title: "Atlas")
     static let ghost = MonoLook(.ghost, MonoLook.yellow)
 
-    private static func ago(minutes: Double) -> Date { SampleBackend.now.addingTimeInterval(-minutes * 60) }
+    static func ago(minutes: Double) -> Date { SampleBackend.now.addingTimeInterval(-minutes * 60) }
 
     static let monos = [
         MonoSummary(id: pixel.id, name: "Pixel", look: ghost, line: "Wants to run npm install", activity: .needsYou, at: ago(minutes: 1)),
@@ -16,8 +16,12 @@ enum Samples {
         MonoSummary(id: atlas.id, name: "Atlas", look: MonoLook(.cat, MonoLook.green), line: "Your research notes are ready", activity: .unread(2), at: ago(minutes: 24)),
     ]
 
-    private static func session(_ id: String, _ title: String, _ project: String, _ place: String, _ status: SessionSummary.Status, _ minutes: Double) -> SessionSummary {
-        SessionSummary(id: "sample-\(id)", title: title, project: project, place: place, status: status, at: ago(minutes: minutes))
+    static func session(_ id: String, _ title: String, _ project: String, _ place: String, _ status: SessionSummary.Status, _ minutes: Double) -> SessionSummary {
+        var session = SessionSummary(id: "sample-\(id)", title: title, project: project, place: place, status: status, at: ago(minutes: minutes))
+        session.projectId = "p-\(project)"
+        session.agent = "claude"
+        if place == "cloud" { session.cloudKind = "sandbox" }
+        return session
     }
 
     static let sessions = [
@@ -42,7 +46,12 @@ enum Samples {
         session("copy", "Checkout copy", "storefront", "main", .done, 180),
     ]
 
-    static let folders = [SessionFolder(id: "sample-checkout", name: "Checkout redesign", sessionIds: ["sample-login", "sample-cart", "sample-copy"])]
+    static let folders = [SessionFolder(id: "sample-checkout", name: "Checkout redesign", sessionIds: ["sample-login", "sample-cart", "sample-copy"], projectId: "p-storefront")]
+
+    static let projects = [
+        ProjectSummary(id: "p-storefront", name: "storefront", branch: "main"), ProjectSummary(id: "p-notes-app", name: "notes-app", branch: "main"),
+        ProjectSummary(id: "p-infra", name: "infra", branch: "main"),
+    ]
 
     static let inbox: [InboxItem] = [
         .approval(ApprovalRequest(

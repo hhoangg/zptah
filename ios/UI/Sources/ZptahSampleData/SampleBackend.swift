@@ -24,6 +24,7 @@ public final class SampleBackend: Backend {
     var openChats: [ChatStore] { Array(chats.values) }
     /// What a chat shows when a design screen asks for a particular state.
     var setups: [ChatRef: (ChatStore) -> Void] = [:]
+    var sessionOptions = SessionOptions.plain
     /// The screen being shown, such as "s164".
     var screen: String?
     public private(set) var sent: [String] = []
@@ -50,6 +51,7 @@ public final class SampleBackend: Backend {
         store.monos = Samples.monos
         store.sessions = scenario == .homeFrame ? Samples.homeSessions : Samples.sessions
         store.folders = scenario == .homeFrame ? [] : Samples.folders
+        store.projectList = Samples.projects
         store.inbox = Samples.inbox
         store.settings = Samples.settings
     }
