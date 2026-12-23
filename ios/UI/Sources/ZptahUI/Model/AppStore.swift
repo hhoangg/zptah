@@ -134,6 +134,13 @@ public final class AppStore {
         case chief(ChiefRoute)
         case approvals(ApprovalsRoute)
         case sessions(SessionsRoute)
+        case vault(VaultRoute)
+        case files(FilesRoute)
+        case changes(ChangesRoute)
+        case terminal(TerminalRoute)
+        case cloud(CloudRoute)
+        case computerSettings(ComputerSettingsRoute)
+        case preferences(PreferencesRoute)
         /// Designed, not built yet: a later phase adds the page.
         case upcoming(String)
     }

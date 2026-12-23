@@ -472,7 +472,7 @@ fn session_refuses_methods_outside_the_allow_list() {
         "terminal.open",
         "mono.delete",
         "device.enroll",
-        "project.gitAction",
+        "vault.reveal",
         "not.a.method",
     ] {
         assert_eq!(
@@ -716,7 +716,10 @@ fn app_methods_exist_in_the_registry_with_an_allowed_class() {
     }
     // In the registry and open to a web device, but not part of the phone: the list alone keeps them out.
     for method in [
+        // Need a passkey ticket, which the app cannot get.
         "vault.reveal",
+        "vault.remove",
+        "device.confirm",
         "workflows.list",
         "mono.delete",
         "mono.saveFile",

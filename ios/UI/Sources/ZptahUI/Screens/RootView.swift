@@ -43,6 +43,13 @@ public struct RootView: View {
                 case .chief(let page): ChiefDestination(store: store, route: page)
                 case .approvals(let page): ApprovalsDestination(store: store, route: page)
                 case .sessions(let page): SessionsDestination(store: store, route: page)
+                case .vault(let page): VaultDestination(store: store, route: page)
+                case .files(let page): FilesDestination(store: store, route: page)
+                case .changes(let page): ChangesDestination(store: store, route: page)
+                case .terminal(let page): TerminalDestination(store: store, route: page)
+                case .cloud(let page): CloudDestination(store: store, route: page)
+                case .computerSettings(let page): ComputerSettingsDestination(store: store, route: page)
+                case .preferences(let page): PreferencesDestination(store: store, route: page)
                 case .upcoming(let title): UpcomingScreen(title: title)
                 }
             }

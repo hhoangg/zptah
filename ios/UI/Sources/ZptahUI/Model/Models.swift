@@ -72,6 +72,11 @@ public struct SessionSummary: Identifiable, Hashable, Sendable {
     /// How full its context is, once the computer knows.
     public var context: ContextUse?
     public var projectId = ""
+    /// Set when the session works in another worktree than the project's folder.
+    public var worktreePath: String?
+    public var branch = ""
+    /// Where its files and changes are read.
+    public var projectRef: ProjectRef { ProjectRef(projectId: projectId, worktreePath: worktreePath, name: project, branch: branch) }
     /// The agent it runs on: "claude", "codex", …
     public var agent: String?
     /// "sandbox" or "codespace" for a session that runs in the cloud.

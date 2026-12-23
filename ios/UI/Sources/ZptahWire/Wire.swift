@@ -70,6 +70,8 @@ public enum Wire {
             context: context(json)
         )
         session.projectId = string(json["projectId"]) ?? ""
+        session.branch = string(json["branch"]) ?? ""
+        session.worktreePath = string(json["worktreePath"])
         session.agent = string(json["harness"])
         session.cloudKind = cloud
         return session
