@@ -31,7 +31,7 @@ struct MetricsSheet: View {
     @ViewBuilder private func group(_ lines: [Line?]) -> some View {
         let shown = lines.compactMap { $0 }
         if !shown.isEmpty {
-            RowGroup(shown, id: \.self) { line in ListRow(icon: line.icon, title: line.title, value: line.value, trailing: .none) }
+            RowGroup(shown, id: \.self, fill: Tone.raised) { line in ListRow(icon: line.icon, title: line.title, value: line.value, trailing: .none) }
         }
     }
 }
@@ -48,9 +48,9 @@ struct LinkSheet: View {
                 Icon(.external, size: 28)
                     .frame(width: 64, height: 64)
                     .background(Tone.raised, in: Circle())
-                    .padding(.top, 12)
-                Text("Open this link?").type(.title).padding(.top, 20).accessibilityAddTraits(.isHeader)
-                Text("It opens in your browser, outside zptah.").type(.body, Tone.soft).padding(.top, 6).multilineTextAlignment(.center)
+                    .padding(.top, 18)
+                Text("Open this link?").type(.title).padding(.top, 16).accessibilityAddTraits(.isHeader)
+                Text("It opens in your browser, outside zptah.").type(.body, Tone.soft).padding(.top, 10).multilineTextAlignment(.center)
                 VStack(spacing: 0) {
                     ListRow(icon: .globe, title: url.host() ?? url.absoluteString, subtitle: Self.shown(url), trailing: .none)
                     if url.scheme?.lowercased() == "http" {
@@ -58,8 +58,8 @@ struct LinkSheet: View {
                         ListRow(icon: .warning, title: "Not encrypted", subtitle: "This address starts with http", iconColor: Tone.warning, trailing: .none)
                     }
                 }
-                .background(Tone.raised.opacity(0.7), in: RoundedRectangle(cornerRadius: Metric.groupRadius, style: .continuous))
-                .padding(.top, 16)
+                .background(Tone.raised, in: RoundedRectangle(cornerRadius: Metric.groupRadius, style: .continuous))
+                .padding(.top, 20)
                 Button { UIApplication.shared.open(url); onDone() } label: { HStack(spacing: 8) { Icon(.external, size: 18); Text("Open link") } }
                     .buttonStyle(PillButtonStyle(height: 50))
                     .padding(.top, 16)
@@ -123,7 +123,7 @@ struct ChatSheetView: View {
         case .link: 500
         case .commands: 716
         case .context: 560
-        case .model: 766
+        case .model: 772
         case .wake: 520
         default: 420
         }

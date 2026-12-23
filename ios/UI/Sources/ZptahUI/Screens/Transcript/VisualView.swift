@@ -27,10 +27,10 @@ struct VisualView: View {
         switch node {
         case .group(.card, let children):
             return AnyView(
-                stack(children)
-                    .padding(16)
+                stack(children, spacing: 16)
+                    .padding(EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16))
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Tone.surface, in: RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous))
+                    .background(Tone.surface, in: RoundedRectangle(cornerRadius: Metric.groupRadius, style: .continuous))
             )
         case .group(.column, let children):
             return AnyView(stack(children))
@@ -38,11 +38,12 @@ struct VisualView: View {
             // A row of figures sits in from the card's edge.
             let figures = children.allSatisfy { if case .stat = $0 { true } else { false } }
             return AnyView(
-                HStack(alignment: .top, spacing: 12) {
+                HStack(alignment: .top, spacing: figures ? 27 : 12) {
                     ForEach(Array(children.enumerated()), id: \.offset) { _, child in content(child).frame(maxWidth: .infinity, alignment: .leading) }
                 }
                 .padding(.horizontal, figures ? 14 : 0)
-                .padding(.vertical, figures ? 8 : 0)
+                .padding(.top, figures ? 17 : 0)
+                .padding(.bottom, figures ? 10 : 0)
             )
         case .group(.grid(let columns), let children):
             return AnyView(
@@ -84,6 +85,8 @@ struct VisualView: View {
                 Button(label) { onEvent?(handler, .none) }
                     .buttonStyle(PillButtonStyle(height: 50))
                     .disabled(disabled || onEvent == nil)
+                    .padding(.top, 6)
+                    .padding(.bottom, 8)
             )
         case .toggle(let label, let value, let handler):
             return AnyView(
@@ -122,6 +125,8 @@ struct VisualView: View {
                         .accessibilityAddTraits(index == selected ? .isSelected : [])
                     }
                 }
+                .padding(3)
+                .padding(.top, -6)
             )
         case .flow(let graph, let title):
             return AnyView(
@@ -135,8 +140,8 @@ struct VisualView: View {
         }
     }
 
-    private func stack(_ children: [VisualNode]) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+    private func stack(_ children: [VisualNode], spacing: CGFloat = 14) -> some View {
+        VStack(alignment: .leading, spacing: spacing) {
             ForEach(Array(children.enumerated()), id: \.offset) { _, child in content(child) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -162,13 +167,13 @@ private struct StatView: View {
                     Text(value).type(.title, color)
                     Text(detail).type(.caption, Tone.muted)
                 } else {
-                    Text(label).type(.meta, Tone.soft)
-                    Text(value).type(.display, color)
+                    Text(label).type(.meta, Tone.muted)
+                    Text(value).type(.number, color)
                 }
             }
             if let delta {
                 Spacer(minLength: 0)
-                StatusPill(text: delta, style: delta.hasPrefix("-") || delta.hasPrefix("−") ? .danger : .success).padding(.bottom, 6)
+                StatusPill(text: delta, style: delta.hasPrefix("-") || delta.hasPrefix("−") ? .danger : .success).padding(.bottom, 5)
             }
         }
         .accessibilityElement(children: .combine)
@@ -184,7 +189,7 @@ private struct ChartView: View {
     var body: some View {
         let top = max(series.flatMap(\.values).max() ?? 1, 0.000001)
         let tall = CGFloat(min(max(height, 60), 320))
-        VStack(spacing: 8) {
+        VStack(spacing: 7) {
             if type == "bar" {
                 HStack(alignment: .bottom, spacing: 13) {
                     ForEach(0..<count, id: \.self) { index in
@@ -225,6 +230,7 @@ private struct ChartView: View {
                 }
             }
         }
+        .padding(.horizontal, 4)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(series.map { one in "\(one.label): " + zip(labels, one.values).map { "\($0) \(VisualView.number($1))" }.joined(separator: ", ") }.joined(separator: ". "))
     }
@@ -331,7 +337,7 @@ private struct SliderPart: View {
     }
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 3) {
             HStack {
                 Text(label).type(.meta, Tone.soft)
                 Spacer()

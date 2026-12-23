@@ -45,7 +45,7 @@ struct Composer: View {
                         field
                         if !expanded { trailing(micWidth: 48) }
                     }
-                    .frame(minHeight: expanded ? 44 : 52)
+                    .frame(minHeight: expanded ? 0 : 52)
                     if expanded { controls }
                 }
             }
@@ -60,7 +60,8 @@ struct Composer: View {
             .focused(focus)
             .type(.body)
             .tint(Tone.accent)
-            .padding(.vertical, expanded ? 10 : 14.5)
+            .padding(.top, expanded ? (attachments.isEmpty ? 14.5 : 12.5) : 14.5)
+            .padding(.bottom, expanded ? 12.5 : 14.5)
             .padding(.leading, expanded ? 17 : 2)
             .padding(.trailing, expanded ? 17 : 0)
             .accessibilityLabel(placeholder)
@@ -70,7 +71,7 @@ struct Composer: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(attachments) { file in
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         Icon(file.isImage ? .image : .file, size: 18).foregroundStyle(Tone.soft)
                         Text(file.name).type(.labelRegular).lineLimit(1).truncationMode(.middle).frame(maxWidth: 160).fixedSize()
                         Button { onRemove(file) } label: {
@@ -79,27 +80,28 @@ struct Composer: View {
                         .buttonStyle(PressableStyle())
                         .accessibilityLabel("Remove \(file.name)")
                     }
-                    .padding(.leading, 11)
-                    .padding(.trailing, 7)
+                    .padding(.leading, 10)
+                    .padding(.trailing, 5)
                     .frame(height: 44)
                     .background(Tone.raised, in: RoundedRectangle(cornerRadius: Metric.wellRadius, style: .continuous))
                 }
             }
-            .padding(.horizontal, 13)
+            .padding(.horizontal, 14)
         }
-        .padding(.top, 13)
+        .padding(.top, 14)
     }
 
     private var controls: some View {
-        HStack(spacing: 4) {
-            sideButton(.add, "Add", width: 36, action: onAttach)
+        HStack(spacing: 6) {
+            sideButton(.add, "Add", width: 36, height: 36, action: onAttach)
             if let model {
                 Button(action: onModel) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 4) {
                         Text(model).type(.metaMedium).lineLimit(1)
                         Icon(.chevronDown, size: 14).foregroundStyle(Tone.muted)
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.leading, 12)
+                    .padding(.trailing, 10)
                     .frame(height: 32)
                     .background(Tone.raised, in: Capsule())
                 }
@@ -111,7 +113,7 @@ struct Composer: View {
                 Button(action: onModel) {
                     HStack(spacing: 4) {
                         Icon(.shield, size: 14)
-                        Text(access).type(.metaMedium).lineLimit(1)
+                        Text(access).type(.metaMedium).lineLimit(1).fixedSize()
                     }
                     .padding(.horizontal, 10)
                     .frame(height: 32)
@@ -120,24 +122,25 @@ struct Composer: View {
                 .buttonStyle(PressableStyle())
                 .accessibilityLabel("Access, \(access)")
             }
-            Spacer(minLength: 0)
-            trailing(micWidth: 36)
+            trailing(micWidth: 36, height: 36)
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-        .padding(.leading, 7)
-        .padding(.bottom, 1)
+        .padding(.leading, 8)
+        .padding(.trailing, 2)
+        .padding(.bottom, 10)
     }
 
-    private func trailing(micWidth: CGFloat) -> some View {
+    private func trailing(micWidth: CGFloat, height: CGFloat = 52) -> some View {
         HStack(alignment: .bottom, spacing: 0) {
-            if let onDictate { sideButton(.mic, "Dictate", width: micWidth, action: onDictate) }
+            if let onDictate { sideButton(.mic, "Dictate", width: micWidth, height: height, action: onDictate) }
             let stops = isWorking && !canSend
             Button(action: stops ? onStop : onSend) {
                 Icon(stops ? .stop : .arrowUp, size: 20)
                     .foregroundStyle(stops || canSend ? Tone.inverse : Tone.muted)
                     .frame(width: 36, height: 36)
                     .background(stops || canSend ? Tone.inverseSurface : Tone.raised, in: Circle())
-                    .frame(width: 48, height: 52)
+                    .frame(width: 48, height: height)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle())
@@ -147,9 +150,9 @@ struct Composer: View {
         }
     }
 
-    private func sideButton(_ icon: IconName, _ label: String, width: CGFloat, action: @escaping () -> Void) -> some View {
+    private func sideButton(_ icon: IconName, _ label: String, width: CGFloat, height: CGFloat = 52, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Icon(icon).foregroundStyle(Tone.soft).frame(width: width, height: 52).contentShape(Rectangle())
+            Icon(icon).foregroundStyle(Tone.soft).frame(width: width, height: height).contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())
         .accessibilityLabel(label)

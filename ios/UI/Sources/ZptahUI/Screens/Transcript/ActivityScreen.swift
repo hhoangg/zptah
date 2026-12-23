@@ -17,9 +17,9 @@ struct ActivityScreen: View {
     var body: some View {
         Page(title: "Activity", subtitle: activity.subtitle) {
             Button { showsSteps.toggle() } label: {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     Icon(showsSteps ? .chevronDown : .chevronRight, size: 18).foregroundStyle(Tone.muted)
-                    Text(activity.headline).type(.row, Tone.soft)
+                    Text(activity.headline).type(.label, Tone.soft)
                     Spacer(minLength: 0)
                 }
                 .frame(minHeight: 36)
@@ -27,10 +27,11 @@ struct ActivityScreen: View {
             }
             .buttonStyle(PressableStyle())
             .disabled(activity.steps.isEmpty)
+            .padding(.top, 2)
             if showsSteps, !activity.steps.isEmpty { StepList(steps: activity.steps).padding(.bottom, 4) }
 
             if !activity.files.isEmpty {
-                label("Changed \(Format.plural(activity.changedFiles ?? activity.files.count, "file"))")
+                label("Changed \(Format.plural(activity.changedFiles ?? activity.files.count, "file"))", top: 6)
                 VStack(spacing: 8) {
                     ForEach(activity.files, id: \.path) { DiffCard(file: $0) }
                 }
@@ -42,7 +43,7 @@ struct ActivityScreen: View {
                 }
             }
             if let preview = activity.preview {
-                label("Opened the preview")
+                label("Opened the preview", top: 14)
                 PreviewCard(store: store, preview: preview)
             }
             if activity.files.isEmpty, activity.commands.isEmpty {
@@ -55,7 +56,7 @@ struct ActivityScreen: View {
                 .buttonStyle(RowButtonStyle())
                 .background(Tone.surface)
                 .clipShape(RoundedRectangle(cornerRadius: Metric.groupRadius, style: .continuous))
-                .padding(.top, 16)
+                .padding(.top, 12)
             }
         }
         .bottomSheet(item: $metrics, height: ChatSheetView.height) { sheet in
@@ -63,8 +64,8 @@ struct ActivityScreen: View {
         }
     }
 
-    private func label(_ text: String) -> some View {
-        Text(text).type(.meta, Tone.muted).padding(.horizontal, 4).padding(.top, 14).padding(.bottom, 8).accessibilityAddTraits(.isHeader)
+    private func label(_ text: String, top: CGFloat = 12) -> some View {
+        Text(text).type(.metaMedium, Tone.muted).padding(.horizontal, 4).padding(.top, top).padding(.bottom, 8).accessibilityAddTraits(.isHeader)
     }
 
     private func summary(_ turn: TurnMetrics) -> String {
@@ -78,28 +79,31 @@ private struct DiffCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                Icon(.code, size: 18).foregroundStyle(Tone.soft)
-                Text(file.path).type(.label).lineLimit(1).truncationMode(.middle)
+            HStack(spacing: 8) {
+                Icon(.code, size: 18).foregroundStyle(Tone.muted)
+                Text(file.path).type(.metaMedium).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
-                Text("+\(file.added)  −\(file.removed)").type(.meta, Tone.muted)
+                Text("+\(file.added) −\(file.removed)").type(.codeSmall, Tone.muted)
             }
             .padding(.horizontal, 14)
             .frame(minHeight: 40)
-            ForEach(Array(file.lines.enumerated()), id: \.offset) { _, line in
-                HStack(spacing: 8) {
-                    Text("\(line.number)").type(.code, Tone.muted).frame(width: 22, alignment: .leading)
-                    Text(sign(line.kind) + " " + line.text).type(.code, color(line.kind)).lineLimit(1)
-                    Spacer(minLength: 0)
+            VStack(spacing: 1) {
+                ForEach(Array(file.lines.enumerated()), id: \.offset) { _, line in
+                    HStack(spacing: 0) {
+                        Text("\(line.number)").type(.codeSmall, Tone.muted).frame(minWidth: 15, alignment: .leading).padding(.trailing, 11)
+                        Text(sign(line.kind)).type(.codeSmall, color(line.kind)).frame(width: 8, alignment: .leading).padding(.trailing, 6)
+                        Text(line.text).type(.codeSmall, color(line.kind)).lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 20)
+                    .background(fill(line.kind))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Line \(line.number), \(line.kind == .added ? "added" : line.kind == .removed ? "removed" : "unchanged"): \(line.text)")
                 }
-                .padding(.horizontal, 8)
-                .frame(minHeight: 21)
-                .background(fill(line.kind))
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Line \(line.number), \(line.kind == .added ? "added" : line.kind == .removed ? "removed" : "unchanged"): \(line.text)")
             }
         }
-        .padding(.bottom, 8)
+        .padding(.bottom, 10)
         .background(Tone.surface)
         .clipShape(RoundedRectangle(cornerRadius: Metric.wellRadius, style: .continuous))
     }
@@ -122,18 +126,26 @@ private struct PreviewCard: View {
                     .clipShape(RoundedRectangle(cornerRadius: Metric.wellRadius, style: .continuous))
                     .accessibilityLabel("The preview")
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(preview.address).type(.meta, Tone.soft).lineLimit(1).truncationMode(.middle)
-                Text(preview.note).type(.meta, Tone.muted)
+                Text(preview.note).type(.caption, Tone.muted)
                 if let ref = preview.image {
-                    Button("View image") { store.path.append(.transcript(.image(ref))) }
-                        .buttonStyle(PillButtonStyle(variant: .secondary, height: 32, fillsWidth: false))
-                        .padding(.top, 14)
+                    Button { store.path.append(.transcript(.image(ref))) } label: {
+                        Text("View image").type(.metaMedium)
+                            .frame(minWidth: 120, minHeight: 32)
+                            .background(Tone.raised, in: Capsule())
+                            .touchTarget(height: 32)
+                    }
+                    .buttonStyle(PressableStyle())
+                    .padding(.top, 30)
                 }
             }
+            .padding(.top, 4)
+            .frame(maxHeight: .infinity, alignment: .top)
             Spacer(minLength: 0)
         }
         .padding(12)
+        .fixedSize(horizontal: false, vertical: true)
         .background(Tone.surface, in: RoundedRectangle(cornerRadius: Metric.groupRadius, style: .continuous))
         .task {
             guard let ref = preview.image, let file = try? await store.transcript?.file(ref, asset: "thumbnail") else { return }

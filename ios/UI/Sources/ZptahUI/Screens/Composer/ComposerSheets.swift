@@ -11,7 +11,7 @@ struct CommandsSheet: View {
 
     var body: some View {
         SheetScaffold(title: "Skills and commands", onDone: close) {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 18) {
                 HStack(spacing: 10) {
                     Icon(.search, size: 18).foregroundStyle(Tone.muted)
                     TextField("", text: $search, prompt: Text("Search skills").foregroundStyle(Tone.muted))
@@ -23,7 +23,7 @@ struct CommandsSheet: View {
                 .padding(.horizontal, 16)
                 .frame(minHeight: 44)
                 .background(Tone.surface, in: Capsule())
-                .padding(.top, 8)
+                .padding(.bottom, -2)
 
                 if let failed {
                     Text(failed).type(.meta, Tone.danger)
@@ -155,10 +155,9 @@ struct ContextSheet: View {
         SheetScaffold(title: "Context", onDone: close) {
             if let context = chat.context {
                 VStack(alignment: .leading, spacing: 0) {
-                    Color.clear.frame(height: 6)
                     let tint = context.ratio >= 0.8 ? Tone.warning : Tone.text
                     HStack(alignment: .firstTextBaseline) {
-                        Text("\(context.percent)%").type(.title, tint)
+                        Text("\(context.percent)%").type(.number, tint)
                         Spacer()
                         Text("\(ContextUse.tokens(context.used)) of \(ContextUse.tokens(context.threshold)) tokens").type(.meta, Tone.muted)
                     }
@@ -168,9 +167,9 @@ struct ContextSheet: View {
                         }
                     }
                     .frame(height: 8)
-                    .padding(.top, 8)
+                    .padding(.top, 10)
                     .accessibilityHidden(true)
-                    if let hint = context.hint { Text(hint).type(.labelRegular, Tone.soft).padding(.top, 12) }
+                    if let hint = context.hint { Text(hint).type(.labelRegular, Tone.soft).padding(.top, 16) }
                     RowGroup([0, 1], id: \.self) { row in
                         Button { row == 0 ? compact() : handoff() } label: {
                             ListRow(
@@ -182,9 +181,9 @@ struct ContextSheet: View {
                         .buttonStyle(RowButtonStyle())
                     }
                     .disabled(!canSend || working || chat.isWorking)
-                    .padding(.top, 16)
+                    .padding(.top, 18)
                     if let window = context.compactWindow {
-                        Text("Auto-compact this session at").type(.metaMedium, Tone.muted).padding(.horizontal, 4).padding(.top, 16).padding(.bottom, 8)
+                        Text("Auto-compact this session at").type(.metaMedium, Tone.muted).padding(.horizontal, 4).padding(.top, 18).padding(.bottom, 8)
                         Segmented(
                             options: [("standard", ContextUse.tokens(window == "standard" ? context.threshold : 400_000)), ("full", ContextUse.tokens(context.window))],
                             selected: window
@@ -237,14 +236,13 @@ struct ModelSheet: View {
     var body: some View {
         SheetScaffold(title: "Model", onDone: close) {
             if let catalog = chat.catalog {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 18) {
                     accounts(catalog)
                     models(catalog)
                     efforts(catalog)
                     options(catalog)
                     if catalog.usableAccounts.count > 1 { Text("Switching accounts opens a new chat.").type(.meta, Tone.muted).padding(.horizontal, 4) }
                 }
-                .padding(.top, 8)
                 .disabled(!canSend)
             } else {
                 HStack(spacing: 8) {
@@ -378,18 +376,18 @@ struct WakeSheet: View {
                     .foregroundStyle(Tone.warning)
                     .frame(width: 64, height: 64)
                     .background(Tone.warningFill, in: Circle())
-                    .padding(.top, 8)
-                Text(resumes ? "Resume this session?" : "Send this message?").type(.title).accessibilityAddTraits(.isHeader).padding(.top, 20)
+                    .padding(.top, 18)
+                Text(resumes ? "Resume this session?" : "Send this message?").type(.title).accessibilityAddTraits(.isHeader).padding(.top, 16)
                 Text("The instance is stopped. \(resumes ? "Resuming" : "Sending") wakes it, and it bills until it stops.")
-                    .type(.body, Tone.soft).multilineTextAlignment(.center).padding(.top, 8)
+                    .type(.body, Tone.soft).multilineTextAlignment(.center).padding(.top, 10)
                 HStack(spacing: 12) {
                     Icon(.cloud)
-                    Text(request.instance).type(.label).frame(maxWidth: .infinity, alignment: .leading)
-                    if let price = request.price { Text(price).type(.meta, Tone.muted) }
+                    Text(request.instance).type(.row).frame(maxWidth: .infinity, alignment: .leading)
+                    if let price = request.price { Text(price).type(.labelRegular, Tone.muted) }
                 }
                 .padding(.horizontal, 16)
                 .frame(minHeight: 54)
-                .background(Tone.surface, in: RoundedRectangle(cornerRadius: Metric.bannerRadius, style: .continuous))
+                .background(Tone.raised, in: RoundedRectangle(cornerRadius: Metric.groupRadius, style: .continuous))
                 .padding(.top, 20)
                 Button(resumes ? "Resume and wake" : "Send and wake", action: confirm)
                     .buttonStyle(PillButtonStyle(height: 50))

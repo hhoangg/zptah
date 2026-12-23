@@ -30,6 +30,7 @@ struct ImageScreen: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
+            .background(Tone.sheet)
             .clipShape(RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous).strokeBorder(Tone.border, lineWidth: 1))
             .gesture(MagnifyGesture().onChanged { pinched = $0.magnification }.onEnded { _ in set(zoom * pinched); pinched = 1 })
@@ -37,10 +38,11 @@ struct ImageScreen: View {
                 offset.width += dragged.width; offset.height += dragged.height; dragged = .zero
             })
             .onTapGesture(count: 2) { set(1) }
+            .padding(.top, 2)
             .padding(.bottom, 16)
             if image != nil { toolbar }
         } footer: {
-            Color.clear.frame(height: 66)
+            Color.clear.frame(height: 79)
         }
         .task {
             do {

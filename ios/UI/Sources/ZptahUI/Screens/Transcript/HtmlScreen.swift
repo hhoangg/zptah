@@ -32,7 +32,7 @@ struct HtmlScreen: View {
             .padding(.bottom, 14)
             if let page, !page.assets.isEmpty { bar(page) }
         } footer: {
-            Color.clear.frame(height: 66)
+            Color.clear.frame(height: 33)
         }
         .bottomSheet(isPresented: $showsImages, height: 520) { imagesSheet }
         .fullScreenCover(isPresented: $fullScreen) {
@@ -88,11 +88,15 @@ struct HtmlScreen: View {
     private func bar(_ page: FileContent) -> some View {
         Button { showsImages = true } label: {
             HStack(spacing: 0) {
-                Icon(.image).frame(maxWidth: .infinity)
-                Text("Images (\(page.assets.count))").type(.label).frame(maxWidth: .infinity)
-                Text("\(ready()) ready").type(.label, Tone.muted).frame(maxWidth: .infinity)
-                Text("Show").type(.label, Tone.accent).frame(maxWidth: .infinity)
+                Icon(.image)
+                Spacer(minLength: 8)
+                Text("Images (\(page.assets.count))").type(.label)
+                Spacer(minLength: 8)
+                Text("\(ready()) ready").type(.label, Tone.muted)
+                Spacer(minLength: 8)
+                Text("Show").type(.label, Tone.accent)
             }
+            .padding(.horizontal, 20)
             .frame(minHeight: 52)
             .background(Tone.surface, in: Capsule())
             .contentShape(Capsule())
@@ -104,8 +108,8 @@ struct HtmlScreen: View {
     private var imagesSheet: some View {
         SheetScaffold(title: "Images in this page", onDone: { showsImages = false }) {
             VStack(spacing: 14) {
-                RowGroup(page?.assets ?? [], id: \.self) { asset in pictureRow(asset) }
-                RowGroup(["copy", "download", "full"], id: \.self) { action in
+                RowGroup(page?.assets ?? [], id: \.self, fill: Tone.raised) { asset in pictureRow(asset) }
+                RowGroup(["copy", "download", "full"], id: \.self, fill: Tone.raised) { action in
                     Button {
                         switch action {
                         case "copy": UIPasteboard.general.string = ref.path; store.toast = "Path copied"; showsImages = false

@@ -25,7 +25,7 @@ struct Page<Content: View, Footer: View>: View {
             } else {
                 VStack(alignment: .leading, spacing: 0) { content }
                     .padding(.horizontal, Metric.margin)
-                    .padding(.top, 5)
+                    .padding(.top, 10)
                     .frame(maxWidth: 640, maxHeight: .infinity, alignment: .top)
                     .frame(maxWidth: .infinity)
             }

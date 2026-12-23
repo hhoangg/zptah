@@ -8,8 +8,11 @@ struct MarkdownView: View {
     var onDiagram: ((String) -> Void)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(MarkdownBlock.parse(text).enumerated()), id: \.offset) { _, block in view(block) }
+        let blocks = MarkdownBlock.parse(text)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                view(block).padding(.top, index == 0 ? 0 : Self.space(before: block, after: blocks[index - 1]))
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -18,13 +21,17 @@ struct MarkdownView: View {
         switch block {
         case .heading(let level, let text):
             Text(Self.inline(text)).type(level <= 2 ? .title : .headline)
-                .padding(.top, 6)
                 .accessibilityAddTraits(.isHeader)
         case .paragraph(let text):
             Text(Self.inline(text)).type(.body, color).textSelection(.enabled)
         case .item(let marker, let depth, let text):
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(marker).type(.body, Tone.muted)
+            HStack(alignment: marker == "•" ? .top : .firstTextBaseline, spacing: 11) {
+                if marker == "•" {
+                    // The design draws the bullet as a small dot in the middle of the first line.
+                    Circle().fill(Tone.muted).frame(width: 5, height: 5).padding(.top, 9).accessibilityHidden(true)
+                } else {
+                    Text(marker).type(.body, Tone.muted)
+                }
                 Text(Self.inline(text)).type(.body, color).textSelection(.enabled)
             }
             .padding(.leading, 4 + CGFloat(depth) * 16)
@@ -57,6 +64,15 @@ struct MarkdownView: View {
             .background(Tone.surface, in: RoundedRectangle(cornerRadius: Metric.wellRadius, style: .continuous))
         case .rule:
             Rectangle().fill(Tone.border).frame(height: 1)
+        }
+    }
+
+    private static func space(before block: MarkdownBlock, after previous: MarkdownBlock) -> CGFloat {
+        switch (previous, block) {
+        case (_, .heading): 18
+        case (.item, .item), (.heading, .item): 8
+        case (.item, .code), (.paragraph, .code): 16
+        default: 10
         }
     }
 

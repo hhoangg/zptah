@@ -26,6 +26,11 @@ public struct TypeStyle: Equatable, Sendable {
     public static let micro = TypeStyle(size: 11, lineHeight: 14, weight: .medium, relativeTo: .caption2)
     public static let code = TypeStyle(size: 13, lineHeight: 19, weight: .regular, relativeTo: .footnote, monospaced: true)
 
+    /// `App/codes`: diff lines and the figures beside a step.
+    public static let codeSmall = TypeStyle(size: 12, lineHeight: 17, weight: .regular, relativeTo: .caption, monospaced: true)
+    /// The large figure of a visual and of the context sheet.
+    public static let number = TypeStyle(size: 28, lineHeight: 34, weight: .semibold, relativeTo: .title)
+
     var fontWeight: Font.Weight {
         switch weight {
         case .regular: .regular

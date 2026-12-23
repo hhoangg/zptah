@@ -9,10 +9,12 @@ struct Banner: View {
     let subtitle: String
     let style: Style
     var action: String?
+    /// In place of the style's colour.
+    var iconColor: Color?
 
     var body: some View {
         HStack(spacing: 12) {
-            Icon(icon).foregroundStyle(color)
+            Icon(icon).foregroundStyle(iconColor ?? color)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).type(.label)
                 Text(subtitle).type(.meta, Tone.soft)

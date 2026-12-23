@@ -13,13 +13,13 @@ struct SheetScaffold<Content: View>: View {
                 Text(title).type(.headline).lineLimit(1).padding(.horizontal, 56).accessibilityAddTraits(.isHeader)
                 HStack {
                     Spacer()
-                    Button(action: onDone) { Text(done).type(.label, Tone.accent).touchTarget(height: 20) }.buttonStyle(PressableStyle())
+                    Button(action: onDone) { Text(done).type(.button, Tone.accent).touchTarget(height: 20) }.buttonStyle(PressableStyle())
                 }
             }
             .padding(.horizontal, Metric.margin)
-            .padding(.bottom, 14)
+            .frame(minHeight: 52)
             ScrollView {
-                content.padding(.horizontal, Metric.margin).padding(.bottom, 24)
+                content.padding(.horizontal, Metric.margin).padding(.top, 8).padding(.bottom, 24)
             }
             .scrollBounceBehavior(.basedOnSize)
         }
@@ -65,8 +65,9 @@ private struct BottomSheetHost<Content: View>: View {
                 if shown {
                     VStack(spacing: 0) {
                         Capsule().fill(Tone.faint).frame(width: 36, height: 5)
-                            .frame(maxWidth: .infinity, minHeight: 28)
-                            .contentShape(Rectangle())
+                            .padding(.top, 9)
+                            .frame(maxWidth: .infinity, minHeight: 18, maxHeight: 18, alignment: .top)
+                            .contentShape(Rectangle().inset(by: -8))
                             .gesture(DragGesture().onChanged { drag = max(0, $0.translation.height) }.onEnded { value in
                                 if value.translation.height > 80 || value.predictedEndTranslation.height > 200 { close() } else { withAnimation { drag = 0 } }
                             })

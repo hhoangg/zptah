@@ -15,7 +15,8 @@ struct DictationCard: View {
             if !text.isEmpty { Text(text).type(.body).lineLimit(8).truncationMode(.head) }
             Text("Text goes in the message box. Nothing is sent until you tap Send.").type(.meta, Tone.muted)
         }
-        .padding(16)
+        .padding(.vertical, 14)
+        .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Tone.surface, in: RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous))
         .padding(.horizontal, Metric.margin)
@@ -25,19 +26,21 @@ struct DictationCard: View {
 struct DictationBar: View {
     let state: DictationState
     let stop: () -> Void
-    private static let bars = 24
+    private static let bars = 25
+    /// What the bars not yet heard look like, as the design draws them.
+    private static let waiting: [CGFloat] = [6, 12, 20, 14, 26, 18, 10, 22, 28, 16, 8, 18, 24, 30, 20, 12, 22, 16, 10, 24, 18, 8, 14, 20, 10]
 
     var body: some View {
-        HStack(spacing: 12) {
-            Circle().fill(Tone.danger).frame(width: 10, height: 10)
-            Text(String(format: "%d:%02d", state.seconds / 60, state.seconds % 60)).type(.labelRegular).monospacedDigit()
-            HStack(spacing: 4) {
+        HStack(spacing: 0) {
+            Circle().fill(Tone.danger).frame(width: 10, height: 10).padding(.trailing, 10)
+            Text(String(format: "%d:%02d", state.seconds / 60, state.seconds % 60)).type(.label).monospacedDigit().padding(.trailing, 15)
+            HStack(spacing: 4.6) {
                 let levels = Array(state.levels.suffix(Self.bars))
                 ForEach(0..<Self.bars, id: \.self) { index in
                     let heard = index < levels.count
                     Capsule()
                         .fill(heard ? Tone.text : Tone.faint)
-                        .frame(width: 3, height: heard ? 4 + 24 * max(0, min(1, levels[index])) : [8, 18, 12, 22][index % 4])
+                        .frame(width: 3, height: heard ? 4 + 26 * max(0, min(1, levels[index])) : Self.waiting[index])
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

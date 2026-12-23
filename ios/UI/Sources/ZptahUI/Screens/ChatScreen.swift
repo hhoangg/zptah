@@ -27,7 +27,8 @@ struct ChatScreen: View {
                             Text("Loading earlier messages").type(.meta)
                         }
                         .foregroundStyle(Tone.muted)
-                        .frame(maxWidth: .infinity, minHeight: 28)
+                        .frame(maxWidth: .infinity, minHeight: 24)
+                        .padding(.bottom, 10)
                         .accessibilityElement(children: .combine)
                         .onAppear { loadOlder(proxy) }
                     }
@@ -46,8 +47,8 @@ struct ChatScreen: View {
                             .padding(.top, 14)
                             .task { try? await Task.sleep(for: .seconds(6)); if !Task.isCancelled { chat.throttled = false } }
                     }
-                    if let info = chat.info { InfoChip(text: info).padding(.top, 10) }
-                    if let limit = chat.usageLimit { usageLimit(limit).padding(.top, 8) }
+                    if let info = chat.info { InfoChip(text: info).padding(.top, 12) }
+                    if let limit = chat.usageLimit { usageLimit(limit).padding(.top, 10) }
                     if let unsent = chat.unsent {
                         UnsentView(message: unsent) { retry(unsent) }.padding(.top, 12)
                     }
@@ -55,11 +56,11 @@ struct ChatScreen: View {
                         NoticeList(notices: chat.notices) {
                             if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
                         }
-                        .padding(.top, 12)
+                        .padding(.top, chat.items.isEmpty ? 0 : 12)
                     }
                     if readOnly {
-                        Banner(icon: .keyhole, title: "This phone can read, not send", subtitle: "Confirm control on \(store.computer.name).", style: .info)
-                            .padding(.top, 10)
+                        Banner(icon: .keyhole, title: "This phone can read, not send", subtitle: "Confirm control on \(store.computer.name).", style: .info, iconColor: Tone.text)
+                            .padding(.top, 14)
                     }
                     if let chips = chat.chips {
                         FlowRow {
@@ -67,7 +68,7 @@ struct ChatScreen: View {
                             if let access = chips.access { Chip(label: access) { chat.sheet = .model } }
                             if let context = chips.context { Chip(label: "Context \(context)%") { chat.sheet = .context } }
                         }
-                        .padding(.top, 10)
+                        .padding(.top, 18)
                     }
                     Color.clear.frame(height: 1).id(Self.bottom)
                         .onAppear { atBottom = true }
@@ -259,7 +260,9 @@ struct ChatScreen: View {
             chat.queued.removeAll { $0.id == message.id }
             typing = true
         }
-        .padding(.bottom, 8)
+        .padding(.top, 4)
+        // The design leaves this much between the queue and the box.
+        .padding(.bottom, 56)
     }
 
     private func send() {
@@ -291,7 +294,7 @@ struct ChatScreen: View {
 
     private func usageLimit(_ limit: UsageLimit) -> some View {
         let others = chat.catalog.map { catalog in catalog.usableAccounts.filter { $0.id != catalog.account } } ?? []
-        return VStack(alignment: .leading, spacing: 20) {
+        return VStack(alignment: .leading, spacing: 18) {
             UsageLimitCard(
                 limit: limit, now: store.clock(), canSend: canSend,
                 switchAccount: others.isEmpty || !canSend ? nil : { chat.sheet = .model }
@@ -345,15 +348,31 @@ struct ChatScreen: View {
     static func space(before item: ChatItem.Content, after previous: ChatItem.Content?) -> CGFloat {
         guard let previous else { return 0 }
         switch (previous, item) {
-        case (.day, _): return 4
-        case (_, .user), (_, .speaker): return 14
+        case (.day, .fromMono): return 4
+        case (.day, _): return 6
+        case (.user(let text), .speaker): return UserBubble.isLong(text) ? 10 : 14
+        case (.fromMono, .speaker): return 12
+        case (_, .user), (_, .speaker), (.user, _), (_, .fromMono): return 14
+        case (.fromMono, .monoMessages): return 16
+        case (.failure, .caption): return 16
+        case (.caption, .failure): return 8
         case (_, .day), (.approval, _), (.question, _): return 14
-        case (.speaker, _), (_, .work), (.work, _), (.stopped, _): return 8
-        case (.document, _), (.sessions, _): return 10
-        case (_, .live), (.live, _), (_, .stopped), (_, .choices): return 10
+        case (.speaker, _): return 8
+        case (.text, .work(_, let running, _)): return running ? 6 : 8
+        case (.text, .live(let work)): return work.finished ? 10 : 6
+        case (.work, _): return 8
+        case (.stopped, _), (_, .visual), (.text, .document): return 10
+        case (.document, _), (.sessions, .choices): return previous.isDocument && item.isSessions ? 10 : 14
+        case (_, .changes), (.visual, _): return 12
+        case (.live, _), (_, .live), (_, .stopped), (_, .choices): return 10
         default: return 12
         }
     }
+}
+
+private extension ChatItem.Content {
+    var isDocument: Bool { if case .document = self { true } else { false } }
+    var isSessions: Bool { if case .sessions = self { true } else { false } }
 }
 
 private struct ChatItemView: View {
@@ -460,7 +479,7 @@ private struct ChatItemView: View {
                 Text(text).type(.label, Tone.danger)
             }
             .foregroundStyle(Tone.danger)
-            .frame(minHeight: 32)
+            .frame(minHeight: 36)
             .accessibilityElement(children: .combine)
         case .failure(let failure):
             FailureCard(
@@ -500,7 +519,7 @@ private struct ChatItemView: View {
                 store.path.append(.transcript(.diagram(DiagramRef(chat: chat.ref, title: "Diagram", byline: "Diagram by \(chat.ref.title)", source: source))))
             }
             .padding(.horizontal, isActed ? 12 : 0)
-            .padding(.vertical, isActed ? 10 : 0)
+            .padding(.vertical, isActed ? 12 : 0)
             .background(isActed ? Tone.bubble : .clear, in: RoundedRectangle(cornerRadius: 21, style: .continuous))
             .padding(.horizontal, isActed ? -4 : 0)
             if let reaction = chat.reactions[item.id] {

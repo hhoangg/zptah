@@ -16,7 +16,7 @@ struct DocumentScreen: View {
                 } else if let notice = content.notice {
                     Text(notice).type(.body, Tone.muted)
                 } else {
-                    MarkdownView(text: content.markdown, color: Tone.soft)
+                    MarkdownView(text: content.markdown, color: Tone.soft).padding(.top, 4)
                     if !content.files.isEmpty {
                         RowGroup(content.files, id: \.path) { file in
                             ListRow(icon: file.path.hasSuffix(".md") ? .file : .code, title: file.path, value: file.stat, trailing: .chevron)
@@ -34,7 +34,7 @@ struct DocumentScreen: View {
                 Button("Reply about this document") { store.reply("About “\(ref.title)”: ", in: ref.chat) }
                     .buttonStyle(PillButtonStyle(variant: .secondary, height: 50))
                     .padding(.horizontal, Metric.margin)
-                    .padding(.bottom, 2)
+                    .padding(.bottom, -4)
                     .background(alignment: .bottom) { BottomFade(height: 88).ignoresSafeArea(edges: .bottom) }
             }
         }

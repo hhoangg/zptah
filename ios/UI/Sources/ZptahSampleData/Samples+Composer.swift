@@ -47,7 +47,7 @@ extension SampleBackend {
                 ]
                 chat.dictation = DictationState(
                     text: "Make the button wider on small screens and", seconds: 7,
-                    levels: [0.1, 0.3, 0.5, 0.4, 0.8, 0.5, 0.2, 0.6, 0.9, 0.5, 0.2, 0.6, 0.8, 1, 0.7, 0.5, 0.7]
+                    levels: [6, 12, 20, 14, 26, 18, 10, 22, 28, 16, 8, 18, 24, 30, 20, 12, 22].map { ($0 - 4) / 26 }
                 )
             }
         case "s28":

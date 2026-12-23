@@ -45,6 +45,7 @@ struct MessageActions: View {
             .clipShape(RoundedRectangle(cornerRadius: Metric.groupRadius, style: .continuous))
             Text(isMono ? "Reactions stay on this phone. They are not sent to the Mono." : "Reactions stay on this phone.")
                 .type(.meta, Tone.muted)
+                .padding(.top, 6)
         }
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
@@ -63,7 +64,7 @@ struct StepList: View {
     var body: some View {
         VStack(spacing: 0) {
             ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
-                HStack(spacing: 14) {
+                HStack(spacing: 12) {
                     VStack(spacing: 2) {
                         rail
                         Icon(icon(step.kind), size: 16).foregroundStyle(step.failed ? Tone.danger : Tone.muted)
@@ -72,7 +73,7 @@ struct StepList: View {
                     .frame(width: 18)
                     Text(step.label).type(.labelRegular, Tone.soft).lineLimit(1).truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if let note = step.note { Text(note).type(.code, Tone.muted) }
+                    if let note = step.note { Text(note).type(.codeSmall, Tone.muted) }
                 }
                 .frame(minHeight: 40)
                 .accessibilityElement(children: .combine)
@@ -103,18 +104,19 @@ struct MonoNoteCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                PixelMono(note.fromLook, size: 18)
+                PixelMono(note.fromLook, size: 20)
                 Text(note.from).type(.metaMedium)
                 Icon(.chevronRight, size: 14).foregroundStyle(Tone.muted)
-                PixelMono(note.toLook, size: 18)
+                PixelMono(note.toLook, size: 20)
                 Text(note.to).type(.metaMedium)
                 Text(note.time).type(.caption, Tone.muted)
             }
+            .frame(minHeight: 24)
             Text(note.text).type(.labelRegular, Tone.soft)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(Tone.surface, in: RoundedRectangle(cornerRadius: Metric.groupRadius, style: .continuous))
+        .padding(EdgeInsets(top: 12, leading: 14, bottom: 14, trailing: 14))
+        .background(Tone.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(note.from) to \(note.to), \(note.time): \(note.text)")
     }
@@ -160,7 +162,8 @@ struct UserBubble: View {
     let text: String
     @State private var expanded = false
 
-    private var long: Bool { text.count > 140 || text.split(separator: "\n").count > 4 }
+    static func isLong(_ text: String) -> Bool { text.count > 140 || text.split(separator: "\n").count > 4 }
+    private var long: Bool { Self.isLong(text) }
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {

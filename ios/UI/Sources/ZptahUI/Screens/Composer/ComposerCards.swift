@@ -42,8 +42,8 @@ struct UnsentView: View {
     let retry: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .trailing, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .trailing, spacing: 4) {
                 if !message.text.isEmpty { UserBubble(text: message.text) }
                 Button(action: retry) {
                     let files = message.attachments.count
@@ -53,7 +53,7 @@ struct UnsentView: View {
                 .buttonStyle(PressableStyle())
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
-            if message.problems.count > 1 { Text("Why a message can fail").type(.metaMedium, Tone.muted).padding(.horizontal, 4).padding(.top, 8) }
+            if message.problems.count > 1 { Text("Why a message can fail").type(.metaMedium, Tone.muted).padding(.horizontal, 4).padding(.top, 2).padding(.bottom, -4) }
             ForEach(message.problems) { problem in
                 Banner(icon: icon(problem), title: problem.title, subtitle: problem.message, style: problem.isError ? .danger : .warning)
             }
@@ -78,8 +78,8 @@ struct NoticeList: View {
     let openSettings: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if notices.count > 1 { Text("When something cannot be added").type(.metaMedium, Tone.muted).padding(.horizontal, 4) }
+        VStack(alignment: .leading, spacing: 12) {
+            if notices.count > 1 { Text("When something cannot be added").type(.metaMedium, Tone.muted).padding(.horizontal, 4).padding(.bottom, -4) }
             ForEach(notices) { notice in
                 if notice.opensSettings {
                     Button(action: openSettings) { banner(notice) }.buttonStyle(PressableStyle())
@@ -114,11 +114,12 @@ struct UsageLimitCard: View {
     let resume: (_ atReset: Bool, _ enabled: Bool) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Icon(.clock).foregroundStyle(Tone.warning)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Icon(.clock, size: 20).foregroundStyle(Tone.warning)
                 Text("Usage limit reached").type(.headline).accessibilityAddTraits(.isHeader)
             }
+            .frame(minHeight: 24)
             Text(limit.message(now: now) + (limit.resumeAtReset ? " It goes on by itself then." : "")).type(.labelRegular, Tone.soft)
             HStack(spacing: 9) {
                 if let switchAccount {
@@ -133,7 +134,6 @@ struct UsageLimitCard: View {
                 }
             }
             .disabled(!canSend)
-            .padding(.top, 2)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -203,8 +203,9 @@ struct ReadOnlyBar: View {
         .padding(.leading, 16)
         .padding(.trailing, 10)
         .frame(minHeight: 60)
-        .glass(RoundedRectangle(cornerRadius: 30, style: .continuous), elevation: .bar)
+        .glass(RoundedRectangle(cornerRadius: 20, style: .continuous), elevation: .bar)
         .padding(.horizontal, Metric.margin)
+        .padding(.bottom, -4)
     }
 }
 
@@ -217,7 +218,8 @@ struct InfoChip: View {
             Icon(.success, size: 18).foregroundStyle(Tone.success)
             Text(text).type(.labelRegular)
         }
-        .padding(.horizontal, 14)
+        .padding(.leading, 14)
+        .padding(.trailing, 18)
         .frame(minHeight: 44)
         .background(Tone.raised, in: Capsule())
         .accessibilityElement(children: .combine)

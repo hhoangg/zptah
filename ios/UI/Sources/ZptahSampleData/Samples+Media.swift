@@ -59,11 +59,11 @@ extension Samples {
         let rows = [("Landing page", "612"), ("Search", "381"), ("Referrals", "291")].map { "<div class=r><span>\($0.0)</span><b>\($0.1)</b></div>" }.joined()
         return """
         <style>body{margin:0;padding:22px;background:#f2f2f2;color:#111;font:15px/22px -apple-system}
-        h1{font-size:22px;margin:4px 0 2px}small{color:#666;font-size:13px}p{font-weight:500;margin:14px 0 22px}
+        h1{font-size:22px;line-height:28px;margin:2px 0 6px}small{display:block;color:#666;font-size:13px;line-height:18px}p{font-weight:500;margin:15px 0 26px}
         .c{display:flex;align-items:flex-end;gap:13px;height:130px;border-bottom:1px solid #777;padding:0 4px}
         .c i{flex:1;background:#4c9ef5;border-radius:4px 4px 0 0}
-        .r{display:flex;justify-content:space-between;border-bottom:1px solid #999;padding:5px 0}.r b{font-weight:500}
-        .w{margin-top:25px;height:148px;border-radius:10px;background:#919191;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;font-size:13px}</style>
+        .r{display:flex;justify-content:space-between;border-bottom:1px solid #999;padding:6.5px 0}.c+.r{padding-top:18px}.r b{font-weight:500}
+        .w{margin-top:25px;height:150px;border-radius:10px;background:#919191;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;font-size:13px}</style>
         <h1>Weekly growth</h1><small>15 to 21 December</small>
         <p>Sign-ups grew 18% this week. Most came from the new landing page.</p>
         <div class=c>\(bars)</div>\(rows)<div class=w><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#111" stroke-width="1.7"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M5 20c4-7 8-8 16-3"/></svg>Loading image…</div>

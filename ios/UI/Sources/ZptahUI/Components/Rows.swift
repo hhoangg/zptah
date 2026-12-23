@@ -4,11 +4,13 @@ import SwiftUI
 struct RowGroup<Data: RandomAccessCollection, ID: Hashable, Row: View>: View {
     let data: Data
     let id: KeyPath<Data.Element, ID>
+    var fill: Color = Tone.surface
     @ViewBuilder let row: (Data.Element) -> Row
 
-    init(_ data: Data, id: KeyPath<Data.Element, ID>, @ViewBuilder row: @escaping (Data.Element) -> Row) {
+    init(_ data: Data, id: KeyPath<Data.Element, ID>, fill: Color = Tone.surface, @ViewBuilder row: @escaping (Data.Element) -> Row) {
         self.data = data
         self.id = id
+        self.fill = fill
         self.row = row
     }
 
@@ -22,7 +24,7 @@ struct RowGroup<Data: RandomAccessCollection, ID: Hashable, Row: View>: View {
                 }
             }
         }
-        .background(Tone.surface)
+        .background(fill)
         .clipShape(RoundedRectangle(cornerRadius: Metric.groupRadius, style: .continuous))
     }
 }

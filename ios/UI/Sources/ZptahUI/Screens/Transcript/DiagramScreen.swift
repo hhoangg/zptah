@@ -23,16 +23,19 @@ struct DiagramScreen: View {
         Page(title: ref.title, subtitle: ref.byline, action: (.close, "Close", { dismiss() }), scrolls: showsSource) {
             if showsSource { source } else if case .success(let graph) = graph { viewer(graph) }
         } footer: {
-            if !showsSource { Color.clear.frame(height: 92) }
+            if !showsSource { Color.clear.frame(height: 57) }
         }
     }
 
     @ViewBuilder private func viewer(_ graph: FlowGraph) -> some View {
         FlowchartView(graph: graph)
+            // The design sets the drawing a little above the middle.
+            .padding(.bottom, 16)
             .scaleEffect(zoom * pinched)
             .offset(x: offset.width + dragged.width, y: offset.height + dragged.height)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
+            .background(Tone.sheet)
             .clipShape(RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous).strokeBorder(Tone.border, lineWidth: 1))
             .gesture(MagnifyGesture().onChanged { pinched = $0.magnification }.onEnded { _ in set(zoom * pinched); pinched = 1 })
@@ -50,7 +53,7 @@ struct DiagramScreen: View {
             tool(.copy, "Copy the source") { copy() }
         }
         .background(Tone.surface, in: Capsule())
-        Text("Drag to pan, pinch to zoom, double tap to fit.").type(.meta, Tone.muted).padding(.top, 8)
+        Text("Drag to pan, pinch to zoom, double tap to fit.").type(.meta, Tone.muted).padding(.top, 10)
     }
 
     @ViewBuilder private var source: some View {
