@@ -9,8 +9,9 @@ use std::sync::OnceLock;
 /// The registry, compiled in so a protocol change that drops a method fails the tests.
 pub const METHODS_JSON: &str = include_str!("../../../web/protocol/methods.json");
 
-/// Methods the iOS app sends in phase 1. Each must exist in methods.json with an allowed class.
+/// Methods the iOS app may send, by part of the plan. Each must exist in methods.json with an allowed class.
 pub const APP_METHODS: &[&str] = &[
+    // Phase 2: the main screens.
     "workspace.list",
     "sessions.list",
     "conversation.read",
@@ -19,6 +20,61 @@ pub const APP_METHODS: &[&str] = &[
     "session.cancel",
     "session.answerApproval",
     "session.answerQuestion",
+    // 3.2 and 3.3: pairing and computers. The rest of those parts goes to the Worker API, not over the link.
+    "device.selection",
+    "host.health",
+    // 3.4: the transcript.
+    "conversation.older",
+    "chat.mentionedFile",
+    "file.prepare",
+    "visual.dispatch",
+    "mono.document",
+    "mono.file",
+    "mono.emoji",
+    // 3.5: the composer.
+    "commands.list",
+    "commands.run",
+    "models.list",
+    "accounts.usage",
+    "session.configure",
+    "session.resumeUsage",
+    "session.resumeUsageAtReset",
+    "sessions.handoff",
+    "cloud.resume",
+    // 3.6: Monos. `mono.delete` and `mono.saveFile` are denied to the web, so the app has neither.
+    "mono.create",
+    "mono.update",
+    "mono.reset",
+    "mono.profile",
+    "mono.runAction",
+    "mono.board",
+    "mono.boardUpdate",
+    "mono.actionLog",
+    "mono.browserSettings",
+    "mono.browserUpdate",
+    // 3.7: Chief.
+    "chief.profile",
+    "chief.update",
+    "chief.machines",
+    "chief.proposals",
+    "chief.proposal.send",
+    "chief.proposal.edit",
+    "chief.proposal.cancel",
+    // 3.8: approvals and questions.
+    "session.keepQuestionOpen",
+    "mono.browserApprovals",
+    "mono.answerBrowserApproval",
+    // 3.9: sessions.
+    "session.start",
+    "session.rename",
+    "session.archive",
+    "session.delete",
+    "project.worktrees",
+    "cloud.startOptions",
+    "folder.create",
+    "folder.rename",
+    "folder.move",
+    "folder.delete",
 ];
 
 /// Classes a web device may use. `denied`, `unsupportedWeb` and `terminal` (needs a passkey ticket) are not sent.

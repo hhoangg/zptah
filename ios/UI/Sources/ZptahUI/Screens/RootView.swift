@@ -35,6 +35,14 @@ public struct RootView: View {
             .navigationDestination(for: AppStore.Route.self) { route in
                 switch route {
                 case .chat(let ref): ChatScreen(store: store, ref: ref)
+                case .account(let page): SignInDestination(store: store, route: page)
+                case .pairing(let page): PairingDestination(store: store, route: page)
+                case .computers(let page): ComputersDestination(store: store, route: page)
+                case .transcript(let page): TranscriptDestination(store: store, route: page)
+                case .monos(let page): MonosDestination(store: store, route: page)
+                case .chief(let page): ChiefDestination(store: store, route: page)
+                case .approvals(let page): ApprovalsDestination(store: store, route: page)
+                case .sessions(let page): SessionsDestination(store: store, route: page)
                 case .upcoming(let title): UpcomingScreen(title: title)
                 }
             }
@@ -90,8 +98,8 @@ struct TabScreen<Content: View>: View {
                 WorkspaceHeader(
                     computer: store.computer,
                     onSwitch: { store.backend?.switchComputer() },
-                    onSearch: { store.path.append(.upcoming("Search")) },
-                    onCompose: { store.path.append(.upcoming("New session")) }
+                    onSearch: { store.path.append(.computers(.search)) },
+                    onCompose: { store.path.append(.sessions(.new)) }
                 )
                 .background { HeaderFade() }
             } else {

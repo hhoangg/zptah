@@ -710,6 +710,27 @@ fn app_methods_exist_in_the_registry_with_an_allowed_class() {
         );
         assert!(methods::is_allowed(method));
     }
+    let mut seen = std::collections::HashSet::new();
+    for method in methods::APP_METHODS {
+        assert!(seen.insert(method), "{method} is listed twice");
+    }
+    // In the registry and open to a web device, but not part of the phone: the list alone keeps them out.
+    for method in [
+        "vault.reveal",
+        "workflows.list",
+        "mono.delete",
+        "mono.saveFile",
+        "device.enroll",
+    ] {
+        assert!(
+            methods::method_class(method).is_some(),
+            "{method} is in methods.json"
+        );
+        assert!(
+            !methods::is_allowed(method),
+            "{method} is not for the phone"
+        );
+    }
     assert_eq!(methods::method_class("conversation.watch"), Some("read"));
     assert!(!methods::is_allowed("terminal.write"));
 }

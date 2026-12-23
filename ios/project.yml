@@ -48,6 +48,9 @@ targets:
             CFBundleURLSchemes: [zptah]
         # Only for the opt-in "Keep running in background" setting (off by default).
         UIBackgroundModes: [location]
+        NSCameraUsageDescription: "Used to scan the pairing code of a computer, and to take a photo you attach to a message."
+        NSMicrophoneUsageDescription: "Used only while you dictate a message."
+        NSSpeechRecognitionUsageDescription: "Turns what you dictate into text, on this iPhone."
         NSLocationWhenInUseUsageDescription: "Only used if you turn on Keep running in background: it keeps the connection to your desktop open. Your location is never stored or sent."
         NSLocationAlwaysAndWhenInUseUsageDescription: "Only used if you turn on Keep running in background: it keeps the connection to your desktop open. Your location is never stored or sent."
     settings:
@@ -75,6 +78,9 @@ targets:
       path: build/ZptahSample-Info.plist
       properties:
         CFBundleDisplayName: zptah sample
+        NSCameraUsageDescription: "Used to take a photo you attach to a message."
+        NSMicrophoneUsageDescription: "Used only while you dictate a message."
+        NSSpeechRecognitionUsageDescription: "Turns what you dictate into text, on this iPhone."
         UILaunchScreen: {}
         UIUserInterfaceStyle: Dark
     settings:
