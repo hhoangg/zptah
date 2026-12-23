@@ -476,6 +476,27 @@ pub fn workspace_alerts(previous_json: String, next_json: String) -> Vec<Alert> 
     alerts
 }
 
+// --- Approvals ---
+
+/// The title the desktop gives its browser payment card (`ApprovalRequest::title` in
+/// crates/monocode-core/src/mono/browser/gate.rs; a test keeps the two equal).
+pub(crate) const PAYMENT_APPROVAL_TITLE: &str = "Allow the browser to make a payment?";
+
+/// Whether the in-app card may offer "Allow once" for one entry of `approvals`. It only follows what the
+/// desktop sends and never rates risk itself: no for a request it cut (`truncated`, which the desktop refuses
+/// too) or marks `answerable: false`, and no for its payment card, since a payment is never approved from a
+/// phone and the desktop sends that card without a marker of its own.
+#[uniffi::export]
+pub fn approval_can_allow(approval_json: String) -> bool {
+    let Ok(approval) = serde_json::from_str::<Value>(&approval_json) else {
+        return false;
+    };
+    approval.get("requestId").is_some_and(Value::is_string)
+        && approval.get("truncated") != Some(&Value::Bool(true))
+        && approval.get("answerable") != Some(&Value::Bool(false))
+        && approval.get("label").and_then(Value::as_str) != Some(PAYMENT_APPROVAL_TITLE)
+}
+
 /// Methods the app may send (for diagnostics in Settings).
 #[uniffi::export]
 pub fn allowed_methods() -> Vec<String> {

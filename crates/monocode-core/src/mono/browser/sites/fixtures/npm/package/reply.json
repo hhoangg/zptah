@@ -1,0 +1,22 @@
+{
+  "name": "tiny-parser",
+  "version": "2.1.0",
+  "description": "A tiny incremental parser",
+  "main": "lib/index.js",
+  "license": "MIT",
+  "homepage": "https://example.org/tiny-parser",
+  "repository": { "type": "git", "url": "git+https://github.com/demo-org/tiny-parser.git" },
+  "bugs": { "url": "https://github.com/demo-org/tiny-parser/issues" },
+  "keywords": ["parser", "incremental", "grammar"],
+  "maintainers": [
+    { "name": "ada", "email": "ada@example.org" },
+    { "name": "bob", "email": "bob@example.org" }
+  ],
+  "dependencies": { "left-tree": "^1.0.0" },
+  "dist": {
+    "unpackedSize": 48213,
+    "fileCount": 12,
+    "tarball": "https://registry.npmjs.org/tiny-parser/-/tiny-parser-2.1.0.tgz"
+  },
+  "deprecated": "Use tinyparse instead"
+}

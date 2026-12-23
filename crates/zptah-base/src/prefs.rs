@@ -5,6 +5,7 @@
 pub(crate) mod buttons;
 pub mod displays;
 pub mod dock;
+pub mod hotkeys;
 pub mod new_chat_choice;
 mod notification_rules;
 pub(crate) mod palettes;
@@ -16,4 +17,4 @@ pub use buttons::{RED, primary_button, red, secondary_button};
 pub use notification_rules::{CATEGORIES, path_key, valid_project};
 pub use palettes::{ACCENTS, PALETTES, palette, swatch};
 pub use preferences::{ModelChoice, Preferences, UI_SCALE_PERCENTS};
-pub use section::Section;
+pub use section::{Resolved, Section};

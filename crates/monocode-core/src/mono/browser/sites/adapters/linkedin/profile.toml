@@ -1,0 +1,39 @@
+schema = 1
+command = "linkedin.profile"
+version = "1.0.0"
+summary = "One LinkedIn profile: name, headline, location, connections and followers. Needs the user to be signed in to LinkedIn."
+origins = ["www.linkedin.com"]
+login = "required"
+default_enabled = false
+channel = ["browser"]
+required = ["name", "headline"]
+
+[limit]
+default = 1
+max = 1
+
+[args.handle]
+type = "string"
+pattern = '[A-Za-z0-9_-]{3,100}'
+description = "The public id of the profile (the part after linkedin.com/in/)"
+
+[browser]
+open = "https://www.linkedin.com/in/{handle}/"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- heading "(?P<name>[^"\n]+)" \[level=1\]\n[ \t]*- StaticText "(?P<headline>[^"\n]+)"\n(?:[ \t]*- StaticText "(?P<location>[^"\n]+)"\n)?(?:(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,6}?[ \t]*- (?:link|StaticText) "(?P<connections>\d[\d,]*)\+? connections?"[^\n]*\n)?(?:(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,3}?[ \t]*- (?:link|StaticText) "(?P<followers>\d[\d,]*) followers?"[^\n]*\n)?'
+
+[fields]
+name = "string"
+headline = "text"
+location = "string"
+connections = "int"
+followers = "int"
+
+[detect]
+login_required = { text = ["Join LinkedIn", "Sign in to view"] }
+waf = { text = ["quick security check", "Security Verification", "unusual activity from your"] }
+
+[check]
+args = { handle = "williamhgates" }
+min_count = 1
+required = ["name", "headline"]

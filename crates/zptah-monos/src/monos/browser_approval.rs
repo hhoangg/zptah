@@ -212,13 +212,17 @@ impl Monos {
         self.browser_surfaces_refresh(with_rules, cx);
     }
 
-    /// Rebuilds the browser surface of every Mono that has its browser on.
+    /// Rebuilds the approval surface of every Mono that has its browser on or a card open (an
+    /// app action its autonomy sent for approval, see `mono::autonomy`).
     pub fn browser_surfaces_refresh(&mut self, with_rules: bool, cx: &mut Context<Self>) {
         let ids: Vec<String> = self
             .roster
             .monos
             .iter()
-            .filter(|m| m.browser.as_ref().is_some_and(|b| b.enabled))
+            .filter(|m| {
+                m.browser.as_ref().is_some_and(|b| b.enabled)
+                    || approval::existing_queue(&m.id).is_some_and(|q| q.has_pending())
+            })
             .map(|m| m.id.clone())
             .collect();
         for id in ids {

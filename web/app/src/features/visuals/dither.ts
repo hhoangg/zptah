@@ -1,6 +1,6 @@
 // Copied from mobile/src/features/visuals/dither.ts at 8b4d76ae (adapted for noUncheckedIndexedAccess).
 // Ordered dithering, as the desktop's charts draw it
-// (crates/monocode-gpui/src/visuals/dither.rs): a tone in [0, 1] becomes a
+// (crates/zptah-widgets/src/visuals/dither.rs): a tone in [0, 1] becomes a
 // share of inked 3px cells through a 4×4 Bayer matrix, so fills read as
 // halftone texture instead of flat translucent colour.
 

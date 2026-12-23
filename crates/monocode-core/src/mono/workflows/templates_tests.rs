@@ -1,7 +1,7 @@
 use super::event::check_event;
 use super::model::{NodeKind, WorkspaceMode};
 use super::templates::{template, templates, TemplateTrigger};
-use super::validate::{unknown_project_issues, validate_workflow_on};
+use super::validate::{unknown_project_issues, validate_workflow};
 
 const PROJECT: &str = "/work/app";
 
@@ -10,10 +10,8 @@ fn every_template_validates_once_a_project_is_set() {
     assert_eq!(templates().len(), 14);
     for t in templates() {
         let w = t.instantiate(PROJECT, 1);
-        for windows in [false, true] {
-            let issues = validate_workflow_on(&w, windows);
-            assert!(issues.is_empty(), "{}: {issues:?}", t.id);
-        }
+        let issues = validate_workflow(&w);
+        assert!(issues.is_empty(), "{}: {issues:?}", t.id);
         let unknown = unknown_project_issues(&w, &[PROJECT.to_string()]);
         assert!(unknown.is_empty(), "{}: {unknown:?}", t.id);
         assert!(!w.enabled, "{} starts paused", t.id);
@@ -60,7 +58,7 @@ fn event_templates_use_valid_pairs_and_accept_edits() {
         for field in ["{{trigger.item.ref}}", "{{trigger.item.url}}"] {
             assert!(prompt.contains(field), "{}: {field}", t.id);
         }
-        assert!(validate_workflow_on(&w, false).is_empty(), "{}", t.id);
+        assert!(validate_workflow(&w).is_empty(), "{}", t.id);
     }
     let pr = template("review-pull-requests").unwrap();
     assert_eq!(pr.trigger_label(), "GitHub: Pull request opened");

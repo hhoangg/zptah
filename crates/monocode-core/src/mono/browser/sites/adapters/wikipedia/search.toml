@@ -1,0 +1,37 @@
+schema = 1
+command = "wikipedia.search"
+version = "1.0.0"
+summary = "English Wikipedia articles matching a search, with a short intro each (rank is the relevance order)"
+origins = ["en.wikipedia.org"]
+login = "none"
+channel = ["public"]
+required = ["id", "title"]
+
+[limit]
+default = 10
+max = 20
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,200}'
+description = "What to search for"
+
+[public]
+kind = "http"
+url = "https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch={query}&gsrlimit={limit}&prop=extracts%7Cinfo%7Cdescription&exintro=1&explaintext=1&exsentences=2&exlimit=max&inprop=url&format=json&formatversion=2"
+select = "$.query.pages[*]"
+map = { id = "$.pageid", rank = "$.index", url = "$.fullurl", size = "$.length" }
+
+[fields]
+id = "int"
+title = "string"
+rank = "int"
+description = "string"
+extract = "text"
+url = "url"
+size = "int"
+
+[check]
+args = { query = "rust programming language" }
+min_count = 3
+required = ["id", "title", "url"]

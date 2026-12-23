@@ -404,7 +404,7 @@ fn access_token_errors_and_status_updates() {
     );
     assert_eq!(
         error.to_string(),
-        "Docker account alice: token revoked or expired. Replace it in Settings > Cloud."
+        "Docker account alice: token revoked or expired. Replace it in Settings > Remote."
     );
     assert_eq!(
         f.accounts.get(&a.id).unwrap().status,
@@ -961,7 +961,7 @@ fn env_for_names_an_unusable_account_instead_of_falling_back() {
     let rejected = access.rejected(&a.id);
     assert_eq!(
         rejected.to_string(),
-        "Docker account alice: token revoked or expired. Replace it in Settings > Cloud."
+        "Docker account alice: token revoked or expired. Replace it in Settings > Remote."
     );
     assert_eq!(access.rejected("gone"), DockerAuthError::UnknownAccount);
     drop(guard);

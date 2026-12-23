@@ -1261,10 +1261,7 @@ pub fn next_actions(run: &WorkflowRun) -> Vec<EngineAction> {
                     branch: r.branch.clone(),
                     round: r.round,
                     prompt,
-                    reuse_session_id: if *reuse_session != Some(false)
-                        && !node.kind.session_surface().is_terminal()
-                        && r.round > 1
-                    {
+                    reuse_session_id: if *reuse_session != Some(false) && r.round > 1 {
                         reuse.cloned()
                     } else {
                         None

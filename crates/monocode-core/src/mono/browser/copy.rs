@@ -145,6 +145,14 @@ pub enum ActionDesc {
         from: PointEnd,
         to: PointEnd,
     },
+    /// An app action a Mono's autonomy sends for approval (`mono::autonomy`): what it would do,
+    /// in each language ("start a coding session"), and the lines that say why it asks.
+    App {
+        en: String,
+        vi: String,
+        lines_en: Vec<String>,
+        lines_vi: Vec<String>,
+    },
 }
 
 /// What the gate found under a point.
@@ -204,6 +212,9 @@ pub struct CardFacts {
     pub agent_details: Option<String>,
     /// `purpose` of the call: the Mono's claim, shown apart.
     pub purpose: Option<String>,
+    /// Every other address the step acts on besides `url` (each step of a flow). A trusted site
+    /// answers the card only when all of them are trusted too ([`super::trusted_sites`]).
+    pub touched_urls: Vec<String>,
 }
 
 impl CardFacts {
@@ -224,6 +235,7 @@ impl CardFacts {
             agent_action: None,
             agent_details: None,
             purpose: None,
+            touched_urls: Vec::new(),
         }
     }
 }
@@ -412,6 +424,8 @@ fn verb_phrase(lang: Lang, facts: &CardFacts) -> String {
         (ActionDesc::PointClick { x, y, target }, Lang::Vi) => {
             format!("{} tại ({x}, {y})", click_verb(lang, target))
         }
+        (ActionDesc::App { en, .. }, Lang::En) => clean(en, MAX_QUOTE),
+        (ActionDesc::App { vi, .. }, Lang::Vi) => clean(vi, MAX_QUOTE),
         (ActionDesc::Drag { from, to }, Lang::En) => format!(
             "drag {} \u{2192} {}",
             point_end(lang, from),
@@ -1015,6 +1029,13 @@ pub fn card(lang: Lang, facts: &CardFacts) -> CardText {
                 }
             }
         }
+    }
+    if let ActionDesc::App {
+        lines_en, lines_vi, ..
+    } = &facts.action
+    {
+        let own = if lang == Lang::Vi { lines_vi } else { lines_en };
+        lines.extend(own.iter().map(|line| clean(line, MAX_QUOTE)));
     }
     lines.extend(flow_lines(lang, facts));
     lines.extend(point_lines(lang, facts));

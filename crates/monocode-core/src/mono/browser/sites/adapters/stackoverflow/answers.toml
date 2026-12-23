@@ -1,0 +1,41 @@
+schema = 1
+command = "stackoverflow.answers"
+version = "1.0.0"
+summary = "The answers of a Stack Overflow question, best voted first; accepted marks the accepted one"
+origins = ["api.stackexchange.com"]
+login = "none"
+channel = ["public"]
+required = ["id", "body"]
+
+[limit]
+default = 5
+max = 20
+
+[args.id]
+type = "int"
+min = 1
+max = 2147483647
+description = "The question id, the number in stackoverflow.com/questions/<id>/..."
+
+[public]
+kind = "http"
+url = "https://api.stackexchange.com/2.3/questions/{id}/answers?order=desc&sort=votes&site=stackoverflow&pagesize={limit}&filter=!)cKAZHdRooUDxDvZ-HoC4(XUhXb"
+select = "$.items[*]"
+map = { id = "$.answer_id", body = "$.body_markdown", accepted = "$.is_accepted", author = "$.owner.display_name", created_utc = "$.creation_date" }
+
+[fields]
+id = "int"
+body = "text"
+score = "int"
+accepted = "bool"
+author = "string"
+created_utc = "int"
+link = "url"
+
+[detect]
+rate_limited = { text = ['"error_name":"throttle_violation"'] }
+
+[check]
+args = { id = "11227809" }
+min_count = 3
+required = ["id", "body", "score"]

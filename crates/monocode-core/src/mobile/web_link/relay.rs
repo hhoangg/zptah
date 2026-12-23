@@ -717,10 +717,7 @@ fn relay_error(body: &[u8]) {
     let known = code
         .as_deref()
         .and_then(|code| RELAY_ERROR_CODES.iter().find(|known| **known == code));
-    eprintln!(
-        "web link: relay error {}",
-        known.copied().unwrap_or("unknown")
-    );
+    crate::mobile::relay_log::log("relay error", known.copied().unwrap_or("unknown"));
 }
 
 fn reply(

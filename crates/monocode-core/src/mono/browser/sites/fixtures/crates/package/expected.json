@@ -1,0 +1,19 @@
+[
+  {
+    "name": "tinyparse",
+    "version": "1.4.2",
+    "description": "A tiny incremental parser",
+    "downloads": 1250034,
+    "versions": 17,
+    "license": "MIT OR Apache-2.0",
+    "rust_version": "1.71",
+    "edition": "2021",
+    "homepage": "https://example.org/tinyparse",
+    "documentation": "https://docs.rs/tinyparse",
+    "repository": "https://github.com/demo-org/tinyparse",
+    "keywords": ["parser", "incremental"],
+    "categories": ["parsing", "development-tools"],
+    "created": "2024-03-05T20:20:39.487502Z",
+    "updated": "2026-12-08T22:29:31.624491Z"
+  }
+]

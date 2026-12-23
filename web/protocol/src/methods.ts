@@ -2,7 +2,7 @@
 // params and result schemas, permission class and transport. Derived from
 //  - crates/monocode-core/src/mobile/host.rs (APP_METHODS, host-answered methods)
 //  - crates/monocode-core/src/mobile/catalog.rs (workspace.list, sessions.list)
-//  - crates/monocode-gpui/src/shell/mobile_host.rs, mobile/project.rs, monos/mobile.rs
+//  - crates/zptah-shell/src/shell/mobile_host.rs, crates/zptah-shell/src/mobile/project.rs, crates/zptah-monos/src/monos/mobile.rs
 //  - mobile/src/features/** (read only, for the result shapes)
 // Results type the fields the web needs and stay open (`z.looseObject`) so a newer
 // desktop can add fields. `methods.json` is generated from METHODS (scripts/gen-vectors.ts).
@@ -84,7 +84,44 @@ const SessionAck = z.looseObject({ sessionId: z.string().optional() });
 const ModelSettings = z.record(z.string().max(64), z.string().max(64));
 const WorktreePath = z.string().optional();
 
+// --- Host health (host.health, capability `hostHealth`) ---
+
+/** A heavy process a session of this desktop started. Only the executable name: arguments can hold secrets. */
+export const HostProcessSchema = z.looseObject({
+  pid: z.number().int().nonnegative(),
+  name: z.string().max(64),
+  /** The session that owns it, as the catalog names it. */
+  sessionId: z.string().min(1).max(256),
+  cpuPercent: z.number().nonnegative(),
+  memoryBytes: z.number().nonnegative(),
+  /** The provider process itself rather than a tool it started. */
+  agent: z.boolean(),
+});
+
+export const HostHealthResultSchema = z.looseObject({
+  /** `null` while the desktop has no reading (its first one) or its system gives none. */
+  cpuPercent: z.number().min(0).nullable(),
+  memory: z.looseObject({ usedBytes: z.number().nonnegative(), totalBytes: z.number().positive() }).nullable(),
+  /** The 1, 5 and 15 minute load averages (not on Windows). */
+  load: z.tuple([z.number(), z.number(), z.number()]).nullable(),
+  /** CPU or memory has stayed high for a while, by the thresholds of the desktop's own warning. */
+  highUsage: z.looseObject({ active: z.boolean(), reasons: z.array(z.string()) }),
+  processes: z.array(HostProcessSchema).max(32),
+  /** How often the desktop takes a new reading; asking more often only repeats the last one. */
+  intervalMs: z.number().int().positive(),
+});
+export type HostHealth = z.infer<typeof HostHealthResultSchema>;
+export type HostProcess = z.infer<typeof HostProcessSchema>;
+
 // --- Catalog (workspace.list, sessions.list) ---
+
+/**
+ * Where Claude Code compacts a conversation: `standard` near 400K tokens (its own default on 1M models), `full` only near the
+ * model's whole window. Other harnesses compact at their own window and take no choice.
+ */
+export const COMPACT_WINDOWS = ["standard", "full"] as const;
+export const CompactWindowSchema = z.enum(COMPACT_WINDOWS);
+export type CompactWindow = z.infer<typeof CompactWindowSchema>;
 
 export const SessionCardSchema = z.looseObject({
   id: z.string(),
@@ -101,6 +138,14 @@ export const SessionCardSchema = z.looseObject({
   updatedAt: z.number(),
   busy: z.boolean().optional(),
   waiting: z.enum(["approval", "question"]).optional(),
+  // The context meter of an open conversation (absent while the desktop has not opened it or the harness has not reported its
+  // window). `contextThreshold` is where the harness compacts: the window itself unless it compacts earlier.
+  contextUsed: z.number().nonnegative().optional(),
+  contextWindow: z.number().positive().optional(),
+  contextThreshold: z.number().positive().optional(),
+  /** The compact window that applies (Claude Code only), and the conversation's own pick of it, `null` when it made none. */
+  compactWindow: CompactWindowSchema.optional(),
+  compactWindowOverride: CompactWindowSchema.nullable().optional(),
   // Web transport only (architecture.md 6.6)
   target: SessionTargetSchema.optional(),
   cloudState: CloudStateSchema.optional(),
@@ -133,6 +178,8 @@ export const MonoCardSchema = z.looseObject({
   projectIds: z.array(z.string()).optional(),
   unread: z.number().optional(),
   status: z.string().optional(),
+  /** While Compact now runs on this Mono: `checkpoint` (it saves CHECKPOINT.md first) or `compacting`. */
+  compactPhase: z.string().optional(),
   lastMessage: z.string().optional(),
   lastActiveAt: z.number().optional(),
   harness: z.string().optional(),
@@ -205,19 +252,37 @@ export const SessionStartTargetSchema = z.strictObject({
 });
 export type SessionStartTarget = z.infer<typeof SessionStartTargetSchema>;
 
-/** `runtimeMode` here is `SendableRuntimeModeSchema`: `full-access` is rejected for every remote device. */
+/**
+ * `runtimeMode` is `SendableRuntimeModeSchema`, plus `full-access` on a Mono's own chat only (`conversationId:
+ * mono:<id>`, capability `monoFullAccess`): that call also carries `confirmFullAccess` and a single-use passkey
+ * `ticket`. The desktop refuses `full-access` on any other conversation and from any phone.
+ */
+/** A `session.configure` that sets a Mono's own chat to Full access: confirmed, with a passkey ticket. */
+function isMonoFullAccess(p: { conversationId?: unknown; confirmFullAccess?: unknown; ticket?: unknown }): boolean {
+  return typeof p.conversationId === "string" && /^mono:./.test(p.conversationId) && p.confirmFullAccess === true && typeof p.ticket === "string" && p.ticket !== "";
+}
+
 export const SessionConfigureParamsSchema = z.object({
   conversationId: ConversationId,
   harness: HarnessSchema.optional(),
   model: z.string().max(256).optional(),
   modelSettings: ModelSettings.optional(),
-  runtimeMode: SendableRuntimeModeSchema.optional(),
+  runtimeMode: z.union([SendableRuntimeModeSchema, z.literal("full-access")]).optional(),
+  /** The user confirmed the Full access warning (only with `runtimeMode: full-access`). */
+  confirmFullAccess: z.literal(true).optional(),
+  /** A passkey ticket for the Mono (only with `runtimeMode: full-access`). */
+  ticket: z.string().min(1).max(4096).optional(),
   providerAccountId: z.string().optional(),
   /**
    * The user picked `providerAccountId` for this request. Without it the desktop ignores the account:
    * older clients resend the account they last saw with every change, and a stale one must not switch.
    */
   switchAccount: z.literal(true).optional(),
+  /** This conversation's own compact window (Claude Code only; another harness ignores it). Applies on the next turn. */
+  compactWindow: CompactWindowSchema.optional(),
+}).refine((p) => p.runtimeMode !== "full-access" || isMonoFullAccess(p), {
+  message: "Full access is set only on a Mono's chat, with the warning confirmed and a passkey ticket",
+  path: ["runtimeMode"],
 });
 
 export const SessionStartParamsSchema = z.object({
@@ -396,7 +461,7 @@ export const WorkflowsRunsResultSchema = z.looseObject({
 
 // --- Mono ---
 
-const MonoFile = z.enum(["soul", "memory"]);
+const MonoFile = z.enum(["soul", "memory", "playbook"]);
 /** What a visual control sends: null (button), a boolean (toggle), text of at most 4096 bytes (input), an index (select, tabs) or a number (slider). */
 const VisualEventValue = z.union([z.null(), z.boolean(), z.string().max(4096), z.number()]);
 const MonoEmojiHash = z.string().regex(/^[0-9a-f]{64}$/);
@@ -444,7 +509,7 @@ export const MonoBrowserSettingsResultSchema = z.looseObject({
     allowedOrigins: z.array(z.string()),
   }),
   profiles: z.array(z.object({ id: z.string(), name: z.string() })),
-  /** The desktop's "Allow browser setup from the web": off means the web may only lower. */
+  /** Always true on current desktops (raising needs only a passkey ticket); false on older ones, which need their opt-in. */
   setupAllowed: z.boolean(),
   levels: z.array(z.looseObject({ id: z.string(), label: z.string(), explanation: z.string() })).catch([]),
   /** The exact warning the desktop shows before Full auto; the web shows it before asking for a ticket. */
@@ -472,13 +537,31 @@ export const MonoBrowserStatusSchema = z.looseObject({
 });
 export type MonoBrowserStatus = z.infer<typeof MonoBrowserStatusSchema>;
 
+/** A Mono action (`mono::quick_actions`): a one-click button the user defined on the desktop. Run it with `mono.runAction`. */
+export const MonoQuickActionSchema = z.looseObject({
+  id: z.string(),
+  name: z.string(),
+  prompt: z.string(),
+});
+export type MonoQuickAction = z.infer<typeof MonoQuickActionSchema>;
+
+/** A rule the browser always enforces for every Mono (today only `payments-ask`). Read only. */
+export const MonoHardRuleSchema = z.looseObject({ id: z.string(), title: z.string(), enforced: z.string() });
+export type MonoHardRule = z.infer<typeof MonoHardRuleSchema>;
+
 export const MonoProfileResultSchema = z.looseObject({
   resetFiles: z.object({ label: z.string(), supported: z.boolean(), note: z.string().optional() }).optional().catch(undefined),
   // The heartbeat (0 = off) and the intervals the desktop offers, and whether other Monos may message this one.
   heartbeatMinutes: z.number().int().nonnegative().optional().catch(undefined),
   heartbeatIntervals: z.array(z.number().int().positive()).optional().catch(undefined),
   acceptPeerMessages: z.boolean().optional().catch(undefined),
+  // Whether the opt-in nightly check (a habit with id `nightly-check`) is on. Set on the desktop only.
+  nightlyCheck: z.boolean().optional().catch(undefined),
+  // The Mono's actions, defined on the desktop. Absent on an older desktop.
+  quickActions: z.array(MonoQuickActionSchema).optional().catch(undefined),
   browser: MonoBrowserStatusSchema.optional().catch(undefined),
+  // The hard rules the browser enforces. Absent on an older desktop.
+  hardRules: z.array(MonoHardRuleSchema).optional().catch(undefined),
 });
 export type MonoProfileResult = z.infer<typeof MonoProfileResultSchema>;
 const MonoSubsessions = z.object({
@@ -510,6 +593,144 @@ export const DeviceSelectionSchema = z.object({
 export type DeviceSelection = z.infer<typeof DeviceSelectionSchema>;
 
 // --- The table ---
+
+/** Cloud settings read model: no token, PAT, password or address ever appears in it. */
+export const CloudSettingsStateSchema = z.looseObject({
+  copyClaudeSetup: z.looseObject({ enabled: z.boolean(), instructions: z.boolean(), noticeAccepted: z.boolean(), notice: z.string() }),
+  github: z.looseObject({ signedIn: z.boolean(), user: z.string().nullable(), codespaceScope: z.boolean() }),
+  dockerAccounts: z.array(
+    z.looseObject({
+      id: z.string(),
+      dockerId: z.string(),
+      status: z.enum(["valid", "revoked", "missing_scope", "unchecked"]),
+      statusLabel: z.string(),
+      expiresAt: z.number().nullable(),
+      usedBy: z.array(z.string()),
+    }),
+  ),
+  projects: z.array(
+    z.looseObject({
+      projectId: z.string(),
+      name: z.string(),
+      defaultBackend: z.enum(["codespace", "sandbox"]),
+      sandboxConfigured: z.boolean(),
+      dockerAccount: z.string().nullable(),
+      codespace: z.looseObject({
+        baseRef: z.string(),
+        devcontainerPath: z.string(),
+        machine: z.string().nullable(),
+        idleTimeoutMinutes: z.number(),
+      }),
+    }),
+  ),
+  codespaceIdleMinutes: z.looseObject({ min: z.number(), max: z.number() }),
+  /** True for a device limited to some projects: the kit and the Docker accounts are the desktop's, refused with `not_selected`. */
+  scoped: z.boolean().default(false),
+});
+
+/** What removing a Docker account touches; `lines` is the desktop's own confirmation text. */
+export const CloudRemovalPlanSchema = z.looseObject({
+  planId: z.string(),
+  accountId: z.string(),
+  dockerId: z.string(),
+  lines: z.array(z.string()),
+  projects: z.array(z.string()),
+  live: z.array(z.looseObject({ name: z.string(), state: z.string() })),
+  unchecked: z.array(z.string()),
+  stale: z.array(z.string()),
+  checkError: z.string().nullable(),
+});
+
+export type CloudSettingsState = z.infer<typeof CloudSettingsStateSchema>;
+export type CloudRemovalPlan = z.infer<typeof CloudRemovalPlanSchema>;
+
+export const MonoBoardState = z.enum(["todo", "doing", "waiting", "done", "dropped"]);
+export const MonoBoardPriority = z.enum(["high", "normal", "low"]);
+export const MonoBoardItemSchema = z.looseObject({
+  id: z.string(),
+  title: z.string(),
+  state: MonoBoardState,
+  priority: MonoBoardPriority,
+  waitingOn: z.string().nullable().optional(),
+  checkAt: z.string().nullable().optional(),
+  checkDue: z.boolean().optional(),
+  needsUser: z.boolean().optional(),
+  links: z.array(z.string()).optional(),
+  notes: z
+    .array(z.looseObject({ at: z.number(), by: z.enum(["mono", "habit", "user"]), body: z.string() }))
+    .optional(),
+  createdAt: z.number().optional(),
+  updatedAt: z.number().optional(),
+  closedAt: z.number().nullable().optional(),
+});
+export const MonoBoardSchema = z.looseObject({
+  items: z.array(MonoBoardItemSchema),
+  open: z.number().int().nonnegative(),
+  closed: z.number().int().nonnegative(),
+});
+export type MonoBoardItem = z.infer<typeof MonoBoardItemSchema>;
+
+// A Mono's audit trail (`mono.actionLog`): every action of the Mono that changed something, newest first, with what,
+// why, based on what, the level it ran at (rows written before levels were removed carry Observe or Propose; new rows
+// are always Act) and who approved it and when. Rows are append-only on the desktop and masked
+// there (no secrets); the device only reads them.
+export const MONO_ACTION_OUTCOMES = ["done", "failed", "refused", "waiting", "declined", "expired"] as const;
+export const MonoActionOutcomeSchema = z.enum(MONO_ACTION_OUTCOMES);
+/** The level a logged action ran at. */
+export const MonoActionLevelSchema = z.enum(["observe", "propose", "act"]);
+export const MonoActionEntrySchema = z.looseObject({
+  seq: z.number().int(),
+  at: z.number(),
+  action: z.string(),
+  class: z.string(),
+  classLabel: z.string(),
+  level: MonoActionLevelSchema,
+  levelLabel: z.string(),
+  outcome: MonoActionOutcomeSchema,
+  outcomeLabel: z.string(),
+  approver: z.enum(["autonomy", "computer", "device", "chief"]).optional(),
+  approverLabel: z.string().optional(),
+  approvedAt: z.number().optional(),
+  what: z.string(),
+  why: z.string().optional(),
+  basedOn: z.string().optional(),
+  task: z.string().optional(),
+  rule: z.string().optional(),
+  ruleTitle: z.string().optional(),
+  result: z.string().optional(),
+});
+const MonoActionChoiceSchema = z.looseObject({ id: z.string(), label: z.string() });
+export const MonoActionLogSchema = z.looseObject({
+  entries: z.array(MonoActionEntrySchema),
+  more: z.boolean(),
+  classes: z.array(MonoActionChoiceSchema),
+  outcomes: z.array(MonoActionChoiceSchema),
+});
+export type MonoActionEntry = z.infer<typeof MonoActionEntrySchema>;
+
+/**
+ * One entry of the desktop's shared vault (`vault.*`), for every Mono. Never carries the value: only `vault.reveal`
+ * returns one, behind a passkey ticket. The desktop keeps the values encrypted.
+ */
+export const VAULT_MAX_ENTRIES = 500;
+export const VAULT_MAX_VALUE_BYTES = 8192;
+export const VaultEntrySchema = z.looseObject({
+  id: z.string(),
+  name: z.string(),
+  origin: z.string().optional(),
+  username: z.string().optional(),
+  note: z.string().optional(),
+  updatedAt: z.number(),
+});
+export type VaultEntry = z.infer<typeof VaultEntrySchema>;
+const VaultName = z.string().min(1).max(120);
+const VaultValue = z
+  .string()
+  .min(1)
+  .refine((value) => new TextEncoder().encode(value).length <= VAULT_MAX_VALUE_BYTES, { message: `At most ${VAULT_MAX_VALUE_BYTES} bytes` });
+const VaultOrigin = z.string().max(512);
+const VaultUsername = z.string().max(512);
+const VaultNote = z.string().max(2000);
 
 export const METHODS = {
   // The `/` menu (capability `slashCommands`)
@@ -684,6 +905,12 @@ export const METHODS = {
     result: SessionAck,
   }),
   "session.delete": method({ class: "control", transport: "app", params: z.object({ conversationId: ConversationId }), result: SessionAck }),
+  /**
+   * "New session with summary": a new conversation on the same provider and model that starts from the brief of this one (the
+   * desktop's own handoff). It sends nothing and leaves this one as it is. `sessionId` of the answer is the new conversation.
+   * Refused while a turn runs, for a Mono's chat and for a cloud session.
+   */
+  "sessions.handoff": method({ class: "control", transport: "app", params: z.object({ conversationId: ConversationId }), result: z.looseObject({ sessionId: z.string() }) }),
 
   // Session folders (control): the sidebar's own folder edits, for sessions of one shared project.
   "folder.create": method({
@@ -935,8 +1162,8 @@ export const METHODS = {
     result: MonoBrowserSettingsResultSchema,
   }),
   // Lowering (off, a lower level, a blocked site, a narrower allowed list) needs Control only. Raising (on, a profile,
-  // a higher level, unblocking or allowing a site) also needs the desktop's "Allow browser setup from the web" and a
-  // single-use `ticket` minted after a passkey re-auth; Full auto also needs `confirmFullAuto`. Any other key is refused.
+  // a higher level, unblocking or allowing a site) also needs a single-use `ticket` minted after a passkey re-auth (no
+  // desktop opt-in); Full auto also needs `confirmFullAuto`. Any other key is refused.
   "mono.browserUpdate": method({
     class: "control",
     transport: "app",
@@ -965,6 +1192,48 @@ export const METHODS = {
     transport: "app",
     params: z.object({ monoId: z.string().min(1), file: MonoFile }),
     result: z.looseObject({ text: z.string(), hash: z.string() }),
+  }),
+  // A Mono's task board: the work state it tracks (open PRs, waiting for CI or review, waiting for the user's
+  // decision), apart from Today. Read lists every open item and the newest closed ones; the update is the user's
+  // change to one item (done, reopen, delete, priority, or a note for the Mono). Items are never deleted from the
+  // desktop's event log; a delete hides the item everywhere.
+  "mono.board": method({
+    class: "read",
+    transport: "app",
+    params: z.object({ monoId: z.string().min(1).max(256) }),
+    result: MonoBoardSchema,
+  }),
+  "mono.boardUpdate": method({
+    class: "control",
+    transport: "app",
+    params: z.object({
+      monoId: z.string().min(1).max(256),
+      id: z.string().min(1).max(64),
+      action: z.enum(["done", "reopen", "delete", "priority", "note"]),
+      priority: MonoBoardPriority.optional(),
+      body: z.string().max(2000).optional(),
+    }),
+    result: MonoBoardSchema,
+  }),
+  // A selected Mono's audit trail, read only (see MonoActionLogSchema).
+  "mono.actionLog": method({
+    class: "read",
+    transport: "app",
+    params: z.object({
+      monoId: z.string().min(1).max(256),
+      class: z.string().min(1).max(32).optional(),
+      outcome: MonoActionOutcomeSchema.optional(),
+      before: z.number().int().positive().optional(),
+      limit: z.number().int().positive().max(200).optional(),
+    }),
+    result: MonoActionLogSchema,
+  }),
+  // Runs one of a selected Mono's actions: its prompt goes to the Mono's chat as the user's message.
+  "mono.runAction": method({
+    class: "control",
+    transport: "app",
+    params: z.object({ monoId: z.string().min(1).max(256), actionId: z.string().min(1).max(64) }),
+    result: z.looseObject({ queued: z.literal(true), messageId: z.string() }),
   }),
   "mono.create": method({ class: "control", transport: "app", params: Empty, result: z.looseObject({ monoId: z.string() }) }),
   "mono.update": method({
@@ -1006,10 +1275,57 @@ export const METHODS = {
   }),
   "mono.delete": method({ class: "denied", transport: "app", params: z.object({ monoId: z.string().min(1) }), result: Json }),
 
+  // The shared vault (one for the whole app, not per Mono). Monos type its values into pages without seeing them. Every
+  // call needs Control; the list never carries a value. `vault.reveal`, `vault.remove` and a `vault.update` that changes
+  // `origin` or `value` also need a single-use passkey `ticket` (scope `vault`, the same ticket flow as a raise of
+  // `mono.browserUpdate`); a phone has none and is refused.
+  "vault.list": method({
+    class: "control",
+    transport: "app",
+    params: Empty,
+    result: z.looseObject({ entries: z.array(VaultEntrySchema).max(VAULT_MAX_ENTRIES) }),
+  }),
+  "vault.add": method({
+    class: "control",
+    transport: "app",
+    params: z.strictObject({ name: VaultName, value: VaultValue, origin: VaultOrigin.optional(), username: VaultUsername.optional(), note: VaultNote.optional() }),
+    result: z.looseObject({ added: VaultEntrySchema }),
+  }),
+  "vault.update": method({
+    class: "control",
+    transport: "app",
+    params: z.strictObject({
+      /** The entry's name or id. */
+      name: VaultName,
+      newName: VaultName.optional(),
+      value: VaultValue.optional(),
+      origin: VaultOrigin.optional(),
+      username: VaultUsername.optional(),
+      note: VaultNote.optional(),
+      /** Needed when `origin` or `value` is set. */
+      ticket: z.string().min(1).max(4096).optional(),
+    }),
+    result: z.looseObject({ updated: VaultEntrySchema }),
+  }),
+  "vault.remove": method({
+    class: "control",
+    transport: "app",
+    params: z.strictObject({ name: VaultName, ticket: z.string().min(1).max(4096).optional() }),
+    result: z.looseObject({ removed: VaultEntrySchema }),
+  }),
+  "vault.reveal": method({
+    class: "control",
+    transport: "app",
+    params: z.strictObject({ name: VaultName, ticket: z.string().min(1).max(4096).optional() }),
+    result: z.looseObject({ value: z.string() }),
+  }),
+
   // The Chief (a special Mono that proposes commands). Send needs Control AND the desktop toggle "Allow Send from the web".
   "chief.profile": method({ class: "read", transport: "app", params: Empty, result: ChiefProfileResultSchema }),
   "chief.proposals": method({ class: "read", transport: "app", params: Empty, result: ChiefProposalsResultSchema }),
   // Read only list of the machines linked to this desktop, from its cache. An older desktop answers "unsupported".
+  // Read only: the desktop's CPU, memory and heavy session processes. Nothing can be stopped from the web.
+  "host.health": method({ class: "read", transport: "app", params: Empty, result: HostHealthResultSchema }),
   "chief.machines": method({ class: "read", transport: "app", params: Empty, result: ChiefMachinesResultSchema }),
   // A Control device may change only the Chief's look and its own model and notify setting. Everything else (enabled,
   // harness, account, allowWebSend, soul) is refused by the schema, so a remote device cannot widen its own power.
@@ -1085,6 +1401,24 @@ export const METHODS = {
       ticket: z.string().max(256).optional(),
     }),
     result: DeviceSelectionSchema,
+  }),
+
+  // A web device approves or denies another device of the same account that waits for confirmation on this desktop
+  // (security.md "Approving a device from the web"). Each call spends a single-use `ticket` the Worker minted for exactly
+  // this decision (`confirm` only after a fresh passkey re-auth). A confirmed device gets Read and the approver's own
+  // selection, never Control; the desktop stays the authority and can revoke it. Any confirmed device may ask: the
+  // host refuses itself, a device that is not waiting, and a ticket that is missing, spent, expired or for another decision.
+  "device.confirm": method({
+    class: "read",
+    transport: "host",
+    params: z.object({ deviceId: z.string().min(1).max(256), ticket: z.string().min(1).max(4096) }),
+    result: Json,
+  }),
+  "device.deny": method({
+    class: "read",
+    transport: "host",
+    params: z.object({ deviceId: z.string().min(1).max(256), ticket: z.string().min(1).max(4096) }),
+    result: Json,
   }),
 
   // Cloud (architecture.md 6.6)
@@ -1168,6 +1502,53 @@ export const METHODS = {
   "terminal.write": method({ class: "terminal", transport: "host", params: TerminalWriteParamsSchema, result: Open }),
   "terminal.resize": method({ class: "terminal", transport: "host", params: TerminalResizeParamsSchema, result: Open }),
   "terminal.close": method({ class: "terminal", transport: "host", params: TerminalCloseParamsSchema, result: Open }),
+
+  // Cloud settings (Settings > Cloud of the desktop, minus everything that carries a secret).
+  // No method here accepts or returns a token, a PAT or a password: adding or replacing a Docker
+  // account, checking a token and the GitHub sign-in stay on the desktop (security.md, T21).
+  "cloudSettings.get": method({ class: "read", transport: "app", params: Empty, result: CloudSettingsStateSchema }),
+  "cloudSettings.update": method({
+    class: "control",
+    transport: "app",
+    // Strict: an unknown key is refused by the desktop with `forbidden`.
+    params: z.strictObject({
+      copyClaudeSetup: z.boolean().optional(),
+      copyInstructions: z.boolean().optional(),
+      acknowledgeNotice: z.boolean().optional(),
+      projectId: z.string().optional(),
+      defaultBackend: z.enum(["codespace", "sandbox"]).optional(),
+      dockerAccount: z.string().nullable().optional(),
+      codespace: z
+        .strictObject({
+          baseRef: z.string().optional(),
+          devcontainerPath: z.string().optional(),
+          machine: z.string().nullable().optional(),
+          idleTimeoutMinutes: z.number().int().optional(),
+        })
+        .optional(),
+    }),
+    result: CloudSettingsStateSchema,
+  }),
+  "cloudSettings.removePlan": method({
+    class: "control",
+    transport: "app",
+    params: z.strictObject({ accountId: z.string() }),
+    result: CloudRemovalPlanSchema,
+  }),
+  "cloudSettings.removeAccount": method({
+    class: "control",
+    transport: "app",
+    params: z.strictObject({ accountId: z.string(), planId: z.string(), deleteSandboxes: z.boolean() }),
+    result: z.union([
+      z.looseObject({
+        outcome: z.literal("done"),
+        deleted: z.array(z.string()),
+        forgotten: z.number(),
+        projectsReset: z.number(),
+      }),
+      z.looseObject({ outcome: z.literal("changed"), plan: CloudRemovalPlanSchema }),
+    ]),
+  }),
 } as const;
 
 export type MethodName = keyof typeof METHODS;
@@ -1204,8 +1585,8 @@ function record(value: unknown): Record<string, unknown> {
 
 /**
  * Resolves the permission class of a call. `param` methods look at `params`; fixed
- * classes are returned as they are, except that `full-access` in `session.configure`
- * or `session.start` and the toggle-gated cloud moves are `denied`. Unknown methods
+ * classes are returned as they are, except that `full-access` in `session.start`, `full-access` in
+ * `session.configure` other than a confirmed, ticketed Mono chat, and the toggle-gated cloud moves are `denied`. Unknown methods
  * return `"unknown"` (the desktop answers `Unsupported mobile operation`).
  */
 export function classify(name: string, params: unknown = {}, flags: ClassifyFlags = {}): ResolvedClass | "unknown" {
@@ -1233,7 +1614,9 @@ export function classify(name: string, params: unknown = {}, flags: ClassifyFlag
       if (p.target !== undefined && p.target !== null) return flags.remoteCloudStart ? "control" : "denied";
       return "control";
     case "session.configure":
-      return p.runtimeMode === "full-access" ? "denied" : "control";
+      // Full access only on a Mono's own chat, with the warning confirmed and a passkey ticket (the desktop checks it).
+      if (p.runtimeMode !== "full-access") return "control";
+      return isMonoFullAccess(p) ? "control" : "denied";
     case "cloud.moveToCloud":
     case "cloud.moveToLocal":
     case "cloud.cancelMove":

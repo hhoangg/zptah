@@ -6,7 +6,7 @@ Native only. There is ONE emoji library for the whole app, shared by every Mono:
 - The library (packs, emotions, import, sorting) lives in the app Settings, page Monos, section
   "Emoji" (`crates/zptah-conversation/src/emoji_library/`, rendered by `SettingsView::monos_page`).
 - Each Mono keeps only its own choices in its Settings modal, page "Emoji" after General, Soul
-  and Memory (`crates/monocode-gpui/src/monos/emoji_ui.rs`, `SettingsSection::Emoji`): the
+  and Memory (`crates/zptah-monos/src/monos/emoji_ui.rs`, `SettingsSection::Emoji`): the
   switch, how often, and which packs of the library it may use.
 
 ## Defaults chosen for undecided points
@@ -144,7 +144,7 @@ see the Chief). A removed pack leaves the Chief's selection too.
 
 ## Import dialog
 
-Built from the shared modal pieces in `crates/monocode-gpui/src/modal.rs` (barrier, card,
+Built from the shared modal pieces in `crates/zptah-base/src/modal.rs` (barrier, card,
 title, body, actions, buttons) above Settings.
 
 - Title "Import emoji packs", subtitle "N files · into your emoji library" (a re-sort says

@@ -933,7 +933,7 @@ mod accounts {
         assert_eq!(attempts, 2, "no third attempt");
         assert_eq!(
             error,
-            "Docker account alice: token revoked or expired. Replace it in Settings > Cloud."
+            "Docker account alice: token revoked or expired. Replace it in Settings > Remote."
         );
         for jwt in installed.hub.issued() {
             assert!(!error.contains(&jwt));
@@ -1109,21 +1109,21 @@ case "$*" in *eyJ*) echo argv-leak;; esac"#,
                 status.message()
             );
             assert!(
-                status.message().contains("Settings > Cloud"),
+                status.message().contains("Settings > Remote"),
                 "{}",
                 status.message()
             );
         }
         // The second rejection of the real runner arrives as an error text.
         let revoked = Fake::new(vec![Err(
-            "Docker account alice: token revoked or expired. Replace it in Settings > Cloud."
+            "Docker account alice: token revoked or expired. Replace it in Settings > Remote."
                 .into(),
         )]);
         let status = diagnose_as(&revoked, home.path(), Some(&id));
         assert_eq!(
             status,
             Prerequisites::DockerAccount(
-                "Docker account alice: token revoked or expired. Replace it in Settings > Cloud."
+                "Docker account alice: token revoked or expired. Replace it in Settings > Remote."
                     .into()
             )
         );
@@ -1400,4 +1400,11 @@ fn a_source_round_trips_through_json_and_old_values_stay_default() {
     assert!(SandboxSource::default().is_default());
     assert_eq!(template("t").label().as_deref(), Some("template t"));
     assert_eq!(SandboxSource::Default.label(), None);
+}
+
+#[test]
+fn account_text_is_recognised_under_the_current_and_the_old_page_name() {
+    assert!(is_account_text("Replace it in Settings > Remote."));
+    assert!(is_account_text("Replace it in Settings > Cloud."));
+    assert!(!is_account_text("Something else failed."));
 }

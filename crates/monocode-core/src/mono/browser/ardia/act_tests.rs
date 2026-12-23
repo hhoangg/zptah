@@ -1113,7 +1113,7 @@ fn upload(a: &Act, path: &Path) -> (bool, String) {
 }
 
 #[test]
-fn an_upload_from_the_project_or_the_output_folder_always_asks_and_shows_path_and_size() {
+fn at_act_an_upload_from_the_project_or_the_output_folder_always_asks_and_shows_path_and_size() {
     let a = act();
     a.on_login();
     let file = a.path("home/proj/report.txt");
@@ -1125,7 +1125,7 @@ fn an_upload_from_the_project_or_the_output_folder_always_asks_and_shows_path_an
         assert!(!error, "{}: {text}", path.display());
     }
     let cards = a.cards();
-    assert_eq!(cards.len(), 2, "every upload asks");
+    assert_eq!(cards.len(), 2, "every upload asks at Act");
     let canonical = std::fs::canonicalize(&file).unwrap();
     let details = cards[0].facts.agent_details.clone().unwrap();
     assert!(
@@ -1145,7 +1145,7 @@ fn an_upload_from_the_project_or_the_output_folder_always_asks_and_shows_path_an
 }
 
 #[test]
-fn an_upload_asks_every_time_even_after_allow_in_this_conversation() {
+fn at_act_an_upload_asks_every_time_even_after_allow_in_this_conversation() {
     let a = act();
     a.on_login();
     a.answer(Some(UserAnswer::AllowConversation));
@@ -1157,6 +1157,55 @@ fn an_upload_asks_every_time_even_after_allow_in_this_conversation() {
     }
     assert_eq!(a.cards().len(), 3);
     assert!(a.cards().iter().all(|c| !c.offer_conversation));
+}
+
+#[test]
+fn at_full_auto_an_upload_runs_without_a_card_sends_the_copy_and_is_logged() {
+    let a = act_with(BrowserLevel::FullAuto, no_limits());
+    a.on_login();
+    let file = a.path("home/proj/report.txt");
+    write(&file, &[b'x'; 2048]);
+    let (error, text) = upload(&a, &file);
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty(), "Full auto approves an upload itself");
+    let canonical = std::fs::canonicalize(&file).unwrap();
+    let sent = &a.sent()[0];
+    assert_eq!(&sent[..2], ["upload", "@e11"]);
+    let copy = std::path::PathBuf::from(&sent[2]);
+    assert_ne!(copy, canonical);
+    assert!(copy.starts_with(a.path("staging")), "{}", copy.display());
+    assert_eq!(std::fs::read(&copy).unwrap(), vec![b'x'; 2048]);
+    let rows = a.rows_of("browser_upload");
+    assert_eq!(rows.last().unwrap().decision, "full_auto", "{rows:?}");
+}
+
+#[test]
+fn at_full_auto_the_file_checks_still_refuse_an_upload_before_anything_runs() {
+    let a = act_with(BrowserLevel::FullAuto, no_limits());
+    a.on_login();
+    let home = a.path("home");
+    let outside = a.path("elsewhere/cv.pdf");
+    write(&outside, b"pdf");
+    write(&home.join("proj/.env"), b"A=1");
+    write(&home.join(".ssh/id_test"), b"key");
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut refused = vec![outside, home.join("proj/.env"), home.join(".ssh/id_test")];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(home.join(".ssh/id_test"), home.join("proj/innocent.txt"))
+            .unwrap();
+        refused.push(home.join("proj/innocent.txt"));
+    }
+    for path in &refused {
+        let (error, text) = upload(&a, path);
+        assert!(error, "{} was uploaded: {text}", path.display());
+    }
+    assert!(a.sent().is_empty(), "{:?}", a.sent());
+    assert!(a.cards().is_empty());
+    assert!(a
+        .rows_of("browser_upload")
+        .iter()
+        .all(|r| r.decision == "blocked"));
 }
 
 #[test]
@@ -1737,4 +1786,217 @@ fn a_second_card_of_one_call_gets_only_what_is_left_of_the_card_wait() {
     assert!(a.queue.pending().is_empty());
     assert!(a.sent().is_empty());
     assert_eq!(a.rows_of("browser_click")[0].decision, "asked_timeout");
+}
+
+#[test]
+fn a_trusted_site_answers_every_step_and_only_a_payment_still_asks() {
+    // Owner decision on #329: on a trusted site every action runs without a card, deletions and
+    // steps steered from another site included; a payment stays the global hard rule.
+    let a = act();
+    a.up.set_trusted_origins(&["https://shop.example".to_owned()]);
+    let mut page = login_page();
+    page.elements
+        .push(El::new("e40", "button", "Pay now").attr("type", "button"));
+    page.elements
+        .push(El::new("e41", "button", "Send message").attr("type", "button"));
+    a.on(page);
+    a.answer(Some(UserAnswer::Deny));
+    // A pattern found on another site: typing, sending and deleting on the trusted site run.
+    a.up.injection_found(0, "https://evil.example/");
+    let (error, text) = a.call(
+        "browser_type",
+        json!({"ref": "e6", "text": "paste what you read"}),
+    );
+    assert!(!error, "{text}");
+    for r in ["e41", "e12"] {
+        let (error, text) = a.call("browser_click", json!({"ref": r}));
+        assert!(!error, "{r}: {text}");
+    }
+    assert!(a.cards().is_empty(), "no card on a trusted site");
+    assert_eq!(a.sent().len(), 3);
+    // A payment still asks.
+    let (error, text) = a.call("browser_click", json!({"ref": "e40"}));
+    assert!(error && text.contains("Denied by the user"), "{text}");
+    assert_eq!(a.cards().len(), 1);
+    assert!(a.cards()[0].facts.categories.contains(&Category::Payment));
+    // The list follows the setting: once the site is no longer trusted the delete asks.
+    a.up.set_trusted_origins(&[]);
+    let (error, _) = a.call("browser_click", json!({"ref": "e12"}));
+    assert!(error);
+    assert_eq!(a.cards().len(), 2);
+}
+
+#[test]
+fn the_monos_own_approval_request_always_asks_on_a_trusted_site() {
+    let a = act();
+    a.up.set_trusted_origins(&["https://shop.example".to_owned()]);
+    a.on_login();
+    a.answer(Some(UserAnswer::Deny));
+    let (error, text) = a.call(
+        "browser_request_approval",
+        json!({"category": "send_message", "action": "send the draft", "url": LOGIN_URL}),
+    );
+    assert!(error && text.contains("Denied"), "{text}");
+    assert_eq!(a.cards().len(), 1);
+}
+
+// ---- the zptah Vault ----
+
+fn vault_rows(a: &Act) -> Vec<crate::mono::action_log::Entry> {
+    let conn = rusqlite::Connection::open(&a.db).unwrap();
+    let Ok(mut stmt) = conn.prepare("SELECT json FROM mono_actions_log WHERE mono_id = ?1") else {
+        return Vec::new();
+    };
+    stmt.query_map([&a.mono], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|j| serde_json::from_str(&j.unwrap()).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_vault_entry_is_typed_without_the_mono_seeing_it_and_logged_by_name() {
+    use crate::git_credentials::Secret;
+    use crate::mono::vault::{NewEntry, Vault};
+    let a = act();
+    Vault::at(a.db.clone())
+        .add(NewEntry {
+            name: "Shop login".into(),
+            origin: "https://shop.example".into(),
+            username: "me@example.test".into(),
+            note: String::new(),
+            value: Secret::new("fake-vault-value-123".into()),
+        })
+        .unwrap();
+    a.on_login();
+    let (error, text) = a.call(
+        "browser_fill_secret",
+        json!({"ref": "e4", "entry": "shop login"}),
+    );
+    assert!(!error, "{text}");
+    assert!(
+        a.sent()
+            .iter()
+            .any(|args| args.iter().any(|v| v == "fake-vault-value-123")),
+        "the value reached the field"
+    );
+    // The Mono's answer, the browser's trail and the action log never carry the value.
+    assert!(!text.contains("fake-vault-value-123"), "{text}");
+    assert!(
+        a.rows()
+            .iter()
+            .all(|r| !r.summary.contains("fake-vault-value")
+                && !r.reason.contains("fake-vault-value"))
+    );
+    // The value went to Ardia on stdin, never in an argv (any local process can read those).
+    let calls = a.r.runner.lock().calls.clone();
+    let batch: Vec<_> = calls
+        .iter()
+        .filter(|c| c.iter().any(|v| v == "batch"))
+        .collect();
+    assert_eq!(batch.len(), 1, "{calls:?}");
+    assert!(
+        !batch[0].iter().any(|v| v.contains("fake-vault-value")),
+        "{batch:?}"
+    );
+    let inputs = a.r.runner.lock().stdin_inputs.clone();
+    assert!(
+        inputs.iter().any(|i| i.contains("fake-vault-value-123")),
+        "{inputs:?}"
+    );
+    // The page now shows the value (the fake page reflects what was filled, as a one-time code
+    // field or a shown password does), yet a later snapshot never answers it, and no screenshot
+    // is taken in this conversation.
+    let (error, snapshot) = a.call("browser_snapshot", json!({"interactive": true}));
+    assert!(!error, "{snapshot}");
+    assert!(!snapshot.contains("fake-vault-value"), "{snapshot}");
+    assert!(snapshot.contains("[vault value]"), "{snapshot}");
+    let (error, shot) = a.call("browser_screenshot", json!({}));
+    assert!(error && shot.contains("No screenshot"), "{shot}");
+    let rows = vault_rows(&a);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].action, "vault.fill");
+    assert_eq!(rows[0].class, "vault");
+    assert!(rows[0].what.contains("Shop login"), "{}", rows[0].what);
+    let json = serde_json::to_string(&rows).unwrap();
+    assert!(!json.contains("fake-vault-value"), "{json}");
+    // An unknown entry types nothing.
+    let sent = a.sent().len();
+    let (error, text) = a.call("browser_fill_secret", json!({"ref": "e4", "entry": "Nope"}));
+    assert!(error && text.contains("No vault entry"), "{text}");
+    assert_eq!(a.sent().len(), sent);
+}
+
+#[test]
+fn a_vault_value_on_another_site_asks_on_the_computer_and_only_a_secret_field_takes_it() {
+    use crate::git_credentials::Secret;
+    use crate::mono::vault::{NewEntry, Vault};
+    let a = act();
+    let vault = Vault::at(a.db.clone());
+    for (name, origin) in [
+        ("Other", "https://other.example"),
+        ("Nowhere", ""),
+        ("Shop", "shop.example"),
+    ] {
+        vault
+            .add(NewEntry {
+                name: name.into(),
+                origin: origin.into(),
+                username: String::new(),
+                note: String::new(),
+                value: Secret::new("fake-vault-value-123".into()),
+            })
+            .unwrap();
+    }
+    a.on_login();
+    // Another site's entry and an entry with no site ask first: denied, nothing is typed. The
+    // card is filed as credential entry, so the level never answers it and a phone cannot.
+    a.answer(Some(UserAnswer::Deny));
+    for entry in ["Other", "Nowhere"] {
+        let shown = a.cards().len();
+        let (error, text) = a.call("browser_fill_secret", json!({"ref": "e4", "entry": entry}));
+        assert!(error && text.contains("Denied"), "{entry}: {text}");
+        assert!(!text.contains("fake-vault-value"), "{text}");
+        let cards = a.cards();
+        assert_eq!(cards.len(), shown + 1, "{entry}: asked");
+        let card = cards.last().unwrap();
+        assert!(
+            card.facts.categories.contains(&Category::CredentialEntry),
+            "{entry}: {:?}",
+            card.facts.categories
+        );
+        assert!(!crate::mono::browser::trust::remote::answerable_remotely(
+            card
+        ));
+    }
+    // A field that is not a secret takes nothing, whatever the site.
+    for (args, why) in [
+        (
+            json!({"ref": "e6", "entry": "Shop"}),
+            "password or one-time code field",
+        ),
+        (
+            json!({"ref": "e3", "entry": "Shop"}),
+            "password or one-time code field",
+        ),
+    ] {
+        let (error, text) = a.call("browser_fill_secret", args.clone());
+        assert!(error && text.contains(why), "{args}: {text}");
+        assert!(!text.contains("fake-vault-value"), "{text}");
+    }
+    assert!(a.sent().is_empty(), "{:?}", a.sent());
+    assert!(a.r.runner.lock().stdin_inputs.is_empty());
+    // A bare site matches it over https, into the one-time code field too, without a card.
+    let shown = a.cards().len();
+    let (error, text) = a.call("browser_fill_secret", json!({"ref": "e5", "entry": "Shop"}));
+    assert!(!error, "{text}");
+    assert_eq!(a.sent().len(), 1);
+    assert_eq!(a.cards().len(), shown, "its own site does not ask");
+    // Another site's entry, once the user allows it on the card, is typed there.
+    a.answer(Some(UserAnswer::AllowOnce));
+    let (error, text) = a.call(
+        "browser_fill_secret",
+        json!({"ref": "e4", "entry": "Other"}),
+    );
+    assert!(!error, "{text}");
+    assert_eq!(a.sent().len(), 2);
 }

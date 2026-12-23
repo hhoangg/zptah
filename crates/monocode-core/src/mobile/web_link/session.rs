@@ -983,13 +983,16 @@ mod tests {
             capabilities(&mut h()),
             json!([
                 "cloud",
+                "gitPush",
                 "mentionedFiles",
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
+                "hostHealth",
                 "monoEmoji",
-                "visualControls"
+                "visualControls",
+                "deviceApproval"
             ])
         );
         policy::set_flags(policy::PolicyFlags {
@@ -1000,14 +1003,18 @@ mod tests {
             capabilities(&mut h()),
             json!([
                 "cloud",
+                "gitPush",
                 "cloudStart",
+                "cloudMove",
                 "mentionedFiles",
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
+                "hostHealth",
                 "monoEmoji",
-                "visualControls"
+                "visualControls",
+                "deviceApproval"
             ])
         );
         policy::set_flags(before);
@@ -1033,11 +1040,13 @@ mod tests {
             h.table.state_message(&mode)["capabilities"],
             json!([
                 "cloud",
+                "gitPush",
                 "mentionedFiles",
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
-                "workflows"
+                "workflows",
+                "hostHealth"
             ])
         );
         policy::set_flags(PolicyFlags {
@@ -1048,12 +1057,14 @@ mod tests {
             h.table.state_message(&mode)["capabilities"],
             json!([
                 "cloud",
+                "gitPush",
                 "approvals",
                 "mentionedFiles",
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
-                "workflows"
+                "workflows",
+                "hostHealth"
             ])
         );
         policy::set_flags(before);
@@ -1075,7 +1086,7 @@ mod tests {
                 "state": "confirmed",
                 "permission": "read",
                 "proto": 1,
-                "capabilities": ["cloud", "mentionedFiles", "mentionedFiles2", "fileTransfer", "slashCommands", "workflows", "monoEmoji", "visualControls"],
+                "capabilities": ["cloud", "gitPush", "mentionedFiles", "mentionedFiles2", "fileTransfer", "slashCommands", "workflows", "hostHealth", "monoEmoji", "visualControls", "deviceApproval"],
                 "desktop": {"name": "Test Desktop", "version": "1.2.3"},
             })]
         );
@@ -1117,19 +1128,26 @@ mod tests {
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
-                "workflows"
+                "workflows",
+                "hostHealth"
             ])
         );
         assert_eq!(
-            h.table
-                .state_message_with(&pending, &PolicyFlags::default())["capabilities"],
+            h.table.state_message_with(
+                &pending,
+                &PolicyFlags {
+                    remote_git_push: false,
+                    ..PolicyFlags::default()
+                },
+            )["capabilities"],
             json!([
                 "cloud",
                 "mentionedFiles",
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
-                "workflows"
+                "workflows",
+                "hostHealth"
             ])
         );
     }

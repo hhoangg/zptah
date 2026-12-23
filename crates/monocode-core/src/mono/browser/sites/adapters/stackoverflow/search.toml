@@ -1,0 +1,44 @@
+schema = 1
+command = "stackoverflow.search"
+version = "1.0.0"
+summary = "Stack Overflow questions matching a search, most relevant first"
+origins = ["api.stackexchange.com"]
+login = "none"
+channel = ["public"]
+required = ["id", "title"]
+
+[limit]
+default = 10
+max = 50
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,200}'
+description = "What to search for"
+
+[public]
+kind = "http"
+url = "https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&q={query}&site=stackoverflow&pagesize={limit}"
+select = "$.items[*]"
+map = { id = "$.question_id", answers = "$.answer_count", views = "$.view_count", answered = "$.is_answered", accepted_answer = "$.accepted_answer_id", author = "$.owner.display_name", created_utc = "$.creation_date" }
+
+[fields]
+id = "int"
+title = "string"
+score = "int"
+answers = "int"
+views = "int"
+answered = "bool"
+accepted_answer = "int"
+tags = "list"
+author = "string"
+created_utc = "int"
+link = "url"
+
+[detect]
+rate_limited = { text = ['"error_name":"throttle_violation"'] }
+
+[check]
+args = { query = "rust borrow checker" }
+min_count = 3
+required = ["id", "title", "link"]

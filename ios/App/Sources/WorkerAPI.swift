@@ -57,15 +57,10 @@ final class WorkerAPI {
         return json
     }
 
-    /// Keeps the session cookie from a `Set-Cookie` header (several cookies may be folded into one header).
+    /// Keeps the session cookie from a `Set-Cookie` header.
     private func storeCookie(from header: String) {
-        for part in header.components(separatedBy: ",") {
-            let pair = part.trimmingCharacters(in: .whitespaces).components(separatedBy: ";").first ?? ""
-            guard pair.hasPrefix(Self.cookieName + "=") else { continue }
-            let value = String(pair.dropFirst(Self.cookieName.count + 1))
-            let cleared = part.lowercased().contains("max-age=0") || value.isEmpty
-            SessionCookie.store(cleared ? nil : value, from: baseURL)
-        }
+        guard let value = CookieScope.update(fromSetCookie: header, name: Self.cookieName) else { return }
+        SessionCookie.store(value.isEmpty ? nil : value, from: baseURL)
     }
 
     // MARK: Routes (web/protocol/src/api.ts)

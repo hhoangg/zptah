@@ -133,6 +133,7 @@ impl Monos {
         self.input_watch.answered(session, &request);
         let answered = match &resolved {
             needs_input::Resolved::Approve(true) => "approved",
+            needs_input::Resolved::AllowAlways => "approved for the session",
             needs_input::Resolved::Approve(false) => "denied",
             needs_input::Resolved::Answers(None) => "skipped",
             needs_input::Resolved::Answers(Some(_)) => "answered",

@@ -943,6 +943,7 @@ impl ArdiaUpstream {
             summary: summary.clone(),
             uncheck: false,
             newline: false,
+            vault_origin: None,
         };
         // The tab URL and title, the origin rules for the page the action happens on.
         let read = self.fresh_read_rows(id, tab, &plan, true)?;
@@ -1009,8 +1010,9 @@ impl ArdiaUpstream {
             });
         }
         let mut ev = ev.ok_or("There was nothing to judge.")?;
-        // A drop into a file input or a drop zone is an upload: it always asks, whatever a grant
-        // covers (the tier is the always-ask one).
+        // A drop into a file input or a drop zone is an upload: no grant covers it (the tier is
+        // the always-ask one), so it asks at Act; at Full auto the level answers it as for
+        // `browser_upload` (`BrowserLevel::answers_itself`).
         if ev.tier == Tier::Always && !matches!(ev.decision, Decision::Deny(_)) {
             ev.decision = Decision::Ask(ev.categories.iter().copied().collect());
         }
@@ -1991,6 +1993,7 @@ impl ArdiaUpstream {
             summary: ctx.plan.summary.clone(),
             uncheck: false,
             newline: false,
+            vault_origin: None,
         };
         let judged = self.evaluate_rows(id, &plan, &read, None, true)?;
         let mut ev = judged.ev;

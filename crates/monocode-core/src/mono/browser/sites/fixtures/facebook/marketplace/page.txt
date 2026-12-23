@@ -1,0 +1,11 @@
+- main
+  - heading "Search results" [level=1]
+  - StaticText "$250"
+  - StaticText "Standing desk, oak"
+  - StaticText "Berlin, DE"
+  - StaticText "$80"
+  - StaticText "$120"
+  - StaticText "Small writing desk"
+  - StaticText "Potsdam, DE"
+  - StaticText "Free"
+  - StaticText "Office chair"

@@ -6,6 +6,152 @@ use crate::{
 };
 use serde_json::{json, Value};
 
+/// Longest single string kept inside a stored tool input (`nativeInput`, `rawInput`, step
+/// inputs). `nativeInput` becomes `ToolCall::input` on load and agent names are read from it, so
+/// ordinary edits, writes and plans fit whole; only a payload like a 95 KB shell `echo` is cut.
+pub(crate) const MAX_INPUT_STRING: usize = 64 * 1024;
+/// Longest caption (`tool.title`, `tool.preview.title`, `text`, `nativeName`) kept per block.
+pub(crate) const MAX_CAPTION: usize = 1024;
+/// Longest tool output (`detail`, `rawOutput`) kept per block. Larger than the input limit: an
+/// existing test keeps a 120 KB stored output whole, as users expect their command output kept.
+pub(crate) const MAX_OUTPUT: usize = 256 * 1024;
+const TRUNCATION_MARGIN: usize = 64;
+
+/// `text` cut to at most `limit` bytes, ending with a marker that says how much
+/// was left out. Text within the limit is returned unchanged, so the result is
+/// stable when capped again.
+pub(crate) fn cap_text(text: &str, limit: usize) -> std::borrow::Cow<'_, str> {
+    if text.len() <= limit {
+        return text.into();
+    }
+    let mut cut = limit.saturating_sub(TRUNCATION_MARGIN);
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!(
+        "{}\n... [truncated {} bytes]",
+        &text[..cut],
+        text.len() - cut
+    )
+    .into()
+}
+
+/// Cap every string of `value` that is longer than `limit`.
+fn cap_strings(value: &mut Value, limit: usize) -> bool {
+    match value {
+        Value::String(text) if text.len() > limit => {
+            *text = cap_text(text, limit).into_owned();
+            true
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .fold(false, |any, v| cap_strings(v, limit) | any),
+        Value::Object(fields) => fields
+            .values_mut()
+            .fold(false, |any, v| cap_strings(v, limit) | any),
+        _ => false,
+    }
+}
+
+fn cap_string(value: &mut Value, limit: usize) -> bool {
+    match value.as_str() {
+        Some(text) if text.len() > limit => {
+            *value = Value::String(cap_text(text, limit).into_owned());
+            true
+        }
+        _ => false,
+    }
+}
+
+/// A native input: text that is JSON keeps being JSON (only its long strings are cut), so it
+/// still parses for display and for the fields `tasks::from_desktop` reads.
+fn cap_native_input(value: &mut Value) -> bool {
+    let Some(text) = value.as_str().filter(|text| text.len() > MAX_INPUT_STRING) else {
+        return false;
+    };
+    let capped = match serde_json::from_str::<Value>(text) {
+        Ok(mut parsed) => cap_strings(&mut parsed, MAX_INPUT_STRING).then(|| parsed.to_string()),
+        Err(_) => Some(cap_text(text, MAX_INPUT_STRING).into_owned()),
+    };
+    match capped {
+        Some(capped) => {
+            *value = Value::String(capped);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Bound the large strings of a stored tool block. One tool input used to be kept four times
+/// (`nativeInput`, `title`, `preview.title`, `text`), which grew a Codex session that echoed
+/// 95 KB payloads to 95 MB. Now the input keeps each string up to `MAX_INPUT_STRING`, the
+/// captions up to `MAX_CAPTION` and the output up to `MAX_OUTPUT`, all with a truncation
+/// marker. Returns whether anything changed; a block that fits is never touched.
+pub(crate) fn cap_block(block: &mut Value) -> bool {
+    if block["role"] != "tool" {
+        return false;
+    }
+    let mut changed = cap_string(&mut block["text"], MAX_CAPTION);
+    if let Some(steps) = block
+        .get_mut("agentRun")
+        .and_then(|run| run.get_mut("steps"))
+        .and_then(Value::as_array_mut)
+    {
+        for step in steps {
+            if let Some(native) = step.get_mut("nativeInput") {
+                changed |= cap_native_input(native);
+            }
+            if let Some(input) = step.get_mut("input") {
+                changed |= cap_strings(input, MAX_INPUT_STRING);
+            }
+            if let Some(detail) = step.get_mut("detail") {
+                changed |= cap_string(detail, MAX_OUTPUT);
+            }
+        }
+    }
+    let Some(tool) = block.get_mut("tool").and_then(Value::as_object_mut) else {
+        return changed;
+    };
+    for key in ["title", "nativeName"] {
+        if let Some(value) = tool.get_mut(key) {
+            changed |= cap_string(value, MAX_CAPTION);
+        }
+    }
+    for key in ["detail", "rawOutput", "raw_output"] {
+        if let Some(value) = tool.get_mut(key) {
+            changed |= cap_string(value, MAX_OUTPUT);
+        }
+    }
+    if let Some(preview) = tool.get_mut("preview") {
+        if let Some(title) = preview.get_mut("title") {
+            changed |= cap_string(title, MAX_CAPTION);
+        }
+        if let Some(output) = preview.get_mut("output") {
+            changed |= cap_string(output, MAX_OUTPUT);
+        }
+    }
+    if let Some(presentation) = tool.get_mut("nativePresentation") {
+        changed |= cap_strings(presentation, MAX_INPUT_STRING);
+        if let Some(title) = presentation.get_mut("title") {
+            changed |= cap_string(title, MAX_CAPTION);
+        }
+    }
+    if let Some(native) = tool.get_mut("nativeInput") {
+        changed |= cap_native_input(native);
+    }
+    for key in ["rawInput", "raw_input", "input"] {
+        if let Some(raw) = tool.get_mut(key) {
+            changed |= cap_strings(raw, MAX_INPUT_STRING);
+        }
+    }
+    changed
+}
+
+/// How many display rows one stored block projects to.
+pub(super) fn row_count(block: &Value) -> Result<usize, String> {
+    project_block(block).map(|rows| rows.len())
+}
+
 fn tool(block: &Value) -> ToolCall {
     let meta = &block["tool"];
     let preview = &meta["preview"];
@@ -525,6 +671,9 @@ pub(super) fn merge(blocks: &[Value], start: usize, delta: &[Row]) -> Result<Vec
         } else {
             result.push(update(None, rows)?);
         }
+    }
+    for block in &mut result {
+        cap_block(block);
     }
     Ok(result)
 }

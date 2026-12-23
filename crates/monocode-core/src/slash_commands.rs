@@ -171,6 +171,11 @@ pub fn list(context: &Context, skills: &[DiscoveredSkill]) -> Vec<Entry> {
     // Only the skills count here, unlike the native menu, which also counts commands the provider
     // discovered. The difference is harmless: `has_user_command` only hides `stage` and `commit`
     // (a skill or provider command of that name wins), and neither is a web command.
+    // A Claude command file is listed, and hides a built-in, only where the harness runs it.
+    let skills: Vec<&DiscoveredSkill> = skills
+        .iter()
+        .filter(|skill| crate::skills::usable_by(skill, provider))
+        .collect();
     let has_user_command = |name: &str| {
         skills.iter().any(|skill| {
             skill
@@ -208,6 +213,7 @@ pub fn list(context: &Context, skills: &[DiscoveredSkill]) -> Vec<Entry> {
         .collect();
     let mut found: Vec<&DiscoveredSkill> = skills
         .iter()
+        .copied()
         .filter(|skill| skill_listed(&skill.name))
         .collect();
     found.sort_by(|a, b| a.name.cmp(&b.name));
@@ -326,6 +332,28 @@ mod tests {
         assert!(builtin_listed("btw", Kind::Claude, |_| false));
         assert!(!builtin_listed("stage", Kind::Claude, |name| name == "stage"));
         assert!(builtin_listed("commit", Kind::Claude, |_| false));
+    }
+
+    #[test]
+    fn claude_command_files_are_listed_only_for_a_claude_session() {
+        let mut ship = skill("ship", "Ship it");
+        ship.source = crate::skills::COMMAND_SOURCE.into();
+        let skills = [ship, skill("lint", "")];
+        let for_provider = |provider| {
+            list(
+                &Context {
+                    provider,
+                    ..Default::default()
+                },
+                &skills,
+            )
+        };
+        let codex = for_provider(Some(Kind::Codex));
+        assert!(!ids(&codex).contains(&"ship"), "{:?}", ids(&codex));
+        assert!(ids(&codex).contains(&"lint"));
+        assert!(ids(&for_provider(Some(Kind::Claude))).contains(&"ship"));
+        // A menu for no session yet lists what a Claude session would.
+        assert!(ids(&for_provider(None)).contains(&"ship"));
     }
 
     #[test]

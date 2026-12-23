@@ -453,6 +453,7 @@ impl AgentDock {
             return;
         };
         self.hover.on_screen = true;
+        let display = self.geometry.and_then(|g| g.display);
         cx.spawn(async move |_, cx| {
             cx.update(|cx| {
                 let _ = window.update(cx, |view, window, cx| {
@@ -460,7 +461,7 @@ impl AgentDock {
                         cx.notify();
                     }
                     let platform = platform::platform();
-                    super::set_window_frame(window, rect, cx);
+                    super::set_window_frame(window, display, rect, cx);
                     platform.set_visible(window, true);
                 });
             });

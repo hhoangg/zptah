@@ -1,0 +1,20 @@
+[
+  {
+    "rank": 1,
+    "name": "Tinyparse",
+    "tagline": "A tiny parser generator for Rust",
+    "votes": 418
+  },
+  {
+    "rank": 2,
+    "name": "Notekeeper",
+    "tagline": "Plain text notes that sync everywhere",
+    "votes": 305
+  },
+  {
+    "rank": 3,
+    "name": "Gridly",
+    "tagline": "Spreadsheets for small teams",
+    "votes": 2104
+  }
+]

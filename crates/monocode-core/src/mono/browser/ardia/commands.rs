@@ -65,6 +65,10 @@ pub type Levels = [LevelRule; 3];
 const RUN: Levels = [LevelRule::Run, LevelRule::Run, LevelRule::Run];
 const ACT: Levels = [LevelRule::Deny, LevelRule::Risk, LevelRule::Risk];
 const ALWAYS_ASK: Levels = [LevelRule::Deny, LevelRule::AlwaysAsk, LevelRule::AlwaysAsk];
+/// An upload: always asks at Act; at Full auto the level answers it like any other risky step
+/// (a payment, a banking site, a rule of the user or a page-steered step still asks), after the
+/// same file checks.
+const UPLOAD: Levels = [LevelRule::Deny, LevelRule::AlwaysAsk, LevelRule::Risk];
 
 /// The index of a level in a [`Levels`] array.
 pub const fn level_index(level: BrowserLevel) -> usize {
@@ -75,7 +79,8 @@ pub const fn level_index(level: BrowserLevel) -> usize {
     }
 }
 
-/// The 14 tools `ArdiaUpstream::dispatch` runs after the live checks. An exhaustive `match` on
+/// The 17 tools of the read group. `ArdiaUpstream::dispatch` runs the site tools before the live
+/// checks (a public read needs no browser) and the others after them. An exhaustive `match` on
 /// this enum is the dispatch, so a row without an arm and an arm without a row do not compile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadTool {
@@ -93,6 +98,9 @@ pub enum ReadTool {
     Scroll,
     FlowList,
     FlowShow,
+    SiteList,
+    SiteRead,
+    SiteCheck,
 }
 
 /// Which code runs a tool.
@@ -298,6 +306,29 @@ pub const ROWS: &[ToolRow] = &[
         "browser_snapshot",
         ReadTool::FlowShow,
     ),
+    // The structured site reads: bundled read-only adapters, judged by the flow classifier before
+    // they run and refused (never carded) when it finds anything.
+    read_row(
+        "site_list",
+        &[],
+        Class::Read,
+        "browser_snapshot",
+        ReadTool::SiteList,
+    ),
+    read_row(
+        "site_read",
+        &[],
+        Class::Read,
+        "browser_read",
+        ReadTool::SiteRead,
+    ),
+    read_row(
+        "site_check",
+        &[],
+        Class::Read,
+        "browser_snapshot",
+        ReadTool::SiteCheck,
+    ),
     // ---- the act group (`upstream::ACT_TOOLS`) ----
     // `browser_click` and `browser_hover` stay `Class::Act` here. They will also take a `g` ref
     // or a point; the pointer path decides that at call time, from the arguments.
@@ -309,6 +340,7 @@ pub const ROWS: &[ToolRow] = &[
     ),
     act_row("browser_type", &["type"], "browser_type", true),
     act_row("browser_fill", &["fill"], "browser_type", true),
+    act_row("browser_fill_secret", &[], "browser_type", true),
     act_row(
         "browser_press",
         &["press", "key"],
@@ -330,7 +362,7 @@ pub const ROWS: &[ToolRow] = &[
         classifier: "browser_file_upload",
         handler: Handler::Act,
         resolves_target: true,
-        levels: ALWAYS_ASK,
+        levels: UPLOAD,
         repeatable: false,
         needs_uploads: true,
     },

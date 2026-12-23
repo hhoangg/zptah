@@ -11,6 +11,8 @@ use monocode_core::project_appearance::{MASCOTS, ProjectAppearance};
 #[derive(Clone, Copy, PartialEq)]
 pub enum OverviewTab {
     Overview,
+    /// The Mono's task board ("Mono tasks"), next to the Overview that holds Today.
+    Board,
     Sessions,
     Habits,
     Documents,
@@ -24,6 +26,12 @@ pub enum SettingsSection {
     Memory,
     Emoji,
     Browser,
+    SiteAdapters,
+    /// The Mono's audit trail (`mono::action_log`).
+    ActionLog,
+    Playbook,
+    /// One-click buttons for operations repeated with the Mono (`mono::quick_actions`).
+    Actions,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -75,6 +83,43 @@ pub(super) fn button(
         .text_color(content(0.8))
         .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
         .child(label)
+}
+/// A row of chips of which one is selected (the auto-compact window).
+/// Each choice is its value, a number that keeps its element id unique, and its label.
+pub(super) fn chips<T: Copy + PartialEq + 'static, const N: usize>(
+    id: &'static str,
+    current: T,
+    choices: [(T, usize, &'static str); N],
+    cx: &mut Context<Monos>,
+    pick: impl Fn(&mut Monos, T, &mut Context<Monos>) + Clone + 'static,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_wrap()
+        .gap_1()
+        .children(choices.into_iter().map(|(choice, key, label)| {
+            let selected = current == choice;
+            let pick = pick.clone();
+            div()
+                .id((id, key))
+                .debug_selector(move || format!("{id}-{key}"))
+                .role(Role::Button)
+                .aria_label(label)
+                .aria_selected(selected)
+                .px_2()
+                .py_0p5()
+                .rounded_md()
+                .text_size(px(12.))
+                .border_1()
+                .border_color(content(if selected { 0.2 } else { 0.06 }))
+                .when(selected, |d| d.bg(content(0.08)).text_color(content(1.)))
+                .when(!selected, |d| {
+                    d.text_color(content(0.55)).hover(|s| s.bg(content(0.05)))
+                })
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| pick(this, choice, cx)))
+        }))
+        .into_any_element()
 }
 /// The 36 x 20 switch every settings page draws; the caller adds the click.
 pub(super) fn switch_track(
@@ -983,6 +1028,12 @@ impl Monos {
         let tabs = [
             (OverviewTab::Overview, "Overview", "dashboard", 0),
             (
+                OverviewTab::Board,
+                "Mono tasks",
+                "queue-list",
+                self.board.open_count(&mono.id),
+            ),
+            (
                 OverviewTab::Sessions,
                 "Sub-agents",
                 "message-multiple",
@@ -1024,6 +1075,7 @@ impl Monos {
                 };
                 let id = match tab {
                     OverviewTab::Overview => "mono-overview-Overview",
+                    OverviewTab::Board => "mono-overview-Board",
                     OverviewTab::Sessions => "mono-overview-Sessions",
                     OverviewTab::Documents => "mono-overview-Documents",
                     OverviewTab::Habits => "mono-overview-Habits",
@@ -1087,8 +1139,11 @@ impl Monos {
         } else {
             self.pause_changes(cx);
         }
+        // Loaded for every tab, so the tab's count of open items is current.
+        self.ensure_board(&mono.id, cx);
         let body = match self.overview_tab {
             OverviewTab::Overview => self.dashboard(mono, window, cx),
+            OverviewTab::Board => self.board_page(mono, cx),
             OverviewTab::Sessions => self.session_list(mono, cx),
             OverviewTab::Habits => self.habits_list(mono, cx),
             OverviewTab::Documents => self.document_list(mono, cx),
@@ -1543,6 +1598,10 @@ impl Monos {
             SettingsSection::Memory => self.memory_page(mono, window, cx),
             SettingsSection::Emoji => self.emoji_page(mono, window, cx),
             SettingsSection::Browser => self.browser_page(mono, window, cx),
+            SettingsSection::SiteAdapters => self.browser_sites_page(mono, cx),
+            SettingsSection::ActionLog => self.action_log_page(mono, cx),
+            SettingsSection::Playbook => self.playbook_page(mono, cx),
+            SettingsSection::Actions => self.quick_actions_page(mono, cx),
         };
         self.bind_settings_blurs(window, cx);
         let weak = cx.weak_entity();
@@ -1550,8 +1609,12 @@ impl Monos {
             (SettingsSection::General, "General", "settings"),
             (SettingsSection::Soul, "Soul", "sparkles"),
             (SettingsSection::Memory, "Memory", "sticky-note"),
+            (SettingsSection::ActionLog, "Action log", "list-bullet"),
+            (SettingsSection::Playbook, "Playbook", "file"),
+            (SettingsSection::Actions, "Actions", "zap"),
             (SettingsSection::Emoji, "Emoji", "smile"),
             (SettingsSection::Browser, "Browser", "globe"),
+            (SettingsSection::SiteAdapters, "Site adapters", "globe"),
         ]
         .map(|(tab, label, glyph)| {
             NavItem::new(
@@ -1562,14 +1625,27 @@ impl Monos {
                     this.save_open_file(cx);
                     this.settings = Some(tab);
                     this.note_settings_model(cx);
-                    if tab == SettingsSection::Browser {
+                    if matches!(
+                        tab,
+                        SettingsSection::Browser | SettingsSection::SiteAdapters
+                    ) {
                         this.browser_refresh(cx);
                     }
                     window.focus(&this.settings_focus, cx);
                     cx.notify();
                 }),
             )
-            .beta((tab == SettingsSection::Browser).then_some("browser-tab"))
+            .beta(
+                matches!(
+                    tab,
+                    SettingsSection::Browser | SettingsSection::SiteAdapters
+                )
+                .then_some(if tab == SettingsSection::Browser {
+                    "browser-tab"
+                } else {
+                    "site-adapters-tab"
+                }),
+            )
         });
         Some(
             SectionedDialog::new(
@@ -1766,14 +1842,46 @@ impl Monos {
             .child(heading("Heartbeat",Some("When it has been quiet for a while, it looks over its recent work, sessions you left, your notes and inbox, and suggests what to do next. It never acts without asking.")))
             .child(card()
                 .child(switch_setting("Check in on its own","Quiet check-ins leave nothing behind; you only hear from it when it has an idea.",false,
-                    self.switch("mono-heartbeat",mono.heartbeat_minutes>0,false,|m,on|m.heartbeat_minutes=if on {heartbeat::DEFAULT_MINUTES} else {0},cx)))
+                    self.switch("mono-heartbeat",mono.heartbeat_minutes>0,false,|m,on|{let minutes=if on {m.heartbeat_on_minutes()} else {0};m.set_heartbeat_minutes(minutes)},cx)))
                 .child(setting("After it has been quiet for",None,self.heartbeat_intervals(mono,cx))
                     .when(mono.heartbeat_minutes==0,|d|d.opacity(0.4)).border_t_1().border_color(content(0.04))))
+            .child(heading("Context",None))
+            .child(card().child(setting("Claude auto-compact window",Some("Where Claude Code compacts this Mono's conversation: near 400K tokens or only near the full 1M window. Default follows Settings > Advanced. It applies on the next turn."),self.compact_window_choices(mono,cx))))
             .child(heading("Conversation",None))
             .child(card().child(setting("Reset conversation",Some("Clear all messages and start fresh. Its soul, memory and habits stay."),
                 div().id("mono-reset").role(Role::Button).aria_label("Reset").flex().items_center().px_3().py_1p5().rounded_md().text_size(px(12.)).border_1().border_color(content(0.04)).text_color(rgb(0xff6467)).hover(|s|s.bg(rgb(0xfb2c36).opacity(0.1))).child("Reset")
                     .on_click(cx.listener(move |this,_,w,cx|this.request_reset(&reset,w,cx))).into_any_element())))
             .into_any_element()
+    }
+    fn compact_window_choices(&self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
+        use monocode_core::context::CompactWindow;
+        chips(
+            "mono-compact-window",
+            mono.compact_window,
+            [
+                (None, 0, "Default"),
+                (
+                    Some(CompactWindow::Standard),
+                    CompactWindow::Standard.tokens() as usize,
+                    "400K",
+                ),
+                (
+                    Some(CompactWindow::Full),
+                    CompactWindow::Full.tokens() as usize,
+                    "1M",
+                ),
+            ],
+            cx,
+            |this, choice, cx| {
+                if let Some(id) = this.active.clone()
+                    && let Some(m) = this.roster.get_mut(&id)
+                {
+                    m.compact_window = choice;
+                    this.save(cx);
+                    cx.notify();
+                }
+            },
+        )
     }
     fn heartbeat_intervals(&self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
         let enabled = mono.heartbeat_minutes > 0;

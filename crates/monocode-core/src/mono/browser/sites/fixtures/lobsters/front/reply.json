@@ -1,0 +1,50 @@
+[
+  {
+    "short_id": "abc123",
+    "created_at": "2026-12-11T12:09:58.861-06:00",
+    "title": "tinyparse 2.0 released",
+    "url": "https://example.org/blog/tinyparse-2",
+    "score": 103,
+    "flags": 1,
+    "comment_count": 10,
+    "description": "",
+    "description_plain": "",
+    "submitter_user": "ada",
+    "user_is_author": true,
+    "tags": ["plt", "rust"],
+    "short_id_url": "https://lobste.rs/s/abc123",
+    "comments_url": "https://lobste.rs/s/abc123/tinyparse_2_0_released"
+  },
+  {
+    "short_id": "def456",
+    "created_at": "2026-12-11T09:30:00.000-06:00",
+    "title": "Ask: how do you test incremental parsers?",
+    "url": "",
+    "score": 41,
+    "flags": 0,
+    "comment_count": 27,
+    "description": "<p>I am looking for approaches.</p>",
+    "description_plain": "I am looking for approaches.",
+    "submitter_user": "bob",
+    "user_is_author": true,
+    "tags": ["ask", "testing"],
+    "short_id_url": "https://lobste.rs/s/def456",
+    "comments_url": "https://lobste.rs/s/def456/ask_how_do_you_test_incremental"
+  },
+  {
+    "short_id": "ghi789",
+    "created_at": "2026-12-10T22:15:00.000-06:00",
+    "title": "Notes on arena allocation",
+    "url": "https://blog.example.net/arenas",
+    "score": 77,
+    "flags": 0,
+    "comment_count": 5,
+    "description": "",
+    "description_plain": "",
+    "submitter_user": "cy",
+    "user_is_author": false,
+    "tags": ["performance"],
+    "short_id_url": "https://lobste.rs/s/ghi789",
+    "comments_url": "https://lobste.rs/s/ghi789/notes_on_arena_allocation"
+  }
+]

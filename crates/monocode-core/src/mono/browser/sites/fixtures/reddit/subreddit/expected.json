@@ -1,0 +1,40 @@
+[
+  {
+    "id": "1k2a3b",
+    "title": "Announcing tinyparse 2.0, an incremental parser crate",
+    "author": "ada_dev",
+    "subreddit": "rust",
+    "score": 412,
+    "comments": 87,
+    "created_utc": 1797000000,
+    "url": "https://www.reddit.com/r/rust/comments/1k2a3b/announcing_tinyparse_20_an_incremental_parser/",
+    "link": "https://example.org/tinyparse",
+    "flair": "announcement",
+    "nsfw": false
+  },
+  {
+    "id": "1k2c4d",
+    "title": "What are you working on this week?",
+    "author": "weekly_thread_bot",
+    "subreddit": "rust",
+    "score": 38,
+    "comments": 112,
+    "created_utc": 1797003600,
+    "url": "https://www.reddit.com/r/rust/comments/1k2c4d/what_are_you_working_on_this_week/",
+    "link": "https://www.reddit.com/r/rust/comments/1k2c4d/what_are_you_working_on_this_week/",
+    "nsfw": false
+  },
+  {
+    "id": "1k2e5f",
+    "title": "Benchmarks: arena allocation vs Box in a parser",
+    "author": "bob_codes",
+    "subreddit": "rust",
+    "score": 129,
+    "comments": 31,
+    "created_utc": 1797007200,
+    "url": "https://www.reddit.com/r/rust/comments/1k2e5f/benchmarks_arena_allocation_vs_box_in_a_parser/",
+    "link": "https://www.reddit.com/r/rust/comments/1k2e5f/benchmarks_arena_allocation_vs_box_in_a_parser/",
+    "flair": "discussion",
+    "nsfw": false
+  }
+]

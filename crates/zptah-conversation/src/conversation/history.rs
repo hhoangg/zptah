@@ -123,6 +123,77 @@ impl Conversation {
         self.enqueue_follow_up(prompt, mode.map(str::to_owned), cx);
         self.attachments = attachments;
     }
+    /// Lands a run's rows on the transcript. The run numbers rows by the
+    /// store, so the view can be behind it (rows written whose updates were
+    /// dropped). A patch that skips rows is dropped by the view; read the
+    /// store again now and once more when the run ends.
+    pub(super) fn apply_patch(
+        &mut self,
+        start: usize,
+        rows: Vec<monocode_core::transcript::Row>,
+        stopping: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let skipped = self.transcript.update(cx, |view, cx| {
+            view.patch(start, rows, cx);
+            if stopping {
+                view.stop_streaming(cx);
+            }
+            view.take_resync()
+        });
+        if skipped {
+            self.resync_after_run = true;
+            self.resync_from_store(cx);
+        }
+    }
+
+    /// Replaces the transcript's rows with the store's. Recovery only: it
+    /// resets the view's presentation state like any history replacement.
+    /// One read runs at a time; patches dropped meanwhile queue one more.
+    pub(super) fn resync_from_store(&mut self, cx: &mut Context<Self>) {
+        // A remote chat's rows come from its host snapshot, not this store.
+        if self.is_remote() {
+            return;
+        }
+        if self.resync_inflight {
+            self.resync_queued = true;
+            return;
+        }
+        self.resync_inflight = true;
+        let epoch = self.resync_epoch;
+        let store = self.store.clone();
+        let id = self.summary.id;
+        let work = cx.background_executor().spawn(async move {
+            let store = locked(&store)?;
+            let turns = store.agent_settings(id)?.unwrap_or_default().turns;
+            Ok::<_, String>((store.load(id)?.rows, turns, store.history_before(id)?))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.resync_inflight = false;
+                // Another path replaced or suspended the history meanwhile.
+                if epoch == this.resync_epoch && this.history_loaded() && !this.loading {
+                    match result {
+                        Ok((rows, turns, before)) => {
+                            let pager = this.history_pager();
+                            this.transcript.update(cx, |view, cx| {
+                                view.set_turns(turns);
+                                view.replace_history(rows, cx);
+                                view.set_history_pager(before, Some(pager));
+                            });
+                        }
+                        Err(error) => log::warn!("could not reload the transcript: {error}"),
+                    }
+                    cx.notify();
+                }
+                if std::mem::take(&mut this.resync_queued) {
+                    this.resync_from_store(cx);
+                }
+            });
+        })
+        .detach();
+    }
     pub fn history_loaded(&self) -> bool {
         self.loaded && !self.history_unloaded
     }
@@ -333,6 +404,7 @@ impl Conversation {
                     cx,
                 );
                 this.loading = false;
+                this.resync_epoch += 1;
                 match result {
                     Ok((history, turns, before)) => {
                         this.settings.turns = turns.clone();
@@ -375,6 +447,70 @@ mod tests {
     use gpui::TestAppContext;
     use monocode_core::{store::Store, transcript::Row};
     use std::sync::Mutex;
+
+    fn saved_row(role: &str, text: &str, first: bool) -> Row {
+        Row {
+            role: role.into(),
+            text: text.into(),
+            first,
+            sent_at: None,
+        }
+    }
+
+    /// The store holds rows the view never received (a run wrote them while
+    /// their updates were dropped); the next run numbers from the store.
+    #[gpui::test]
+    fn a_run_update_past_the_loaded_rows_reloads_the_store_instead_of_aborting(
+        cx: &mut TestAppContext,
+    ) {
+        let mut store = Store::open(Path::new(":memory:")).unwrap();
+        let session = store.create("codex", "/project").unwrap();
+        let stored = vec![
+            saved_row("user", "First", true),
+            saved_row("assistant", "Answer", true),
+            saved_row("user", "Second", true),
+            saved_row("assistant", "Lost reply", true),
+        ];
+        store.write_rows(session.id, 0, &stored).unwrap();
+        let id = session.id;
+        let chat = cx.new(|cx| Conversation::new(session, Arc::new(Mutex::new(store)), cx));
+        chat.update(cx, |chat, cx| {
+            chat.loaded = true;
+            chat.transcript
+                .update(cx, |view, cx| view.patch(0, stored[..2].to_vec(), cx));
+            // The next run loaded four rows and appends its prompt at row 4.
+            let next = vec![saved_row("user", "Third", true)];
+            chat.apply_patch(4, next.clone(), false, cx);
+            assert_eq!(
+                chat.transcript.read(cx).source_rows(),
+                &stored[..2],
+                "the skipping patch is dropped"
+            );
+            let mut run = stored.clone();
+            run.extend(next);
+            locked(&chat.store)
+                .unwrap()
+                .write_rows(id, 0, &run)
+                .unwrap();
+            assert!(chat.resync_after_run);
+            // Patches dropped while a read runs queue one more read, not one each.
+            assert!(chat.resync_inflight && !chat.resync_queued);
+            chat.apply_patch(5, vec![saved_row("assistant", "Later", true)], false, cx);
+            chat.apply_patch(5, vec![saved_row("assistant", "Later", true)], false, cx);
+            assert!(chat.resync_queued);
+        });
+        cx.run_until_parked();
+        chat.update(cx, |chat, cx| {
+            assert!(!chat.resync_inflight && !chat.resync_queued);
+            assert_eq!(chat.transcript.read(cx).source_rows().len(), 5);
+            // Later updates of the run now land contiguously.
+            chat.apply_patch(5, vec![saved_row("assistant", "Done", true)], false, cx);
+            let rows = chat.transcript.read(cx).source_rows();
+            assert_eq!(rows.len(), 6);
+            assert_eq!(rows[3].text, "Lost reply");
+            assert_eq!(rows[5].text, "Done");
+        });
+    }
 
     #[gpui::test]
     fn history_eviction_keeps_live_state_and_pins_drafts_running_and_failed_saves(

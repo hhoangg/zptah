@@ -8,6 +8,7 @@ use crate::methods;
 use crate::noise::{prologue, Initiator};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 use zeroize::Zeroizing;
 
@@ -15,6 +16,11 @@ pub const PROTOCOL_VERSION: u64 = 1;
 pub const ENVELOPE_VERSION: u64 = 1;
 pub const MAX_COMMAND_ID_LENGTH: usize = 128;
 const MAX_USER_AGENT: usize = 160;
+
+/// Request ids are unique for the life of the app, not of one session: the Swift `WatchRouter` tells watches
+/// apart by rid alone, and events of an ended session (or of a closed `LinkClient`) can still be in flight when
+/// the next one opens its watches.
+static NEXT_RID: AtomicU32 = AtomicU32::new(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndReason {
@@ -115,7 +121,6 @@ pub struct LinkSession {
     state: Value,
     ready: bool,
     ended: bool,
-    next_rid: u32,
     /// rid -> method (requests).
     pending: HashMap<u32, String>,
     /// rid -> acked.
@@ -157,7 +162,6 @@ impl LinkSession {
             state: json!({ "type": "state", "state": "pending" }),
             ready: false,
             ended: false,
-            next_rid: 1,
             pending: HashMap::new(),
             watches: HashMap::new(),
         };
@@ -190,8 +194,7 @@ impl LinkSession {
 
     fn allocate_rid(&mut self) -> u32 {
         loop {
-            let rid = self.next_rid;
-            self.next_rid = self.next_rid.wrapping_add(1);
+            let rid = NEXT_RID.fetch_add(1, Ordering::Relaxed);
             if !self.pending.contains_key(&rid) && !self.watches.contains_key(&rid) {
                 return rid;
             }

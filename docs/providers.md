@@ -24,7 +24,7 @@ To run Monoptah from a checkout, see [building from source](building.md). Return
 
 ### Native Claude token and API key accounts
 
-In the native app, open **Settings → Providers → Claude → Add account** and enter
+In the native app, open **Settings → Providers & accounts → Claude → Add account** and enter
 an account name. The chevron next to **Sign in and add** picks how the account
 authenticates:
 

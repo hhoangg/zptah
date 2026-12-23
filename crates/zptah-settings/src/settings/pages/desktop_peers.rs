@@ -1,4 +1,4 @@
-//! Settings > Connections > Desktop peers: the executor side of the multi-desktop Chief. Another
+//! Settings > Devices > Desktop peers: the executor side of the multi-desktop Chief. Another
 //! desktop of the same account (the primary) may read this desktop's status and, if the owner
 //! allows it, send commands through the Monos picked here. Off by default; nothing is shared
 //! until the owner compares the two fingerprints and confirms, with a required selection of

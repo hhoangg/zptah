@@ -88,9 +88,13 @@ A free Apple ID has no Push Notifications capability, so the app posts **local**
 
 - It polls `workspace.list` every 15 s while connected and alerts when a session or Mono starts waiting for an
   approval or a question, or finishes a turn (`workspace_alerts` in the core).
-- Approval alerts have **Allow once** / **Deny**; question alerts have a text **Answer** (sent as the custom
-  answer of the first question, when it allows one). Both need the phone unlocked, and both only exist for a
+- Approval alerts have **Open** / **Deny**, never Allow: the desktop sends no risk level, so the phone cannot
+  know a request is low risk. Question alerts have a text **Answer** (sent as the custom answer of the first
+  question, when it allows one). Deny and Answer need the phone unlocked, and the actions only exist for a
   device the desktop gave Control.
+- The in-app card offers **Allow once** only where the desktop leaves it (`approval_can_allow` in the core):
+  not for a request the desktop cut or marks `answerable: false`, and not for its browser payment card. That
+  card is recognised by its title, because the desktop sends no marker for it and would accept the answer.
 - **Keep running in background** (Settings, off by default) asks for location access and runs low-accuracy
   (3 km) background location with `pausesLocationUpdatesAutomatically = false`, **only** so iOS keeps the app
   and its relay connection alive. The location is ignored: never read, stored or sent. It costs noticeable

@@ -2,6 +2,7 @@
 //! matches, stable identities, and the same per-scope ordering and limits.
 pub mod index;
 pub mod project;
+pub mod recall;
 use crate::{files::ProjectFile, store::Session, transcript::Row};
 use std::{
     collections::HashMap,

@@ -433,12 +433,12 @@ impl Conversation {
             .map(|cloud| cloud.noun())
     }
     /// What to tell a user whose Host lacks a feature they used (`action`, e.g. "use Plan mode").
-    /// A user's own SSH machine keeps the manual Upgrade button in Connections settings. A cloud
+    /// A user's own SSH machine keeps the manual Upgrade button in Settings > Remote. A cloud
     /// workspace upgrades itself at connect, so it says that instead: either the Host is
     /// updated on the next connect, or it waits for the running turn to end.
     pub(super) fn host_update_copy(&self, action: &str) -> String {
         if self.cloud_noun().is_none() {
-            return format!("Update zptah Host in Connections settings to {action}.");
+            return format!("Update zptah Host in Settings > Remote to {action}.");
         }
         let waiting = self.remote_state.client.as_ref().is_some_and(|client| {
             locked(&self.store)
@@ -904,10 +904,7 @@ impl Conversation {
         let error = if !self.loaded {
             Some("Wait for this remote conversation to load.".to_owned())
         } else if !self.remote_state.online {
-            Some(
-                "The machine is offline. Reconnect in Settings → Connections, then Retry."
-                    .to_owned(),
-            )
+            Some("The machine is offline. Reconnect in Settings > Remote, then Retry.".to_owned())
         } else if self.remote_state.pending {
             Some(
                 self.remote_state
@@ -999,6 +996,28 @@ impl Conversation {
             return true;
         }
         false
+    }
+    /// A remote prompt (any turn, a user's or an automated one) is being dispatched to the
+    /// Host of a session whose tunnel answers, so a turn is about to use the running sandbox
+    /// anyway: put the Docker sandbox's Git credential back into its cache when it is stale
+    /// (see `CloudApi::refresh_git_credential`). It runs ssh only after the listing says Running
+    /// and no user or in-flight stop is recorded, so it never resumes a stopped sandbox; it is
+    /// throttled (5 minutes), single-flight, backs off after failures and does nothing for
+    /// other sessions. Fire and forget: it never blocks or fails the send, shows
+    /// nothing, and an error is dropped (it carries no token).
+    pub(super) fn refresh_cloud_credential(&self, cx: &mut Context<Self>) {
+        if !self.remote_state.online || !self.is_cloud_session() {
+            return;
+        }
+        let store = self.store.clone();
+        let id = self.summary.id;
+        cx.background_executor()
+            .spawn(async move {
+                if let Ok(api) = monocode_core::mono::cloud_api::CloudApi::shared(&store) {
+                    let _ = api.refresh_git_credential(id);
+                }
+            })
+            .detach();
     }
     pub(super) fn remote_draft_action(&mut self, send: bool, cx: &mut Context<Self>) {
         if self.busy || self.stopping || self.remote_state.pending || !self.remote_state.online {

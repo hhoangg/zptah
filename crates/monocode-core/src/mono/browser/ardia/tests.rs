@@ -11,7 +11,7 @@ use super::upstream::*;
 use crate::mono::browser::gate::{Gate, Origins, Policy, Upstream};
 use crate::mono::browser::BrowserLevel;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -69,6 +69,8 @@ pub(super) struct State {
     /// Tabs Ardia has open (ids of `tabs open`).
     pub tabs: Vec<String>,
     pub calls: Vec<Vec<String>>,
+    /// What each call with input got on stdin (a vault fill), in order.
+    pub stdin_inputs: Vec<String>,
     /// The timeout each of `calls` was given (the same order).
     pub timeouts: Vec<Duration>,
     /// Runs on every command that reaches the fake, before it is answered.
@@ -112,6 +114,16 @@ pub(super) struct State {
     pub broken: HashMap<String, &'static str>,
     /// A command that blocks until its call is cancelled (matched on the joined argv).
     pub hang_on: Option<String>,
+    /// Ardia is hung (stopped): every command times out, and a graceful quit does nothing.
+    pub hung: bool,
+    /// The browse daemon is dead while Ardia answers `hello`: every browse command exits 2, until
+    /// Ardia is started again.
+    pub daemon_dead: bool,
+    /// The browse daemons of these sessions are dead (Ardia and the other sessions answer): their
+    /// commands exit 2 until the session is closed (`browse --session S close`).
+    pub dead_sessions: HashSet<String>,
+    /// This many `hello` calls time out, then Ardia answers again (a slow machine).
+    pub slow_hellos: usize,
     /// How many calls are blocked now, and how many were killed by a cancel.
     pub hanging: usize,
     pub killed: usize,
@@ -293,6 +305,31 @@ impl Runner for FakeRunner {
             st.on_run = Some(hook);
         }
         let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
+        if st.up && st.hung {
+            return Err(RunFailure::TimedOut);
+        }
+        if st.up && arg(0) == "browse" && st.dead_sessions.contains(arg(2)) {
+            if arg(4) == "close" {
+                st.dead_sessions.remove(arg(2));
+                return browse_ok(json!({}));
+            }
+            return Ok(Output {
+                code: 2,
+                stdout: DAEMON_GONE.into(),
+                stderr: String::new(),
+            });
+        }
+        if st.up && arg(0) == "call" && arg(1) == "hello" && st.slow_hellos > 0 {
+            st.slow_hellos -= 1;
+            return Err(RunFailure::TimedOut);
+        }
+        if st.up && st.daemon_dead && arg(0) == "browse" {
+            return Ok(Output {
+                code: 2,
+                stdout: DAEMON_GONE.into(),
+                stderr: String::new(),
+            });
+        }
         if !st.up {
             return Ok(Output {
                 code: 2,
@@ -633,6 +670,52 @@ impl Runner for FakeRunner {
         }
         self.run(args, timeout)
     }
+    fn run_with_input(
+        &self,
+        args: &[String],
+        input: &[u8],
+        timeout: Duration,
+        cancel: &CancelToken,
+    ) -> Result<Output, RunFailure> {
+        // Like `ardia browse --session S --json batch --bail`: one JSON array per stdin line, the
+        // replies in `data`, one `{command, success, result, error?, code?}` per command, the
+        // command echoed with its values masked (as the real Ardia does).
+        assert_eq!(args.get(4).map(String::as_str), Some("batch"), "{args:?}");
+        let text = String::from_utf8(input.to_vec()).expect("utf-8 input");
+        {
+            let mut st = self.lock();
+            st.calls.push(args.to_vec());
+            st.stdin_inputs.push(text.clone());
+        }
+        let mut results = Vec::new();
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            let words: Vec<String> = serde_json::from_str(line).expect("a JSON array line");
+            let mut call = args[..4].to_vec();
+            call.extend(words.iter().cloned());
+            let out = self.run_cancellable(&call, timeout, cancel)?;
+            let reply: Value = serde_json::from_str(out.stdout.trim()).unwrap_or(Value::Null);
+            let failed = reply["success"] != true;
+            let shown: Vec<&str> = match words.iter().position(|w| w == "--") {
+                Some(at) => words[..=at]
+                    .iter()
+                    .map(String::as_str)
+                    .chain(words[at + 1..].iter().map(|_| "••••"))
+                    .collect(),
+                None => words.iter().map(String::as_str).collect(),
+            };
+            results.push(json!({
+                "command": shown,
+                "success": !failed,
+                "result": reply["data"],
+                "error": reply["error"],
+                "code": reply["code"],
+            }));
+            if failed {
+                break;
+            }
+        }
+        ok(json!({"success": true, "data": results, "error": null}).to_string())
+    }
     fn watch(&self, _args: &[String]) -> Result<Box<dyn LineStream>, RunFailure> {
         let mut st = self.lock();
         let (keep, hold) = std::sync::mpsc::channel();
@@ -692,6 +775,8 @@ pub(super) struct FakePlatform {
     pub can_launch: bool,
     /// Launching brings Ardia up.
     pub launch_works: bool,
+    /// Set during a test: launching stops bringing Ardia up.
+    pub launch_off: std::sync::atomic::AtomicBool,
     /// Launching shows Ardia and brings it to the front (it opened a window).
     pub launch_shows: bool,
     pub hidden: Mutex<Option<bool>>,
@@ -708,6 +793,9 @@ pub(super) struct FakePlatform {
     pub quit_gate: Option<QuitGate>,
     /// The application in front (the user's own at first).
     pub front: Mutex<Option<super::platform::AppId>>,
+    pub forced_quits: AtomicUsize,
+    /// What `installed_version` reports (the Ardia on disk).
+    pub installed_version: Mutex<Option<String>>,
     /// Ardia is the active application.
     pub active: Mutex<bool>,
     pub hides: AtomicUsize,
@@ -728,6 +816,7 @@ impl FakePlatform {
             installed: true,
             can_launch: true,
             launch_works: true,
+            launch_off: std::sync::atomic::AtomicBool::new(false),
             launch_shows: false,
             hidden: Mutex::new(Some(true)),
             launches: AtomicUsize::new(0),
@@ -737,6 +826,8 @@ impl FakePlatform {
             stays_up: false,
             quit_gate: None,
             front: Mutex::new(Some(USER_APP)),
+            forced_quits: AtomicUsize::new(0),
+            installed_version: Mutex::new(None),
             active: Mutex::new(false),
             hides: AtomicUsize::new(0),
             activations: Mutex::new(Vec::new()),
@@ -752,8 +843,10 @@ impl Platform for FakePlatform {
     }
     fn launch(&self) -> Result<(), String> {
         self.launches.fetch_add(1, Ordering::SeqCst);
-        if self.launch_works {
-            self.runner.lock().up = true;
+        if self.launch_works && !self.launch_off.load(Ordering::SeqCst) {
+            let mut st = self.runner.lock();
+            st.up = true;
+            st.daemon_dead = false;
         }
         if self.launch_shows {
             self.ardia_comes_forward();
@@ -772,10 +865,22 @@ impl Platform for FakePlatform {
                 .ok();
         }
         self.quits.fetch_add(1, Ordering::SeqCst);
-        if !self.stays_up {
+        // A hung Ardia ignores the graceful quit.
+        let hung = self.runner.lock().hung;
+        if !self.stays_up && !hung {
             self.runner.lock().up = false;
         }
         Ok(())
+    }
+    fn force_quit(&self) -> Result<(), String> {
+        self.forced_quits.fetch_add(1, Ordering::SeqCst);
+        let mut st = self.runner.lock();
+        st.up = false;
+        st.hung = false;
+        Ok(())
+    }
+    fn installed_version(&self) -> Option<String> {
+        self.installed_version.lock().unwrap().clone()
     }
     fn is_hidden(&self) -> Option<bool> {
         if let Some(hook) = self.on_hidden.lock().unwrap().take() {
@@ -2269,11 +2374,18 @@ pub(super) fn set_mtime(path: &std::path::Path, at: std::time::SystemTime) {
     file.set_modified(at).unwrap();
 }
 
-/// Waits (up to 15 seconds, the file system of a CI machine can be slow) until the fake `ardia`
-/// is hanging on a command, or until the call that should have reached it has returned: then the
-/// reply of the call and every command the fake received are in the message.
+/// How long a call may take to reach a hanging fake command before the test gives up.
+const REACH_HANG_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Waits (up to [`REACH_HANG_TIMEOUT`]: a CI machine under load can be slow) until the fake
+/// `ardia` is hanging on a command, or until the call that should have reached it has returned:
+/// then the reply of the call and every command the fake received are in the message.
 pub(super) fn reach_hang(r: &Rig, done: &Arc<Mutex<Option<(bool, String)>>>) -> Result<(), String> {
-    for _ in 0..1500 {
+    // A deadline, not a count of sleeps: a sleep can last much longer than asked on a loaded CI
+    // runner (Windows rounds it up to its timer tick), and the call only has to get there. It
+    // returns as soon as the call hangs in the fake, so a passing run does not wait longer.
+    let deadline = std::time::Instant::now() + REACH_HANG_TIMEOUT;
+    while std::time::Instant::now() < deadline {
         if r.runner.lock().hanging == 1 {
             return Ok(());
         }

@@ -1,0 +1,31 @@
+schema = 1
+command = "goproxy.module"
+version = "1.0.0"
+summary = "The latest version of a Go module on proxy.golang.org: publish time and the source repository it was built from"
+origins = ["proxy.golang.org"]
+login = "none"
+channel = ["public"]
+required = ["version"]
+
+[args.module]
+type = "string"
+pattern = '[a-z0-9][a-z0-9._~-]{0,99}(/[a-z0-9._~-]{1,100}){1,8}'
+raw_slash = true
+description = "The module path in lower case, such as github.com/gin-gonic/gin (a path with capital letters is not supported)"
+
+[public]
+kind = "http"
+url = "https://proxy.golang.org/{module}/@latest"
+map = { version = "$.Version", published = "$.Time", vcs = "$.Origin.VCS", repository = "$.Origin.URL", ref = "$.Origin.Ref" }
+
+[fields]
+version = "string"
+published = "datetime"
+vcs = "string"
+repository = "url"
+ref = "string"
+
+[check]
+args = { module = "github.com/gin-gonic/gin" }
+min_count = 1
+required = ["version", "published"]

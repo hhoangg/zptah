@@ -386,6 +386,15 @@ fn profile_of(kind: Kind, account: &str) -> Result<crate::accounts::Profile, Str
     }
 }
 
+/// The Claude account `cwd`'s project has selected, or `None` when it is the CLI login or the
+/// app has registered no accounts. What an MCP check reads, so it sees the config the session
+/// runs with.
+pub fn project_claude_account(cwd: &str) -> Option<crate::accounts::Profile> {
+    profile_of(Kind::Claude, &format!("{PROJECT_ACCOUNT}{cwd}"))
+        .ok()
+        .filter(|profile| profile.id != crate::accounts::DEFAULT)
+}
+
 type Listings = std::collections::HashMap<
     (Kind, crate::accounts::Profile),
     std::sync::Arc<std::sync::Mutex<()>>,

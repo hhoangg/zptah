@@ -5,71 +5,28 @@ edition = "2024"
 license.workspace = true
 publish = false
 
-[lib]
-doctest = false
-
 [[bin]]
 name = "monocode-gpui"
 path = "src/main.rs"
 test = false
 
 [dependencies]
-zptah-base = { path = "../zptah-base" }
-zptah-widgets = { path = "../zptah-widgets" }
-zptah-contributors = { path = "../zptah-contributors" }
-zptah-conversation = { path = "../zptah-conversation" }
-zptah-monos = { path = "../zptah-monos" }
-zptah-settings = { path = "../zptah-settings" }
-serde.workspace = true
-serde_json.workspace = true
-monocode-core = { path = "../monocode-core" }
+zptah-shell = { path = "../zptah-shell" }
+# `main.rs` lists the registered actions for `--list-actions`.
 gpui = { package = "gpui-pre", version = "=0.3.9", default-features = false }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.9", default-features = false, features = ["font-kit", "runtime_shaders", "x11", "wayland"] }
-log = "0.4"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-async-channel = "2"
-base64 = "0.22"
-libc = "0.2"
-notify = "8.2"
 
 [build-dependencies]
 embed-resource = "3"
 
-[dev-dependencies]
-monocode-core = { path = "../monocode-core", features = ["test-support"] }
-zptah-base = { path = "../zptah-base", features = ["test-support"] }
-zptah-widgets = { path = "../zptah-widgets", features = ["test-support"] }
-zptah-contributors = { path = "../zptah-contributors", features = ["test-support"] }
-zptah-conversation = { path = "../zptah-conversation", features = ["test-support"] }
-zptah-monos = { path = "../zptah-monos", features = ["test-support"] }
-zptah-settings = { path = "../zptah-settings", features = ["test-support"] }
-# The Docker sandbox secret seam returns `Zeroizing<String>`; the test fakes implement it.
-zeroize = "1"
-gpui = { package = "gpui-pre", version = "=0.3.9", default-features = false, features = ["test-support"] }
-
-# The vendored renderer's backdrop-blur marker for frosted popovers.
-[target.'cfg(target_os = "macos")'.dependencies]
-gpui_apple = { package = "gpui-pre-apple", version = "=0.3.9" }
-# Frame counters for the UI stall watchdog.
-gpui_macos = { package = "gpui-pre-macos", version = "=0.3.9", default-features = false }
-# Pins the native traffic lights to the Tauri app's spacing.
-objc2 = "0.6"
-block2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAccessibility", "NSEvent", "NSApplication", "NSDockTile", "NSButton", "NSControl", "NSLayoutAnchor", "NSLayoutConstraint", "NSResponder", "NSView", "NSWindow", "NSScreen", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSMenu", "NSMenuItem", "NSImage", "NSRunningApplication", "NSWorkspace", "libc"] }
-raw-window-handle = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSGeometry", "NSData", "NSRange", "NSArray", "NSSet", "NSError", "NSBundle", "NSNotification", "NSOperation", "block2"] }
 # libmalloc keeps freed large spans dirty, so startup and image churn stayed
 # resident. mimalloc 3 retains churn the same way; the v2 feature pins 2.x.
+[target.'cfg(target_os = "macos")'.dependencies]
 mimalloc = { version = "0.1", default-features = false, features = ["v2"] }
-
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui_apple = { package = "gpui-pre-apple", version = "=0.3.9", features = ["test-support", "runtime_shaders"] }
-parking_lot = "0.12"
 
 # Experimental native builds resolve separately from the production Tauri app.
 [workspace]
 resolver = "2"
-members = [".", "../monocode-core", "../zptah-base", "../zptah-widgets", "../zptah-contributors", "../zptah-conversation", "../zptah-monos", "../zptah-settings"]
+members = [".", "../monocode-core", "../zptah-base", "../zptah-widgets", "../zptah-contributors", "../zptah-conversation", "../zptah-monos", "../zptah-settings", "../zptah-shell"]
 
 [workspace.package]
 version = "0.1.0"
@@ -125,9 +82,10 @@ incremental = true
 [profile.native-dev.package."*"]
 opt-level = 1
 
-# The app crate itself is built unoptimized (it is the one recompiled after every edit).
-# Dependencies stay at opt-level 1 above. Measured with a real one-line edit: relink of the test
-# binary took about 21s at opt-level 0 and about 136s at opt-level 1.
+# Workspace members (zptah-shell and the other zptah-* crates, the one recompiled after every edit)
+# are built unoptimized by default; the override below covers the thin bin crate. Dependencies
+# stay at opt-level 1 above. Measured with a real one-line edit: relink of the test binary took
+# about 21s at opt-level 0 and about 136s at opt-level 1.
 [profile.native-dev.package.monocode-gpui]
 opt-level = 0
 debug = "line-tables-only"
@@ -151,4 +109,7 @@ debug = "line-tables-only"
 debug = "line-tables-only"
 
 [profile.native-dev.package.zptah-settings]
+debug = "line-tables-only"
+
+[profile.native-dev.package.zptah-shell]
 debug = "line-tables-only"

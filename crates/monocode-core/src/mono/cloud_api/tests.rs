@@ -2633,7 +2633,7 @@ mod docker_accounts {
     }
 
     const REVOKED: &str =
-        "Docker account bob: token revoked or expired. Replace it in Settings > Cloud.";
+        "Docker account bob: token revoked or expired. Replace it in Settings > Remote.";
 
     #[test]
     fn a_failed_account_is_reported_not_taken_for_an_empty_list() {
@@ -2784,7 +2784,7 @@ mod docker_accounts {
         assert_eq!(sandbox["loggedIn"], false);
         assert_eq!(
             sandbox["message"],
-            "Docker account alice: token revoked or expired. Replace it in Settings > Cloud."
+            "Docker account alice: token revoked or expired. Replace it in Settings > Remote."
         );
         assert!(sandbox.get("fixCommand").is_none(), "{sandbox}");
         assert!(!status.to_string().contains("sbx login"));

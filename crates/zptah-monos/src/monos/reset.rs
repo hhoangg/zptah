@@ -8,6 +8,39 @@ use monocode_core::{
 };
 use std::{path::Path, sync::Arc};
 
+/// Where a reset was requested; it is only named in the app log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResetSource {
+    Desktop,
+    Phone,
+}
+
+impl ResetSource {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop",
+            Self::Phone => "phone",
+        }
+    }
+}
+
+/// The one app log line a finished reset writes: ids, name and counts only,
+/// never message text. `cleanup_requests` counts the provider sessions queued for cleanup (one request each),
+/// logged before the cleanup runs, which can still fail and is then reported through the reset notice.
+pub(crate) fn reset_log_line(
+    id: &str,
+    name: &str,
+    source: ResetSource,
+    cleanup_requests: usize,
+    transcript_deleted: bool,
+) -> String {
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    format!(
+        "[mono] reset id={id} name={name:?} source={} cleanup_requests={cleanup_requests} transcript_deleted={transcript_deleted}",
+        source.as_str()
+    )
+}
+
 pub const BODY: &str = "All messages in this Mono's conversation will be deleted and any active reply will be stopped. This can't be undone.";
 pub const KEPT: &str = "Its soul, memory and habits will be kept.";
 
@@ -149,7 +182,7 @@ impl Monos {
         let delete_files =
             dialog.delete_files && dialog.files.as_ref().is_some_and(|f| f.supported);
         let label = dialog.files.as_ref().map(|f| f.label.clone());
-        let reset = self.run_reset(id, Some(delete_files), label, cx);
+        let reset = self.run_reset(id, Some(delete_files), label, ResetSource::Desktop, cx);
         cx.spawn_in(window, async move |this, cx| {
             if reset.await.is_ok() {
                 let _ = this.update_in(cx, |this, window, cx| this.focus_active(window, cx));
@@ -171,6 +204,7 @@ impl Monos {
         id: String,
         delete_files: Option<bool>,
         label: Option<String>,
+        source: ResetSource,
         cx: &mut Context<Self>,
     ) -> gpui::Task<Result<(), String>> {
         if let Some(view) = self.chats.get(&id) {
@@ -238,7 +272,7 @@ impl Monos {
             match result {
                 Ok(deleted) => {
                     let _ = this.update(cx, |this, cx| {
-                        this.finish_reset(&id, old, deleted, label, cx)
+                        this.finish_reset(&id, old, deleted, label, source, cx)
                     });
                     Ok(())
                 }
@@ -268,8 +302,19 @@ impl Monos {
         old: Option<i64>,
         (read, data_dir, taken): (Option<ResetRead>, Option<std::path::PathBuf>, Vec<String>),
         label: Option<String>,
+        source: ResetSource,
         cx: &mut Context<Self>,
     ) {
+        let name = self
+            .roster
+            .get(id)
+            .map(|m| m.name.clone())
+            .unwrap_or_default();
+        let cleanup_requests = read.as_ref().map_or(0, |r| r.requests.len());
+        log::info!(
+            "{}",
+            reset_log_line(id, &name, source, cleanup_requests, old.is_some())
+        );
         // The gate opens before the fresh chat is made, so that chat is not
         // held back by it.
         self.phone_resets.remove(id);
@@ -539,5 +584,23 @@ impl Monos {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+
+    #[test]
+    fn the_log_line_carries_the_source_and_counts() {
+        let line = reset_log_line("m1", "Ada", ResetSource::Phone, 3, true);
+        assert_eq!(
+            line,
+            "[mono] reset id=m1 name=\"Ada\" source=phone cleanup_requests=3 transcript_deleted=true"
+        );
+        assert!(
+            reset_log_line("m1", "Ada", ResetSource::Desktop, 0, false)
+                .contains("source=desktop cleanup_requests=0 transcript_deleted=false")
+        );
     }
 }

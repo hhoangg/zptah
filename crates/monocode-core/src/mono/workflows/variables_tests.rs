@@ -150,14 +150,15 @@ fn a_renamed_loop_variable_is_offered_under_its_name() {
 }
 
 #[test]
-fn session_built_ins_follow_the_surface_and_the_cloud_target() {
+fn session_built_ins_follow_the_cloud_target() {
     let w = super::fixtures::with_command("echo hi");
     let step = |w: &Workflow| in_group(w, "lint", &VariableGroup::Step("fetch".into()));
     assert!(step(&w).contains(&"{{fetch.reply}}".to_string()));
 
-    let terminal = patch_node(&w, "fetch", r#"{"surface":"terminal"}"#);
-    assert!(!step(&terminal).contains(&"{{fetch.reply}}".to_string()));
-    assert!(step(&terminal).contains(&"{{fetch.commit}}".to_string()));
+    assert!(step(&w).contains(&"{{fetch.commit}}".to_string()));
+    // A legacy `surface: terminal` step is a chat step: it has a reply.
+    let legacy = patch_node(&w, "fetch", r#"{"surface":"terminal"}"#);
+    assert!(step(&legacy).contains(&"{{fetch.reply}}".to_string()));
 
     let mut cloud = w.clone();
     let target = super::model::SessionTarget {

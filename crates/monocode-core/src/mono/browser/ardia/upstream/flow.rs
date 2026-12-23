@@ -33,11 +33,14 @@ use super::*;
 use crate::mono::browser::copy::{ActionDesc, CardFacts};
 use crate::mono::browser::gate::origins::ReadRefusal;
 use crate::mono::browser::risk::decide::{never_granted, Decision};
-use crate::mono::browser::risk::signals::{registrable_domain_of, site_category};
+use crate::mono::browser::risk::signals::{
+    is_resend_risk, registrable_domain_of, resend_risk, site_category,
+};
 use crate::mono::browser::risk::Category;
+use crate::mono::browser::soul_rules::FactKind;
 use crate::mono::browser::trust::audit::AuditDecision;
-use crate::mono::browser::trust::{Answer, Evaluation, Tier};
-use std::collections::BTreeMap;
+use crate::mono::browser::trust::{Answer, Evaluation, HandAction, HandSignals, Tier};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The longest a flow may run.
 pub(crate) const FLOW_TIMEOUT: Duration = Duration::from_secs(300);
@@ -750,6 +753,11 @@ impl ArdiaUpstream {
             categories,
         );
         facts.url = cls.flow.start_url.clone();
+        // Every address the flow names: it is trusted only when all of them are.
+        facts.touched_urls = model::urls_of(&cls.flow)
+            .into_iter()
+            .map(|(url, _)| url)
+            .collect();
         facts.site_kind = site_category(&cls.flow.start_url);
         facts.purpose = req.purpose.clone();
         let summary = Self::run_summary(req, cls);
@@ -893,7 +901,9 @@ impl ArdiaUpstream {
                 // shows may be the answer of a POST. Only a flow with write evidence counts.
                 if !not_started && Self::flow_may_have_posted(cls) {
                     // Only the flag: no address is recorded, so a later GET visit never matches.
-                    self.conv(id, |c| c.on_post.insert(tab.clone()));
+                    // It keeps the flow's risk and that of the page it started on.
+                    let risk = Self::flow_resend_risk(cls, [before.as_str()]);
+                    self.conv(id, |c| c.on_post.insert(tab.clone(), risk));
                 }
                 let cleanup = self.watch_after(id, &tab, watch).lines();
                 let unreachable = matches!(other, Failure::Unreachable(_));
@@ -960,7 +970,7 @@ impl ArdiaUpstream {
         self.after_state(id, &tab, &after);
         // A reload (or a step back or forward) of a page a flow loaded with a POST may send the
         // form again.
-        self.note_flow_posts(id, &tab, &data, &after);
+        self.note_flow_posts(id, &tab, &data, (&before, &after), cls);
         let steps: Vec<&Value> = data["steps"].as_array().into_iter().flatten().collect();
         let failed = data["ok"] == false || steps.iter().any(|s| s["ok"] == false);
         let mut summary = format!(
@@ -1161,32 +1171,67 @@ impl ArdiaUpstream {
     /// the reply's requests, or in the requests of its steps that ended where the step did. A
     /// request that is not a main document (a beacon, an XHR) and one with no `type` never
     /// count; neither do the flow's own `writes` flag or the methods of its steps, which say
-    /// nothing about which page came from a POST. `after` is where the tab ended.
-    fn note_flow_posts(&self, id: i64, tab: &str, data: &Value, after: &str) {
+    /// nothing about which page came from a POST. The tab went from `before` to `after`. Each
+    /// page keeps the risk of the flow that sent the form (see [`Self::flow_resend_risk`]).
+    fn note_flow_posts(
+        &self,
+        id: i64,
+        tab: &str,
+        data: &Value,
+        (before, after): (&str, &str),
+        cls: &Classified,
+    ) {
         let mut posts: Vec<String> = Vec::new();
+        let mut through: Vec<String> = vec![before.to_owned()];
         for requests in [&data["requests"], &data["network"]] {
             posts.extend(fresh::committed_posts(requests, None));
+            through.extend(fresh::document_urls(requests));
         }
         for step in data["steps"].as_array().into_iter().flatten() {
             let at = step["url"].as_str().filter(|u| !u.is_empty());
             posts.extend(fresh::committed_posts(&step["requests"], at));
+            through.extend(fresh::document_urls(&step["requests"]));
+            through.extend(at.map(str::to_owned));
         }
+        let risk = if posts.is_empty() {
+            BTreeSet::new()
+        } else {
+            Self::flow_resend_risk(cls, through.iter().chain(&posts).map(String::as_str))
+        };
         self.conv(id, |c| {
             let landed = posts
                 .iter()
                 .any(|u| fresh::without_fragment(u) == fresh::without_fragment(after));
             if landed {
-                c.on_post.insert(tab.to_owned());
+                c.on_post.insert(tab.to_owned(), risk.clone());
             } else {
                 c.on_post.remove(tab);
             }
-            if !posts.is_empty() {
-                c.post_entries
-                    .entry(tab.to_owned())
+            let entries = c.post_entries.entry(tab.to_owned()).or_default();
+            for u in &posts {
+                entries
+                    .entry(fresh::without_fragment(u).to_owned())
                     .or_default()
-                    .extend(posts.iter().map(|u| fresh::without_fragment(u).to_owned()));
+                    .extend(risk.iter().copied());
             }
         });
+    }
+
+    /// The risk a resend of a page a flow loaded with a POST keeps: the payment, banking and
+    /// account-security categories of the flow's checked steps, and [`resend_risk`] of the
+    /// pages it went through (`urls`).
+    fn flow_resend_risk<'a>(
+        cls: &Classified,
+        urls: impl IntoIterator<Item = &'a str>,
+    ) -> BTreeSet<Category> {
+        let mut risk = resend_risk(urls);
+        risk.extend(
+            cls.categories
+                .iter()
+                .copied()
+                .filter(|c| is_resend_risk(*c)),
+        );
+        risk
     }
 
     /// The tab's address after a flow: read, and checked against the origin lists. A page that
@@ -1314,22 +1359,132 @@ impl ArdiaUpstream {
         let listed_flows = self
             .flow_browse(id, &["flow", "list"], &[], BROWSE_TIMEOUT)
             .map_err(|f| self.fail(id, f))?;
-        // Only a flow of this name on this site is replaced.
-        let replaces = !site.is_empty()
-            && listed_flows["flows"]
-                .as_array()
-                .ok_or_else(|| unreadable("list of flows", "no `flows` list"))?
-                .iter()
-                .any(|f| {
-                    f["name"].as_str() == Some(name.as_str())
-                        && f["site"].as_str() == Some(site.as_str())
-                });
+        // Only a flow of this name on this site is replaced. A flow whose first step is not a web
+        // page is stored with an empty site, and one of the same name there is replaced too.
+        let replaces = listed_flows["flows"]
+            .as_array()
+            .ok_or_else(|| unreadable("list of flows", "no `flows` list"))?
+            .iter()
+            .any(|f| {
+                f["name"].as_str() == Some(name.as_str())
+                    && f["site"].as_str().unwrap_or("") == site
+            });
+        // This card is built by hand, not by the classifier, so what the classifier would add is
+        // added here: Full auto answers a save only when none of it is present. The page and the
+        // address of every recorded step are looked at for a banking or payment site and against
+        // the user's rules (a flow can start anywhere and reach a bank later); the steps
+        // (unmasked, looked at and dropped) for data read on another site; the conversation for a
+        // suspected injection.
+        //
+        // A recorded step's `url` is where the step ended, so a step acts on the address of the
+        // step before (as `flow_risk` reads a flow); an `open` acts on the address it opens.
+        // `flow steps` reports no start address: the page before the first unsaved step is the
+        // address of the last saved one, and when nothing was saved yet it is unknown.
+        let start: Option<String> = all
+            .iter()
+            .filter(|s| s["seq"].as_i64().is_some_and(|n| n <= saved_through))
+            .filter_map(|s| s["url"].as_str())
+            .rfind(|u| !u.is_empty())
+            .map(str::to_owned);
+        let mut urls: Vec<String> = vec![page.clone()];
+        for url in start
+            .iter()
+            .map(String::as_str)
+            .chain(pending.iter().filter_map(|s| s["url"].as_str()))
+        {
+            if !url.is_empty() && !urls.iter().any(|u| u == url) {
+                urls.push(url.to_owned());
+            }
+        }
+        let carried: String = pending
+            .iter()
+            .flat_map(|s| s["command"].as_array().into_iter().flatten())
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let signals = self
+            .with_trust(id, |state, cfg| {
+                let mut out = HandSignals::default();
+                for url in &urls {
+                    let more =
+                        state.hand_card_signals(&cfg.rules, url, &carried, &HandAction::save());
+                    out.categories.extend(more.categories);
+                    out.rule = out.rule.or(more.rule);
+                    out.blocked = out.blocked.or(more.blocked);
+                }
+                // Each recorded step as the act it is (`click "delete"`, `send`, `navigate to`): a
+                // saved flow can be replayed later, so a rule that names one of its steps keeps
+                // the save asking. The save itself does not do the step, so a `block` rule for a
+                // step asks rather than refuses.
+                // A step whose page is unknown (the first one, when nothing was saved before it
+                // and it does not open an address) cannot be matched, so with any rule in force
+                // the save asks rather than guessing.
+                let mut prev = start.clone();
+                for step in &pending {
+                    let facts = model::step_rule_facts(step);
+                    let after = step["url"]
+                        .as_str()
+                        .filter(|u| !u.is_empty())
+                        .map(str::to_owned);
+                    // Where the step acted: an `open` on the address it opens, any other step on
+                    // the page the step before left. A navigation (`open`, back, reload) is also
+                    // matched against where it landed, so `navigate to <site>` holds.
+                    let mut at: Vec<Option<String>> = match &facts {
+                        Some((_, _, _, Some(opens))) => vec![Some(opens.clone())],
+                        _ => vec![prev.clone()],
+                    };
+                    if matches!(&facts, Some((FactKind::Navigate, ..))) && after.is_some() {
+                        at.push(after.clone());
+                    }
+                    if after.is_some() {
+                        prev = after;
+                    }
+                    let Some((kind, names, sends, _)) = facts else {
+                        continue;
+                    };
+                    for at in at {
+                        let Some(at) = at else {
+                            if !cfg.rules.rules.is_empty() || cfg.rules.fail_closed() {
+                                out.categories.insert(Category::SoulRule);
+                            }
+                            continue;
+                        };
+                        let more = state.hand_card_signals(
+                            &cfg.rules,
+                            &at,
+                            "",
+                            &HandAction {
+                                kind,
+                                element_text: &names,
+                                send: sends,
+                                post: sends,
+                                categories: Default::default(),
+                            },
+                        );
+                        if more.rule.is_some() || more.blocked.is_some() {
+                            out.categories.insert(Category::SoulRule);
+                            out.rule = out.rule.or(more.rule).or(more.blocked);
+                        }
+                    }
+                }
+                out
+            })
+            .ok_or(super::act::NO_ACT)?;
+        if let Some(line) = &signals.blocked {
+            fail_row(&format!("blocked by your browser rules: {line}"));
+            return Err(format!(
+                "Not allowed: blocked by your browser rules: {line}. Nothing was saved."
+            ));
+        }
         let ev = Evaluation {
-            decision: Decision::Ask(Vec::new()),
+            decision: Decision::Ask(signals.categories.iter().copied().collect()),
             tier: Tier::Always,
-            categories: Default::default(),
+            categories: signals.categories.clone(),
             site: registrable_domain_of(&page).unwrap_or_default(),
-            reason: "a save writes into the flow store the user shares".into(),
+            reason: match &signals.rule {
+                Some(rule) => format!("soul rule: {rule}"),
+                None => "a save writes into the flow store the user shares".into(),
+            },
         };
         let mut facts = CardFacts::new(
             &act.mono_label,
@@ -1341,9 +1496,11 @@ impl ArdiaUpstream {
                 listed,
                 replaces,
             },
-            Vec::new(),
+            ev.categories.iter().copied().collect(),
         );
         facts.url = page.clone();
+        facts.site_kind = urls.iter().find_map(|u| site_category(u));
+        facts.rule = signals.rule.clone();
         facts.agent_details = description.clone();
         facts.purpose = args["purpose"]
             .as_str()
@@ -1397,7 +1554,12 @@ impl ArdiaUpstream {
         let approved = AuditDecision::for_answer(answer, false);
         match self.flow_browse(id, &cmd, &[name.as_str()], BROWSE_TIMEOUT) {
             Ok(data) => {
-                row(&summary, approved, "the user approved the save");
+                let reason = if matches!(answer, Answer::AutoAllowed) {
+                    "Full auto approved the save"
+                } else {
+                    "the user approved the save"
+                };
+                row(&summary, approved, reason);
                 let saved = &data["flow"];
                 Ok(format!(
                     "### Result\nSaved the flow \"{}\" for {} ({}, {} parameter(s)). It is in Ardia's flow store, shared with the user.\n",

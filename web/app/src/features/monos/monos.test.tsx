@@ -5,7 +5,7 @@ import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { KNOWN_CAPABILITIES } from "@monoptah/protocol";
-import { FIXTURE_HANDLERS, type MockDesktop } from "@monoptah/mock-desktop";
+import { FIXTURE_HANDLERS, FixtureError, type MockDesktop } from "@monoptah/mock-desktop";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryPersistAdapter, registerPersistAdapter, type PersistAdapter } from "@/data";
@@ -166,6 +166,39 @@ describe("Mono header (F-70)", () => {
     const links = await screen.findAllByRole("link", { name: "Settings" });
     expect(links.some((link) => link.getAttribute("href") === `/settings/desktops/${DESKTOP_ID}` && link.textContent === "Settings")).toBe(true);
     expect(screen.queryByRole("button", { name: "Mono actions" })).toBeNull();
+  });
+});
+
+describe("Compact now in a Mono chat", () => {
+  const withPhase = (phase: string) => {
+    const handler = FIXTURE_HANDLERS["workspace.list"] as (p: never, c: never) => { monos: Record<string, unknown>[] };
+    (FIXTURE_HANDLERS as Record<string, unknown>)["workspace.list"] = ((p: never, c: never) => {
+      const list = handler(p, c);
+      return { ...list, monos: list.monos.map((mono) => ({ ...mono, compactPhase: phase })) };
+    }) as never;
+  };
+
+  it("sends the compact command for mono:<id> and keeps the desktop's own reasons", async () => {
+    const user = userEvent.setup();
+    mount(`/monos/${MONO}`);
+    await user.click(await screen.findByRole("button", { name: "Compact now" }));
+    await waitFor(() => expect(link.desktop.world.commandRuns).toEqual([{ conversationId: `mono:${MONO}`, command: "compact" }]));
+  });
+
+  it.each([
+    ["checkpoint", "Saving checkpoint…"],
+    ["compacting", "Compacting…"],
+  ])("shows the %s step and no button while it runs", async (phase, text) => {
+    withPhase(phase);
+    mount(`/monos/${MONO}`);
+    expect(await screen.findByTestId("mono-compact-phase")).toHaveTextContent(text);
+    expect(screen.queryByRole("button", { name: "Compact now" })).toBeNull();
+  });
+
+  it("offers nothing to a read-only device", async () => {
+    mount(`/monos/${MONO}`, { permission: "read" });
+    await screen.findByTestId("read-only-chip");
+    expect(screen.queryByRole("button", { name: "Compact now" })).toBeNull();
   });
 });
 
@@ -580,5 +613,136 @@ describe("reactions store (F-71)", () => {
       expect(stored).toContain("\u{1F525}");
       expect(stored).toContain("\u{1F44D}");
     });
+  });
+});
+
+describe("New Mono and its projects", () => {
+  const handlers = FIXTURE_HANDLERS as unknown as Record<string, (p: never, c: never) => unknown>;
+  const saved = { update: handlers["mono.update"], list: handlers["workspace.list"] };
+  let updates: Array<Record<string, unknown>>;
+  afterEach(() => {
+    handlers["mono.update"] = saved.update!;
+    handlers["workspace.list"] = saved.list!;
+  });
+  beforeEach(() => {
+    updates = [];
+    handlers["mono.update"] = ((p: Record<string, unknown>) => {
+      updates.push(p);
+      return {};
+    }) as never;
+  });
+
+  it("New Mono preselects a project, assigns it with the look, and still works with none ticked", async () => {
+    const user = userEvent.setup();
+    mount("/monos");
+    await user.click(await screen.findByRole("button", { name: "New Mono" }));
+    const dialog = await screen.findByTestId("create-mono");
+    await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "Scout");
+    const projects = within(within(dialog).getByTestId("create-mono-projects")).getAllByRole("checkbox");
+    await waitFor(() => expect(projects[0]).toBeChecked());
+    const create = within(dialog).getByRole("button", { name: "Create" });
+    expect(create).toBeEnabled();
+    await user.click(projects[0]!);
+    expect(create).toBeEnabled();
+    await user.click(projects[0]!);
+    await user.click(create);
+    await waitFor(() => expect(updates).toHaveLength(1));
+    expect(updates[0]).toMatchObject({ monoId: "mono-created", name: "Scout", addProject: "proj-alpha" });
+  });
+
+  it("creates a Mono without a project when the desktop shows this browser none (empty selection)", async () => {
+    const user = userEvent.setup();
+    const catalog = handlers["workspace.list"]!;
+    handlers["workspace.list"] = ((p: never, c: never) => ({ ...(catalog(p, c) as object), projects: [] })) as never;
+    mount("/monos");
+    await user.click(await screen.findByRole("button", { name: "New Mono" }));
+    const dialog = await screen.findByTestId("create-mono");
+    await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "Scout");
+    const group = within(dialog).getByTestId("create-mono-projects");
+    expect(await within(group).findByText(/sees no projects/)).toBeInTheDocument();
+    const create = within(dialog).getByRole("button", { name: "Create" });
+    expect(create).toBeEnabled();
+    await user.click(create);
+    await waitFor(() => expect(updates).toHaveLength(1));
+    expect(updates[0]).toMatchObject({ monoId: "mono-created", name: "Scout" });
+    expect(updates[0]).not.toHaveProperty("addProject");
+  });
+
+  it("lists a Mono without a project with a No project mark", async () => {
+    const catalog = handlers["workspace.list"]!;
+    handlers["workspace.list"] = ((p: never, c: never) => {
+      const result = catalog(p, c) as { monos: Array<{ projectIds: string[] }> };
+      return { ...result, monos: result.monos.map((mono) => ({ ...mono, projectIds: [] })) };
+    }) as never;
+    mount("/monos");
+    expect((await screen.findAllByTestId("mono-row-no-project"))[0]).toHaveTextContent("No project");
+  });
+
+  it("offers only local projects, even when a remote-machine project comes first", async () => {
+    const user = userEvent.setup();
+    const catalog = handlers["workspace.list"]!;
+    handlers["workspace.list"] = ((p: never, c: never) => {
+      const result = catalog(p, c) as { projects: Array<Record<string, unknown>> };
+      return { ...result, projects: [{ ...result.projects[0], id: "remote-0123456789abcdef", name: "Far machine" }, ...result.projects] };
+    }) as never;
+    mount("/monos");
+    await user.click(await screen.findByRole("button", { name: "New Mono" }));
+    const dialog = await screen.findByTestId("create-mono");
+    await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "Scout");
+    const group = within(dialog).getByTestId("create-mono-projects");
+    expect(within(group).queryByRole("checkbox", { name: "Far machine" })).toBeNull();
+    await waitFor(() => expect(within(group).getByRole("checkbox", { name: "Example Alpha" })).toBeChecked());
+    await user.click(within(dialog).getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(updates).toHaveLength(1));
+    expect(updates[0]).toMatchObject({ addProject: "proj-alpha" });
+  });
+
+  it("keeps the projects changeable after a failed save, and retries with the new choice", async () => {
+    const user = userEvent.setup();
+    handlers["mono.update"] = ((p: Record<string, unknown>) => {
+      updates.push(p);
+      if (updates.length === 1) throw new FixtureError("Project is no longer available");
+      return {};
+    }) as never;
+    mount("/monos");
+    await user.click(await screen.findByRole("button", { name: "New Mono" }));
+    const dialog = await screen.findByTestId("create-mono");
+    await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "Scout");
+    const group = within(dialog).getByTestId("create-mono-projects");
+    await waitFor(() => expect(within(group).getByRole("checkbox", { name: "Example Alpha" })).toBeChecked());
+    await user.click(within(dialog).getByRole("button", { name: "Create" }));
+    expect(await within(dialog).findByText("Project is no longer available")).toBeInTheDocument();
+    const beta = within(group).getByRole("checkbox", { name: "Example Beta" });
+    const alpha = within(group).getByRole("checkbox", { name: "Example Alpha" });
+    expect(beta).toBeEnabled();
+    await user.click(alpha);
+    await user.click(beta);
+    await user.click(within(dialog).getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(updates).toHaveLength(2));
+    expect(updates[1]).toMatchObject({ monoId: "mono-created", name: "Scout", addProject: "proj-beta" });
+  });
+
+  it("after a partial save, a retry skips the project already added and removes one that was unticked", async () => {
+    const user = userEvent.setup();
+    handlers["mono.update"] = ((p: Record<string, unknown>) => {
+      updates.push(p);
+      if (p.addProject === "proj-beta" && updates.filter((u) => u.addProject === "proj-beta").length === 1) throw new FixtureError("Project is no longer available");
+      return {};
+    }) as never;
+    mount("/monos");
+    await user.click(await screen.findByRole("button", { name: "New Mono" }));
+    const dialog = await screen.findByTestId("create-mono");
+    await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "Scout");
+    const group = within(dialog).getByTestId("create-mono-projects");
+    await waitFor(() => expect(within(group).getByRole("checkbox", { name: "Example Alpha" })).toBeChecked());
+    await user.click(within(group).getByRole("checkbox", { name: "Example Beta" }));
+    await user.click(within(dialog).getByRole("button", { name: "Create" }));
+    expect(await within(dialog).findByText("Project is no longer available")).toBeInTheDocument();
+    // Alpha went through, Beta failed: untick Alpha, keep Beta, retry.
+    await user.click(within(group).getByRole("checkbox", { name: "Example Alpha" }));
+    await user.click(within(dialog).getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(updates.at(-1)).toEqual({ monoId: "mono-created", removeProject: "proj-alpha" }));
+    expect(updates.filter((u) => u.addProject === "proj-alpha")).toHaveLength(1);
+    expect(updates.filter((u) => u.addProject === "proj-beta")).toHaveLength(2);
   });
 });

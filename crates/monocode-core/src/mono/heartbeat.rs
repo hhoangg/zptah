@@ -6,7 +6,11 @@ use crate::{store::Session, transcript::Row};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+/// The interval the heartbeat switch turns on with. A new Mono starts with heartbeats off
+/// ([`NEW_MONO_MINUTES`]); the owner opts in.
 pub const DEFAULT_MINUTES: u32 = 30;
+/// Heartbeat setting of a newly created Mono: zero, off.
+pub const NEW_MONO_MINUTES: u32 = 0;
 pub const INTERVALS: [u32; 4] = [15, 30, 60, 120];
 
 /// `minutes` as a remote device may set it: zero (off) or one of the [`INTERVALS`] the desktop's
@@ -386,6 +390,7 @@ Do one round:
 1. Reread your soul's standing instructions. Do the next round of any recurring check they describe, within the access you were given.
 2. Review your memory and the recent chat below for open commitments or follow-ups you promised.
 3. Scan what changed. Open at most 3 promising items with sessions.read, notes.read or the GitHub CLI before judging them; never load everything.
+4. Check your task board (board.list): for waiting items whose checkAt has passed (checkDue), look again and update or close them with board.update or board.done.
 
 The headlines below are only filtered to your assigned projects, not to your role. Your soul decides what kind of work is yours: skip anything outside it. For example, if you are not meant to review or work on pull requests, ignore PRs entirely. Most headlines will not concern you; that is expected.
 
@@ -532,7 +537,6 @@ mod tests {
             archived: false,
             pinned: false,
             work_item: None,
-            surface: Default::default(),
         }
     }
     fn row(role: &str, text: &str, first: bool) -> Row {
@@ -755,6 +759,7 @@ mod tests {
         );
         assert!(text.contains("NOTHING_TO_REPORT"));
         assert!(text.contains("ignore PRs entirely"));
+        assert!(text.contains("board.list") && text.contains("checkDue"));
         assert!(text.contains("- Keep CI green"));
         assert!(text.contains("(sessionId 7) · idle 3h"));
         assert!(text.contains("+2 more"));

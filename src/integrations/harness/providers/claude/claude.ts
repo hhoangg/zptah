@@ -1779,6 +1779,11 @@ function writeJson(
   return writeChild(sessionId, JSON.stringify(payload));
 }
 
+/** The turn's own switch (sent by the app to a Host), else this process's flag store. */
+function claudeHooksEnabled(input: HarnessSessionInput): boolean {
+  return input.claudeHooks ?? loadClaudeHooks();
+}
+
 function settingsKeyFor(
   input: HarnessSessionInput,
   kit: ClaudeKit | undefined = currentClaudeKit(),
@@ -1790,7 +1795,7 @@ function settingsKeyFor(
     thinking: input.modelSettings?.thinking,
     context: input.modelSettings?.context,
     runtimeMode: input.runtimeMode,
-    hooks: loadClaudeHooks(),
+    hooks: claudeHooksEnabled(input),
     kit: claudeKitKey(kit),
   })}`;
 }
@@ -1820,7 +1825,7 @@ function launchOptions(
   if (isClaudeUltracodeEffort(effortRaw)) {
     settings.ultracode = true;
   }
-  if (!loadClaudeHooks()) {
+  if (!claudeHooksEnabled(input)) {
     settings.disableAllHooks = true;
   }
   return {

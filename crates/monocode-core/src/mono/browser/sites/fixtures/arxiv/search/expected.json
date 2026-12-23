@@ -1,0 +1,46 @@
+[
+  {
+    "id": "http://arxiv.org/abs/2612.00001v1",
+    "title": "Fast Incremental Parsing for Large Files",
+    "authors": [
+      "Ada Example",
+      "Bob Sample"
+    ],
+    "abstract": "We present a parser that reuses work & scales.",
+    "categories": [
+      "cs.PL",
+      "cs.SE"
+    ],
+    "published": "2026-12-01T10:00:00Z",
+    "updated": "2026-12-02T10:00:00Z",
+    "link": "http://arxiv.org/abs/2612.00001v1"
+  },
+  {
+    "id": "http://arxiv.org/abs/2612.00002v2",
+    "title": "Grammar Inference with Small Models",
+    "authors": [
+      "Cy Placeholder"
+    ],
+    "abstract": "Short abstract.",
+    "categories": [
+      "cs.CL"
+    ],
+    "published": "2026-11-28T09:00:00Z",
+    "updated": "2026-12-03T10:00:00Z",
+    "link": "http://arxiv.org/abs/2612.00002v2"
+  },
+  {
+    "id": "http://arxiv.org/abs/2612.00003v1",
+    "title": "A Note on Parser Combinators",
+    "authors": [
+      "Dee Fictional"
+    ],
+    "abstract": "Another short abstract.",
+    "categories": [
+      "cs.PL"
+    ],
+    "published": "2026-12-04T10:00:00Z",
+    "updated": "2026-12-04T10:00:00Z",
+    "link": "http://arxiv.org/abs/2612.00003v1"
+  }
+]

@@ -26,5 +26,5 @@ fn main() {
         }
         return;
     }
-    monocode_gpui::run();
+    zptah_shell::run();
 }

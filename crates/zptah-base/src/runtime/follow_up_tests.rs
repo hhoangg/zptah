@@ -144,3 +144,10 @@ for line in sys.stdin:
     assert_eq!(after.role, "assistant");
     assert_eq!(saved.rows.last(), Some(after));
 }
+
+#[test]
+fn a_stopped_turn_replays_from_its_first_row_even_when_the_provider_ended_cleanly() {
+    assert_eq!(first_unseen_row(false, true, 2, 5), 2);
+    assert_eq!(first_unseen_row(true, false, 2, 5), 2);
+    assert_eq!(first_unseen_row(false, false, 2, 5), 5);
+}

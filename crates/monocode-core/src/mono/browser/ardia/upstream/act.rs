@@ -39,15 +39,19 @@ use super::*;
 use crate::mono::browser::ardia::runner::literal_value;
 use crate::mono::browser::copy::{ActionDesc, CardFacts};
 use crate::mono::browser::risk::decide::Decision;
-use crate::mono::browser::risk::signals::{is_checkout_path, registrable_domain_of, site_category};
+use crate::mono::browser::risk::signals::{
+    is_resend_risk, registrable_domain_of, resend_risk, resubmit_risk, site_category,
+};
 use crate::mono::browser::risk::Category;
 use crate::mono::browser::trust::approval::{
     offers_conversation, NoticeKind, Outcome, Request, UserAnswer,
 };
 use crate::mono::browser::trust::audit::{typed_summary, AuditDecision, DecisionAudit};
 use crate::mono::browser::trust::{
-    Action as TrustAction, Answer, BrowserLevel, Config as TrustConfig, Evaluation, Tier,
+    Action as TrustAction, Answer, BrowserLevel, Config as TrustConfig, Evaluation, HandAction,
+    Tier,
 };
+use crate::mono::browser::trusted_sites;
 use std::collections::BTreeSet;
 use std::time::Instant;
 /// How often a card's wait renews the holds on the conversation's tabs.
@@ -104,6 +108,31 @@ pub(super) struct Plan {
     pub uncheck: bool,
     /// The text of a type or fill has a line break (which can press Enter).
     pub newline: bool,
+    /// A vault fill: the site of the entry. The page must be that site and the target a password
+    /// or one-time code field, and the value goes to Ardia on stdin, never in the argv.
+    pub vault_origin: Option<String>,
+}
+
+/// Where a vault value may be typed: into a password or one-time code field whose kind zptah
+/// could read. On a page that is not the entry's own site (or for an entry with no site) the
+/// judge asks the user first, on the computer only ([`vault_elsewhere`]).
+fn vault_target_allowed(read: &Read) -> Result<(), String> {
+    if read.attrs.type_unreadable
+        || read.attrs.autocomplete_unreadable
+        || fresh::secret_field(&read.name, &read.attrs).is_none()
+    {
+        return Err("Not done: a vault value is only typed into a password or one-time code field, and this is not one (or zptah could not read what kind of field it is). Use the ref of the password field.".into());
+    }
+    Ok(())
+}
+
+/// Whether a vault fill is for a page that is not the entry's own site (or the entry has no
+/// site): the judge then files it as credential entry, which asks every time, at every level,
+/// and only on the computer.
+pub(super) fn vault_elsewhere(plan: &Plan, url: &str) -> bool {
+    plan.vault_origin.as_deref().is_some_and(|origin| {
+        origin.trim().is_empty() || !crate::mono::vault::origin_matches(origin, url)
+    })
 }
 
 fn build_plan(tool: &str, args: &Value) -> Result<Plan, String> {
@@ -135,6 +164,7 @@ fn build_plan(tool: &str, args: &Value) -> Result<Plan, String> {
         summary: String::new(),
         uncheck: false,
         newline: false,
+        vault_origin: None,
     };
     let with_ref = |plan: &mut Plan, r: String| {
         plan.values.push(format!("@{r}"));
@@ -286,6 +316,8 @@ impl ArdiaUpstream {
                 session,
             ))
         });
+        // The user's trusted sites follow the settings: read at every call.
+        state.set_trusted_origins(&self.trusted_origins());
         Some(f(state, &act))
     }
 
@@ -313,8 +345,48 @@ impl ArdiaUpstream {
             .unwrap_or_else(|e| e.into_inner())
             .unwrap_or(act.level)
     }
-    pub(super) fn flag_injection(&self, session: i64) {
-        self.with_trust(session, |state, _| state.flag_injection());
+    /// Sets this Mono's own trusted sites (from its browser setting).
+    pub fn set_trusted_origins(&self, origins: &[String]) {
+        *self.trusted.lock().unwrap_or_else(|e| e.into_inner()) =
+            crate::mono::browser::trusted_sites::normalize(origins);
+    }
+    /// The trusted sites in force: this Mono's and the ones for all Monos.
+    pub(super) fn trusted_origins(&self) -> Vec<String> {
+        let mut all = self
+            .trusted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for origin in crate::mono::browser::trusted_sites::global() {
+            if !all.contains(&origin) {
+                all.push(origin);
+            }
+        }
+        all
+    }
+    /// Whether the card `facts` (about `categories`) is on a trusted site, every other address it
+    /// acts on is trusted too, and nothing in it still asks there ([`trusted_sites::answers`]).
+    fn trusted_step(&self, facts: &CardFacts, categories: &BTreeSet<Category>) -> bool {
+        let trusted = self.trusted_origins();
+        if !trusted_sites::covers(&trusted, &facts.url)
+            || !facts
+                .touched_urls
+                .iter()
+                .all(|url| trusted_sites::covers(&trusted, url))
+        {
+            return false;
+        }
+        // A flow with a step zptah could not read (a script, an unknown command) is not known to
+        // stay on the trusted site.
+        if matches!(facts.action, ActionDesc::FlowRun { .. })
+            && categories.contains(&Category::Unclear)
+        {
+            return false;
+        }
+        trusted_sites::answers(categories)
+    }
+    pub(super) fn flag_injection(&self, session: i64, page: &str) {
+        self.with_trust(session, |state, _| state.flag_injection_from(page));
     }
     /// The conversation ended: its grants and what the gate remembered end, its cards are
     /// withdrawn.
@@ -342,8 +414,6 @@ impl ArdiaUpstream {
     /// Stop: the open cards of the conversation are withdrawn and one row says so.
     pub(super) fn stopped_by_user(&self, conversation: i64) {
         self.end_run_cards(conversation);
-        // A Stop ends every "always allow in this session" the user gave (spec section 5.1).
-        self.with_trust(conversation, |state, _| state.clear_session_grants());
         let url = self.conv(conversation, |c| c.page.clone());
         self.write_row(DecisionAudit {
             ts_ms: crate::time::now_ms(),
@@ -497,8 +567,79 @@ impl ArdiaUpstream {
     }
 
     pub(super) fn act_tool(&self, id: i64, name: &str, args: &Value) -> Result<String, String> {
+        if name == "browser_fill_secret" {
+            return self.fill_secret(id, args);
+        }
+        let plan = build_plan(name, args)?;
+        self.act_plan(id, name, plan)
+    }
+
+    /// `browser_fill_secret`: fills a field with the value of a vault entry. The value is read here,
+    /// typed like `browser_fill`, and taken out of whatever the call answers, so it never reaches
+    /// the Mono, the audit or the action log; the action log records the entry's name.
+    fn fill_secret(&self, id: i64, args: &Value) -> Result<String, String> {
+        use crate::mono::action_log::{Entry, Outcome};
+        use crate::mono::vault::Vault;
+        self.act_allowed(id, "browser_fill")?;
+        let entry = args["entry"]
+            .as_str()
+            .filter(|e| !e.trim().is_empty())
+            .ok_or("browser_fill_secret needs `entry`: the name or id of a vault entry (`app vault.list`).")?;
+        let database = self
+            .config()
+            .database
+            .ok_or("The vault is unavailable in this browser.")?;
+        let (meta, value) = Vault::at(database.clone()).reveal(entry)?;
+        let mut fill = args.clone();
+        if let Some(map) = fill.as_object_mut() {
+            map.remove("entry");
+            map.insert("text".into(), Value::String(value.as_str().to_owned()));
+        }
+        let mut plan = build_plan("browser_fill", &fill)?;
+        // What is kept of the call: its own arguments (the entry's name, never the value).
+        plan.args = args.clone();
+        plan.summary = format!("fill a field with the vault entry {}", meta.name);
+        plan.vault_origin = Some(meta.origin.clone());
+        if meta.origin.trim().is_empty() {
+            plan.summary.push_str(" (saved for no site)");
+        } else {
+            plan.summary
+                .push_str(&format!(" (saved for {})", meta.origin));
+        }
+        // Remembered before the fill is sent (it may reach the page even when the reply fails):
+        // every later result of this conversation is scrubbed of it.
+        self.conv(id, |c| {
+            if !c.vault_typed.iter().any(|v| v.as_str() == value.as_str()) {
+                c.vault_typed
+                    .push(zeroize::Zeroizing::new(value.as_str().to_owned()));
+            }
+        });
+        let scrub = |text: String| crate::mono::vault::scrub(text, value.as_str());
+        let result = self
+            .act_plan(id, "browser_fill", plan)
+            .map(scrub)
+            .map_err(scrub);
+        let now = crate::time::now_ms();
+        let row = Entry::new(
+            now,
+            &self.mono_id,
+            id,
+            "vault.fill",
+            &json!({"name": meta.name}),
+            &crate::mono::autonomy::Intent::default(),
+            None,
+        )
+        .held_by(Some(crate::mono::autonomy::Class::Vault));
+        let row = match &result {
+            Ok(_) => row.with(now, Outcome::Done),
+            Err(reason) => row.refused(now, reason),
+        };
+        let _ = crate::store::append_mono_action_at(&database, &row);
+        result
+    }
+
+    fn act_plan(&self, id: i64, name: &str, mut plan: Plan) -> Result<String, String> {
         let act = self.act_allowed(id, name)?;
-        let mut plan = build_plan(name, args)?;
         self.not_stopped(id)?;
         let files = if plan.op == Op::Upload {
             Some(self.upload_files(id, &plan)?)
@@ -512,6 +653,9 @@ impl ArdiaUpstream {
         }
         self.hold(id)?;
         let read = self.fresh_read(id, &tab, &plan)?;
+        if plan.vault_origin.is_some() {
+            vault_target_allowed(&read)?;
+        }
         self.note_key_text(id, &tab, &mut plan);
         let judged = self.evaluate(id, &plan, &read, files.as_deref())?;
         let (approval_id, decision) =
@@ -643,6 +787,14 @@ impl ArdiaUpstream {
             .inspect_err(|_| {
                 row("the page could not be read again after the user answered");
             })?;
+        // A vault fill still needs a secret field on the page read again (a fill on another site
+        // went through the CredentialEntry card).
+        if plan.vault_origin.is_some() {
+            if let Err(why) = vault_target_allowed(&again) {
+                row("the page changed while the user was asked");
+                return Err(why);
+            }
+        }
         let second = match self.evaluate_rows(id, plan, &again, files, false) {
             Ok(second) => second,
             Err(_) => {
@@ -882,15 +1034,30 @@ impl ArdiaUpstream {
         // passes (acts, uploads, flows, tabs, the Mono's own approval request).
         // The Mono's own approval request is judged `Tier::Always` by the tier table, but at Full
         // auto the level has always answered it (the level explanation says so): phase 1 keeps
-        // that. Every other always-ask card (upload, flow save, tab takeover) is never answered.
+        // that. An upload card and a flow save are answered at Full auto too (`answers_itself`);
+        // the other always-ask card (tab takeover) is never answered.
         let tier = if tool == APPROVAL_TOOL {
             Tier::Act
         } else {
             ev.tier
         };
-        if self
-            .level_now(act)
-            .answers_itself(&ev.categories, &facts, tier)
+        let level = self.level_now(act);
+        if level.answers_itself(&ev.categories, &facts, tier) {
+            return Ok((Answer::AutoAllowed, String::new()));
+        }
+        // A trusted site answers every step itself (see `trusted_sites`, owner decision on #329),
+        // except a payment or a rule of the user, the Mono's own approval request, a flow save
+        // (it writes into the store all Monos share), a tab takeover, and a step that also acts on
+        // an untrusted site (every address of a flow). An always-ask card is answered only for an
+        // upload (the file chooser), whose file checks run regardless.
+        if level != BrowserLevel::ReadOnly
+            && (ev.tier != Tier::Always || ev.categories.contains(&Category::Upload))
+            && tool != APPROVAL_TOOL
+            && !matches!(
+                facts.action,
+                ActionDesc::TabTransfer { .. } | ActionDesc::FlowSave { .. }
+            )
+            && self.trusted_step(&facts, &ev.categories)
         {
             return Ok((Answer::AutoAllowed, String::new()));
         }
@@ -905,7 +1072,6 @@ impl ArdiaUpstream {
             facts,
             screenshot: None,
             offer_conversation: offers_conversation(&categories, ev.tier == Tier::Always),
-            offer_session: None,
         };
         // All the cards of one call share one wait (`approval_timeout`): a call that shows
         // several must still end before the harness gives up.
@@ -940,7 +1106,6 @@ impl ArdiaUpstream {
             }
             Outcome::Answered(UserAnswer::AllowOnce) => Ok((Answer::AllowedOnce, card)),
             Outcome::Answered(UserAnswer::AllowConversation) => Ok((Answer::AllowedTask, card)),
-            Outcome::Answered(UserAnswer::AllowSession) => Ok((Answer::AllowedSession, card)),
             Outcome::Answered(UserAnswer::Deny) => Err((
                 "Denied by the user. Do not do this action, and do not try another way to do it."
                     .into(),
@@ -1003,7 +1168,12 @@ impl ArdiaUpstream {
                 Op::Click | Op::Press | Op::Select | Op::Check | Op::Type | Op::Fill | Op::Hover
             ))
         .then(|| self.watch_before(id, &read.tab));
-        let data = match self.browse(id, &cmd, &value_refs) {
+        let sent = if plan.vault_origin.is_some() && cmd == plan.cmd {
+            self.browse_secret(id, &cmd, &value_refs)
+        } else {
+            self.browse(id, &cmd, &value_refs)
+        };
+        let data = match sent {
             Ok(data) => data,
             Err(Failure::Refused { code, message, .. }) => {
                 // The command refused: it did not run.
@@ -1159,6 +1329,19 @@ impl ArdiaUpstream {
         // beacons and XHR a page fires on every click do not.
         let committed = changes["url"]["to"].as_str().filter(|u| !u.is_empty());
         let docs = fresh::committed_posts(&changes["network"], committed);
+        // The risk of the form that was sent, kept with its answer: the page it was on, every
+        // document it went through (a payment provider too) and what the act was judged to be
+        // (a click on a card form), so a generic answer page (`/submit`) still resends a payment.
+        let mut risk = BTreeSet::new();
+        if !docs.is_empty() {
+            let through = fresh::document_urls(&changes["network"]);
+            risk = resend_risk(
+                std::iter::once(read.url.as_str())
+                    .chain(through.iter().map(String::as_str))
+                    .chain(docs.iter().map(String::as_str)),
+            );
+            risk.extend(ev.categories.iter().copied().filter(|c| is_resend_risk(*c)));
+        }
         self.conv(id, |c| {
             if docs.is_empty() {
                 // Another address was reached some other way: that document is not a POST.
@@ -1166,11 +1349,14 @@ impl ArdiaUpstream {
                     c.on_post.remove(&read.tab);
                 }
             } else {
-                c.post_entries
-                    .entry(read.tab.clone())
-                    .or_default()
-                    .extend(docs.iter().map(|u| fresh::without_fragment(u).to_owned()));
-                c.on_post.insert(read.tab.clone());
+                let entries = c.post_entries.entry(read.tab.clone()).or_default();
+                for u in &docs {
+                    entries
+                        .entry(fresh::without_fragment(u).to_owned())
+                        .or_default()
+                        .extend(risk.iter().copied());
+                }
+                c.on_post.insert(read.tab.clone(), risk.clone());
             }
         });
         let mut head = plan.summary.clone();
@@ -1235,8 +1421,8 @@ impl ArdiaUpstream {
             approval_id,
         );
         // A password field that took the text anyway (its type could not be read): Ardia says so
-        // after the fact.
-        let password_note = data["verify"]["kind"] == "password";
+        // after the fact. A vault fill is meant for such a field.
+        let password_note = plan.vault_origin.is_none() && data["verify"]["kind"] == "password";
         if password_note {
             self.row(
                 id,
@@ -1754,62 +1940,107 @@ impl ArdiaUpstream {
     /// POST only when it was reached by a form and its address is a recorded one). When the
     /// history can not be read, back and forward do not ask, and a reload asks only when the
     /// tab's current document came from a POST. It is an unclear step: never granted for the
-    /// conversation. `Ok(true)`: the move lands on such a page and the user allowed it.
-    pub(super) fn ask_before_history(&self, id: i64, command: &str) -> Result<bool, String> {
+    /// conversation. The resend keeps the risk of the form that produced the page (a payment
+    /// form answered on a generic `/submit` page asks at Full auto). `Ok(Some(risk))`: the move
+    /// lands on such a page and the user allowed it; `risk` is that form's risk.
+    pub(super) fn ask_before_history(
+        &self,
+        id: i64,
+        command: &str,
+    ) -> Result<Option<BTreeSet<Category>>, String> {
         let (tool, desc, going) = match command {
             "back" => ("browser_back", ActionDesc::GoBack, "going back to"),
             "forward" => ("browser_forward", ActionDesc::GoForward, "going forward to"),
             _ => ("browser_reload", ActionDesc::Reload, "reloading"),
         };
         let Some(tab) = self.conv(id, |c| c.bound.clone()) else {
-            return Ok(false);
+            return Ok(None);
         };
         let (recorded, on_post, halted, page) = self.conv(id, |c| {
             (
                 c.post_entries.get(&tab).cloned().unwrap_or_default(),
-                c.on_post.contains(&tab),
+                c.on_post.get(&tab).cloned(),
                 c.halted.contains(&tab),
                 c.page.clone(),
             )
         });
         // The fast path: nothing of this tab was ever a POST answer (a halted tab fails later).
-        if (recorded.is_empty() && !on_post) || halted {
-            return Ok(false);
+        if (recorded.is_empty() && on_post.is_none()) || halted {
+            return Ok(None);
         }
+        let mut form_risk: BTreeSet<Category> = BTreeSet::new();
         let target = match self.history_target(id, command) {
             Some((url, transition)) => {
                 // The current page came from a form (also a lost flow that wrote, which records
                 // no address): its reload asks.
-                let known = recorded.contains(fresh::without_fragment(&url))
-                    || (command == "reload" && on_post);
+                let entry = recorded.get(fresh::without_fragment(&url));
+                let current = on_post.as_ref().filter(|_| command == "reload");
+                let known = entry.is_some() || current.is_some();
                 // A reload of the page that came from the POST keeps asking even when the entry
                 // no longer says it was reached by a form (a reload changes that).
                 // A reload that was allowed makes Chrome call the entry `reload`.
-                let by_form = matches!(transition.as_str(), "form_submit" | "reload")
-                    || (command == "reload" && on_post);
+                let by_form =
+                    matches!(transition.as_str(), "form_submit" | "reload") || current.is_some();
                 if !(known && by_form) {
-                    return Ok(false);
+                    return Ok(None);
                 }
+                form_risk.extend(entry.into_iter().flatten().copied());
+                form_risk.extend(current.into_iter().flatten().copied());
                 url
             }
-            None if command == "reload" && on_post => page.clone(),
-            None => return Ok(false),
+            None => match on_post.as_ref().filter(|_| command == "reload") {
+                Some(current) => {
+                    form_risk.extend(current.iter().copied());
+                    page.clone()
+                }
+                None => return Ok(None),
+            },
         };
         let Some(act) = self.config().act else {
             return Err(NO_ACT.into());
         };
         let user_tab = self.is_user_tab(id, &tab);
-        // This card is built by hand, not by the classifier, so the site is looked at here: a form
-        // sent again on a banking or payment site, or on a checkout page, can repeat a payment.
-        // Those categories are the ones Full auto never answers (see `full_auto_asks`).
+        // This card is built by hand, not by the classifier, so the target is looked at here: a
+        // form sent again on a banking or payment site, or on a checkout, order, booking,
+        // purchase or account-security page, can repeat a payment or a security change. Those
+        // categories are the ones Full auto never answers (see `full_auto_asks`); any other
+        // resubmission is answered at Full auto and still asks at Act.
+        // The user's browser rules for the target (an `ask` rule keeps it asking at Full auto, a
+        // `block` rule refuses it) and a suspected injection in this run are added too.
+        // The rules see the act as what it is: a navigation that sends (and posts) the form
+        // again, with the target's own risk, so `send`, `post`, `navigate to` and category rules
+        // (`block: payment on …`) apply to it.
         let mut categories: BTreeSet<Category> = [Category::Unclear].into_iter().collect();
-        if site_category(&target).is_some() {
-            categories.insert(Category::SensitiveSite);
-            categories.insert(Category::Payment);
+        categories.extend(resubmit_risk(&target));
+        // The form that produced the page: a payment form answered on a generic page.
+        categories.extend(form_risk.iter().copied());
+        let signals = self
+            .with_trust(id, |state, cfg| {
+                state.hand_card_signals(
+                    &cfg.rules,
+                    &target,
+                    "",
+                    &HandAction::resend(categories.clone()),
+                )
+            })
+            .unwrap_or_default();
+        let summary = format!("{command} {}", audit_url(&target));
+        if let Some(line) = &signals.blocked {
+            let reason = format!("blocked by your browser rules: {line}");
+            self.row(
+                id,
+                tool,
+                &target,
+                &summary,
+                user_tab,
+                None,
+                AuditDecision::Blocked,
+                &reason,
+                None,
+            );
+            return Err(format!("Not allowed: {reason}."));
         }
-        if is_checkout_path(&target) {
-            categories.insert(Category::Payment);
-        }
+        categories.extend(signals.categories.iter().copied());
         let ev = Evaluation {
             decision: Decision::Ask(categories.iter().copied().collect()),
             tier: Tier::Act,
@@ -1830,7 +2061,7 @@ impl ArdiaUpstream {
         );
         facts.url = target.clone();
         facts.site_kind = site_category(&target);
-        let summary = format!("{command} {}", audit_url(&target));
+        facts.rule = signals.rule.clone();
         match self.ask_card(&act, id, tool, facts, &ev) {
             Ok((answer, card)) => {
                 self.row(
@@ -1844,7 +2075,7 @@ impl ArdiaUpstream {
                     &ev.reason,
                     Some(card).filter(|c| !c.is_empty()),
                 );
-                Ok(true)
+                Ok(Some(form_risk.clone()))
             }
             Err((text, audit, card)) => {
                 self.row(

@@ -1,0 +1,45 @@
+schema = 1
+command = "bluesky.search"
+version = "1.0.0"
+summary = "Bluesky posts matching a search: text, author, likes, reposts and replies"
+origins = ["api.bsky.app"]
+login = "none"
+channel = ["public"]
+required = ["uri", "text"]
+
+[limit]
+default = 20
+max = 100
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,200}'
+description = "What to search for"
+
+[args.sort]
+type = "string"
+pattern = 'top|latest'
+default = "top"
+description = "top or latest"
+
+[public]
+kind = "http"
+url = "https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?q={query}&limit={limit}&sort={sort}"
+select = "$.posts[*]"
+map = { author = "$.author.handle", name = "$.author.displayName", text = "$.record.text", created = "$.record.createdAt", likes = "$.likeCount", reposts = "$.repostCount", replies = "$.replyCount", quotes = "$.quoteCount" }
+
+[fields]
+uri = "string"
+author = "string"
+name = "string"
+text = "text"
+created = "datetime"
+likes = "int"
+reposts = "int"
+replies = "int"
+quotes = "int"
+
+[check]
+args = { query = "rust" }
+min_count = 3
+required = ["uri", "author", "text"]

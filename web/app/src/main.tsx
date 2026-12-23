@@ -8,6 +8,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { installSessionExpiryHandler } from "@/features/accounts/sessionExpiry";
 import { startAppearanceSync } from "@/lib/appearance";
+import { installConsoleLog } from "@/features/bugReport/consoleLog";
 import { queryClient } from "@/lib/queryClient";
 import { RateLimitNotice } from "@/ui/RateLimitNotice";
 import { Toaster } from "@/ui/sonner";
@@ -24,6 +25,7 @@ import "./features/offline/register";
 import "./features/push/register";
 import "./features/settings/register";
 
+installConsoleLog();
 startAppearanceSync();
 // TEMPORARY: read `?debug=viewport` before the router can redirect it away (`/` redirects to the last place).
 viewportDebugEnabled();

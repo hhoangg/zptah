@@ -29,6 +29,7 @@ import {
   renameDesktop,
   requestGrant,
   requestGrantAndRefresh,
+  requestApproveTicket,
   requestMonoResetTicket,
   requestSelectionTicket,
   revokeDesktop,
@@ -245,6 +246,30 @@ describe("mutations", () => {
     expect(server.reauths).toBe(1);
     server.grants.d1 = [grant({ permission: "read" })];
     await expect(requestMonoResetTicket("d1", "dev1", "mono-1")).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  it("requestApproveTicket: confirm re-authenticates once and deny never does; both are refused for a device that is not confirmed or targets itself", async () => {
+    server.grants.d1 = [grant({ deviceId: "dev1", permission: "read" }), grant({ deviceId: "p1", state: "pending", permission: null, confirmedAt: null })];
+    await expect(requestApproveTicket("d1", "dev1", "p1", "confirm")).resolves.toBe("ticket-1");
+    const confirms = server.calls.filter((call) => call.path.endsWith("/grants/dev1/approve-ticket"));
+    expect(confirms.map((call) => call.method)).toEqual(["POST", "POST"]);
+    expect(confirms.every((call) => JSON.stringify(call.body) === JSON.stringify({ targetDeviceId: "p1", decision: "confirm" }))).toBe(true);
+    expect(server.reauths).toBe(1);
+    await expect(requestApproveTicket("d1", "dev1", "p1", "deny")).resolves.toBe("ticket-2");
+    expect(server.reauths).toBe(1);
+    expect(server.calls.filter((call) => call.path.endsWith("/approve-ticket"))).toHaveLength(3);
+    // Not itself, not a pending device deciding, and not a target that no longer waits.
+    await expect(requestApproveTicket("d1", "dev1", "dev1", "deny")).rejects.toMatchObject({ code: "forbidden" });
+    await expect(requestApproveTicket("d1", "p1", "dev1", "deny")).rejects.toMatchObject({ code: "forbidden" });
+    await expect(requestApproveTicket("d1", "dev1", "nobody", "deny")).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("requestApproveTicket surfaces a cancelled passkey prompt for a confirm and sends nothing more", async () => {
+    server.grants.d1 = [grant({ deviceId: "dev1" }), grant({ deviceId: "p1", state: "pending", permission: null, confirmedAt: null })];
+    webauthn.getPasskey.mockResolvedValue({ status: "cancelled" });
+    await expect(requestApproveTicket("d1", "dev1", "p1", "confirm")).rejects.toMatchObject({ name: "ReauthCancelledError" });
+    expect(server.calls.filter((call) => call.path.endsWith("/approve-ticket"))).toHaveLength(1);
+    expect(server.tickets).toEqual([]);
   });
 
   it("revokeGrant surfaces a cancelled passkey prompt and sends nothing more", async () => {

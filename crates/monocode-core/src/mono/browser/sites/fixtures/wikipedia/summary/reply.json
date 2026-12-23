@@ -1,0 +1,41 @@
+{
+  "type": "standard",
+  "title": "Parsing",
+  "displaytitle": "<span class=\"mw-page-title-main\">Parsing</span>",
+  "namespace": { "id": 0, "text": "" },
+  "wikibase_item": "Q194152",
+  "titles": {
+    "canonical": "Parsing",
+    "normalized": "Parsing",
+    "display": "<span class=\"mw-page-title-main\">Parsing</span>"
+  },
+  "pageid": 24004,
+  "thumbnail": {
+    "source": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/aa/Parse_tree.svg/330px-Parse_tree.svg.png",
+    "width": 330,
+    "height": 220
+  },
+  "lang": "en",
+  "dir": "ltr",
+  "revision": "1300000001",
+  "tid": "11111111-2222-3333-4444-555555555555",
+  "timestamp": "2026-12-09T14:47:05Z",
+  "description": "Analysis of a string of symbols against a grammar",
+  "description_source": "local",
+  "content_urls": {
+    "desktop": {
+      "page": "https://en.wikipedia.org/wiki/Parsing",
+      "revisions": "https://en.wikipedia.org/wiki/Parsing?action=history",
+      "edit": "https://en.wikipedia.org/wiki/Parsing?action=edit",
+      "talk": "https://en.wikipedia.org/wiki/Talk:Parsing"
+    },
+    "mobile": {
+      "page": "https://en.wikipedia.org/wiki/Parsing",
+      "revisions": "https://en.wikipedia.org/wiki/Special:History/Parsing",
+      "edit": "https://en.wikipedia.org/wiki/Parsing?action=edit",
+      "talk": "https://en.wikipedia.org/wiki/Talk:Parsing"
+    }
+  },
+  "extract": "Parsing is the process of analysing a string of symbols, in natural language, computer languages or data structures, according to the rules of a formal grammar.",
+  "extract_html": "<p><b>Parsing</b> is the process of analysing a string of symbols, in natural language, computer languages or data structures, according to the rules of a formal grammar.</p>"
+}

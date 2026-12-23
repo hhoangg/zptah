@@ -105,6 +105,13 @@ impl Conversation {
     ) -> Result<(), String> {
         use monocode_core::mono::needs_input::{NOTHING_PENDING, Resolved};
         match resolved {
+            Resolved::AllowAlways => {
+                if self.decide_notification_request(request, Decision::Session, cx) {
+                    Ok(())
+                } else {
+                    Err(NOTHING_PENDING.into())
+                }
+            }
             Resolved::Approve(allow) => {
                 let decision = if allow {
                     Decision::Allow

@@ -1104,7 +1104,6 @@ impl Store {
         id: &str,
         actor: &Actor,
         now: u64,
-        refuse_in_run: bool,
         change: impl FnOnce(&mut Task, &str, &[WorkflowStatus]) -> Result<(), String>,
     ) -> Result<Task, String> {
         self.today_writable()?;
@@ -1116,11 +1115,6 @@ impl Store {
             let original = load_task(conn, id)?
                 .filter(|task| actor_sees(conn, actor, task))
                 .ok_or_else(|| NOT_FOUND.to_string())?;
-            if let Actor::Mono(caller) = actor {
-                if refuse_in_run && caller.in_run {
-                    return Err("This is not allowed in a run: no user is present to decide".into());
-                }
-            }
             // A task saved before statuses existed gets its resolved id once it
             // really changes; the id alone is not a change.
             let mut baseline = original.clone();
@@ -1162,7 +1156,7 @@ impl Store {
         }
         let user = matches!(actor, Actor::User);
         let defs = self.today_tags()?;
-        self.today_mutate(id, actor, now, false, |task, _, _| {
+        self.today_mutate(id, actor, now, |task, _, _| {
             if let Some(title) = &patch.title {
                 task.title = clean_text(title, "title")?;
             }
@@ -1205,7 +1199,7 @@ impl Store {
         now: u64,
     ) -> Result<Task, String> {
         let defs = self.today_tags()?;
-        self.today_mutate(id, actor, now, false, |task, _, _| {
+        self.today_mutate(id, actor, now, |task, _, _| {
             // The user is editing the tags, so this is the moment to clean the
             // entries up: legacy names become the id of the definition they
             // resolve to, and orphans (ids with no definition, names matching
@@ -1255,7 +1249,7 @@ impl Store {
         Ok(self.with_attachment_paths(notes))
     }
     pub fn today_complete(&self, id: &str, actor: &Actor, now: u64) -> Result<Task, String> {
-        self.today_mutate(id, actor, now, true, |task, day, statuses| {
+        self.today_mutate(id, actor, now, |task, day, statuses| {
             match task.status {
                 Status::Done => return Ok(()),
                 Status::Dismissed => return Err("A dismissed task cannot be completed".into()),
@@ -1272,7 +1266,7 @@ impl Store {
     /// Takes back a done, snoozed or dismissed task: it is open again. The page calls it
     /// only to un-check a done row; nothing offers to reopen a dismissed task.
     pub fn today_reopen(&self, id: &str, now: u64) -> Result<Task, String> {
-        self.today_mutate(id, &Actor::User, now, false, |task, day, statuses| {
+        self.today_mutate(id, &Actor::User, now, |task, day, statuses| {
             reopen_task(task, day);
             leave_finished(task, statuses);
             Ok(())
@@ -1288,7 +1282,7 @@ impl Store {
         if !is_day(until) {
             return Err("until must look like 2026-07-14".into());
         }
-        self.today_mutate(id, actor, now, true, |task, day, statuses| {
+        self.today_mutate(id, actor, now, |task, day, statuses| {
             if until <= day {
                 return Err("A task can only be snoozed to a later day".into());
             }
@@ -1307,7 +1301,7 @@ impl Store {
         })
     }
     pub fn today_dismiss(&self, id: &str, actor: &Actor, now: u64) -> Result<Task, String> {
-        self.today_mutate(id, actor, now, true, |task, _, statuses| {
+        self.today_mutate(id, actor, now, |task, _, statuses| {
             match task.status {
                 Status::Dismissed => return Ok(()),
                 Status::Done => return Err("A done task cannot be dismissed".into()),
@@ -1572,18 +1566,13 @@ impl Store {
         now: u64,
     ) -> Result<Task, String> {
         let user = matches!(actor, Actor::User);
-        self.today_mutate(id, actor, now, false, |task, day, statuses| {
+        self.today_mutate(id, actor, now, |task, day, statuses| {
             let target = statuses
                 .iter()
                 .find(|s| s.id == status_id)
                 .ok_or(STATUS_NOT_FOUND)?;
             let was_finished = resolve(task, statuses).stage == Stage::Finished;
             let to_finished = target.stage == Stage::Finished;
-            if let Actor::Mono(caller) = actor {
-                if caller.in_run && (was_finished || to_finished) {
-                    return Err("This is not allowed in a run: no user is present to decide".into());
-                }
-            }
             match (was_finished, to_finished) {
                 (false, true) => match task.status {
                     Status::Dismissed => {
@@ -1609,7 +1598,7 @@ impl Store {
     /// Answers a Done-but-source-open check with Keep done: done again, check
     /// cleared, `kept_done` set so a sync listing it open does not raise it again.
     pub fn today_keep_done(&self, id: &str, now: u64) -> Result<Task, String> {
-        self.today_mutate(id, &Actor::User, now, false, |task, day, statuses| {
+        self.today_mutate(id, &Actor::User, now, |task, day, statuses| {
             if task.status != Status::NeedsCheck
                 || task.check_reason != Some(CheckReason::DoneButSourceOpen)
             {

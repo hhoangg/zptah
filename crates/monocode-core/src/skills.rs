@@ -80,6 +80,25 @@ fn normalize_path_for_compare(path: &str) -> String {
     path.to_string()
 }
 
+static DISABLED_PATHS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// The skill files switched off in Settings, kept here so a send (which runs away from the UI
+/// thread) hides them as well. The app refreshes it whenever preferences change.
+pub fn set_disabled_paths(paths: &[String]) {
+    if let Ok(mut current) = DISABLED_PATHS.write() {
+        current.clear();
+        current.extend_from_slice(paths);
+    }
+}
+
+/// The paths last given to [`set_disabled_paths`].
+pub fn disabled_paths() -> Vec<String> {
+    DISABLED_PATHS
+        .read()
+        .map(|paths| paths.clone())
+        .unwrap_or_default()
+}
+
 /// Skills visible for the open project: `.agents/skills` first, then native
 /// harness folders. Same name: earlier roots win.
 /// Excludes disabled paths before deduplication so lower-priority enabled
@@ -88,9 +107,27 @@ pub fn list_skills(
     cwd: String,
     disabled_paths: Option<Vec<String>>,
 ) -> Result<Vec<DiscoveredSkill>, String> {
+    list_skills_for(cwd, disabled_paths, None)
+}
+
+/// Same as [`list_skills`] for one Claude account: its skills folder, plugin registry and
+/// `enabledPlugins` come from the account's config dir (see [`crate::accounts::claude_home`]).
+/// `None` is the CLI login (`CLAUDE_CONFIG_DIR`, else `~/.claude`). An account whose directory
+/// cannot be resolved lists no Claude user skills or plugins rather than another account's.
+pub fn list_skills_for(
+    cwd: String,
+    disabled_paths: Option<Vec<String>>,
+    account: Option<&crate::accounts::Profile>,
+) -> Result<Vec<DiscoveredSkill>, String> {
     let project = expand_home(&cwd);
     let home = dirs_home().map(PathBuf::from);
-    let mut skills = list_skills_from(&project, home.as_deref(), disabled_paths.as_deref());
+    let claude_home = account_claude_home(account);
+    let mut skills = list_skills_in(
+        &project,
+        home.as_deref(),
+        claude_home.as_deref(),
+        disabled_paths.as_deref(),
+    );
     let disabled = DisabledFilter::new(disabled_paths.as_deref());
     let codex_home = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
@@ -116,9 +153,71 @@ pub fn list_skills(
     Ok(skills)
 }
 
+fn account_claude_home(account: Option<&crate::accounts::Profile>) -> Option<PathBuf> {
+    match account {
+        Some(profile) => crate::accounts::claude_home(profile),
+        None => crate::accounts::claude_home(&crate::accounts::Profile::default()),
+    }
+}
+
+/// The files and folders whose change alters [`list_skills_for`] for this project and account:
+/// the skill and command folders, the plugin registry and the settings that enable plugins.
+/// Some may not exist yet; a watcher on them also sees them appear.
+pub fn watch_targets(cwd: &str, account: Option<&crate::accounts::Profile>) -> Vec<PathBuf> {
+    watch_targets_in(
+        &expand_home(cwd),
+        dirs_home().map(PathBuf::from).as_deref(),
+        account_claude_home(account).as_deref(),
+    )
+}
+
+fn watch_targets_in(
+    project: &Path,
+    home: Option<&Path>,
+    claude_home: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut targets: Vec<PathBuf> = [
+        ".agents/skills",
+        ".claude/skills",
+        ".claude/commands",
+        ".claude/settings.json",
+        ".claude/settings.local.json",
+    ]
+    .iter()
+    .map(|path| project.join(path))
+    .collect();
+    if let Some(home) = home {
+        targets.push(home.join(".agents/skills"));
+    }
+    if let Some(claude_home) = claude_home {
+        targets.extend(
+            [
+                "skills",
+                "commands",
+                "settings.json",
+                "plugins/installed_plugins.json",
+            ]
+            .iter()
+            .map(|path| claude_home.join(path)),
+        );
+    }
+    targets
+}
+
+#[cfg(test)]
 pub(crate) fn list_skills_from(
     project: &Path,
     home: Option<&Path>,
+    disabled_paths: Option<&[String]>,
+) -> Vec<DiscoveredSkill> {
+    let claude_home = home.map(|home| home.join(".claude"));
+    list_skills_in(project, home, claude_home.as_deref(), disabled_paths)
+}
+
+pub(crate) fn list_skills_in(
+    project: &Path,
+    home: Option<&Path>,
+    claude_home: Option<&Path>,
     disabled_paths: Option<&[String]>,
 ) -> Vec<DiscoveredSkill> {
     let disabled_filter = DisabledFilter::new(disabled_paths);
@@ -153,8 +252,11 @@ pub(crate) fn list_skills_from(
         add_root(home.join(".agents/skills"), "user", "agents");
     }
 
+    add_root(project.join(".claude/skills"), "project", "claude");
+    if let Some(claude_home) = claude_home {
+        add_root(claude_home.join("skills"), "user", "claude");
+    }
     for (dir, source) in [
-        (".claude/skills", "claude"),
         (".cursor/skills", "cursor"),
         (".codex/skills", "codex"),
         (".opencode/skills", "opencode"),
@@ -190,13 +292,50 @@ pub(crate) fn list_skills_from(
             "devin",
         );
         add_root(project.join(".devin/skills"), "project", "devin");
-        for (root, scope, namespace) in claude_plugin_skill_roots(home, project) {
+    }
+    // Slash commands are plain markdown files, so the `/` menu lists them before Claude's
+    // first turn has reported them, and for harnesses that never report any.
+    add_markdown_root(
+        &mut by_name,
+        project.join(".claude/commands"),
+        ("project", COMMAND_SOURCE),
+        None,
+        disabled_filter.as_ref(),
+    );
+    if let Some(claude_home) = claude_home {
+        add_markdown_root(
+            &mut by_name,
+            claude_home.join("commands"),
+            ("user", COMMAND_SOURCE),
+            None,
+            disabled_filter.as_ref(),
+        );
+    }
+    if let Some(claude_home) = claude_home {
+        let home = home.unwrap_or(claude_home);
+        let mut plugins = claude_plugins(claude_home, home, project);
+        plugins.sort_by_key(|plugin| plugin.scope != "project");
+        for ClaudePlugin {
+            name: namespace,
+            scope,
+            install_path: install,
+        } in plugins
+        {
             add_namespaced_root(
                 &mut by_name,
-                root,
+                install.join("skills"),
                 scope,
                 "claude",
                 &namespace,
+                disabled_filter.as_ref(),
+            );
+            // A plugin's `agents/` are subagent prompts, not slash commands (Claude has no
+            // `/plugin:agent`), so they are not listed in the `/` menu.
+            add_markdown_root(
+                &mut by_name,
+                install.join("commands"),
+                (scope, COMMAND_SOURCE),
+                Some(&namespace),
                 disabled_filter.as_ref(),
             );
         }
@@ -230,8 +369,143 @@ fn add_namespaced_root(
     }
 }
 
-fn claude_plugin_skill_roots(home: &Path, project: &Path) -> Vec<(PathBuf, &'static str, String)> {
-    let registry = home.join(".claude/plugins/installed_plugins.json");
+/// `source` of a skill entry that is a Claude slash command file.
+pub const COMMAND_SOURCE: &str = "claude-command";
+
+/// Whether a session of `provider` can use `skill` from its `/` menu. zptah expands a skill for
+/// any harness, but a Claude command file ([`COMMAND_SOURCE`]) is sent as typed and only Claude
+/// Code runs it: anywhere else it would send `/name` to a CLI that does not know it.
+pub fn usable_by(skill: &DiscoveredSkill, provider: crate::provider::Kind) -> bool {
+    skill.source != COMMAND_SOURCE || provider == crate::provider::Kind::Claude
+}
+
+/// Folders nested deeper than this under a commands folder are not read.
+const MAX_MARKDOWN_DEPTH: usize = 3;
+
+/// Lists the `*.md` files of a commands folder. A file in a subfolder is named
+/// `folder:file`, as Claude does; `namespace` (a plugin's name) goes in front of all of them.
+fn add_markdown_root(
+    by_name: &mut HashMap<String, DiscoveredSkill>,
+    root: PathBuf,
+    (scope, source): (&str, &str),
+    namespace: Option<&str>,
+    disabled_filter: Option<&DisabledFilter>,
+) {
+    let mut found = Vec::new();
+    scan_markdown_dir(&root, "", 0, scope, source, &mut found);
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    for mut entry in found {
+        if disabled_filter.is_some_and(|f| f.is_disabled(&entry.path)) {
+            continue;
+        }
+        if by_name.len() >= MAX_SKILLS {
+            break;
+        }
+        if let Some(namespace) = namespace {
+            entry.name = format!("{namespace}:{}", entry.name);
+        }
+        by_name.entry(entry.name.clone()).or_insert(entry);
+    }
+}
+
+fn scan_markdown_dir(
+    dir: &Path,
+    prefix: &str,
+    depth: usize,
+    scope: &str,
+    source: &str,
+    out: &mut Vec<DiscoveredSkill>,
+) {
+    let Ok(reader) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for ent in reader.flatten() {
+        if out.len() >= MAX_SKILLS {
+            return;
+        }
+        let path = ent.path();
+        let Some(file) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if file.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            if depth + 1 < MAX_MARKDOWN_DEPTH {
+                scan_markdown_dir(
+                    &path,
+                    &format!("{prefix}{file}:"),
+                    depth + 1,
+                    scope,
+                    source,
+                    out,
+                );
+            }
+            continue;
+        }
+        let Some(stem) = file.strip_suffix(".md") else {
+            continue;
+        };
+        if stem.is_empty()
+            || !stem
+                .chars()
+                .all(|c| c.is_alphanumeric() || "-_.".contains(c))
+        {
+            continue;
+        }
+        let Some(text) = read_prefix(&path, MAX_FRONTMATTER_BYTES)
+            .ok()
+            .and_then(utf8_prefix)
+        else {
+            continue;
+        };
+        // A command or agent is named by its file, not by a `name:` line.
+        let (_, mut description) = parse_frontmatter(&text, stem);
+        if description.is_empty() {
+            description = first_body_line(&text);
+        }
+        out.push(DiscoveredSkill {
+            name: format!("{prefix}{stem}"),
+            description,
+            path: crate::scm::path_to_js(&path),
+            scope: scope.to_string(),
+            source: source.to_string(),
+        });
+    }
+}
+
+/// What Claude shows for a command with no `description:`: the first line of its text.
+fn first_body_line(text: &str) -> String {
+    let trimmed = text.trim_start_matches('\u{feff}');
+    let body = match trimmed.strip_prefix("---") {
+        Some(rest) => rest.find("\n---").map_or("", |end| &rest[end + 4..]),
+        None => trimmed,
+    };
+    body.lines()
+        .map(|line| line.trim().trim_start_matches('#').trim())
+        .find(|line| !line.is_empty() && *line != "---")
+        .unwrap_or_default()
+        .chars()
+        .take(120)
+        .collect()
+}
+
+/// A Claude Code plugin that is installed and enabled for a project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClaudePlugin {
+    /// The plugin name, the part of its id before `@marketplace`.
+    pub name: String,
+    /// "user", or "project" for a plugin installed for this project only.
+    pub scope: &'static str,
+    pub install_path: PathBuf,
+}
+
+/// The plugins enabled for `project` in the Claude config dir `config_dir` (`~/.claude` for the
+/// default account, the account's own dir otherwise): `<config_dir>/plugins/installed_plugins.json`
+/// filtered by `enabledPlugins` from managed, project local, project and `<config_dir>/settings.json`
+/// settings, in that order. A plugin no setting names counts as enabled, as Claude Code does.
+pub fn claude_plugins(config_dir: &Path, home: &Path, project: &Path) -> Vec<ClaudePlugin> {
+    let registry = config_dir.join("plugins/installed_plugins.json");
     let Ok(raw) = std::fs::read_to_string(registry) else {
         return Vec::new();
     };
@@ -242,9 +516,9 @@ fn claude_plugin_skill_roots(home: &Path, project: &Path) -> Vec<(PathBuf, &'sta
         return Vec::new();
     };
 
-    let mut roots = Vec::new();
+    let mut found = Vec::new();
     for (plugin_id, installed) in plugins {
-        if !claude_plugin_enabled(home, project, plugin_id) {
+        if !claude_plugin_enabled_in(config_dir, project, plugin_id) {
             continue;
         }
         let namespace = plugin_id
@@ -279,15 +553,14 @@ fn claude_plugin_skill_roots(home: &Path, project: &Path) -> Vec<(PathBuf, &'sta
                 Some("user") | None => "user",
                 Some(_) => continue,
             };
-            roots.push((
-                resolve_home_path(install_path, home).join("skills"),
+            found.push(ClaudePlugin {
+                name: namespace.to_string(),
                 scope,
-                namespace.to_string(),
-            ));
+                install_path: resolve_home_path(install_path, home),
+            });
         }
     }
-    roots.sort_by_key(|(_, scope, _)| if *scope == "project" { 0 } else { 1 });
-    roots
+    found
 }
 
 fn resolve_home_path(raw: &str, home: &Path) -> PathBuf {
@@ -305,7 +578,7 @@ fn resolve_home_path(raw: &str, home: &Path) -> PathBuf {
     }
 }
 
-fn claude_plugin_enabled(home: &Path, project: &Path, plugin_id: &str) -> bool {
+fn claude_plugin_enabled_in(config_dir: &Path, project: &Path, plugin_id: &str) -> bool {
     if let Some(enabled) = managed_plugin_setting(plugin_id) {
         return enabled;
     }
@@ -313,7 +586,7 @@ fn claude_plugin_enabled(home: &Path, project: &Path, plugin_id: &str) -> bool {
     for settings in [
         project_root.join(".claude/settings.local.json"),
         project_root.join(".claude/settings.json"),
-        home.join(".claude/settings.json"),
+        config_dir.join("settings.json"),
     ] {
         if let Some(enabled) = plugin_setting(&settings, plugin_id) {
             return enabled;
@@ -322,7 +595,7 @@ fn claude_plugin_enabled(home: &Path, project: &Path, plugin_id: &str) -> bool {
     true
 }
 
-fn claude_settings_project_root(project: &Path) -> PathBuf {
+pub(crate) fn claude_settings_project_root(project: &Path) -> PathBuf {
     for candidate in project.ancestors() {
         let claude = candidate.join(".claude");
         if claude.join("settings.local.json").is_file() || claude.join("settings.json").is_file() {
@@ -369,7 +642,7 @@ fn managed_plugin_setting_from_root(root: &Path, plugin_id: &str) -> Option<bool
     value
 }
 
-fn managed_settings_root() -> Option<PathBuf> {
+pub(crate) fn managed_settings_root() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         return Some(PathBuf::from("/Library/Application Support/ClaudeCode"));
@@ -976,6 +1249,75 @@ mod tests {
     }
 
     #[test]
+    fn a_claude_account_lists_its_own_skills_and_plugins_not_the_default_ones() {
+        let project = tmp("proj-account");
+        let home = tmp("home-account");
+        let storage = tmp("storage-account");
+        let work = crate::accounts::Profile::new("work", &storage.0);
+        let account_home = crate::accounts::claude_home(&work).unwrap();
+        assert_eq!(
+            account_home,
+            storage.0.join("provider-accounts/claude/work")
+        );
+        write_skill(
+            &home.0.join(".claude/skills"),
+            "default-only",
+            "---\nname: default-only\ndescription: Default account\n---\n",
+        );
+        write_skill(
+            &account_home.join("skills"),
+            "work-only",
+            "---\nname: work-only\ndescription: Work account\n---\n",
+        );
+        let plugin = account_home.join("plugins/cache/community/kit/1.0.0");
+        write_skill(
+            &plugin.join("skills"),
+            "plan",
+            "---\nname: plan\ndescription: Work plugin\n---\n",
+        );
+        std::fs::write(
+            account_home.join("plugins/installed_plugins.json"),
+            serde_json::json!({"version":2,"plugins":{
+                "kit@community":[{"scope":"user","installPath":plugin}],
+                "off@community":[{"scope":"user","installPath":plugin}]
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            account_home.join("settings.json"),
+            r#"{"enabledPlugins":{"off@community":false}}"#,
+        )
+        .unwrap();
+
+        let skills = list_skills_in(&project.0, Some(&home.0), Some(&account_home), None);
+        let names: Vec<_> = skills.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["kit:plan", "work-only"]);
+
+        let default = list_skills_from(&project.0, Some(&home.0), None);
+        let names: Vec<_> = default.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["default-only"]);
+    }
+
+    #[test]
+    fn an_account_without_storage_lists_no_claude_user_skills() {
+        let project = tmp("proj-no-storage");
+        let home = tmp("home-no-storage");
+        write_skill(
+            &home.0.join(".claude/skills"),
+            "default-only",
+            "---\nname: default-only\ndescription: Default account\n---\n",
+        );
+        let orphan = crate::accounts::Profile {
+            id: "work".into(),
+            root: None,
+        };
+        assert_eq!(crate::accounts::claude_home(&orphan), None);
+        let skills = list_skills_in(&project.0, Some(&home.0), None, None);
+        assert!(skills.is_empty());
+    }
+
+    #[test]
     fn discovers_installed_claude_plugin_skills() {
         let project = tmp("proj-claude-plugin");
         let home = tmp("home-claude-plugin");
@@ -1093,8 +1435,8 @@ mod tests {
         std::fs::create_dir_all(&nested).unwrap();
         write_plugin_setting(&home.0, "settings.json", "workflow-kit@community", false);
         write_plugin_setting(&project.0, "settings.json", "workflow-kit@community", true);
-        assert!(claude_plugin_enabled(
-            &home.0,
+        assert!(claude_plugin_enabled_in(
+            &home.0.join(".claude"),
             &nested,
             "workflow-kit@community"
         ));
@@ -1104,8 +1446,8 @@ mod tests {
             "workflow-kit@community",
             false,
         );
-        assert!(!claude_plugin_enabled(
-            &home.0,
+        assert!(!claude_plugin_enabled_in(
+            &home.0.join(".claude"),
             &nested,
             "workflow-kit@community"
         ));
@@ -1302,5 +1644,135 @@ mod tests {
             slash_skill.is_some(),
             "distinct backslash path on Unix must not be disabled by colliding slash path"
         );
+    }
+
+    fn write_md(path: &Path, body: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    fn install_plugin(home: &Path, id: &str, install: &str) {
+        std::fs::create_dir_all(home.join(".claude/plugins")).unwrap();
+        std::fs::write(
+            home.join(".claude/plugins/installed_plugins.json"),
+            format!(
+                r#"{{"version":2,"plugins":{{"{id}":[{{"scope":"user","installPath":"{install}"}}]}}}}"#
+            ),
+        )
+        .unwrap();
+    }
+
+    fn named<'a>(skills: &'a [DiscoveredSkill], name: &str) -> &'a DiscoveredSkill {
+        skills
+            .iter()
+            .find(|skill| skill.name == name)
+            .unwrap_or_else(|| panic!("{name} not listed in {skills:?}"))
+    }
+
+    #[test]
+    fn lists_project_and_account_slash_commands_from_disk() {
+        let project = tmp("proj-commands");
+        let home = tmp("home-commands");
+        write_md(
+            &project.0.join(".claude/commands/ship.md"),
+            "---\ndescription: Ship it\nname: ignored\n---\nbody",
+        );
+        write_md(
+            &project.0.join(".claude/commands/team/review.md"),
+            "# Review the diff\n\nLook closely.",
+        );
+        write_md(&home.0.join(".claude/commands/notes.md"), "Take notes");
+        write_md(&home.0.join(".claude/commands/readme.txt"), "not markdown");
+        write_md(&home.0.join(".claude/commands/.hidden.md"), "hidden");
+
+        let skills = list_skills_from(&project.0, Some(&home.0), None);
+        let ship = named(&skills, "ship");
+        assert_eq!(
+            (
+                ship.description.as_str(),
+                ship.scope.as_str(),
+                ship.source.as_str()
+            ),
+            ("Ship it", "project", COMMAND_SOURCE)
+        );
+        let review = named(&skills, "team:review");
+        assert_eq!(review.description, "Review the diff");
+        let notes = named(&skills, "notes");
+        assert_eq!(
+            (notes.scope.as_str(), notes.description.as_str()),
+            ("user", "Take notes")
+        );
+        assert!(!skills
+            .iter()
+            .any(|skill| skill.name == "readme" || skill.name == ".hidden"));
+    }
+
+    #[test]
+    fn a_project_command_wins_over_an_account_command_of_the_same_name() {
+        let project = tmp("proj-commands-win");
+        let home = tmp("home-commands-win");
+        write_md(&project.0.join(".claude/commands/deploy.md"), "project one");
+        write_md(&home.0.join(".claude/commands/deploy.md"), "account one");
+        let skills = list_skills_from(&project.0, Some(&home.0), None);
+        assert_eq!(named(&skills, "deploy").scope, "project");
+    }
+
+    #[test]
+    fn lists_commands_of_enabled_plugins_only_and_never_their_agents() {
+        let project = tmp("proj-plugin-md");
+        let home = tmp("home-plugin-md");
+        let kit = home.0.join(".claude/plugins/cache/community/kit/1.0.0");
+        write_md(
+            &kit.join("commands/lint.md"),
+            "---\ndescription: Lint\n---\n",
+        );
+        write_md(
+            &kit.join("agents/reviewer.md"),
+            "---\ndescription: Reviews\n---\n",
+        );
+        install_plugin(
+            &home.0,
+            "kit@community",
+            "~/.claude/plugins/cache/community/kit/1.0.0",
+        );
+        write_plugin_setting(&home.0, "settings.json", "kit@community", true);
+
+        let skills = list_skills_from(&project.0, Some(&home.0), None);
+        assert_eq!(named(&skills, "kit:lint").source, COMMAND_SOURCE);
+        assert!(!skills.iter().any(|skill| skill.name == "kit:reviewer"));
+
+        write_plugin_setting(&home.0, "settings.json", "kit@community", false);
+        let skills = list_skills_from(&project.0, Some(&home.0), None);
+        assert!(!skills.iter().any(|skill| skill.name.starts_with("kit:")));
+    }
+
+    #[test]
+    fn a_disabled_command_is_not_listed() {
+        let project = tmp("proj-commands-off");
+        let command = project.0.join(".claude/commands/ship.md");
+        write_md(&command, "ship");
+        let off = [crate::scm::path_to_js(&command)];
+        assert!(list_skills_from(&project.0, None, Some(&off)).is_empty());
+    }
+
+    #[test]
+    fn watch_targets_cover_the_folders_the_list_reads() {
+        let project = Path::new("/work/app");
+        let targets = watch_targets_in(
+            project,
+            Some(Path::new("/home/me")),
+            Some(Path::new("/home/me/.claude-work")),
+        );
+        let account = Path::new("/home/me/.claude-work");
+        for expected in [
+            project.join(".claude/commands"),
+            project.join(".claude/skills"),
+            account.join("commands"),
+            account.join("settings.json"),
+            account.join("plugins/installed_plugins.json"),
+        ] {
+            assert!(targets.contains(&expected), "{expected:?}");
+        }
+        assert!(!targets.contains(&Path::new("/home/me").join(".claude/commands")));
     }
 }

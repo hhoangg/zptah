@@ -15,7 +15,6 @@ use monocode_core::{
     provider::Kind,
     session_groups::Groups,
     store::{Session, WorkflowStepMark},
-    surface::Surface,
 };
 use serde_json::Value;
 use std::{any::Any, ops::Deref, rc::Rc};
@@ -159,7 +158,6 @@ pub trait ShellAccess: 'static {
         &self,
         project: &str,
         harness: Option<Kind>,
-        surface: Surface,
         cx: &App,
     ) -> Option<WorkflowDefaults>;
     fn workflow_default_choice(
@@ -169,8 +167,6 @@ pub trait ShellAccess: 'static {
         cx: &App,
     ) -> Option<(Kind, Option<String>)>;
     fn worktree_users(&self, path: &str, cx: &App) -> Option<Result<Vec<i64>, String>>;
-    fn workflow_tui_summary(&self, id: i64, cx: &App) -> Option<Session>;
-    fn workflow_tui_dir(&self, id: i64, cx: &App) -> Option<String>;
 
     // Mutators.
     fn app_placement(
@@ -264,13 +260,6 @@ pub trait ShellAccess: 'static {
         mark: WorkflowStepMark,
         cx: &mut App,
     ) -> gpui::Result<()>;
-    fn workflow_install_tui(
-        &self,
-        summary: Session,
-        settings: &Settings,
-        prompt: &str,
-        cx: &mut App,
-    ) -> gpui::Result<bool>;
     fn worktree_detached(
         &self,
         detached: Vec<(Session, Settings)>,
@@ -291,8 +280,6 @@ pub trait ShellAccess: 'static {
         cx: &mut App,
     ) -> gpui::Result<()>;
     fn workflow_needs_you(&self, id: i64, body: &str, cx: &mut App) -> gpui::Result<()>;
-    fn workflow_stop_tui(&self, id: i64, cx: &mut App) -> gpui::Result<()>;
-    fn workflow_step_released(&self, local: i64, cx: &mut App) -> gpui::Result<()>;
     /// Notifies the shell entity (a redraw of what shows a workflow wait or a run).
     fn notify(&self, cx: &mut App) -> gpui::Result<()>;
 

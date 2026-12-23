@@ -15,6 +15,7 @@ pub mod cloud_target;
 #[cfg(test)]
 mod cloud_target_tests;
 mod commands;
+mod compact_controls;
 pub mod composer_features;
 mod composer_shelf;
 mod edit_last_turn;
@@ -24,6 +25,8 @@ mod history;
 #[cfg(test)]
 pub(crate) use history::previews_sent;
 mod mobile;
+/// Why a Mono's chat has no "New session with summary" (desktop button hidden, `sessions.handoff` refused).
+pub const MONO_HANDOFF_REFUSAL: &str = "A Mono keeps its soul, memory and checkpoint only in its own chat, so it has no new session with a summary. Use Compact now instead";
 mod mobile_commands;
 mod mobile_pending_send;
 mod mono;
@@ -157,6 +160,9 @@ struct OpenMenu {
 }
 use response_menu::ResponseMenu;
 pub struct SessionChanged;
+/// The user pressed Compact now in a Mono's chat. The Monos manager first asks the Mono for a
+/// checkpoint, then compacts (`Conversation::compact_now`).
+pub struct CompactRequested;
 /// A new checkout received its generated branch name.
 pub struct WorktreeRenamed {
     pub path: String,
@@ -167,6 +173,9 @@ pub struct ChooseFolder(pub AnchorSlot);
 pub struct OpenSessionChanges(pub crate::review::ReviewTab);
 pub struct Conversation {
     editing_last_turn: edit_last_turn::State,
+    /// "Saving checkpoint…" or "Compacting…" while the Monos manager runs Compact now for a
+    /// Mono's chat; shown beside the composer even while the chat is busy.
+    compact_phase: Option<&'static str>,
     btw: Option<Entity<btw::Btw>>,
     /// The composer box the /btw sheet morphs out of, and how visible the
     /// composer is under the sheet.
@@ -235,6 +244,13 @@ pub struct Conversation {
     history_preview: Option<Entity<TranscriptView>>,
     /// Bumped by every history load, so a preview of an older one is dropped.
     history_generation: u64,
+    /// Bumped by every resync from the store; an older read is dropped.
+    resync_epoch: u64,
+    /// A run's update skipped rows: read the settled history once it ends.
+    resync_after_run: bool,
+    /// A resync read is running; one more is queued when patches were dropped meanwhile.
+    resync_inflight: bool,
+    resync_queued: bool,
     pub review: Entity<crate::session_review::SessionReview>,
     _review_events: Subscription,
     _review_observation: Subscription,
@@ -348,6 +364,11 @@ pub struct Conversation {
     preparing_worktree: bool,
     context: Option<monocode_core::context::Usage>,
     context_hovered: bool,
+    /// The context meter's popover (compact window, Compact now, New session with summary) is open.
+    context_open: bool,
+    /// The context size at which the app last compacted on its own (see `auto_compact_if_over`),
+    /// so a compaction that failed or did not shrink the conversation is not retried in a loop.
+    auto_compact_tried: Option<u64>,
     /// The submit button's morph between square and labelled pill.
     send_morph: std::cell::RefCell<crate::send_morph::Morph>,
     /// ⌘ (Ctrl elsewhere) as last seen, which flips Queue and Steer.
@@ -765,6 +786,7 @@ impl Conversation {
         perf_prompt(cx);
         Self {
             editing_last_turn: Default::default(),
+            compact_phase: None,
             btw: None,
             btw_home: (AnchorSlot::default(), 1.),
             _btw_observer: None,
@@ -775,6 +797,10 @@ impl Conversation {
             transcript,
             history_preview: None,
             history_generation: 0,
+            resync_epoch: 0,
+            resync_after_run: false,
+            resync_inflight: false,
+            resync_queued: false,
             review,
             _review_events: review_events,
             _review_observation: review_observation,
@@ -864,6 +890,8 @@ impl Conversation {
             preparing_worktree: false,
             context: None,
             context_hovered: false,
+            context_open: false,
+            auto_compact_tried: None,
             send_morph: Default::default(),
             send_alternate: false,
             menu: None,
@@ -1018,6 +1046,7 @@ impl Conversation {
             let _ = this.update(cx, |this, cx| {
                 this.finish_history_preview(result.as_ref().ok().map(|(history, _)| history), cx);
                 this.loading = false;
+                this.resync_epoch += 1;
                 this.context = context.ok().flatten();
                 match follow_ups {
                     Ok(state) => {
@@ -1064,6 +1093,7 @@ impl Conversation {
                     let environment = std::mem::take(&mut this.settings.environment);
                     this.settings = settings;
                     this.attach_account(cx);
+                    this.sync_completion_account(cx);
                     this.settings.mono = mono;
                     this.settings.environment = environment;
                     // A limit saved before the global switch was on is armed now.
@@ -1545,7 +1575,7 @@ impl Conversation {
             .try_global::<crate::prefs::Preferences>()
             .is_some_and(|p| !p.claude_hooks);
         settings.model = self.model.clone();
-        settings.environment.extend(self.app_environment.clone());
+        self.extend_launch_environment(&mut settings, Kind::from_id(&self.summary.provider), cx);
         if settings.remote_action.as_ref().is_none_or(|action| {
             (action["type"] == "send"
                 && action["draftBlockId"].is_null()
@@ -1609,6 +1639,9 @@ impl Conversation {
             .is_remote()
             .then(|| self.remote_state.client.clone())
             .flatten();
+        if remote_client.is_some() {
+            self.refresh_cloud_credential(cx);
+        }
         // A run of a remote device's message that did not consent to waking the workspace
         // never starts it (the flag travels with the message, see `pump_follow_ups`).
         let no_wake = self.mobile_no_wake;
@@ -1686,12 +1719,7 @@ impl Conversation {
                                 || update.delivered.is_some()
                                 || !update.follow_up_delivered.is_empty()
                                 || !update.follow_up_errors.is_empty());
-                        this.transcript.update(cx, |v, cx| {
-                            v.patch(update.start, update.rows, cx);
-                            if stopping {
-                                v.stop_streaming(cx);
-                            }
-                        });
+                        this.apply_patch(update.start, update.rows, stopping, cx);
                         if let Some(id) = update.provider_turn_id {
                             this.transcript
                                 .update(cx, |view, _| view.record_provider_turn(id));
@@ -1813,6 +1841,9 @@ impl Conversation {
                             this.status = "Waiting for your answer".into();
                         }
                         if finished {
+                            if std::mem::take(&mut this.resync_after_run) {
+                                this.resync_from_store(cx);
+                            }
                             if this.is_remote() {
                                 this.settings.remote_action = None;
                                 this.remote_state.refreshing = false;
@@ -1896,6 +1927,9 @@ impl Conversation {
                             cx.emit(SessionChanged);
                         }
                         this.pump_follow_ups(cx);
+                        if finished {
+                            this.after_turn_finished(stopping, cx);
+                        }
                         cx.notify();
                     })
                     .is_err()
@@ -1910,6 +1944,7 @@ impl Conversation {
     }
     fn begin_turn(&mut self, cx: &mut Context<Self>) {
         self.submission_generation = self.submission_generation.wrapping_add(1);
+        self.resync_after_run = false;
         if !self.summary.has_messages {
             self.composer_motion.capture(self.composer_anchor.get());
         }
@@ -1930,6 +1965,7 @@ impl Conversation {
 }
 
 impl EventEmitter<SessionChanged> for Conversation {}
+impl EventEmitter<CompactRequested> for Conversation {}
 impl EventEmitter<crate::cloud_start_view::CloudStartAction> for Conversation {}
 impl EventEmitter<WorktreeRenamed> for Conversation {}
 impl EventEmitter<ChooseFolder> for Conversation {}
@@ -1976,6 +2012,7 @@ impl Conversation {
         self.model = settings.model.clone();
         self.settings = settings;
         self.attach_account(cx);
+        self.sync_completion_account(cx);
         self.loaded = true;
         self.status = "Ready".into();
         self.refresh_catalog(cx);
@@ -2702,6 +2739,7 @@ impl Conversation {
             }
             if let Some(pending) = restored {
                 self.settings.account = pending.account;
+                self.sync_completion_account(cx);
                 self.summary.provider_id = pending.provider_id;
                 self.settings.pending_provider_switch = None;
                 self.settings.handoff = None;
@@ -2733,6 +2771,7 @@ impl Conversation {
                 self.settings.account = crate::accounts::get(cx)
                     .map(|center| center.read(cx).selected(picked.0, &self.summary.cwd))
                     .unwrap_or_default();
+                self.sync_completion_account(cx);
                 self.summary.provider_id = None;
                 if let Some(pending) = &self.settings.pending_provider_switch {
                     self.settings.handoff = Some(monocode_core::agent::Handoff {
@@ -3678,18 +3717,11 @@ impl Conversation {
         } else {
             self.branch.clone()
         };
-        let ratio = self.context.and_then(|usage| usage.ratio());
-        let show_context = ratio.is_some() || draft;
-        let headline = ratio
-            .map(|r| format!("{:.0}% context used", r * 100.))
-            .unwrap_or_else(|| "No context used yet".into());
-        let detail = self.context.map(|usage| {
-            format!(
-                "{} / {} tokens",
-                monocode_core::context::format_tokens(usage.used),
-                monocode_core::context::format_tokens(usage.window.unwrap_or(0))
-            )
-        });
+        let show_context = self.context_meter_state(cx).is_some() || draft;
+        // A session of a Mono has no "New session with summary": the new chat would not be the Mono.
+        let handoff = self.settings.mono.is_none();
+        let context_meter =
+            show_context.then(|| self.context_meter_button("context-meter", 22., handoff, cx));
         div()
             .min_w_0()
             .flex()
@@ -3754,6 +3786,18 @@ impl Conversation {
                                 })),
                         )
                     })
+                    .when_some(self.compact_phase, |d, phase| {
+                        d.child(
+                            div()
+                                .id("compact-phase")
+                                .debug_selector(|| "compact-phase".into())
+                                .role(Role::Status)
+                                .aria_label(phase)
+                                .text_size(px(11.))
+                                .text_color(content(0.6))
+                                .child(phase),
+                        )
+                    })
                     .when(
                         self.status != "Ready"
                             && !(self.cloud_start_blocks()
@@ -3776,55 +3820,7 @@ impl Conversation {
                             )
                         },
                     )
-                    .when(show_context, |d| {
-                        d.child(
-                            div()
-                                .id("context-meter")
-                                .role(Role::Image)
-                                .aria_label(format!(
-                                    "{headline}{}",
-                                    detail
-                                        .as_ref()
-                                        .map(|s| format!(", {s}"))
-                                        .unwrap_or_default()
-                                ))
-                                .child(self.context_anchor.probe())
-                                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                                    this.context_hovered = *hovered;
-                                    cx.notify();
-                                }))
-                                .child(crate::context_meter::ring(ratio.unwrap_or(0.)))
-                                .when(self.context_hovered, |d| {
-                                    d.child(
-                                        popover(
-                                            "context-tooltip",
-                                            Anchor::Slot(self.context_anchor.clone()),
-                                        )
-                                        .side(Side::Top)
-                                        .align(Align::End)
-                                        .max_width(240.)
-                                        .padding(10.)
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .text_size(px(12.))
-                                                .line_height(px(16.))
-                                                .text_color(content(1.))
-                                                .child(headline)
-                                                .when_some(detail, |d, detail| {
-                                                    d.child(
-                                                        div()
-                                                            .text_size(px(11.))
-                                                            .text_color(content(0.5))
-                                                            .child(detail),
-                                                    )
-                                                }),
-                                        ),
-                                    )
-                                }),
-                        )
-                    }),
+                    .children(context_meter),
             )
     }
 
@@ -5425,6 +5421,233 @@ mod menu_tests {
             .update(cx, |c, _, _| assert!(c.menu.is_none()))
             .unwrap();
         assert!(input_focused(window, cx));
+    }
+
+    fn claude_with_usage(view: &mut Conversation, used: u64, window: u64) {
+        view.summary.provider = "claude".into();
+        view.context = Some(monocode_core::context::Usage {
+            used,
+            window: Some(window),
+        });
+    }
+
+    #[gpui::test]
+    fn the_meter_counts_against_the_compact_window_and_the_choice_moves_it(
+        cx: &mut TestAppContext,
+    ) {
+        let window = conversation(cx);
+        window
+            .update(cx, |view, _, cx| {
+                claude_with_usage(view, 351_000, 1_000_000);
+                let meter = view.context_meter_state(cx).unwrap();
+                assert_eq!(
+                    (meter.used, meter.threshold, meter.max),
+                    (351_000, 400_000, 1_000_000)
+                );
+                assert_eq!(meter.detail(), "351K / 400K before compact · max 1M");
+                view.settings.compact_window = Some(monocode_core::context::CompactWindow::Full);
+                assert_eq!(view.context_meter_state(cx).unwrap().threshold, 1_000_000);
+                // Another harness keeps its own behaviour.
+                view.summary.provider = "codex".into();
+                view.settings.compact_window = None;
+                let meter = view.context_meter_state(cx).unwrap();
+                assert_eq!(meter.threshold, 1_000_000);
+                assert_eq!(meter.tick(), None);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_claude_launch_names_the_compact_window_in_its_environment(cx: &mut TestAppContext) {
+        let window = conversation(cx);
+        window
+            .update(cx, |view, _, cx| {
+                let env = monocode_core::context::COMPACT_WINDOW_ENV;
+                let mut settings = view.settings.clone();
+                view.extend_launch_environment(&mut settings, Kind::Claude, cx);
+                assert_eq!(settings.environment[env], "400000");
+                view.settings.compact_window = Some(monocode_core::context::CompactWindow::Full);
+                let mut settings = view.settings.clone();
+                view.extend_launch_environment(&mut settings, Kind::Claude, cx);
+                assert_eq!(settings.environment[env], "1000000");
+                let mut settings = view.settings.clone();
+                view.extend_launch_environment(&mut settings, Kind::Codex, cx);
+                assert!(!settings.environment.contains_key(env));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn compact_now_says_why_it_cannot_run(cx: &mut TestAppContext) {
+        let window = conversation(cx);
+        window
+            .update(cx, |view, _, _| {
+                view.summary.provider = "claude".into();
+                view.summary.provider_id = None;
+                assert_eq!(
+                    view.compact_unavailable(),
+                    Some("Send a message before compacting.")
+                );
+                view.summary.provider_id = Some("provider-session".into());
+                view.loaded = true;
+                view.busy = true;
+                assert_eq!(
+                    view.compact_unavailable(),
+                    Some("Wait for the current turn and queued messages.")
+                );
+                view.busy = false;
+                assert_eq!(view.compact_unavailable(), None);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_meter_popover_hands_off_to_a_new_session_on_the_same_model(cx: &mut TestAppContext) {
+        let window = conversation(cx);
+        let picked = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let result = picked.clone();
+        let _subscription = window
+            .update(cx, |view, _, cx| {
+                let subscription = cx.subscribe(&cx.entity(), move |_, _, event: &Transfer, _| {
+                    *result.borrow_mut() = Some(event.clone())
+                });
+                claude_with_usage(view, 90_000, 1_000_000);
+                view.summary.has_messages = true;
+                view.summary.provider_id = Some("provider-session".into());
+                view.settings.compact_window =
+                    Some(monocode_core::context::CompactWindow::Standard);
+                view.model = Some("claude-review".into());
+                view.context_open = true;
+                view.transcript.update(cx, |transcript, cx| {
+                    transcript.patch(
+                        0,
+                        vec![
+                            monocode_core::transcript::Row {
+                                role: "user".into(),
+                                text: "Review the footer".into(),
+                                first: true,
+                                sent_at: None,
+                            },
+                            monocode_core::transcript::Row {
+                                role: "assistant".into(),
+                                text: "The footer is ready.".into(),
+                                first: true,
+                                sent_at: None,
+                            },
+                        ],
+                        cx,
+                    )
+                });
+                cx.notify();
+                subscription
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        let button = visual
+            .debug_bounds("new-session-with-summary")
+            .expect("the popover offers a new session with a summary");
+        assert!(visual.debug_bounds("compact-now").is_some());
+        assert!(visual.debug_bounds("context-threshold-tick").is_some());
+        visual.simulate_click(button.center(), Default::default());
+        visual.run_until_parked();
+        let transfer = picked.borrow();
+        let transfer = transfer.as_ref().expect("the click starts the handoff");
+        assert_eq!(
+            transfer.kind,
+            monocode_core::response::TransferKind::Handoff
+        );
+        assert_eq!(transfer.target.provider, "claude");
+        assert_eq!(transfer.target.model.as_deref(), Some("claude-review"));
+        assert_eq!(
+            transfer.settings.compact_window,
+            Some(monocode_core::context::CompactWindow::Standard)
+        );
+        assert_eq!(transfer.through.len(), 2);
+        window
+            .update(visual, |view, _, _| assert!(!view.context_open))
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_meter_popover_of_a_mono_chat_has_no_new_session_with_summary(cx: &mut TestAppContext) {
+        let window = conversation(cx);
+        window
+            .update(cx, |view, _, cx| {
+                claude_with_usage(view, 90_000, 1_000_000);
+                view.summary.has_messages = true;
+                view.summary.provider_id = Some("provider-session".into());
+                view.settings.mono = Some(monocode_core::agent::MonoContext {
+                    mono: Default::default(),
+                    root: "/fixture".into(),
+                    executable: "/fixture/binary".into(),
+                    browser_database: None,
+                    role: Default::default(),
+                });
+                view.context_open = true;
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("compact-now").is_some());
+        assert!(
+            visual.debug_bounds("new-session-with-summary").is_none(),
+            "a plain session would not be the Mono"
+        );
+        // The guard is the only thing standing between a Mono and a plain session: with history
+        // present, the same call on a normal session emits a `Transfer`.
+        let transfers = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = transfers.clone();
+        let _subscription = window
+            .update(visual, |_, _, cx| {
+                cx.subscribe(&cx.entity(), move |_, _, _: &Transfer, _| {
+                    counted.set(counted.get() + 1)
+                })
+            })
+            .unwrap();
+        window
+            .update(visual, |view, _, cx| {
+                view.transcript.update(cx, |transcript, cx| {
+                    transcript.patch(
+                        0,
+                        vec![monocode_core::transcript::Row {
+                            role: "user".into(),
+                            text: "Review the footer".into(),
+                            first: true,
+                            sent_at: None,
+                        }],
+                        cx,
+                    )
+                });
+                assert!(!view.transcript.read(cx).history_rows().is_empty());
+                view.new_session_with_summary(cx);
+            })
+            .unwrap();
+        // Events reach their subscribers when the update ends.
+        assert_eq!(transfers.get(), 0, "a Mono's chat must emit no Transfer");
+        window
+            .update(visual, |view, _, cx| {
+                view.settings.mono = None;
+                view.new_session_with_summary(cx);
+            })
+            .unwrap();
+        assert_eq!(transfers.get(), 1, "a normal session does emit one");
+        window
+            .update(visual, |view, _, cx| {
+                view.settings.mono = Some(monocode_core::agent::MonoContext {
+                    mono: Default::default(),
+                    root: "/fixture".into(),
+                    executable: "/fixture/binary".into(),
+                    browser_database: None,
+                    role: Default::default(),
+                });
+                let refused = view.mobile_handoff(cx);
+                assert_eq!(refused.err().as_deref(), Some(MONO_HANDOFF_REFUSAL));
+            })
+            .unwrap();
     }
 }
 

@@ -17,11 +17,14 @@ import { Icon } from "@/ui/Icon";
 import { Notice } from "@/ui/Notice";
 import { MonoDocumentRows } from "./MonoDocumentRows";
 import { MonoAvatar } from "./MonoAvatar";
+import { MonoQuickActions } from "./MonoQuickActions";
 import { BACK_LINK_CLASS, BackIcon, Group, MonoPage, RefreshButton } from "./MonoPage";
 import { useMonoProfile, type MonoProfile } from "./profile";
 import { ResetMonoDialog, useCanResetMono } from "./ResetMonoDialog";
 
 const DOCUMENTS_SHOWN = 5;
+const MIND_LABELS = { soul: "Soul", memory: "Memory", playbook: "Playbook" } as const;
+const MIND_ICONS = { soul: "sparkle", memory: "note", playbook: "list" } as const;
 
 export function MonoProfileScreen({ desktopId, monoId }: { desktopId: string; monoId: string }) {
   const catalog = useCatalog().data;
@@ -65,6 +68,8 @@ export function MonoProfileScreen({ desktopId, monoId }: { desktopId: string; mo
         )}
       </section>
 
+      {profile ? <MonoQuickActions desktopId={desktopId} monoId={monoId} actions={profile.quickActions} /> : null}
+
       {profile ? (
         <Overview desktopId={desktopId} monoId={monoId} name={mono?.name ?? "Mono"} profile={profile} />
       ) : error ? (
@@ -76,11 +81,22 @@ export function MonoProfileScreen({ desktopId, monoId }: { desktopId: string; mo
       {catalog?.monoFiles === false ? null : (
         <Group title="Mind">
           <ul>
-            {(["soul", "memory"] as const).map((file) => (
+            {(["soul", "memory", "playbook"] as const).map((file) => (
               <li key={file}>
-                <Link to="/d/$desktopId/monos/$monoId/profile/file/$name" params={{ desktopId, monoId, name: file }} search={{ mind: file }} className="flex min-h-12 items-center gap-3 rounded-row px-2 hover:bg-selection">
-                  <Icon name={file === "soul" ? "sparkle" : "note"} size={18} />
-                  <span className="min-w-0 flex-1 truncate text-row">{file === "soul" ? "Soul" : "Memory"}</span>
+                <Link
+                  to="/d/$desktopId/monos/$monoId/profile/file/$name"
+                  params={{ desktopId, monoId, name: file }}
+                  search={{ mind: file }}
+                  className="flex min-h-12 items-center gap-3 rounded-row px-2 hover:bg-selection"
+                  data-testid={`mono-mind-${file}`}
+                >
+                  <Icon name={MIND_ICONS[file]} size={18} />
+                  <span className="min-w-0 flex-1 truncate text-row">{MIND_LABELS[file]}</span>
+                  {file === "playbook" && profile && profile.nightlyCheck !== null ? (
+                    <span className="text-meta text-muted-text" data-testid="mono-nightly-check">
+                      Nightly check {profile.nightlyCheck ? "on" : "off"}
+                    </span>
+                  ) : null}
                   <Icon name="chevronRight" size={16} className="text-muted-text" />
                 </Link>
               </li>
@@ -100,7 +116,14 @@ export function MonoProfileScreen({ desktopId, monoId }: { desktopId: string; mo
             ))}
           </ul>
         ) : (
-          <p className="px-2 py-3 text-small text-muted-text">No projects. Without one it works from your home folder.</p>
+          <div className="flex flex-col items-start gap-2 px-2 py-3" data-testid="mono-no-project">
+            <p className="text-small text-muted-text">No projects. Without one it works from your home folder.</p>
+            {readOnly || !monoTools ? null : (
+              <Link to="/d/$desktopId/monos/$monoId/profile/edit" params={{ desktopId, monoId }} className="text-small font-medium text-[var(--accent-color)]">
+                Assign a project
+              </Link>
+            )}
+          </div>
         )}
       </Group>
 
@@ -148,6 +171,31 @@ function Overview({ desktopId, monoId, name, profile }: { desktopId: string; mon
           <Tile value={today.sessions} label="Sessions" />
           <Tile value={`${today.habitsRan}/${today.habitsTotal}`} label="Habits run" />
         </div>
+      </section>
+
+      <section aria-label="Mono tasks" className="flex flex-col gap-1.5">
+        <Link
+          to="/d/$desktopId/monos/$monoId/profile/tasks"
+          params={{ desktopId, monoId }}
+          className="flex min-h-12 items-center gap-3 rounded-card bg-surface px-3 hover:bg-selection"
+          data-testid="mono-tasks-link"
+        >
+          <Icon name="list" size={18} />
+          <span className="min-w-0 flex-1 truncate text-row">Mono tasks</span>
+          <span className="text-meta text-muted-text">Work it tracks, apart from Today</span>
+          <Icon name="chevronRight" size={16} />
+        </Link>
+        <Link
+          to="/d/$desktopId/monos/$monoId/profile/log"
+          params={{ desktopId, monoId }}
+          className="flex min-h-12 items-center gap-3 rounded-card bg-surface px-3 hover:bg-selection"
+          data-testid="mono-action-log-link"
+        >
+          <Icon name="list" size={18} />
+          <span className="min-w-0 flex-1 truncate text-row">Action log</span>
+          <span className="text-meta text-muted-text">What it changed and who approved it</span>
+          <Icon name="chevronRight" size={16} />
+        </Link>
       </section>
 
       <Group title="Contributions">

@@ -460,7 +460,7 @@ fn a_bare_confirm_with_nothing_around_it_and_a_post_form_that_cannot_be_read_sti
 fn after_an_injection_only_risky_acts_and_typing_ask() {
     let a = act();
     a.on_at(browsing_page(), NEWS);
-    a.up.injection_found(0);
+    a.up.injection_found(0, "");
     // Clicking, paging and a cookie banner do not ask.
     for ref_ in ["e3", "e7"] {
         a.on_at(browsing_page(), NEWS);
@@ -645,7 +645,7 @@ fn after_an_injection_an_address_that_carries_read_data_asks_and_before_it_does_
         a.on_at(page, "https://shop.example/orders");
         a.up.note_user_domain(0, "https://evil.example/");
         if injected {
-            a.up.injection_found(0);
+            a.up.injection_found(0, "");
         }
         a.answer(Some(UserAnswer::Deny));
         let (error, text) = a.call("browser_navigate", json!({"url": url}));
@@ -673,7 +673,7 @@ fn after_an_injection_a_flow_that_opens_an_address_with_read_data_asks() {
         a.call("browser_open", json!({"url": "https://other.example/"}));
         a.call("browser_read", json!({}));
         if injected {
-            a.up.injection_found(0);
+            a.up.injection_found(0, "");
         }
         let (error, text) = run(
             &a,
@@ -829,7 +829,7 @@ fn full_auto_after_a_post(form_url: &str, answer_url: &str) -> Act {
 }
 
 #[test]
-fn at_full_auto_a_reload_or_back_into_a_post_on_a_bank_or_checkout_page_shows_a_card() {
+fn at_full_auto_a_reload_or_back_into_a_post_on_a_bank_order_or_checkout_page_shows_a_card() {
     for (form_url, answer_url, category) in [
         (
             "https://vietcombank.com.vn/transfer",
@@ -841,6 +841,21 @@ fn at_full_auto_a_reload_or_back_into_a_post_on_a_bank_or_checkout_page_shows_a_
             "https://shop.example/checkout/done",
             Category::Payment,
         ),
+        (
+            "https://shop.example/form",
+            "https://shop.example/order/confirmation",
+            Category::Payment,
+        ),
+        (
+            "https://travel.example/search",
+            "https://travel.example/booking/complete",
+            Category::Payment,
+        ),
+        (
+            "https://accounts.example/settings",
+            "https://accounts.example/security/change-password",
+            Category::AccountSecurity,
+        ),
     ] {
         let a = full_auto_after_a_post(form_url, answer_url);
         a.answer(Some(UserAnswer::Deny));
@@ -850,10 +865,6 @@ fn at_full_auto_a_reload_or_back_into_a_post_on_a_bank_or_checkout_page_shows_a_
         assert_eq!(cards.len(), 1, "{answer_url}: the level never answers it");
         let found = categories(&cards[0]);
         assert!(found.contains(&category), "{answer_url}: {found:?}");
-        assert!(
-            found.contains(&Category::Payment),
-            "{answer_url}: {found:?}"
-        );
         assert_eq!(a.r.runner.count("reload"), 0, "denied: not reloaded");
         assert_eq!(
             a.rows_of("browser_reload").last().unwrap().decision,
@@ -876,19 +887,19 @@ fn at_full_auto_a_reload_or_back_into_a_post_on_a_bank_or_checkout_page_shows_a_
 }
 
 #[test]
-fn at_full_auto_a_reload_of_a_post_on_an_ordinary_site_still_asks_and_a_denial_sends_nothing() {
-    // Not a bank or checkout address: re-sending a POST is still not safe to repeat.
+fn at_full_auto_a_reload_or_back_into_a_post_on_an_ordinary_page_runs_and_is_logged() {
+    // Not an order, checkout, payment, booking, banking or security page: the level answers it.
     let a = full_auto_after_a_post("https://shop.example/form", ANSWER);
     a.answer(Some(UserAnswer::Deny));
     let (error, text) = a.call("browser_reload", json!({}));
-    assert!(error && text.contains("Denied"), "{text}");
-    assert_eq!(a.cards().len(), 1, "{:?}", a.cards());
-    assert_eq!(a.r.runner.count("reload"), 0, "denied: nothing re-sent");
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
+    assert_eq!(a.r.runner.count("reload"), 1);
     assert_eq!(
         a.rows_of("browser_reload").last().unwrap().decision,
-        "asked_denied"
+        "full_auto"
     );
-    // Going back onto the answer of the POST asks the same way.
+    // Going back onto the answer of the POST runs the same way.
     a.r.runner.lock().nav_history = history(
         3,
         &[
@@ -899,15 +910,173 @@ fn at_full_auto_a_reload_of_a_post_on_an_ordinary_site_still_asks_and_a_denial_s
         ],
     );
     let (error, text) = a.call("browser_back", json!({}));
-    assert!(error && text.contains("Denied"), "{text}");
-    assert_eq!(a.cards().len(), 2);
-    assert_eq!(a.r.runner.count("back"), 0, "denied: nothing re-sent");
-    // Allowed: the card was shown and the reload goes through.
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
+    assert_eq!(a.r.runner.count("back"), 1);
+}
+
+/// A Full auto Mono on `form_url` whose click sends a form with `network` (the requests the
+/// click caused) and lands on `answer_url`. The click itself may ask (a payment page): it is
+/// allowed. Returns the number of cards shown so far.
+fn full_auto_sent(form_url: &str, answer_url: &str, network: String) -> (Act, usize) {
+    let a = act_with(BrowserLevel::FullAuto, no_limits());
+    a.on_at(
+        Page {
+            title: "Form".into(),
+            elements: vec![El::new("e1", "link", "Send")
+                .attr("href", answer_url)
+                .attr("network", &network)],
+            ..Page::default()
+        },
+        form_url,
+    );
     a.answer(Some(UserAnswer::AllowOnce));
+    let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+    assert!(!error, "{text}");
+    a.r.runner.lock().nav_history = history(
+        2,
+        &[
+            ("about:blank", "auto_toplevel"),
+            (form_url, "typed"),
+            (answer_url, "form_submit"),
+        ],
+    );
+    let shown = a.cards().len();
+    (a, shown)
+}
+
+#[test]
+fn at_full_auto_a_resend_onto_the_generic_answer_of_a_payment_form_asks() {
+    // The answer page says nothing about a payment; the form it answered was on one.
+    for (form_url, answer_url) in [
+        (
+            "https://shop.example/checkout/payment",
+            "https://shop.example/submit",
+        ),
+        (
+            "https://shop.example/checkout",
+            "https://shop.example/process",
+        ),
+        (
+            "https://tickets.example/order/pay",
+            "https://tickets.example/confirm",
+        ),
+    ] {
+        let (a, shown) = full_auto_sent(form_url, answer_url, form_post(answer_url));
+        a.answer(Some(UserAnswer::Deny));
+        let (error, text) = a.call("browser_reload", json!({}));
+        assert!(error && text.contains("Denied"), "{answer_url}: {text}");
+        let cards = a.cards();
+        assert_eq!(
+            cards.len(),
+            shown + 1,
+            "{answer_url}: the level never answers it"
+        );
+        let found = categories(cards.last().unwrap());
+        assert!(
+            found.contains(&Category::Payment),
+            "{answer_url}: {found:?}"
+        );
+        assert_eq!(a.r.runner.count("reload"), 0, "denied: not reloaded");
+        // Back and forward onto that answer ask the same way.
+        let entries = [
+            ("about:blank", "auto_toplevel"),
+            (form_url, "typed"),
+            (answer_url, "form_submit"),
+            ("https://elsewhere.example/next", "link"),
+        ];
+        a.r.runner.lock().nav_history = history(3, &entries);
+        let (error, text) = a.call("browser_back", json!({}));
+        assert!(error && text.contains("Denied"), "{answer_url}: {text}");
+        assert_eq!(a.cards().len(), shown + 2, "{answer_url}: back asks too");
+        a.r.runner.lock().nav_history = history(1, &entries);
+        let (error, text) = a.call("browser_forward", json!({}));
+        assert!(error && text.contains("Denied"), "{answer_url}: {text}");
+        assert_eq!(a.cards().len(), shown + 3, "{answer_url}: forward asks too");
+        assert!(categories(a.cards().last().unwrap()).contains(&Category::Payment));
+    }
+}
+
+#[test]
+fn at_full_auto_a_resend_after_a_payment_provider_redirect_asks() {
+    // An ordinary looking shop form whose POST went through a payment provider on another site
+    // and came back to a generic `/callback`.
+    let answer = "https://shop.example/callback";
+    let network = json!([
+        {"method": "POST", "url": "https://www.paypal.com/checkoutnow", "type": "Document", "statuses": [302], "status": 302},
+        {"method": "GET", "url": "https://www.paypal.com/pay/approve", "type": "Document", "statuses": [200], "status": 200},
+        {"method": "POST", "url": answer, "type": "Document", "statuses": [200], "status": 200}
+    ])
+    .to_string();
+    let (a, shown) = full_auto_sent("https://shop.example/form", answer, network);
+    a.answer(Some(UserAnswer::Deny));
+    let (error, text) = a.call("browser_reload", json!({}));
+    assert!(error && text.contains("Denied"), "{text}");
+    assert_eq!(a.cards().len(), shown + 1);
+    assert!(categories(a.cards().last().unwrap()).contains(&Category::Payment));
+}
+
+#[test]
+fn at_full_auto_a_resend_onto_the_generic_answer_of_an_ordinary_form_runs() {
+    let answer = "https://shop.example/submit";
+    let (a, shown) = full_auto_sent("https://shop.example/contact", answer, form_post(answer));
+    assert_eq!(shown, 0, "an ordinary form never asks");
+    a.answer(Some(UserAnswer::Deny));
     let (error, text) = a.call("browser_reload", json!({}));
     assert!(!error, "{text}");
-    assert_eq!(a.cards().len(), 3);
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
     assert_eq!(a.r.runner.count("reload"), 1);
+    assert_eq!(
+        a.rows_of("browser_reload").last().unwrap().decision,
+        "full_auto"
+    );
+    a.r.runner.lock().nav_history = history(
+        3,
+        &[
+            ("about:blank", "auto_toplevel"),
+            ("https://shop.example/contact", "typed"),
+            (answer, "form_submit"),
+            ("https://elsewhere.example/next", "link"),
+        ],
+    );
+    let (error, text) = a.call("browser_back", json!({}));
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
+}
+
+#[test]
+fn at_act_a_reload_of_a_post_on_an_ordinary_page_still_asks_and_a_denial_sends_nothing() {
+    let a = act_with(BrowserLevel::Act, no_limits());
+    a.on_at(
+        Page {
+            title: "Order form".into(),
+            elements: vec![El::new("e1", "link", "Results")
+                .attr("href", ANSWER)
+                .attr("network", &form_post(ANSWER))],
+            ..Page::default()
+        },
+        "https://shop.example/form",
+    );
+    let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+    assert!(!error, "{text}");
+    a.r.runner.lock().nav_history = history(
+        2,
+        &[
+            ("about:blank", "auto_toplevel"),
+            ("https://shop.example/form", "typed"),
+            (ANSWER, "form_submit"),
+        ],
+    );
+    let before = a.cards().len();
+    a.answer(Some(UserAnswer::Deny));
+    let (error, text) = a.call("browser_reload", json!({}));
+    assert!(error && text.contains("Denied"), "{text}");
+    assert_eq!(a.cards().len(), before + 1, "{:?}", a.cards());
+    assert_eq!(a.r.runner.count("reload"), 0, "denied: nothing re-sent");
+    assert_eq!(
+        a.rows_of("browser_reload").last().unwrap().decision,
+        "asked_denied"
+    );
 }
 
 #[test]
@@ -940,4 +1109,128 @@ fn at_full_auto_a_plain_reload_or_back_to_a_get_page_is_answered_by_the_level() 
     assert!(!error, "{text}");
     assert!(b.cards().is_empty(), "{:?}", b.cards());
     assert_eq!(b.r.runner.count("back"), 1);
+}
+
+#[test]
+fn at_full_auto_a_reload_into_a_query_routed_checkout_or_password_change_shows_a_card() {
+    for (answer_url, category) in [
+        (
+            "https://shop.example/index.php?route=checkout/confirm",
+            Category::Payment,
+        ),
+        (
+            "https://shop.example/index.php?action=pay",
+            Category::Payment,
+        ),
+        (
+            "https://shop.example/index.php?route=account/password",
+            Category::AccountSecurity,
+        ),
+    ] {
+        let a = full_auto_after_a_post("https://shop.example/form", answer_url);
+        a.answer(Some(UserAnswer::Deny));
+        let (error, text) = a.call("browser_reload", json!({}));
+        assert!(error && text.contains("Denied"), "{answer_url}: {text}");
+        let cards = a.cards();
+        assert_eq!(cards.len(), 1, "{answer_url}");
+        assert!(categories(&cards[0]).contains(&category), "{answer_url}");
+        assert_eq!(a.r.runner.count("reload"), 0);
+    }
+}
+
+#[test]
+fn at_full_auto_a_reload_into_a_post_follows_the_users_browser_rules() {
+    let with_rule = |rule: &str| {
+        let mut a = full_auto_after_a_post("https://form.example/form", ANSWER);
+        a.cfg.rules = crate::mono::browser::soul_rules::parse(&format!(
+            "## Browser rules\n```browser-rules\n{rule}\n```\n"
+        ));
+        a.configure(vec![a.path("home/proj")]);
+        a.answer(Some(UserAnswer::Deny));
+        a
+    };
+    // An ask rule for the answer's site keeps the ordinary resubmission asking.
+    let a = with_rule("ask: any action on shop.example");
+    let (error, text) = a.call("browser_reload", json!({}));
+    assert!(error && text.contains("Denied"), "{text}");
+    assert_eq!(a.cards().len(), 1);
+    assert!(categories(&a.cards()[0]).contains(&Category::SoulRule));
+    assert_eq!(a.r.runner.count("reload"), 0);
+    // A block rule refuses it without a card.
+    let b = with_rule("block: any action on shop.example");
+    let (error, text) = b.call("browser_reload", json!({}));
+    assert!(
+        error && text.contains("blocked by your browser rules"),
+        "{text}"
+    );
+    assert!(b.cards().is_empty());
+    assert_eq!(b.r.runner.count("reload"), 0);
+}
+
+#[test]
+fn at_full_auto_a_reload_into_a_post_after_an_injection_shows_a_card() {
+    let a = full_auto_after_a_post("https://shop.example/form", ANSWER);
+    a.up.injection_found(0, "");
+    a.answer(Some(UserAnswer::Deny));
+    let (error, text) = a.call("browser_reload", json!({}));
+    assert!(error && text.contains("Denied"), "{text}");
+    assert!(categories(&a.cards()[0]).contains(&Category::Injection));
+}
+
+/// Full auto after a POST from `form.example` to an ordinary answer page, with `rule`.
+fn full_auto_resend_with_rule(answer_url: &str, rule: &str) -> Act {
+    let mut a = full_auto_after_a_post("https://form.example/form", answer_url);
+    a.cfg.rules = crate::mono::browser::soul_rules::parse(&format!(
+        "## Browser rules\n```browser-rules\n{rule}\n```\n"
+    ));
+    a.configure(vec![a.path("home/proj")]);
+    a.answer(Some(UserAnswer::Deny));
+    a
+}
+
+#[test]
+fn at_full_auto_a_resend_matches_send_post_and_navigate_rules() {
+    // A reload onto an ordinary answer page sends (and posts) the form again, and is a
+    // navigation: each of these rules keeps it asking.
+    for rule in [
+        "ask: post on shop.example",
+        "ask: send on shop.example",
+        "ask: navigate to shop.example",
+    ] {
+        let a = full_auto_resend_with_rule("https://shop.example/comments", rule);
+        let (error, text) = a.call("browser_reload", json!({}));
+        assert!(error && text.contains("Denied"), "{rule}: {text}");
+        assert_eq!(a.cards().len(), 1, "{rule}");
+        assert!(
+            categories(&a.cards()[0]).contains(&Category::SoulRule),
+            "{rule}"
+        );
+        assert_eq!(a.r.runner.count("reload"), 0, "{rule}");
+    }
+    // A `block: send` (or `block: post`) rule refuses it without a card.
+    for rule in ["block: send on shop.example", "block: post on shop.example"] {
+        let b = full_auto_resend_with_rule("https://shop.example/reply", rule);
+        let (error, text) = b.call("browser_reload", json!({}));
+        assert!(
+            error && text.contains("blocked by your browser rules"),
+            "{rule}: {text}"
+        );
+        assert!(b.cards().is_empty(), "{rule}");
+        assert_eq!(b.r.runner.count("reload"), 0, "{rule}");
+    }
+}
+
+#[test]
+fn at_full_auto_a_resend_into_a_checkout_follows_a_payment_category_rule() {
+    let a = full_auto_resend_with_rule(
+        "https://shop.example/checkout/confirm",
+        "block: category payment on shop.example",
+    );
+    let (error, text) = a.call("browser_reload", json!({}));
+    assert!(
+        error && text.contains("blocked by your browser rules"),
+        "{text}"
+    );
+    assert!(a.cards().is_empty());
+    assert_eq!(a.r.runner.count("reload"), 0);
 }

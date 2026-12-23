@@ -1,0 +1,34 @@
+{
+  "count": 3,
+  "next": "",
+  "previous": "",
+  "results": [
+    {
+      "repo_name": "tinyweb",
+      "short_description": "Official build of tinyweb.",
+      "star_count": 4120,
+      "pull_count": 1920334001,
+      "repo_owner": "",
+      "is_automated": false,
+      "is_official": true
+    },
+    {
+      "repo_name": "demo-org/tinyweb",
+      "short_description": "A tiny static web server",
+      "star_count": 342,
+      "pull_count": 18204431,
+      "repo_owner": "",
+      "is_automated": false,
+      "is_official": false
+    },
+    {
+      "repo_name": "acme/tinyweb-proxy",
+      "short_description": "",
+      "star_count": 7,
+      "pull_count": 52019,
+      "repo_owner": "",
+      "is_automated": true,
+      "is_official": false
+    }
+  ]
+}

@@ -11,7 +11,7 @@ Desktop peers are off by default, on both desktops.
 
 ## Link two desktops
 
-1. On the executor, open **Settings -> Connections -> Desktop peers** and turn on **Allow another
+1. On the executor, open **Settings -> Devices -> Desktop peers** and turn on **Allow another
    desktop of mine to read status**. Pair the executor with the web app first.
 2. In the web app, open the executor's page and choose **Allow another desktop to read this
    one**, then pick the primary. Confirm with your passkey. The web app shows a one-time claim

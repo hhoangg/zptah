@@ -402,26 +402,100 @@ fn mcp_scopes_and_precedence() {
                 KitSource::Project,
                 McpCompat::Project
             ),
-            (
-                "here",
-                McpScope::Local,
-                KitSource::User,
-                McpCompat::NeedsRuntime(Runtime::Bunx)
-            ),
+            // `~/.claude.json` belongs to the default account: none of its servers
+            // reach a non-default one.
             (
                 "shared",
                 McpScope::User,
                 KitSource::Account,
                 McpCompat::NeedsRuntime(Runtime::Npx)
             ),
-            (
-                "user-only",
-                McpScope::User,
-                KitSource::User,
-                McpCompat::NeedsRuntime(Runtime::Node)
-            ),
         ]
     );
+}
+
+#[test]
+fn the_default_account_reads_home_claude_json() {
+    let env = env();
+    let project = env.roots.project.to_string_lossy().into_owned();
+    write_json(
+        &env.roots.home.join(".claude.json"),
+        json!({
+            "mcpServers": {"user-only": {"command": "node"}},
+            "projects": {project: {"mcpServers": {"here": {"command": "bunx"}}}}
+        }),
+    );
+    let inventory = build_inventory(&env.roots, Workspace::Codespace);
+    let rows: Vec<_> = inventory
+        .mcp_servers
+        .iter()
+        .map(|s| (s.name.as_str(), s.scope, s.source))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("here", McpScope::Local, KitSource::User),
+            ("user-only", McpScope::User, KitSource::User),
+        ]
+    );
+}
+
+#[test]
+fn arg_credentials_are_found_conservatively() {
+    const SECRET: &str = concat!("fake-arg-", "JJJJ0000");
+    let found = |args: Value| -> Vec<(SecretLocation, String)> {
+        let config = json!({"command": "npx", "args": args});
+        find_secrets(config.as_object().unwrap())
+            .into_iter()
+            .map(|f| (f.location, f.value.expose().to_owned()))
+            .collect()
+    };
+    let arg = |index: usize, prefix: &str| SecretLocation::Arg {
+        index,
+        prefix: prefix.to_owned(),
+    };
+    assert_eq!(
+        found(json!(["--token", SECRET])),
+        vec![(arg(1, ""), SECRET.into())]
+    );
+    assert_eq!(
+        found(json!(["--apiKey", SECRET])),
+        vec![(arg(1, ""), SECRET.into())]
+    );
+    assert_eq!(
+        found(json!([format!("--client-secret={SECRET}")])),
+        vec![(arg(0, "--client-secret="), SECRET.into())]
+    );
+    assert_eq!(
+        found(json!([format!("api_key={SECRET}")])),
+        vec![(arg(0, "api_key="), SECRET.into())]
+    );
+    assert_eq!(
+        found(json!([format!("Bearer {SECRET}")])),
+        vec![(arg(0, "Bearer "), SECRET.into())]
+    );
+    assert_eq!(
+        found(json!(["bearer", SECRET])),
+        vec![(arg(1, ""), SECRET.into())]
+    );
+    // Not credentials: names that only mention a credential word, references, options
+    // with no value, ordinary words.
+    for args in [
+        json!(["--max-tokens", "4096"]),
+        json!(["--token-file", "/tmp/t"]),
+        json!(["--token", "${TOKEN}"]),
+        json!(["--password=${PW}"]),
+        json!(["--token", "--verbose"]),
+        json!([
+            "--key=value",
+            "--author",
+            "me",
+            "TOKEN_URL=https://x.example"
+        ]),
+        json!(["-y", "@scope/pkg", "basically fine"]),
+    ] {
+        assert_eq!(found(args.clone()), vec![], "{args}");
+    }
 }
 
 #[test]

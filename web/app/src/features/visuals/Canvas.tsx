@@ -1,4 +1,4 @@
-// A `visual.canvas` drawn as one inline SVG, as the desktop's `drawing` in crates/monocode-gpui/src/visuals.rs: rects
+// A `visual.canvas` drawn as one inline SVG, as the desktop's `drawing` in crates/zptah-widgets/src/visuals.rs: rects
 // with radius and stroke, circles, lines and polylines with arrowheads and dashes, and labels anchored by align and
 // baseline, optionally on a chip, with automatic dark or light ink. Data only; label text is a text child.
 import { useEffect, useMemo, useState } from "react";

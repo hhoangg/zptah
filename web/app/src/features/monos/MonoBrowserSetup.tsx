@@ -1,9 +1,11 @@
 // A Mono's browser settings from the web (`mono.browserSettings`, `mono.browserUpdate`), security.md "Mono browser
 // setup". The desktop decides; this only offers what it would allow:
-// - Lowering (turn it off, a lower level, block a site, drop an allowed site) needs Control only: a remote kill-switch.
-// - Raising (turn it on, choose a profile, a higher level, unblock or allow a site) needs the desktop's "Allow browser
-//   setup from the web" and a fresh passkey: each raise mints a single-use ticket at the Worker first. Full auto also
-//   shows the desktop's own warning, and the ticket is asked for only once the user confirmed it.
+// - Lowering (turn it off, a lower level, block a site, drop an allowed site) needs Control only: a
+//   remote kill-switch.
+// - Raising (turn it on, choose a profile, a higher level, unblock or allow a site) needs a fresh passkey and no desktop
+//   opt-in: each raise mints a single-use ticket at the Worker first. Full auto also shows the desktop's own warning,
+//   and the ticket is asked for only once the user confirmed it. An older desktop that still has "Allow browser setup
+//   from the web" says so (`setupAllowed: false` or no `monoBrowserSetup`): this then only lowers.
 // One Browser section: the read-only status of the Mono profile is its fallback for a device that cannot change it.
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -28,7 +30,8 @@ import { BrowserStatusGroup, RecentActivity } from "./MonoRemoteSettings";
 export type BrowserChange = Omit<ParamsOf<"mono.browserUpdate">, "monoId" | "ticket">;
 type Setting = MonoBrowserSettingsResult["setting"];
 
-export const SETUP_OFF_NOTE = 'Turn on "Allow browser setup from the web" on the computer to turn the browser on or raise it from here.';
+/** Only an older desktop says this: current ones let a Control device raise with a passkey alone. */
+export const SETUP_OFF_NOTE = "Update zptah on the computer to turn the browser on or raise it from here.";
 
 const RANK: Record<BrowserTrust, number> = { "read-only": 0, act: 1, "full-auto": 2 };
 const LEVEL_LABELS: Record<BrowserTrust, string> = { "read-only": "Read only", act: "Act for me", "full-auto": "Full auto" };
@@ -275,6 +278,7 @@ function OriginList({
   addable = true,
   busy,
   text,
+  placeholder = "https://example.com",
   onText,
   onAdd,
   onRemove,
@@ -285,6 +289,7 @@ function OriginList({
   addable?: boolean;
   busy: boolean;
   text: string;
+  placeholder?: string;
   onText: (text: string) => void;
   onAdd: () => void;
   onRemove: (origin: string) => void;
@@ -310,7 +315,7 @@ function OriginList({
             onAdd();
           }}
         >
-          <Input aria-label={`Add to ${title.toLowerCase()}`} value={text} placeholder="https://example.com" disabled={busy} onChange={(event) => onText(event.target.value)} />
+          <Input aria-label={`Add to ${title.toLowerCase()}`} value={text} placeholder={placeholder} disabled={busy} onChange={(event) => onText(event.target.value)} />
           <Button type="submit" variant="ghost" disabled={busy || !text.trim()}>
             Add
           </Button>

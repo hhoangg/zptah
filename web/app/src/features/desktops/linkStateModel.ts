@@ -10,9 +10,10 @@ export type LinkSlice = Pick<LinkState, "status" | "blocked">;
 
 /**
  * `login_required`, `web_outdated` and `desktop_outdated` are handled by the `/d/:desktopId` layout and
- * never block here. While the grant request is in flight, a `revoked` block is not a verdict.
+ * never block here. While the grant request is in flight, a `revoked` block is not a verdict, and a first-connect
+ * `desktop_refused` is not one while the hook still has reconnects left (`refusedRace`).
  */
-export function blockingScreen(link: LinkSlice, phase: GrantPhase, raceOpen: boolean): BlockingScreen | null {
+export function blockingScreen(link: LinkSlice, phase: GrantPhase, raceOpen: boolean, refusedRace = false): BlockingScreen | null {
   // A fresh start of the connection has not reset a block kept from an earlier visit yet: no verdict.
   if (link.status === "idle") return null;
   if (phase === "revoked") return "revoked";
@@ -24,9 +25,11 @@ export function blockingScreen(link: LinkSlice, phase: GrantPhase, raceOpen: boo
       // The grant exists and the relay still refused with 4003: a real revoke, and nothing reconnects by itself.
       return phase === "posted" || phase === "missing" ? "revoked" : "requesting";
     }
+    case "desktop_refused":
+      // The first connect of a fresh device may lose the race with the desktop learning of it: the hook reconnects first.
+      return refusedRace ? null : link.blocked;
     case "account_blocked":
     case "key_changed":
-    case "desktop_refused":
     case "policy":
       return link.blocked;
     default:

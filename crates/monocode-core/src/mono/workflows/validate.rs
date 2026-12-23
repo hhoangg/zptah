@@ -4,10 +4,9 @@ use super::condition::condition_syntax_problem;
 use super::event::{check_event, EventTrigger};
 use super::model::{
     is_node_id, Checkout, Cwd, Handle, Node, NodeId, NodeKind, Requirement, RequirementKind,
-    SessionMode, SessionSurface, SessionTarget, TargetInstance, Workflow, WorkspaceMode,
-    CONCURRENCY_LIMIT, DEFAULT_MAX_PARALLEL, FULL_ACCESS, MAX_PARALLEL_LIMIT, MAX_ROUNDS_LIMIT,
-    MAX_TIMEOUT_MINUTES, SESSION_ACCESS_IDS, SWITCH_DEFAULT, TEMPLATABLE_TARGET_OPTIONS,
-    TRIGGERS_MAX,
+    SessionMode, SessionTarget, TargetInstance, Workflow, WorkspaceMode, CONCURRENCY_LIMIT,
+    DEFAULT_MAX_PARALLEL, FULL_ACCESS, MAX_PARALLEL_LIMIT, MAX_ROUNDS_LIMIT, MAX_TIMEOUT_MINUTES,
+    SESSION_ACCESS_IDS, SWITCH_DEFAULT, TEMPLATABLE_TARGET_OPTIONS, TRIGGERS_MAX,
 };
 use super::output::{is_builtin_name, session_builtins, COMMAND_BUILTINS};
 use super::parse::{is_ai_decide, is_map_key, is_name};
@@ -240,51 +239,8 @@ impl<'a> Graph<'a> {
     }
 }
 
-/// Why a terminal step cannot run: it is the provider's own CLI, so it needs Claude (the only
-/// harness that takes a first prompt there), this computer (no cloud target, no remote project)
-/// and, off Windows, the hooks that tell when a turn ended. Empty when it can. `project` is the
-/// path the step's project resolves to; `windows` is a parameter so the rule is tested everywhere.
-pub fn terminal_problems(
-    project: Option<&str>,
-    harness: Option<&str>,
-    model: Option<&str>,
-    cloud: bool,
-    windows: bool,
-) -> Vec<String> {
-    let mut out = Vec::new();
-    if cloud {
-        out.push(
-            "A terminal step runs on this computer: it cannot have a cloud target".to_string(),
-        );
-    }
-    // A project on another machine has no local terminal to run the CLI in.
-    if project.is_some_and(crate::surface::is_remote) {
-        out.push(
-            "A terminal step runs on this computer: its project is on another machine, so use a chat step"
-                .to_string(),
-        );
-    }
-    if windows {
-        out.push("A terminal step is not available on Windows: use a chat step".to_string());
-    }
-    if let Some(h) = harness.filter(|h| !h.is_empty() && *h != "claude") {
-        out.push(format!("harness \"{h}\": a terminal step runs Claude only"));
-    } else if let Some(owner) = model
-        .and_then(super::models::id_harness)
-        .filter(|h| *h != "claude")
-    {
-        out.push(format!(
-            "model: a terminal step runs Claude only, but the model belongs to \"{owner}\""
-        ));
-    }
-    out
-}
-
 struct Checker<'a> {
     w: &'a Workflow,
-    /// Whether the app runs on Windows, where a terminal session has no hooks to tell when its
-    /// turn ended. A parameter so the rule is tested on every platform.
-    windows: bool,
     g: Graph<'a>,
     issues: Vec<WorkflowIssue>,
     ancestors_cache: RefCell<HashMap<String, HashSet<&'a str>>>,
@@ -296,11 +252,10 @@ struct Checker<'a> {
 pub(super) fn output_fields(node: &Node) -> Vec<String> {
     match &node.kind {
         NodeKind::Session { output, target, .. } => {
-            let mut fields: Vec<String> =
-                session_builtins(node.kind.session_surface(), target.is_some())
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect();
+            let mut fields: Vec<String> = session_builtins(target.is_some())
+                .into_iter()
+                .map(str::to_string)
+                .collect();
             fields.extend(output.keys().filter(|k| !is_builtin_name(k)).cloned());
             fields
         }
@@ -1130,46 +1085,19 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `mode` and `surface` of a session node. A terminal session is the provider's own CLI: only
-    /// Claude takes a first prompt there, it is local, and it needs the hooks that tell when a
-    /// turn ended, which Windows has not.
-    fn check_mode_and_surface(
-        &mut self,
-        node: &Node,
-        harness: Option<&str>,
-        model: Option<&str>,
-        cloud: bool,
-    ) {
-        let NodeKind::Session { mode, surface, .. } = &node.kind else {
+    /// `mode` of a session node. A saved `surface` is a legacy key and is not checked.
+    fn check_mode(&mut self, node: &Node) {
+        let NodeKind::Session { mode, .. } = &node.kind else {
             return;
         };
-        let at = Some(node.id.as_str());
         if SessionMode::parse(mode.as_deref()).is_none() {
             self.add(
                 format!(
                     "mode \"{}\" is not valid: use auto or waitForMe",
                     mode.as_deref().unwrap_or("")
                 ),
-                at,
+                Some(node.id.as_str()),
             );
-        }
-        match SessionSurface::parse(surface.as_deref()) {
-            None => self.add(
-                format!(
-                    "surface \"{}\" is not valid: use chat or terminal",
-                    surface.as_deref().unwrap_or("")
-                ),
-                at,
-            ),
-            Some(SessionSurface::Terminal) => {
-                let project = super::board_edit::project_path(self.w, node);
-                for problem in
-                    terminal_problems(project.as_deref(), harness, model, cloud, self.windows)
-                {
-                    self.add(problem, at);
-                }
-            }
-            Some(SessionSurface::Chat) => {}
         }
     }
 
@@ -1249,12 +1177,7 @@ impl<'a> Checker<'a> {
                         );
                     }
                 }
-                self.check_mode_and_surface(
-                    node,
-                    harness.as_deref(),
-                    model.as_deref(),
-                    target.is_some(),
-                );
+                self.check_mode(node);
                 if let Checkout::WorktreeOf(of) = checkout {
                     self.check_session_ref(of, "checkout worktreeOf", node);
                     if target.is_none() && self.runs_in_cloud(of) {
@@ -1590,7 +1513,6 @@ fn requirement_problem(r: &Requirement) -> Option<String> {
 pub(super) fn node_scope(w: &Workflow, node_id: &str) -> Option<(HashSet<String>, Vec<String>)> {
     let c = Checker {
         w,
-        windows: false,
         g: Graph::new(w),
         issues: Vec::new(),
         ancestors_cache: RefCell::default(),
@@ -1608,14 +1530,8 @@ pub(super) fn node_scope(w: &Workflow, node_id: &str) -> Option<(HashSet<String>
 }
 
 pub fn validate_workflow(w: &Workflow) -> Vec<WorkflowIssue> {
-    validate_workflow_on(w, cfg!(windows))
-}
-
-/// `validate_workflow` for an app that runs on Windows or not.
-pub fn validate_workflow_on(w: &Workflow, windows: bool) -> Vec<WorkflowIssue> {
     let mut c = Checker {
         w,
-        windows,
         g: Graph::new(w),
         issues: Vec::new(),
         ancestors_cache: RefCell::default(),

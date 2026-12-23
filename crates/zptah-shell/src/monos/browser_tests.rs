@@ -1,0 +1,1551 @@
+//! The Browser page of a Mono's settings: its states, the Ardia readiness, profile and idle quit,
+//! and the safety rules. Nothing here runs or looks up Ardia; `Fake` stands in for it.
+use super::browser_sites::{SiteAdaptersSettings, SiteScope};
+use super::browser_ui::BrowserOps;
+use super::workflows_ui::tests::click;
+use super::*;
+use crate::monos::tests::{Setup, setup};
+use crate::settings::{Section, SettingsView};
+use gpui::{TestAppContext, VisualTestContext};
+use monocode_core::mono::browser::ardia::controller::{IDLE_SETTING_KEY, LiveInfo};
+use monocode_core::mono::browser::ardia::{ArdiaProfile, Owner, Readiness, Report};
+use monocode_core::mono::browser::sites::rules::{self, HealthState, ToolStatus, YtDlp};
+use monocode_core::mono::browser::sites::{Registry, SiteRules};
+use monocode_core::mono::browser::{self, BrowserLevel, MonoBrowser, MonoBrowserStore};
+use std::sync::{Arc, Mutex as StdMutex};
+
+/// Scrolls the Browser page until `selector` is well inside it, then clicks it: the cards below
+/// the Ardia ones are far below the fold of the test window, and a click only lands on what is
+/// visible. A selector outside the page (the conversation's) is clicked where it is.
+pub(super) fn tap(visual: &mut VisualTestContext, selector: &'static str) {
+    tap_in(visual, selector, "mono-browser-page");
+}
+
+/// [`tap`] on a page other than the Browser one.
+fn tap_in(visual: &mut VisualTestContext, selector: &'static str, page_selector: &'static str) {
+    use gpui::{ScrollDelta, ScrollWheelEvent, point, px};
+    for _ in 0..60 {
+        visual.refresh().unwrap();
+        let (Some(target), Some(page)) = (
+            visual.debug_bounds(selector),
+            visual.debug_bounds(page_selector),
+        ) else {
+            break;
+        };
+        let y = target.center().y;
+        if y > page.top() + px(120.) && y < page.bottom() - px(60.) {
+            break;
+        }
+        let dy = if y > page.center().y { -240. } else { 240. };
+        visual.simulate_event(ScrollWheelEvent {
+            position: page.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+            ..Default::default()
+        });
+        visual.run_until_parked();
+    }
+    click(visual, selector);
+}
+
+/// A fake Ardia: what it answers is set by the test, what was asked is recorded.
+pub(super) struct Fake {
+    pub(super) report: StdMutex<Report>,
+    pub(super) profiles: StdMutex<Result<Vec<ArdiaProfile>, Readiness>>,
+    pub(super) can_launch: StdMutex<bool>,
+    pub(super) start: StdMutex<Result<bool, Readiness>>,
+    pub(super) quit: StdMutex<Result<(), String>>,
+    pub(super) started: StdMutex<u32>,
+    pub(super) quit_calls: StdMutex<u32>,
+    pub(super) idle: StdMutex<Vec<u32>>,
+    pub(super) reports_for: StdMutex<Vec<String>>,
+    pub(super) working: StdMutex<bool>,
+    pub(super) stops: StdMutex<Vec<(String, i64)>>,
+    pub(super) uploads: StdMutex<bool>,
+    pub(super) tools: StdMutex<ToolStatus>,
+    pub(super) checked: StdMutex<Vec<String>>,
+}
+impl Default for Fake {
+    fn default() -> Self {
+        Self {
+            report: StdMutex::new(closed()),
+            profiles: StdMutex::new(Ok(listed())),
+            can_launch: StdMutex::new(true),
+            start: StdMutex::new(Ok(true)),
+            quit: StdMutex::new(Ok(())),
+            started: StdMutex::new(0),
+            quit_calls: StdMutex::new(0),
+            idle: StdMutex::new(Vec::new()),
+            reports_for: StdMutex::new(Vec::new()),
+            working: StdMutex::new(false),
+            stops: StdMutex::new(Vec::new()),
+            uploads: StdMutex::new(true),
+            tools: StdMutex::new(ToolStatus {
+                ytdlp: YtDlp::Missing,
+            }),
+            checked: StdMutex::new(Vec::new()),
+        }
+    }
+}
+impl Fake {
+    pub(super) fn set_report(&self, report: Report) {
+        *self.report.lock().unwrap() = report;
+    }
+}
+impl BrowserOps for Fake {
+    fn ardia_report(&self, profile: &str) -> Report {
+        self.reports_for.lock().unwrap().push(profile.to_owned());
+        self.report.lock().unwrap().clone()
+    }
+    fn ardia_profiles(&self) -> Result<Vec<ArdiaProfile>, Readiness> {
+        self.profiles.lock().unwrap().clone()
+    }
+    fn ardia_start(&self) -> Result<bool, Readiness> {
+        *self.started.lock().unwrap() += 1;
+        let result = self.start.lock().unwrap().clone();
+        if result.is_ok() {
+            // Ardia is up now: it lists its profiles.
+            *self.profiles.lock().unwrap() = Ok(listed());
+            let mut report = self.report.lock().unwrap();
+            report.running = true;
+            report.owner = Owner::Zptah;
+        }
+        result
+    }
+    fn ardia_quit(&self) -> Result<(), String> {
+        *self.quit_calls.lock().unwrap() += 1;
+        let result = self.quit.lock().unwrap().clone();
+        if result.is_ok() {
+            *self.report.lock().unwrap() = closed();
+            *self.profiles.lock().unwrap() = Err(Readiness::NotRunning);
+        }
+        result
+    }
+    fn ardia_can_launch(&self) -> bool {
+        *self.can_launch.lock().unwrap()
+    }
+    fn ardia_owned(&self) -> bool {
+        self.report.lock().unwrap().owner == Owner::Zptah
+    }
+    fn ardia_set_idle_minutes(&self, minutes: u32) {
+        self.idle.lock().unwrap().push(minutes);
+    }
+    fn browser_working(&self, _conversation: i64) -> bool {
+        *self.working.lock().unwrap()
+    }
+    fn uploads_available(&self) -> bool {
+        *self.uploads.lock().unwrap()
+    }
+    fn site_tools(&self) -> ToolStatus {
+        self.tools.lock().unwrap().clone()
+    }
+    fn site_check(&self, command: &str) -> Result<(), String> {
+        self.checked.lock().unwrap().push(command.to_owned());
+        if command == "hn.search" {
+            rules::record_health(command, HealthState::Changed, "the reply lost its shape");
+            return Ok(());
+        }
+        rules::record_health(command, HealthState::Ok, "");
+        Ok(())
+    }
+    fn stop_browser(&self, mono_id: &str, conversation: i64) {
+        self.stops
+            .lock()
+            .unwrap()
+            .push((mono_id.to_owned(), conversation));
+        // Stop ends the call in flight.
+        *self.working.lock().unwrap() = false;
+    }
+}
+
+/// Ardia is closed and nothing failed.
+pub(super) fn closed() -> Report {
+    Report {
+        failure: None,
+        running: false,
+        cached: Some(LiveInfo {
+            version: "0.2.49".into(),
+            protocol: 4,
+        }),
+        owner: Owner::Nobody,
+    }
+}
+/// Ardia is up; `owner` says who started it.
+pub(super) fn running(owner: Owner) -> Report {
+    Report {
+        running: true,
+        owner,
+        ..closed()
+    }
+}
+fn failing(why: Readiness) -> Report {
+    Report {
+        failure: Some(why),
+        ..closed()
+    }
+}
+fn listed() -> Vec<ArdiaProfile> {
+    vec![
+        ArdiaProfile {
+            id: "default".into(),
+            name: "Personal".into(),
+        },
+        ArdiaProfile {
+            id: "p-work-1".into(),
+            name: "Work".into(),
+        },
+    ]
+}
+
+struct Page {
+    s: Setup,
+    visual: VisualTestContext,
+    ops: Arc<Fake>,
+}
+fn open_with(cx: &mut TestAppContext, ops: Fake) -> Page {
+    let s = setup(cx);
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        crate::input::bind(cx);
+        crate::popover::bind(cx);
+    });
+    let ops = Arc::new(ops);
+    let o = ops.clone();
+    s.manager.update(cx, |m, _| m.browser_ui.use_fakes(o));
+    let mut visual = VisualTestContext::from_window(s.window.into(), cx);
+    click(&mut visual, "mono-settings-Browser");
+    visual.refresh().unwrap();
+    Page { s, visual, ops }
+}
+fn open(cx: &mut TestAppContext) -> Page {
+    open_with(cx, Fake::default())
+}
+
+impl Page {
+    fn setting(&self) -> Option<MonoBrowser> {
+        self.s.manager.read_with(&self.visual, |m, _| {
+            m.roster.get(&self.s.id).and_then(|m| m.browser.clone())
+        })
+    }
+    fn on(&mut self, selector: &'static str) -> bool {
+        self.visual.debug_bounds(selector).is_some()
+    }
+    fn top(&mut self, selector: &'static str) -> f32 {
+        self.visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not on screen"))
+            .top()
+            .as_f32()
+    }
+    /// Lets the worker answers reach the page.
+    fn settle(&mut self) {
+        self.visual.run_until_parked();
+        self.visual.refresh().unwrap();
+    }
+    fn click(&mut self, selector: &'static str) {
+        tap(&mut self.visual, selector);
+        self.settle();
+    }
+    fn manager<R>(&mut self, f: impl FnOnce(&mut Monos, &mut Context<Monos>) -> R) -> R {
+        let r = self.s.manager.update(&mut self.visual, f);
+        self.settle();
+        r
+    }
+    fn type_into(&mut self, key: &str, text: &str) {
+        let field = self
+            .s
+            .manager
+            .read_with(&self.visual, |m, _| m.fields.get(key).cloned())
+            .unwrap_or_else(|| panic!("no field {key}"));
+        field.update(&mut self.visual, |f, cx| f.set_text(text.to_owned(), cx));
+        self.settle();
+    }
+    fn secrets(&self) -> MonoBrowserStore {
+        MonoBrowserStore::for_store(&locked(&self.s.store).unwrap()).unwrap()
+    }
+    fn enable(&mut self) {
+        self.click("mono-browser-enabled");
+    }
+    fn choose(&mut self, id: &str) {
+        let id = id.to_owned();
+        self.manager(|m, cx| m.browser_choose_profile(&id, cx));
+    }
+    fn ui<R>(&self, f: impl FnOnce(&browser_ui::BrowserUi) -> R) -> R {
+        self.s
+            .manager
+            .read_with(&self.visual, |m, _| f(&m.browser_ui))
+    }
+    fn saved_idle(&self) -> Option<String> {
+        locked(&self.s.store)
+            .unwrap()
+            .setting(IDLE_SETTING_KEY)
+            .unwrap()
+    }
+}
+
+#[gpui::test]
+fn the_browser_tab_and_page_title_carry_the_beta_badge(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    let tab = page.visual.debug_bounds("mono-settings-Browser").unwrap();
+    let badge = page.visual.debug_bounds("beta-badge-browser-tab").unwrap();
+    assert!(tab.contains(&badge.center()), "the badge is on the tab row");
+    let page_bounds = page.visual.debug_bounds("mono-browser-page").unwrap();
+    let title = page.visual.debug_bounds("beta-badge-page-title").unwrap();
+    assert!(
+        page_bounds.contains(&title.center()) && title.top() < page_bounds.top() + gpui::px(40.),
+        "the badge is in the page header"
+    );
+    // The other settings tabs have none.
+    assert!(
+        page.visual
+            .debug_bounds("mono-settings-Memory")
+            .is_some_and(|row| !row.contains(&badge.center()))
+    );
+}
+
+#[gpui::test]
+fn the_browser_tab_starts_off_and_shows_only_the_switch(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    assert!(page.on("mono-browser-page"));
+    assert!(page.on("mono-browser-enabled"));
+    for hidden in [
+        "mono-browser-readiness-closed",
+        "mono-browser-profile",
+        "mono-browser-idle-save",
+        "mono-browser-control-note",
+    ] {
+        assert!(!page.on(hidden), "{hidden}");
+    }
+    assert!(
+        page.setting().is_none(),
+        "nothing is saved until the user turns it on"
+    );
+    assert!(
+        page.ops.reports_for.lock().unwrap().is_empty(),
+        "an Ardia that is not used is never asked"
+    );
+}
+
+#[gpui::test]
+fn turning_it_on_shows_the_ardia_cards_in_order_and_none_of_the_chrome_ones(
+    cx: &mut TestAppContext,
+) {
+    let mut page = open(cx);
+    page.enable();
+    let setting = page.setting().unwrap();
+    assert!(setting.enabled);
+    assert_eq!(
+        setting.trust,
+        BrowserLevel::Act,
+        "new Monos act and ask before risky steps"
+    );
+    // New Monos block nothing: the sensitive-site rule asks on banking and payment sites.
+    assert!(setting.blocked_origins.is_empty());
+    let order = [
+        "mono-browser-readiness-closed",
+        "mono-browser-profile",
+        "mono-browser-idle-save",
+        "mono-browser-control-note",
+        browser_ui::trust_selector(BrowserLevel::Act),
+    ];
+    let tops: Vec<f32> = order.iter().map(|id| page.top(id)).collect();
+    assert!(
+        tops.windows(2).all(|w| w[0] < w[1]),
+        "readiness, profile, idle quit, Control note, then the level: {tops:?}"
+    );
+    assert!(page.on("mono-browser-ardia-retry"));
+    assert!(!page.on("mono-browser-ardia-running"), "Ardia is closed");
+    assert!(!page.on("mono-browser-blocked-0"));
+    for gone in [
+        "mono-browser-prereq-chrome",
+        "mono-browser-prereq-fda",
+        "mono-browser-fda-fix",
+        "mono-connect-status",
+        "mono-connect-start",
+        "mono-browser-reconnect",
+        "mono-browser-notice-dismiss",
+        "mono-browser-show-actions",
+        "mono-recipes-empty",
+        "mono-recipes-import",
+        "mono-browser-defaults-switch",
+    ] {
+        assert!(!page.on(gone), "{gone}");
+    }
+    // Turning it off again keeps the choices but removes the controls.
+    page.enable();
+    assert!(!page.setting().unwrap().enabled);
+    assert!(!page.on("mono-browser-readiness-closed") && !page.on("mono-browser-profile"));
+}
+
+#[gpui::test]
+fn the_readiness_row_shows_the_first_failing_check_with_its_fix_and_try_again_rereads_it(
+    cx: &mut TestAppContext,
+) {
+    let mut page = open(cx);
+    page.ops.set_report(failing(Readiness::ControlOff));
+    page.enable();
+    for id in [
+        "mono-browser-readiness-check",
+        "mono-browser-readiness-problem",
+        "mono-browser-readiness-fix",
+    ] {
+        assert!(page.on(id), "{id}");
+    }
+    assert!(!page.on("mono-browser-readiness-ok") && !page.on("mono-browser-readiness-closed"));
+    let failure = page.ui(|u| u.ardia.report.as_ref().and_then(|r| r.failure.clone()));
+    assert_eq!(failure, Some(Readiness::ControlOff));
+    assert_eq!(failure.unwrap().check(), "Control on");
+
+    // The user fixes it in Ardia and presses Try again.
+    page.ops.set_report(running(Owner::User));
+    page.click("mono-browser-ardia-retry");
+    assert!(page.on("mono-browser-readiness-ok"));
+    assert!(!page.on("mono-browser-readiness-fix"));
+    page.ops.set_report(failing(Readiness::NotInstalled));
+    page.click("mono-browser-ardia-retry");
+    assert!(page.on("mono-browser-readiness-fix") && !page.on("mono-browser-readiness-ok"));
+}
+
+#[gpui::test]
+fn a_mono_without_a_profile_asks_for_one_and_the_report_is_for_the_saved_profile(
+    cx: &mut TestAppContext,
+) {
+    let mut page = open(cx);
+    page.ops.set_report(failing(Readiness::NoProfile));
+    page.enable();
+    assert_eq!(
+        page.ui(|u| u.ardia.report.as_ref().and_then(|r| r.failure.clone())),
+        Some(Readiness::NoProfile)
+    );
+    page.choose("p-work-1");
+    assert_eq!(
+        page.ops
+            .reports_for
+            .lock()
+            .unwrap()
+            .last()
+            .map(String::as_str),
+        Some("p-work-1"),
+        "choosing a profile reads the readiness of that profile"
+    );
+}
+
+#[gpui::test]
+fn a_closed_ardia_shows_what_was_last_seen_and_a_running_one_its_version(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    page.enable();
+    assert!(page.on("mono-browser-readiness-closed") && page.on("mono-browser-readiness-last"));
+    page.ops.set_report(running(Owner::User));
+    page.click("mono-browser-ardia-retry");
+    assert!(page.on("mono-browser-readiness-ok"));
+    assert!(!page.on("mono-browser-readiness-closed"));
+}
+
+#[gpui::test]
+fn the_running_row_and_quit_show_only_for_an_ardia_zptah_started(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    page.enable();
+    for (report, shown) in [
+        (running(Owner::Zptah), true),
+        (running(Owner::User), false),
+        (running(Owner::Nobody), false),
+        (
+            Report {
+                running: false,
+                owner: Owner::Zptah,
+                ..closed()
+            },
+            false,
+        ),
+    ] {
+        assert_eq!(report.quittable(), shown);
+        page.ops.set_report(report);
+        page.click("mono-browser-ardia-retry");
+        assert_eq!(page.on("mono-browser-ardia-running"), shown);
+        assert_eq!(page.on("mono-browser-ardia-quit"), shown);
+    }
+}
+
+#[gpui::test]
+fn quit_asks_ardia_to_quit_once_and_the_row_goes_away(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    page.ops.set_report(running(Owner::Zptah));
+    page.enable();
+    assert!(page.on("mono-browser-ardia-quit"));
+    page.click("mono-browser-ardia-quit");
+    assert_eq!(*page.ops.quit_calls.lock().unwrap(), 1);
+    assert!(!page.on("mono-browser-ardia-running"));
+    assert!(page.on("mono-browser-readiness-closed"));
+    assert!(!page.on("mono-browser-ardia-error"));
+}
+
+#[gpui::test]
+fn a_failed_quit_is_shown_and_the_row_stays(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    page.ops.set_report(running(Owner::Zptah));
+    *page.ops.quit.lock().unwrap() = Err("Ardia would not quit".into());
+    page.enable();
+    page.click("mono-browser-ardia-quit");
+    assert_eq!(*page.ops.quit_calls.lock().unwrap(), 1);
+    assert!(page.on("mono-browser-ardia-error"));
+    assert!(page.on("mono-browser-ardia-running"));
+}
+
+#[gpui::test]
+fn the_picker_lists_ardias_profiles_and_choosing_one_saves_its_id_and_name(
+    cx: &mut TestAppContext,
+) {
+    let mut page = open(cx);
+    page.enable();
+    let ids = page.ui(|u| {
+        u.ardia
+            .listed()
+            .iter()
+            .map(|p| (p.id.clone(), p.name.clone()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        ids,
+        [
+            ("default".to_owned(), "Personal".to_owned()),
+            ("p-work-1".to_owned(), "Work".to_owned())
+        ]
+    );
+    assert!(!page.on("mono-browser-ardia-start") && !page.on("mono-browser-ardia-open"));
+    page.click("mono-browser-profile");
+    assert!(page.ui(|u| u.select_is_open()));
+    assert!(page.on("menu-action-0") && page.on("menu-action-1"));
+    page.click("mono-browser-profile");
+    assert!(
+        !page.ui(|u| u.select_is_open()),
+        "the trigger closes it again"
+    );
+
+    page.click("mono-browser-profile");
+    page.click("menu-action-1");
+    let setting = page.setting().unwrap();
+    assert_eq!(
+        (
+            setting.ardia_profile.as_str(),
+            setting.ardia_profile_name.as_str()
+        ),
+        ("p-work-1", "Work")
+    );
+    assert!(setting.active());
+    assert!(!page.ui(|u| u.select_is_open()));
+    page.choose("default");
+    assert_eq!(page.setting().unwrap().ardia_profile, "default");
+}
+
+#[gpui::test]
+fn a_closed_ardia_offers_start_ardia_where_zptah_can_launch_it(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    *page.ops.profiles.lock().unwrap() = Err(Readiness::NotRunning);
+    page.enable();
+    assert!(page.on("mono-browser-ardia-start"));
+    assert!(!page.on("mono-browser-ardia-open"));
+    page.click("mono-browser-ardia-start");
+    assert_eq!(*page.ops.started.lock().unwrap(), 1);
+    // It started, so its profiles are listed now and the button is gone.
+    assert_eq!(page.ui(|u| u.ardia.listed().len()), 2);
+    assert!(!page.on("mono-browser-ardia-start"));
+    assert!(
+        page.on("mono-browser-ardia-running"),
+        "zptah started it, so it can quit it"
+    );
+}
+
+#[gpui::test]
+fn a_failed_start_shows_why_and_keeps_the_button(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    *page.ops.profiles.lock().unwrap() = Err(Readiness::NotRunning);
+    *page.ops.start.lock().unwrap() = Err(Readiness::DidntStart);
+    page.enable();
+    page.click("mono-browser-ardia-start");
+    assert!(page.on("mono-browser-ardia-error"));
+    assert!(page.on("mono-browser-ardia-start"));
+}
+
+#[gpui::test]
+fn a_closed_ardia_says_open_ardia_where_zptah_cannot_launch_it(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    *page.ops.profiles.lock().unwrap() = Err(Readiness::NotRunning);
+    *page.ops.can_launch.lock().unwrap() = false;
+    page.enable();
+    assert!(page.on("mono-browser-ardia-open"));
+    assert!(!page.on("mono-browser-ardia-start"));
+    assert_eq!(*page.ops.started.lock().unwrap(), 0);
+}
+
+#[gpui::test]
+fn the_saved_profile_is_the_current_choice_even_when_the_list_cannot_be_read(
+    cx: &mut TestAppContext,
+) {
+    let mut page = open(cx);
+    page.enable();
+    page.choose("p-work-1");
+    *page.ops.profiles.lock().unwrap() = Err(Readiness::NotRunning);
+    page.click("mono-browser-ardia-retry");
+    assert!(page.ui(|u| u.ardia.listed().is_empty()));
+    let choices = page.s.manager.read_with(&page.visual, |m, _| {
+        m.browser_ardia_choices()
+            .into_iter()
+            .map(|c| (c.value, c.label.to_string(), c.checked))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(choices, [("p-work-1".to_owned(), "Work".to_owned(), true)]);
+    // The picker still opens, and a valid id always takes effect.
+    page.click("mono-browser-profile");
+    assert!(page.ui(|u| u.select_is_open()));
+    page.choose("default");
+    assert_eq!(page.setting().unwrap().ardia_profile, "default");
+    page.choose("../etc");
+    assert_eq!(page.setting().unwrap().ardia_profile, "default");
+}
+
+#[gpui::test]
+fn another_mono_on_the_same_profile_gets_a_warning(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    page.enable();
+    page.choose("p-work-1");
+    assert!(!page.on("mono-browser-shared-warning"));
+    page.manager(|m, cx| {
+        let other = m.roster.create(Vec::new()).id.clone();
+        let mono = m.roster.get_mut(&other).unwrap();
+        mono.name = "Other".into();
+        mono.browser = Some(MonoBrowser {
+            enabled: true,
+            ardia_profile: "p-work-1".into(),
+            ..Default::default()
+        });
+        cx.notify();
+    });
+    assert!(page.on("mono-browser-shared-warning"));
+}
+
+#[gpui::test]
+fn choosing_a_profile_alone_makes_the_browser_active(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    page.enable();
+    assert!(!page.setting().unwrap().active(), "no profile yet");
+    page.choose("p-work-1");
+    let setting = page.setting().unwrap();
+    assert!(
+        setting.active(),
+        "the profile alone makes it active; Ardia's readiness is checked live"
+    );
+    // The Mono's rules now carry the browser paragraph for the chosen profile.
+    let rules = page.s.manager.read_with(&page.visual, |m, _| {
+        monocode_core::mono::instructions(
+            m.roster.get(&page.s.id).unwrap(),
+            std::path::Path::new("/bin/app"),
+        )
+    });
+    assert!(rules.contains("## Browser") && rules.contains("(\"Work\")"));
+    assert!(!rules.to_lowercase().contains("playwright"));
+}
+
+#[gpui::test]
+fn the_idle_quit_defaults_to_ten_minutes_and_is_applied_when_the_page_opens(
+    cx: &mut TestAppContext,
+) {
+    let mut page = open(cx);
+    page.enable();
+    assert_eq!(page.ui(|u| u.ardia.idle_minutes), 10);
+    assert_eq!(page.ops.idle.lock().unwrap().last(), Some(&10));
+    assert_eq!(page.saved_idle(), None, "the default is not written");
+}
+
+#[gpui::test]
+fn a_saved_idle_quit_is_read_back_and_applied_when_the_page_opens(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    locked(&page.s.store)
+        .unwrap()
+        .save_setting(IDLE_SETTING_KEY, "30")
+        .unwrap();
+    page.enable();
+    assert_eq!(page.ui(|u| u.ardia.idle_minutes), 30);
+    assert_eq!(page.ops.idle.lock().unwrap().last(), Some(&30));
+}
+
+#[gpui::test]
+fn saving_the_idle_quit_writes_the_store_key_and_applies_it_and_zero_means_never(
+    cx: &mut TestAppContext,
+) {
+    let mut page = open(cx);
+    page.enable();
+    page.type_into("browser-idle-minutes", "25");
+    page.click("mono-browser-idle-save");
+    assert_eq!(page.saved_idle().as_deref(), Some("25"));
+    assert_eq!(page.ops.idle.lock().unwrap().last(), Some(&25));
+    assert_eq!(page.ui(|u| u.ardia.idle_minutes), 25);
+    page.type_into("browser-idle-minutes", " 0 ");
+    page.click("mono-browser-idle-save");
+    assert_eq!(page.saved_idle().as_deref(), Some("0"));
+    assert_eq!(page.ops.idle.lock().unwrap().last(), Some(&0));
+}
+
+#[gpui::test]
+fn an_idle_quit_that_is_not_a_number_is_refused_and_changes_nothing(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    page.enable();
+    for bad in ["soon", "-5", "", "99999999"] {
+        page.type_into("browser-idle-minutes", bad);
+        page.click("mono-browser-idle-save");
+        assert!(page.ui(|u| u.error().is_some()), "{bad:?}");
+        assert_eq!(page.saved_idle(), None, "{bad:?}");
+    }
+    assert_eq!(page.ops.idle.lock().unwrap().last(), Some(&10));
+}
+
+#[gpui::test]
+fn the_page_says_that_ardias_control_lets_any_local_program_drive_the_browser(
+    cx: &mut TestAppContext,
+) {
+    let mut page = open(cx);
+    page.enable();
+    assert!(page.on("mono-browser-control-note"));
+    assert!(browser_ardia::CONTROL_NOTE.contains("any local program"));
+}
+
+#[gpui::test]
+fn a_system_with_no_private_upload_folder_says_uploads_are_not_available(cx: &mut TestAppContext) {
+    let mut works = open(cx);
+    works.enable();
+    assert!(!works.on("mono-browser-uploads-note"), "uploads work here");
+    let mut page = open(cx);
+    *page.ops.uploads.lock().unwrap() = false;
+    page.enable();
+    assert!(page.on("mono-browser-uploads-note"));
+    assert!(browser_ardia::NO_UPLOADS_NOTE.contains("Uploads are not available on this system"));
+}
+
+#[gpui::test]
+fn safety_rules_can_be_edited_and_invalid_origins_are_refused(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    page.enable();
+    assert!(page.setting().unwrap().blocked_origins.is_empty());
+
+    // The lists are far below the fold of the test window, so the actions are called directly;
+    // the buttons call the same methods.
+    page.type_into("browser-blocked-add", "Bank.Example");
+    page.manager(|m, cx| m.browser_add_origin(browser_ui::OriginList::Blocked, cx));
+    let blocked = page.setting().unwrap().blocked_origins;
+    assert_eq!(blocked, ["https://bank.example"]);
+
+    page.type_into("browser-blocked-add", "*.wildcard.example");
+    page.manager(|m, cx| m.browser_add_origin(browser_ui::OriginList::Blocked, cx));
+    assert!(page.ui(|u| u.error().is_some()));
+    assert_eq!(page.setting().unwrap().blocked_origins.len(), 1);
+
+    page.manager(|m, cx| m.browser_remove_origin(browser_ui::OriginList::Blocked, 0, cx));
+    assert!(page.setting().unwrap().blocked_origins.is_empty());
+
+    page.type_into("browser-allowed-add", "https://docs.example/some/page");
+    page.manager(|m, cx| m.browser_add_origin(browser_ui::OriginList::Allowed, cx));
+    assert_eq!(
+        page.setting().unwrap().allowed_origins,
+        ["https://docs.example"]
+    );
+    page.manager(|m, cx| m.browser_remove_origin(browser_ui::OriginList::Allowed, 0, cx));
+    assert!(page.setting().unwrap().allowed_origins.is_empty());
+
+    // Trusted sites are their own list: adding one leaves the allowed list (a restriction) empty.
+    page.type_into("browser-trusted-add", "chatgpt.com");
+    page.manager(|m, cx| m.browser_add_origin(browser_ui::OriginList::Trusted, cx));
+    let setting = page.setting().unwrap();
+    assert_eq!(setting.trusted_origins, ["https://chatgpt.com"]);
+    assert!(setting.allowed_origins.is_empty());
+    assert_eq!(setting.policy().trusted_origins, ["https://chatgpt.com"]);
+    page.manager(|m, cx| m.browser_remove_origin(browser_ui::OriginList::Trusted, 0, cx));
+    assert!(page.setting().unwrap().trusted_origins.is_empty());
+}
+
+#[gpui::test]
+fn the_trust_selector_offers_read_only_act_for_me_and_full_auto(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    page.enable();
+    // The old "ask before send, post, delete or pay" switch and its read-only note are gone.
+    assert!(!page.on("mono-browser-confirm") && !page.on("mono-browser-full-access-note"));
+    for trust in BrowserLevel::ALL {
+        let selector = browser_ui::trust_selector(trust);
+        assert!(page.on(selector), "{selector}");
+    }
+    // The "ask every action" and "autonomous" choices are gone.
+    assert!(!page.on("mono-browser-trust-ask-risky") && !page.on("mono-browser-trust-autonomous"));
+    // Each row has its own explanation, and one note says what is enforced.
+    for selector in [
+        "mono-browser-trust-read-only-text",
+        "mono-browser-trust-act-text",
+        "mono-browser-trust-note",
+    ] {
+        assert!(page.on(selector), "{selector}");
+    }
+    assert_eq!(page.setting().unwrap().trust, BrowserLevel::Act);
+
+    for trust in [BrowserLevel::ReadOnly, BrowserLevel::Act] {
+        // The rows are far below the fold of the test window, so the row's action is called
+        // directly; the click calls the same method.
+        page.manager(|m, cx| m.browser_set_trust(trust, cx));
+        assert_eq!(page.setting().unwrap().trust, trust);
+    }
+}
+
+#[gpui::test]
+fn full_auto_is_set_only_after_its_warning_is_confirmed(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    page.enable();
+    assert!(page.on(browser_ui::trust_selector(BrowserLevel::FullAuto)));
+    assert!(!page.on("mono-browser-full-auto-warning"));
+
+    // Picking it shows the warning and changes nothing yet.
+    page.manager(|m, cx| m.browser_set_trust(BrowserLevel::FullAuto, cx));
+    assert_eq!(page.setting().unwrap().trust, BrowserLevel::Act);
+    assert!(page.on("mono-browser-full-auto-warning"));
+    assert!(page.on("mono-browser-full-auto-confirm"));
+
+    // Cancel keeps Act for me.
+    page.manager(|m, cx| m.browser_confirm_full_auto(false, cx));
+    assert_eq!(page.setting().unwrap().trust, BrowserLevel::Act);
+    assert!(!page.on("mono-browser-full-auto-warning"));
+
+    // Confirming sets it, and the warning stays on the page as a note.
+    page.manager(|m, cx| m.browser_set_trust(BrowserLevel::FullAuto, cx));
+    page.manager(|m, cx| m.browser_confirm_full_auto(true, cx));
+    assert_eq!(page.setting().unwrap().trust, BrowserLevel::FullAuto);
+    assert!(page.on("mono-browser-full-auto-note"));
+    assert!(!page.on("mono-browser-full-auto-warning"));
+
+    // A confirm with no open warning does nothing.
+    page.manager(|m, cx| m.browser_set_trust(BrowserLevel::Act, cx));
+    page.manager(|m, cx| m.browser_confirm_full_auto(true, cx));
+    assert_eq!(page.setting().unwrap().trust, BrowserLevel::Act);
+}
+
+#[gpui::test]
+fn a_stored_legacy_level_reads_as_act_for_me_and_an_unknown_one_as_read_only(
+    cx: &mut TestAppContext,
+) {
+    use super::browser_ui::{CHOICES, trust_label};
+    use monocode_core::mono::browser::copy::Lang;
+    assert_eq!(
+        CHOICES,
+        [
+            BrowserLevel::ReadOnly,
+            BrowserLevel::Act,
+            BrowserLevel::FullAuto
+        ]
+    );
+    for (stored, shown) in [
+        ("full-auto", BrowserLevel::FullAuto),
+        ("fullAuto", BrowserLevel::FullAuto),
+        ("autonomous", BrowserLevel::Act),
+        ("askRisky", BrowserLevel::Act),
+        ("ask-every", BrowserLevel::Act),
+        ("readOnly", BrowserLevel::ReadOnly),
+        // An unknown value never reads as a level that acts.
+        ("someFutureLevel", BrowserLevel::ReadOnly),
+    ] {
+        let loaded: MonoBrowser =
+            serde_json::from_str(&format!(r#"{{"enabled":true,"trust":"{stored}"}}"#)).unwrap();
+        assert_eq!(loaded.trust, shown, "{stored}");
+    }
+    assert_eq!(trust_label(BrowserLevel::Act, Lang::En), "Act for me");
+    assert_eq!(trust_label(BrowserLevel::ReadOnly, Lang::En), "Read only");
+    assert_ne!(
+        trust_label(BrowserLevel::Act, Lang::Vi),
+        trust_label(BrowserLevel::Act, Lang::En)
+    );
+    let mut page = open(cx);
+    page.enable();
+    assert!(page.on(browser_ui::trust_selector(BrowserLevel::Act)));
+}
+
+#[gpui::test]
+fn changing_the_level_reconfigures_the_gate_and_keeps_it(cx: &mut TestAppContext) {
+    use monocode_core::mono::browser::gate::Policy;
+    let mut page = open(cx);
+    page.enable();
+    let before = page.setting().unwrap().server_key().1.to_owned();
+    page.manager(|m, cx| m.browser_edit(cx, |b| b.trust = BrowserLevel::ReadOnly));
+    let setting = page.setting().unwrap();
+    assert_eq!(setting.trust, BrowserLevel::ReadOnly);
+    assert_eq!(setting.server_key().1, before);
+    // The level is not part of the gate's shape, so choosing one never drops the gate.
+    let mut other = setting.clone();
+    other.trust = BrowserLevel::Act;
+    assert_eq!(setting.server_key(), other.server_key());
+    assert_eq!(
+        Policy::ardia(setting.trust, setting.blocked_origins.clone()).trust,
+        BrowserLevel::ReadOnly
+    );
+}
+
+#[gpui::test]
+fn the_activity_log_lists_this_monos_browser_calls(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    page.enable();
+    assert!(page.on("mono-browser-audit-empty"));
+    let entry = browser::audit_entry(
+        "mcp__playwright_browser__browser_navigate",
+        r#"{"url":"https://a.example/"}"#,
+        page.s.session,
+    )
+    .unwrap();
+    page.secrets().record(&page.s.id, &entry).unwrap();
+    page.manager(|m, cx| m.browser_refresh(cx));
+    assert!(page.on("mono-browser-audit-0") && !page.on("mono-browser-audit-empty"));
+}
+
+#[gpui::test]
+fn deleting_a_mono_deletes_its_activity(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    page.enable();
+    page.choose("p-work-1");
+    let entry = browser::audit_entry("mcp__playwright_browser__browser_click", "{}", 1).unwrap();
+    page.secrets().record(&page.s.id, &entry).unwrap();
+    let id = page.s.id.clone();
+    page.manager(|m, cx| m.remove_mono(&id, cx));
+    assert!(page.secrets().recent(&id, 10).is_empty());
+}
+
+#[gpui::test]
+fn the_reason_a_launch_could_not_attach_the_browser_is_shown_on_the_tab(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    page.enable();
+    let id = page.s.id.clone();
+    assert!(!page.on("mono-browser-attach-error"));
+    browser::server::servers()
+        .set_attach_error(&id, Some("the zptah Browser link is not running".into()));
+    page.manager(|m, cx| m.browser_refresh(cx));
+    assert!(page.on("mono-browser-attach-error"));
+    browser::server::servers().set_attach_error(&id, None);
+    page.manager(|m, cx| m.browser_refresh(cx));
+    assert!(!page.on("mono-browser-attach-error"));
+}
+
+// ---- A Mono's Site adapters page (its exceptions) ----
+
+/// An element id built at run time, as the tap helpers want it.
+fn leak(id: String) -> &'static str {
+    Box::leak(id.into_boxed_str())
+}
+
+impl Page {
+    fn open_sites(&mut self) {
+        click(&mut self.visual, "mono-settings-Site adapters");
+        self.settle();
+    }
+    fn tap_site(&mut self, selector: &'static str) {
+        tap_in(&mut self.visual, selector, "mono-sites-page");
+        self.settle();
+    }
+    fn site(&self) -> SiteRules {
+        self.setting().map(|b| b.site).unwrap_or_default()
+    }
+}
+
+/// The global rules are shared by the process: a test puts them back.
+struct ResetGlobal;
+impl Drop for ResetGlobal {
+    fn drop(&mut self) {
+        rules::set_global_rules(SiteRules::default());
+    }
+}
+
+/// Adapter health is recorded process-wide too: a test that asserts on it starts with none
+/// recorded, whatever ran before it in this process, and leaves none behind.
+struct FreshHealth;
+impl FreshHealth {
+    fn new() -> Self {
+        rules::clear_health();
+        Self
+    }
+}
+impl Drop for FreshHealth {
+    fn drop(&mut self) {
+        rules::clear_health();
+    }
+}
+
+#[gpui::test]
+fn the_site_adapters_page_lists_the_switch_the_channels_and_the_bundled_adapters(
+    cx: &mut TestAppContext,
+) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    assert!(page.on("mono-sites-page"));
+    assert!(page.on("mono-sites-reads"));
+    for (channel, _) in rules::CHANNELS {
+        let id = leak(format!("mono-sites-channel-{channel}"));
+        assert!(page.on(id), "{id}");
+    }
+    assert!(page.on("mono-sites-adapter-hn.top"));
+    assert!(page.on("mono-sites-health-hn.top"));
+    assert!(
+        page.on("mono-sites-check-hn.top"),
+        "a public adapter can be checked"
+    );
+    assert!(
+        !page.on("mono-sites-check-hn.front"),
+        "a browser adapter has no standalone check"
+    );
+    // A Mono follows the global setting until it makes an exception.
+    assert!(page.on("mono-sites-exceptions"));
+    for none in [
+        "mono-sites-reset-all",
+        "mono-sites-differs-hn.top",
+        "mono-sites-reset-adapter-hn.top",
+    ] {
+        assert!(!page.on(none), "{none}");
+    }
+    // Nothing user-added or proposed exists yet, so there is nothing to show for it.
+    for none in ["mono-sites-user", "mono-sites-proposed"] {
+        assert!(!page.on(none), "{none}");
+    }
+    assert!(
+        page.setting().is_none(),
+        "looking at the page saves nothing, and every read is on"
+    );
+}
+
+#[gpui::test]
+fn the_structured_site_reads_switch_is_per_mono_and_on_by_default(cx: &mut TestAppContext) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    assert!(!page.site().reads_off);
+    page.tap_site("mono-sites-reads");
+    assert!(page.site().reads_off, "the Mono's reads are off");
+    page.tap_site("mono-sites-reads");
+    assert!(!page.site().reads_off);
+}
+
+#[gpui::test]
+fn a_monos_switch_is_an_exception_that_shows_and_resets_to_the_global_choice(
+    cx: &mut TestAppContext,
+) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    page.tap_site("mono-sites-adapter-hn.top");
+    assert_eq!(page.site().adapters.get("hn.top"), Some(&false));
+    assert!(rules::global_rules().adapters.is_empty(), "this Mono only");
+    page.tap_site("mono-sites-channel-youtube");
+    assert_eq!(page.site().channels.get("youtube"), Some(&false));
+    // Both differ from the global setting, so the page says so and offers to reset them.
+    for shown in [
+        "mono-sites-differs-hn.top",
+        "mono-sites-reset-adapter-hn.top",
+        "mono-sites-reset-channel-youtube",
+        "mono-sites-reset-all",
+    ] {
+        assert!(page.on(shown), "{shown}");
+    }
+    page.tap_site("mono-sites-reset-adapter-hn.top");
+    assert!(!page.site().adapters.contains_key("hn.top"));
+    assert!(!page.on("mono-sites-differs-hn.top"));
+    page.tap_site("mono-sites-reset-channel-youtube");
+    assert!(page.site().channels.is_empty());
+    assert!(!page.on("mono-sites-reset-all"), "no exception is left");
+}
+
+#[gpui::test]
+fn a_mono_follows_the_global_choice_and_keeps_only_what_differs_from_it(cx: &mut TestAppContext) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    page.manager(|m, cx| m.browser_sites_set_adapter(SiteScope::Global, "arxiv.search", false, cx));
+    assert_eq!(
+        rules::global_rules().adapters.get("arxiv.search"),
+        Some(&false)
+    );
+    // The Mono sees the global choice without keeping a copy of it.
+    assert!(
+        !page
+            .site()
+            .adapter_on(&rules::global_rules(), "arxiv.search")
+    );
+    assert!(!page.site().adapters.contains_key("arxiv.search"));
+    // Turning it on for this Mono is an exception; turning it off again says what the global
+    // setting says, so nothing is kept.
+    page.tap_site("mono-sites-adapter-arxiv.search");
+    assert_eq!(page.site().adapters.get("arxiv.search"), Some(&true));
+    assert!(page.on("mono-sites-differs-arxiv.search"));
+    page.tap_site("mono-sites-adapter-arxiv.search");
+    assert!(
+        !page.site().adapters.contains_key("arxiv.search"),
+        "a choice equal to the global one is dropped"
+    );
+    // "Reset all to global" clears every exception and leaves the Mono's own switch.
+    page.tap_site("mono-sites-reads");
+    page.tap_site("mono-sites-adapter-hn.top");
+    page.tap_site("mono-sites-channel-hn");
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Mono, "hn.top", "limit", "7", cx));
+    let mine = page.site();
+    assert!(mine.reads_off && !mine.adapters.is_empty() && !mine.channels.is_empty());
+    assert!(!mine.options.is_empty());
+    page.tap_site("mono-sites-reset-all");
+    let after = page.site();
+    assert!(after.reads_off, "the Mono's own switch stays");
+    assert!(after.adapters.is_empty() && after.channels.is_empty() && after.options.is_empty());
+    // The choices for all Monos are left as they were.
+    assert_eq!(
+        rules::global_rules().adapters.get("arxiv.search"),
+        Some(&false)
+    );
+}
+
+#[gpui::test]
+fn a_default_equal_to_the_global_one_is_dropped_and_a_reset_refills_the_field(
+    cx: &mut TestAppContext,
+) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Global, "hn.top", "limit", "7", cx));
+    page.tap_site("mono-sites-options-hn.top");
+    let key = format!("site-option:{}:hn.top:limit", page.s.id);
+    let shown = |page: &Page| {
+        page.s
+            .manager
+            .read_with(&page.visual, |m, cx| m.value(&key, cx))
+    };
+    assert_eq!(shown(&page), "7", "the field starts at the global default");
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Mono, "hn.top", "limit", "7", cx));
+    assert!(
+        !page.site().options.contains_key("hn.top"),
+        "the same value as the global one is no exception"
+    );
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Mono, "hn.top", "limit", "9", cx));
+    assert_eq!(page.site().options["hn.top"]["limit"], "9");
+    let reset = leak(format!("mono-sites-option-reset-{key}"));
+    assert!(page.on(reset), "the option row offers a reset");
+    page.tap_site(reset);
+    assert!(!page.site().options.contains_key("hn.top"));
+    assert_eq!(
+        shown(&page),
+        "7",
+        "the field shows the global default again"
+    );
+    assert_eq!(rules::global_rules().options["hn.top"]["limit"], "7");
+}
+
+#[gpui::test]
+fn a_mono_can_override_a_global_default_back_to_the_adapters_own(cx: &mut TestAppContext) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Global, "hn.top", "limit", "7", cx));
+    page.tap_site("mono-sites-options-hn.top");
+    let key = format!("site-option:{}:hn.top:limit", page.s.id);
+    let shown = |page: &Page| {
+        page.s
+            .manager
+            .read_with(&page.visual, |m, cx| m.value(&key, cx))
+    };
+    let adapter_default = Registry::bundled()
+        .get("hn.top")
+        .unwrap()
+        .options()
+        .into_iter()
+        .find(|o| o.name == "limit")
+        .unwrap()
+        .default;
+    assert_ne!(adapter_default, "7");
+    // The user types the adapter's default into the field and saves.
+    page.type_into(&key, &adapter_default);
+    page.manager(|m, cx| {
+        m.browser_sites_set_option(SiteScope::Mono, "hn.top", "limit", &adapter_default, cx)
+    });
+    assert_eq!(
+        page.site().options["hn.top"]["limit"],
+        adapter_default,
+        "the adapter's own default is kept as this Mono's choice"
+    );
+    let mono = page.site();
+    assert_eq!(
+        mono.option(&rules::global_rules(), "hn.top", "limit"),
+        Some(adapter_default.as_str()),
+        "the Mono reads with its own value, not the global 7"
+    );
+    assert_eq!(
+        mono.exceptions(&rules::global_rules(), &Registry::bundled())
+            .options,
+        [("hn.top".to_owned(), "limit".to_owned())]
+    );
+    assert_eq!(shown(&page), adapter_default);
+    assert!(
+        page.on(leak(format!("mono-sites-option-reset-{key}"))),
+        "the row offers Reset to global"
+    );
+}
+
+#[gpui::test]
+fn a_global_default_change_refreshes_the_option_field_of_a_mono_that_follows_it(
+    cx: &mut TestAppContext,
+) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    page.tap_site("mono-sites-options-hn.top");
+    let key = format!("site-option:{}:hn.top:limit", page.s.id);
+    let shown = |page: &Page| {
+        page.s
+            .manager
+            .read_with(&page.visual, |m, cx| m.value(&key, cx))
+    };
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Global, "hn.top", "limit", "7", cx));
+    assert_eq!(
+        shown(&page),
+        "7",
+        "the field follows the new global default"
+    );
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Global, "hn.top", "limit", "6", cx));
+    assert_eq!(shown(&page), "6");
+    // A Mono that chose its own value keeps showing it.
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Mono, "hn.top", "limit", "9", cx));
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Global, "hn.top", "limit", "5", cx));
+    assert_eq!(shown(&page), "9");
+    assert_eq!(page.site().options["hn.top"]["limit"], "9");
+}
+
+#[gpui::test]
+fn a_private_list_read_shows_a_warning_on_the_mono_page(cx: &mut TestAppContext) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    for command in [
+        "linkedin.connections",
+        "reddit.upvoted",
+        "twitter.bookmarks",
+    ] {
+        let id = leak(format!("mono-sites-warning-{command}"));
+        assert!(page.on(id), "{id}");
+    }
+    for command in ["linkedin.profile", "hn.top"] {
+        let id = leak(format!("mono-sites-warning-{command}"));
+        assert!(!page.on(id), "{id}");
+    }
+}
+
+#[gpui::test]
+fn check_runs_site_check_and_the_health_shows_ok_changed_or_not_checked(cx: &mut TestAppContext) {
+    let _reset = ResetGlobal;
+    let _health = FreshHealth::new();
+    let mut page = open(cx);
+    page.open_sites();
+    assert!(rules::health_of("hn.top").is_none());
+    page.tap_site("mono-sites-check-hn.top");
+    assert_eq!(*page.ops.checked.lock().unwrap(), ["hn.top"]);
+    assert_eq!(rules::health_of("hn.top").unwrap().state, HealthState::Ok);
+    page.tap_site("mono-sites-check-hn.search");
+    let changed = rules::health_of("hn.search").unwrap();
+    assert_eq!(changed.state, HealthState::Changed);
+    assert!(changed.detail.contains("shape"));
+    // Check all runs every public adapter once, none twice at the same time.
+    page.tap_site("mono-sites-check-all");
+    let checked = page.ops.checked.lock().unwrap().clone();
+    assert!(checked.contains(&"hn.item".to_owned()), "{checked:?}");
+    assert!(
+        !checked.contains(&"hn.front".to_owned()),
+        "a browser adapter is checked by a Mono: {checked:?}"
+    );
+    assert!(page.ui(|ui| ui.sites.checking_none()));
+}
+
+#[gpui::test]
+fn the_public_channels_show_the_installed_tools_and_the_pinned_yt_dlp(cx: &mut TestAppContext) {
+    let _reset = ResetGlobal;
+    let ops = Fake::default();
+    *ops.tools.lock().unwrap() = ToolStatus {
+        ytdlp: YtDlp::Other("2020.01.01".into()),
+    };
+    let mut page = open_with(cx, ops);
+    page.open_sites();
+    page.manager(|m, cx| m.browser_refresh(cx));
+    let tools = page.ui(|ui| ui.sites.tools().cloned()).expect("read");
+    assert_eq!(tools.ytdlp, YtDlp::Other("2020.01.01".into()));
+}
+
+#[gpui::test]
+fn adapter_defaults_are_saved_checked_and_refused_when_wrong(cx: &mut TestAppContext) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    page.tap_site("mono-sites-options-youtube.transcript");
+    let key = format!("site-option:{}:youtube.transcript:lang", page.s.id);
+    page.type_into(&key, "vi");
+    page.manager(|m, cx| {
+        m.browser_sites_set_option(SiteScope::Mono, "youtube.transcript", "lang", "vi", cx)
+    });
+    assert_eq!(page.site().options["youtube.transcript"]["lang"], "vi");
+    page.manager(|m, cx| {
+        m.browser_sites_set_option(SiteScope::Mono, "hn.top", "limit", "9999", cx)
+    });
+    assert!(
+        page.ui(|ui| ui.sites.error().is_some()),
+        "a limit over the adapter's maximum is refused"
+    );
+    assert!(!page.site().options.contains_key("hn.top"));
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Mono, "hn.top", "limit", "7", cx));
+    assert_eq!(page.site().options["hn.top"]["limit"], "7");
+    assert!(page.ui(|ui| ui.sites.error().is_none()));
+}
+
+#[gpui::test]
+fn the_page_says_when_the_browser_is_off_and_a_remote_change_keeps_the_site_choices(
+    cx: &mut TestAppContext,
+) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    assert!(page.on("mono-sites-browser-off"));
+    page.tap_site("mono-sites-adapter-hn.top");
+    let before = page.site();
+    // Turning the browser on and off again (as a remote device may) keeps the choices.
+    page.manager(|m, cx| m.browser_edit(cx, |b| b.enabled = true));
+    page.manager(|m, cx| m.browser_edit(cx, |b| b.enabled = false));
+    assert_eq!(page.site(), before);
+    page.manager(|m, cx| m.browser_edit(cx, |b| b.enabled = true));
+    page.settle();
+    assert!(!page.on("mono-sites-browser-off"));
+}
+
+// ---- Settings > Browser > Site adapters (all Monos) ----
+
+/// The height of the Settings window of these tests, in pixels (an ordinary window:
+/// [`Global::tap`] scrolls the target row into view, so the list can grow with every adapter).
+const GLOBAL_HEIGHT: f32 = 1000.;
+
+/// The app's Settings window with the Site adapters page drawing through the test's Monos manager.
+struct Global {
+    s: Setup,
+    visual: VisualTestContext,
+    window: gpui::WindowHandle<SettingsView>,
+    ops: Arc<Fake>,
+}
+
+fn open_global(cx: &mut TestAppContext, start: Section) -> Global {
+    let s = setup(cx);
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        crate::input::bind(cx);
+        crate::popover::bind(cx);
+    });
+    cx.update(crate::monos::settings_pages::register);
+    let ops = Arc::new(Fake::default());
+    s.manager
+        .update(cx, |m, _| m.browser_ui.use_fakes(ops.clone()));
+    let manager = s.manager.clone();
+    let window = cx.update(|cx| {
+        cx.open_window(
+            gpui::WindowOptions {
+                window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
+                    gpui::point(gpui::px(0.), gpui::px(0.)),
+                    gpui::size(gpui::px(1200.), gpui::px(GLOBAL_HEIGHT)),
+                ))),
+                ..Default::default()
+            },
+            |_, cx| {
+                cx.new(|cx| {
+                    let mut view = SettingsView::new(
+                        start,
+                        crate::settings::Preferences::default(),
+                        crate::settings::SettingsContext::default(),
+                        cx,
+                    );
+                    view.stop_discovery_for_test();
+                    let sites = cx.new(|cx| SiteAdaptersSettings::new(manager.clone(), cx));
+                    view.set_site_adapters(sites.into(), cx);
+                    view
+                })
+            },
+        )
+        .unwrap()
+    });
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    Global {
+        s,
+        visual,
+        window,
+        ops,
+    }
+}
+
+impl Global {
+    fn on(&mut self, selector: &'static str) -> bool {
+        self.visual.debug_bounds(selector).is_some()
+    }
+    /// Scrolls the page with the mouse wheel until `selector` is well inside the window.
+    fn scroll_to(&mut self, selector: &'static str) {
+        use gpui::{ScrollDelta, ScrollWheelEvent, point, px};
+        let height = px(GLOBAL_HEIGHT);
+        for _ in 0..400 {
+            self.visual.refresh().unwrap();
+            let Some(target) = self.visual.debug_bounds(selector) else {
+                break;
+            };
+            let y = target.center().y;
+            if y > px(120.) && y < height - px(60.) {
+                break;
+            }
+            let dy = if y > height / 2. { -300. } else { 300. };
+            self.visual.simulate_event(ScrollWheelEvent {
+                position: point(px(700.), height / 2.),
+                delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                ..Default::default()
+            });
+            self.visual.run_until_parked();
+        }
+    }
+    fn tap(&mut self, selector: &'static str) {
+        self.scroll_to(selector);
+        click(&mut self.visual, selector);
+        self.visual.run_until_parked();
+        self.visual.refresh().unwrap();
+    }
+    fn manager<R>(&mut self, f: impl FnOnce(&mut Monos, &mut Context<Monos>) -> R) -> R {
+        let r = self.s.manager.update(&mut self.visual, f);
+        self.visual.run_until_parked();
+        self.visual.refresh().unwrap();
+        r
+    }
+    fn saved(&self) -> Option<SiteRules> {
+        locked(&self.s.store)
+            .unwrap()
+            .setting(rules::GLOBAL_KEY)
+            .unwrap()
+            .map(|text| SiteRules::parse(&text))
+    }
+}
+
+#[gpui::test]
+fn the_site_adapters_page_of_settings_lists_every_channel_and_adapter_for_all_monos(
+    cx: &mut TestAppContext,
+) {
+    let _reset = ResetGlobal;
+    let mut page = open_global(cx, Section::General);
+    assert!(!page.on("global-sites-page"));
+    // The rail lists it under Browser (`settings::model` and the shell's rail test); selecting it
+    // shows the page.
+    page.window
+        .update(&mut page.visual, |view, _, cx| {
+            view.select_section(Section::SiteAdapters, cx)
+        })
+        .unwrap();
+    page.visual.run_until_parked();
+    page.visual.refresh().unwrap();
+    assert!(page.on("settings-page-header"));
+    assert!(page.on("global-sites-page"));
+    for (channel, _) in rules::CHANNELS {
+        let id = leak(format!("global-sites-channel-{channel}"));
+        assert!(page.on(id), "{id}");
+    }
+    for command in ["hn.top", "github.repo", "youtube.transcript", "hn.front"] {
+        for what in ["adapter", "health", "options"] {
+            let id = leak(format!("global-sites-{what}-{command}"));
+            assert!(page.on(id), "{id}");
+        }
+    }
+    assert!(page.on("global-sites-check-hn.top"));
+    assert!(page.on("global-sites-check-all"));
+    assert!(
+        !page.on("global-sites-check-hn.front"),
+        "a browser adapter has no standalone check"
+    );
+    // It is the page of all Monos: no Mono switch and nothing to reset to.
+    for none in [
+        "global-sites-reads",
+        "global-sites-exceptions",
+        "global-sites-reset-all",
+    ] {
+        assert!(!page.on(none), "{none}");
+    }
+    assert!(page.saved().is_none(), "looking at it saves nothing");
+}
+
+#[gpui::test]
+fn the_global_switches_are_saved_for_this_computer_and_live_for_every_mono(
+    cx: &mut TestAppContext,
+) {
+    let _reset = ResetGlobal;
+    let mut page = open_global(cx, Section::SiteAdapters);
+    page.tap("global-sites-adapter-hn.top");
+    assert_eq!(rules::global_rules().adapters.get("hn.top"), Some(&false));
+    page.tap("global-sites-channel-youtube");
+    assert_eq!(rules::global_rules().channels.get("youtube"), Some(&false));
+    assert_eq!(page.saved(), Some(rules::global_rules()), "saved at once");
+    // Every Mono sees it without a copy of its own.
+    let mono = SiteRules::default();
+    assert!(!mono.adapter_on(&rules::global_rules(), "hn.top"));
+    assert!(!mono.channel_on(&rules::global_rules(), "youtube"));
+    // Turning it back on is saved too.
+    page.tap("global-sites-adapter-hn.top");
+    assert_eq!(rules::global_rules().adapters.get("hn.top"), Some(&true));
+    assert!(
+        page.saved()
+            .unwrap()
+            .adapter_on(&SiteRules::default(), "hn.top")
+    );
+    // A change for all Monos puts nothing in a Mono's own setting.
+    page.manager(|m, cx| m.browser_sites_set_adapter(SiteScope::Global, "hn.top", false, cx));
+    let id = page.s.id.clone();
+    let copied = page.s.manager.read_with(&page.visual, |m, _| {
+        m.roster
+            .get(&id)
+            .and_then(|m| m.browser.clone())
+            .map(|b| b.site.adapters.contains_key("hn.top"))
+            .unwrap_or(false)
+    });
+    assert!(!copied, "the Mono keeps no copy of a choice made for all");
+}
+
+#[gpui::test]
+fn the_global_page_checks_adapters_shows_health_and_saves_defaults(cx: &mut TestAppContext) {
+    let _reset = ResetGlobal;
+    let _health = FreshHealth::new();
+    let mut page = open_global(cx, Section::SiteAdapters);
+    assert!(rules::health_of("hn.top").is_none());
+    page.tap("global-sites-check-hn.top");
+    assert_eq!(*page.ops.checked.lock().unwrap(), ["hn.top"]);
+    assert_eq!(rules::health_of("hn.top").unwrap().state, HealthState::Ok);
+    page.tap("global-sites-check-hn.search");
+    assert_eq!(
+        rules::health_of("hn.search").unwrap().state,
+        HealthState::Changed
+    );
+    page.tap("global-sites-check-all");
+    let checked = page.ops.checked.lock().unwrap().clone();
+    assert!(checked.contains(&"hn.item".to_owned()), "{checked:?}");
+    assert!(!checked.contains(&"hn.front".to_owned()), "{checked:?}");
+    // Defaults are checked against the adapter and saved for all Monos.
+    page.tap("global-sites-options-youtube.transcript");
+    assert!(page.on("global-sites-option-save-site-option:all:youtube.transcript:lang"));
+    page.manager(|m, cx| {
+        m.browser_sites_set_option(SiteScope::Global, "youtube.transcript", "lang", "vi", cx)
+    });
+    assert_eq!(
+        rules::global_rules().options["youtube.transcript"]["lang"],
+        "vi"
+    );
+    assert_eq!(page.saved(), Some(rules::global_rules()));
+    page.manager(|m, cx| {
+        m.browser_sites_set_option(SiteScope::Global, "hn.top", "limit", "9999", cx)
+    });
+    let (global_error, mono_error) = page.s.manager.read_with(&page.visual, |m, _| {
+        (
+            m.browser_ui.sites.global_error().map(str::to_owned),
+            m.browser_ui.sites.error().map(str::to_owned),
+        )
+    });
+    assert!(
+        global_error.is_some(),
+        "a limit over the maximum is refused"
+    );
+    assert!(mono_error.is_none(), "the Mono's page is not told");
+    assert!(page.on("global-sites-error"));
+    assert!(!rules::global_rules().options.contains_key("hn.top"));
+}

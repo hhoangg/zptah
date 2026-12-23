@@ -3,7 +3,8 @@ name: ios-core
 # The Rust core of the iOS app (ios/core): fmt, clippy -D warnings and tests on Linux. The Swift app and the
 # Apple-target builds need Xcode and run on the maintainer's Mac only (no macOS runners); see ios/README.md.
 # The tests read web/protocol/methods.json, web/protocol/vectors.json and the Noise vectors of the PWA, so a
-# protocol change re-runs them.
+# protocol change re-runs them. They also read the desktop's browser gate, whose payment card title the app
+# refuses to allow.
 on:
   push:
     branches: [main]
@@ -13,6 +14,7 @@ on:
       - "web/protocol/methods.json"
       - "web/protocol/vectors.json"
       - "web/app/src/link/fixtures/**"
+      - "crates/monocode-core/src/mono/browser/gate.rs"
       - ".github/workflows/ios-core.yml"
   pull_request:
     paths:
@@ -21,6 +23,7 @@ on:
       - "web/protocol/methods.json"
       - "web/protocol/vectors.json"
       - "web/app/src/link/fixtures/**"
+      - "crates/monocode-core/src/mono/browser/gate.rs"
       - ".github/workflows/ios-core.yml"
   workflow_dispatch:
 

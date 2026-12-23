@@ -472,9 +472,9 @@ describe("edit (F-78)", () => {
       expect(called("session.configure")).toHaveLength(1);
     });
 
-    it("offers no Full access, and says it is set on the computer", async () => {
+    it("offers no Full access on a desktop without monoFullAccess, and says it is set on the computer", async () => {
       const user = userEvent.setup();
-      mount(`/monos/${MONO}/profile/edit`);
+      mount(`/monos/${MONO}/profile/edit`, { capabilities: KNOWN_CAPABILITIES.filter((name) => name !== "monoFullAccess") });
       await user.click(await screen.findByRole("button", { name: "Access: Supervised" }));
       const menu = await screen.findByRole("menu");
       expect(within(menu).getAllByRole("menuitemradio")).toHaveLength(3);
@@ -647,6 +647,22 @@ describe("edit: heartbeat, messages from other Monos, browser and account", () =
     expect(screen.queryByRole("radiogroup", { name: "Heartbeat" })).toBeNull();
     expect(screen.queryByRole("switch", { name: "Messages from other Monos" })).toBeNull();
     expect(screen.queryByTestId("mono-browser-status")).toBeNull();
+    expect(screen.queryByTestId("mono-hard-rules")).toBeNull();
+  });
+
+  it("lists the desktop's hard rule read only, with how it is enforced", async () => {
+    withSettings({
+      browser: BROWSER,
+      hardRules: [{ id: "payments-ask", title: "Payments always ask.", enforced: "The browser asks before any payment." }],
+    });
+    mount(`/monos/${MONO}/profile/edit`, NO_BROWSER_SETUP);
+    const rules = await screen.findByTestId("mono-hard-rules");
+    expect(within(rules).getByText("Payments always ask.")).toBeInTheDocument();
+    expect(within(rules).getByText("The browser asks before any payment.")).toBeInTheDocument();
+    expect(rules).toHaveAccessibleName("Hard rule");
+    expect(within(rules).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(rules.closest("section")!).queryAllByRole("button")).toEqual([]);
+    expect(screen.queryByText(/password/i)).toBeNull();
   });
 
   it("sets an account for the sessions it starts from the desktop's list, by id", async () => {
@@ -694,7 +710,7 @@ describe("create Mono (F-75)", () => {
     await user.click(create);
     await waitFor(() => expect(router.state.location.pathname).toBe(`/d/${DESKTOP_ID}/monos/mono-created`));
     expect(called("mono.create")).toHaveLength(1);
-    expect(called("mono.update")[0]?.params).toEqual({ monoId: "mono-created", name: "Scout", mascot: "ghost", color: "#39c363" });
+    expect(called("mono.update")[0]?.params).toEqual({ monoId: "mono-created", name: "Scout", mascot: "ghost", color: "#39c363", addProject: "proj-alpha" });
   });
 
   it("is not offered to a read-only device", async () => {

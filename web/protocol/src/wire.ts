@@ -1,5 +1,5 @@
 // Leaf wire types shared by methods.ts, watch.ts and the WS-T stubs. Derived from
-// the real desktop code (crates/monocode-gpui/src/shell/mobile_host.rs, the mobile
+// the real desktop code (crates/zptah-shell/src/shell/mobile_host.rs, the mobile
 // app types in mobile/src/features/workspace/types.ts and models/types.ts).
 // Results are typed for the fields the web needs and stay open (looseObject) so
 // a newer desktop can add fields without breaking an older web build.

@@ -21,7 +21,6 @@ use monocode_core::mono::workflows::{
     },
     output::session_builtins,
     report::field_in_report,
-    validate::terminal_problems,
 };
 use monocode_core::provider::Kind;
 use monocode_core::store::native_model;
@@ -31,74 +30,14 @@ use super::inspector::*;
 impl Monos {
     // ---- how a session step runs ------------------------------------------------------------------
 
-    /// The `surface` (chat or terminal) and `mode` (auto or wait for me) of a session step, and
-    /// the built-in outputs it gets. Terminal is dimmed, with the reason under the control, when
-    /// the step cannot run in the provider's own CLI.
-    pub(super) fn board_session_how(
-        &mut self,
-        w: &Workflow,
-        node: &Node,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// The `mode` (auto or wait for me) of a session step, and the built-in outputs it gets.
+    pub(super) fn board_session_how(&mut self, node: &Node, cx: &mut Context<Self>) -> Div {
         let id = node.id.clone();
-        let NodeKind::Session {
-            harness,
-            model,
-            target,
-            ..
-        } = &node.kind
-        else {
+        let NodeKind::Session { target, .. } = &node.kind else {
             return div();
         };
-        let surface = node.kind.session_surface();
         let mode = node.kind.session_mode();
         let cloud = target.is_some();
-        let project = project_path(w, node);
-        let mut problems = terminal_problems(
-            project.as_deref(),
-            harness.as_deref(),
-            model.as_deref(),
-            cloud,
-            cfg!(windows),
-        );
-        // The harness the model rows show counts too: a step that names none runs on it.
-        let shown = self.board_model_state(node, cx).kind;
-        if harness.as_deref().is_none_or(str::is_empty)
-            && model.as_deref().is_none_or(str::is_empty)
-            && shown != Kind::Claude
-        {
-            problems.push(format!(
-                "A terminal step runs Claude only, but this step uses {}",
-                shown.label()
-            ));
-        }
-        let reason = problems.into_iter().next();
-        let blocked: &[&str] = if reason.is_some() { &["terminal"] } else { &[] };
-        let surface_id = id.clone();
-        let surface_control = crate::segmented::segmented_with(
-            "segmented",
-            "wf-surface",
-            "How the step runs",
-            if surface.is_terminal() {
-                "terminal"
-            } else {
-                "chat"
-            },
-            &[("chat", "Chat"), ("terminal", "Terminal")],
-            blocked,
-            cx,
-            move |this: &mut Self, picked, cx| {
-                this.board_node_edit(
-                    &surface_id,
-                    |n| {
-                        if let NodeKind::Session { surface, .. } = &mut n.kind {
-                            *surface = (picked == "terminal").then(|| "terminal".to_string());
-                        }
-                    },
-                    cx,
-                )
-            },
-        );
         let mode_id = id.clone();
         let mode_control = crate::segmented::segmented(
             "segmented",
@@ -123,7 +62,7 @@ impl Monos {
                 )
             },
         );
-        let builtins = session_builtins(surface, cloud).join(", ");
+        let builtins = session_builtins(cloud).join(", ");
         div()
             .flex()
             .flex_col()
@@ -133,16 +72,6 @@ impl Monos {
                     .flex()
                     .flex_col()
                     .gap_0p5()
-                    .child(property("Opens as", surface_control))
-                    .when_some(reason, |d, reason| {
-                        d.child(
-                            field_note(format!("Terminal is not available: {reason}"))
-                                .pl(px(FIELD_NOTE_INDENT))
-                                .id("wf-surface-reason")
-                                .debug_selector(|| "wf-surface-reason".into())
-                                .text_color(content(0.45)),
-                        )
-                    })
                     .child(property("Ends", mode_control))
                     .child(
                         field_note(if mode == SessionMode::WaitForMe {

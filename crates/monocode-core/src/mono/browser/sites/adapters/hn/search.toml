@@ -1,0 +1,37 @@
+schema = 1
+command = "hn.search"
+version = "1.0.0"
+summary = "Hacker News stories matching a search, most relevant first"
+origins = ["hn.algolia.com"]
+login = "none"
+channel = ["public"]
+required = ["id", "title"]
+
+[limit]
+default = 20
+max = 50
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,200}'
+description = "What to search for"
+
+[public]
+kind = "http"
+url = "https://hn.algolia.com/api/v1/search?query={query}&tags=story&hitsPerPage={limit}"
+select = "$.hits[*]"
+map = { id = "$.objectID", link = "$.url", score = "$.points", comments = "$.num_comments", created = "$.created_at" }
+
+[fields]
+id = "string"
+title = "string"
+link = "url"
+author = "string"
+score = "int"
+comments = "int"
+created = "datetime"
+
+[check]
+args = { query = "rust" }
+min_count = 3
+required = ["id", "title"]

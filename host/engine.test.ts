@@ -869,6 +869,22 @@ describe("headless session ownership", () => {
     expect(store.events(id, 100_000).snapshot?.session.id).toBe(id);
   });
 
+  it("keeps the app's Claude hooks switch on send and compact only as a boolean", () => {
+    const base = { commandId: "x", sessionId: "y" };
+    expect(
+      parseCommand({ ...base, type: "send", text: "hi", claudeHooks: false }),
+    ).toMatchObject({ claudeHooks: false });
+    expect(parseCommand({ ...base, type: "compact", claudeHooks: true })).toMatchObject(
+      { claudeHooks: true },
+    );
+    expect(parseCommand({ ...base, type: "send", text: "hi" })).not.toHaveProperty(
+      "claudeHooks",
+    );
+    expect(() =>
+      parseCommand({ ...base, type: "send", text: "hi", claudeHooks: "no" }),
+    ).toThrow("Invalid Claude hooks setting");
+  });
+
   it("validates untrusted commands before execution", () => {
     expect(() =>
       parseCommand({ type: "send", commandId: "x", sessionId: "y", text: "" }),

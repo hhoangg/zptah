@@ -146,10 +146,6 @@ struct TakenMessage {
     entrance: Option<Instant>,
 }
 pub enum MonoResponseAction {
-    Quote {
-        text: String,
-        window: gpui::AnyWindowHandle,
-    },
     Activity(usize),
     /// Retry or discard a message that was not sent.
     Queue {
@@ -243,6 +239,9 @@ pub enum Body {
         tail: bool,
         /// Its phase is still the live end of the turn.
         live: bool,
+        /// The call is a delegated agent run, parsed once when the row was built, so a later
+        /// patch can tell which old rows were pinned runs without parsing them again.
+        agent: bool,
     },
     Phase {
         title: String,
@@ -786,6 +785,9 @@ pub struct TranscriptView {
     returned_gate: Option<usize>,
     /// The store cursor for the turns above the loaded rows, if any.
     history_before: Option<i64>,
+    /// A patch started past the loaded rows and was dropped; the owner must
+    /// read the rows again from the store (`take_resync`).
+    resync_requested: bool,
     /// The store cursor for the turns just above the window, which older
     /// pages loaded here don't move: a paired phone pages from the window.
     window_before: Option<i64>,
@@ -1436,10 +1438,9 @@ impl TranscriptView {
                         "comment-add",
                         false,
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.emit(MonoResponseAction::Quote {
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.emit(ResponseRequest::QuoteSelection {
                             text: this.response_text(turn),
-                            window: window.window_handle(),
                         })
                     })),
                 );
@@ -2864,6 +2865,7 @@ impl TranscriptView {
             cloud_move: None,
             returned_gate: None,
             history_before: None,
+            resync_requested: false,
             window_before: None,
             history_pager: None,
             history_failed: false,
@@ -3352,6 +3354,11 @@ impl TranscriptView {
         self.patch_view(self.source.len(), submitted.rows, cx);
     }
 
+    /// Whether a patch was dropped because it skipped rows; clears the flag.
+    pub fn take_resync(&mut self) -> bool {
+        std::mem::take(&mut self.resync_requested)
+    }
+
     /// Patch the store's window from `start`, a row of `source_rows`.
     pub fn patch(&mut self, start: usize, rows: Vec<Row>, cx: &mut Context<Self>) {
         self.patch_view(self.base + start, rows, cx);
@@ -3396,10 +3403,16 @@ impl TranscriptView {
         if rows.is_empty() {
             return;
         }
-        assert!(
-            start <= self.source.len(),
-            "transcript patches must be contiguous"
-        );
+        if start > self.source.len() {
+            // The store holds rows this view never received. Applying the
+            // patch would leave a hole, so drop it and ask the owner to reload.
+            log::warn!(
+                "dropping a non-contiguous transcript patch at row {start} of {} loaded rows",
+                self.source.len()
+            );
+            self.resync_requested = true;
+            return;
+        }
         let measured = patch_perf::begin(start, &rows, self.streaming);
         let known = self.source.len();
         // The provider appends into the last storage row and adds continuation
@@ -3712,19 +3725,14 @@ impl TranscriptView {
                 row.role == "tool"
                     && row.first
                     && *self.tool_agents.entry(at).or_insert_with(|| {
-                        patch_perf::parse(patch_perf::Site::Agent, &row.text).is_ok_and(|call| {
-                            matches!(patch_perf::panel(patch_perf::Site::Agent, &call), Some(Panel::Agent(_)))
-                        })
+                        patch_perf::parse_cached(patch_perf::Site::Agent, &row.text)
+                            .is_ok_and(|parsed| matches!(parsed.panel, Some(Panel::Agent(_))))
                     })
             }) || self.rows.iter().any(|row| {
                 self.messages
                     .get(row.message)
                     .is_some_and(|message| message.turn == current_turn)
-                    && matches!(
-                        &row.body,
-                        Body::Tool { call, .. }
-                            if matches!(patch_perf::panel(patch_perf::Site::Agent, call), Some(Panel::Agent(_)))
-                    )
+                    && matches!(&row.body, Body::Tool { agent: true, .. })
             }))
         {
             // Pinned runs sit below the fold's work rather than at their
@@ -4106,8 +4114,10 @@ impl TranscriptView {
                 }
                 // WorkFoldLine puts earlier commentary and work behind its receipt.
             } else if role == "tool"
-                && let Ok(tool) = patch_perf::parse(patch_perf::Site::Row, &text)
+                && let Ok(parsed) = patch_perf::parse_cached(patch_perf::Site::Row, &text)
             {
+                let tool = (*parsed.call).clone();
+                let agent = matches!(parsed.panel, Some(Panel::Agent(_)));
                 self.rows.push(UiRow {
                     key: (0, 0),
                     body: Body::Tool {
@@ -4115,6 +4125,7 @@ impl TranscriptView {
                         group: phase.filter(|_| grouped).map(|group| group.start),
                         tail: phase.is_none_or(|group| group.last == at),
                         live: active,
+                        agent,
                     },
                     message,
                     first: false,
@@ -5839,6 +5850,7 @@ impl TranscriptView {
                 group,
                 tail,
                 live,
+                ..
             } => {
                 // A lone step leads with the spinner its phase header shows once
                 // a second step joins it. It keeps spinning after it settles,
@@ -7114,6 +7126,84 @@ mod scroll_tests {
     #[gpui::test]
     fn streaming_text_reuses_the_pinned_agent(cx: &mut TestAppContext) {
         stable_reply_after_tools(cx, true);
+    }
+
+    /// A streaming update rebuilds the turn it lands in. The tool rows of that turn were
+    /// parsed from JSON again each time, which froze the window on a turn with thousands.
+    #[gpui::test]
+    fn rebuilding_a_turn_does_not_parse_its_unchanged_tool_rows_again(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let view = cx.new(|_| TranscriptView::new());
+        view.update(cx, |view, cx| {
+            view.streaming(true, cx);
+            let tool = |name: &str| {
+                let mut call = ToolCall::new(name, name);
+                call.input = format!("{{\"command\":\"{name}\"}}");
+                call.output = "Output. ".repeat(200);
+                call.state = ToolState::Completed;
+                row("tool", &serde_json::to_string(&call).unwrap())
+            };
+            let tools: Vec<_> = (0..6)
+                .map(|i| tool(&format!("ParseCacheProbe{i}")))
+                .collect();
+            let source = |prompt: &str| {
+                let mut source = vec![row("user", prompt)];
+                source.extend(tools.iter().cloned());
+                source.push(row("assistant", "Working on it."));
+                source
+            };
+            view.patch(0, source("Inspect"), cx);
+            assert!(patch_perf::last().tool_parses() > 0);
+            // A change at the prompt rebuilds every row of the turn.
+            view.patch(0, source("Inspect again"), cx);
+            let patch = patch_perf::last();
+            assert_eq!(patch.source_start, 0, "{patch:?}");
+            assert_eq!(patch.tool_parses(), 0, "{patch:?}");
+            assert_eq!(view.source.len(), tools.len() + 2);
+        })
+    }
+
+    /// The old rows decide whether a patch must rebuild the whole turn: a patch that replaces
+    /// a pinned agent run with an ordinary tool still has to reorder what the run pinned.
+    #[gpui::test]
+    fn replacing_a_pinned_agent_run_rebuilds_the_turn_like_a_full_rebuild(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let view = cx.new(|_| TranscriptView::new());
+        view.update(cx, |view, cx| {
+            view.streaming(true, cx);
+            let tool = |name: &str| {
+                let mut call = ToolCall::new(name, name);
+                call.input = "{}".into();
+                call.output = "Output. ".repeat(100);
+                call.state = ToolState::Completed;
+                row("tool", &serde_json::to_string(&call).unwrap())
+            };
+            let source = vec![
+                row("user", "Inspect"),
+                tool("Read"),
+                tool("Agent"),
+                tool("Grep"),
+                row("assistant", "Working."),
+            ];
+            view.patch(0, source, cx);
+            assert!(
+                view.rows
+                    .iter()
+                    .any(|r| matches!(&r.body, Body::Tool { agent: true, .. }))
+            );
+            // The agent row becomes an ordinary call.
+            view.patch(2, vec![tool("Glob")], cx);
+            assert!(
+                !view
+                    .rows
+                    .iter()
+                    .any(|r| matches!(&r.body, Body::Tool { agent: true, .. }))
+            );
+            let incremental: Vec<_> = view.rows.iter().map(|r| r.key).collect();
+            view.rebuild(0, cx);
+            let full: Vec<_> = view.rows.iter().map(|r| r.key).collect();
+            assert_eq!(incremental, full);
+        })
     }
 
     #[gpui::test]

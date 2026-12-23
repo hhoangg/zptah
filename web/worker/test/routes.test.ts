@@ -31,6 +31,7 @@ const ANONYMOUS_ANSWERS = new Map<string, { status: number; code?: string }>([
   ["POST /api/desktop/grants/:deviceId/terminal-ticket", { status: 401, code: "unauthorized" }],
   ["POST /api/desktop/grants/:deviceId/mono-reset-ticket", { status: 401, code: "unauthorized" }],
   ["POST /api/desktop/grants/:deviceId/mono-browser-ticket", { status: 401, code: "unauthorized" }],
+  ["POST /api/desktop/grants/:deviceId/approve-ticket", { status: 401, code: "unauthorized" }],
   ["GET /api/desktop/peers", { status: 401, code: "unauthorized" }],
   ["POST /api/desktop/peers/:peerId/claim", { status: 401, code: "unauthorized" }],
   ["POST /api/desktop/peers/:peerId/state", { status: 401, code: "unauthorized" }],

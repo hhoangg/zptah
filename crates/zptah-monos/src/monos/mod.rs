@@ -4,9 +4,12 @@ pub mod ask_sweep;
 pub use zptah_base::avatar;
 pub mod browser_approval;
 pub mod browser_ardia;
+pub mod browser_sites;
+pub mod browser_trusted;
 pub mod browser_ui;
 pub mod cards;
 mod changes;
+mod checkpoint_flow;
 pub mod chief;
 pub mod chief_commands;
 pub mod chief_desktops_ui;
@@ -33,6 +36,8 @@ pub mod host;
 pub mod hotkeys;
 #[allow(unused_imports)]
 pub(crate) use zptah_widgets::{color_picker, html};
+mod action_log_ui;
+mod board_ui;
 mod memory_ui;
 mod mobile;
 mod mobile_browser;
@@ -47,9 +52,12 @@ pub mod peer_machines;
 pub mod peer_overview;
 pub mod peer_primary;
 mod peer_queue;
+mod playbook_ui;
+mod quick_actions_ui;
 pub mod reset;
 pub mod scheduler;
 mod search;
+pub mod settings_pages;
 pub mod shell_access;
 #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
 mod status;
@@ -88,6 +96,9 @@ use std::{
 };
 pub struct Changed;
 pub struct TabOpened(pub String);
+/// The user asked, in a Mono's chat, for a new session that carries a summary of it. The shell
+/// creates the session (the same path as a response's Handoff).
+pub struct TransferRequested(pub zptah_base::response_actions::Transfer);
 pub struct ShowDetails(pub String);
 /// A workflow run page asked to open a session the run used (its id).
 pub struct OpenWorkflowSession(pub i64);
@@ -96,7 +107,7 @@ pub struct OpenWorkflowSession(pub i64);
 pub struct OpenWorkflowTerminal(pub String);
 /// "Ask Mono to build a workflow" picked a Mono (its id): open it and start the sentence.
 pub struct AskMonoForWorkflow(pub String);
-/// The event inspector's Connect link: open Settings > Inbox.
+/// The event inspector's Connect link: open Settings > Integrations.
 pub struct OpenInboxSettings;
 /// The event inspector is shown and does not know yet which sources are connected: the shell
 /// starts the Inbox, whose connections and items it then pushes in.
@@ -132,7 +143,7 @@ pub struct OverviewChrome {
     active: Option<String>,
     tab: OverviewTab,
     routed: bool,
-    counts: (usize, usize, usize, usize),
+    counts: (usize, usize, usize, usize, usize),
 }
 pub struct RunningHabit {
     pub mono: String,
@@ -241,6 +252,10 @@ pub struct Monos {
     memory_edit: Option<String>,
     pub memory_adding: bool,
     memory_pending: HashSet<String>,
+    /// How often each fact of the open Mono's memory was recalled (`memory::facts`).
+    pub memory_uses: mono::memory::facts::Uses,
+    board: board_ui::BoardUi,
+    action_log: action_log_ui::ActionLogUi,
     field_blurs: HashSet<gpui::EntityId>,
     file_versions: HashMap<String, (String, String)>,
     saving_files: HashSet<String>,
@@ -314,6 +329,9 @@ pub struct Monos {
     pub dock_panel: Option<gpui::WindowHandle<floating::Floating>>,
     /// The dock panel's window is being made (its creation is deferred).
     dock_panel_opening: bool,
+    /// The last place the dock asked for, for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) last_dock_placement: Option<DockPlacement>,
     /// The last seat asked for while it was being made.
     dock_panel_request: Option<(String, DockPlacement)>,
     /// What the sessions the Monos started tell the dock, kept current by the tick.
@@ -326,6 +344,29 @@ pub struct Monos {
     #[cfg(any(test, feature = "test-support"))]
     pub dispatch_limit: Option<usize>,
     pub inflight: HashMap<String, Message>,
+    /// Per Mono, whether its chat was already asked for a checkpoint at this climb toward
+    /// compaction (memory only: a restart may ask once more).
+    checkpoint_triggers: HashMap<String, mono::checkpoint::Trigger>,
+    /// Per Mono, the hash of CHECKPOINT.md when the Mono was last asked to rewrite it. If the
+    /// conversation is compacted and the hash is still the same, the app saves a mechanical
+    /// brief (`checkpoint::with_fallback`).
+    checkpoint_asks: HashMap<String, String>,
+    /// Per Mono, the hash of CHECKPOINT.md as last seen when nothing asked for a rewrite (the
+    /// first look, or the last compaction): if the chat is compacted and the file still has it,
+    /// the Mono did not write a checkpoint since and the app saves its own.
+    checkpoint_seen: HashMap<String, String>,
+    /// Per Mono, how many finished compactions its chat showed at the last look.
+    compactions_seen: HashMap<String, usize>,
+    /// Monos whose Compact now is under way, and which step it is at.
+    compacts: HashMap<String, checkpoint_flow::CompactPhase>,
+    /// Per Mono, which Compact now run is under way (its token). The 60 s timer of an earlier
+    /// run does nothing to a later one.
+    compact_runs: HashMap<String, u64>,
+    /// The token the next Compact now run gets.
+    compact_run_seq: u64,
+    /// Monos whose Compact now found the chat busy once the wait was over: the compaction
+    /// starts when the chat is idle.
+    compact_deferred: HashSet<String>,
     /// Each chat's provider, model and account as last seen: a change retries the user's
     /// failed messages on the new route (see `route_observed`).
     pub routes: HashMap<String, crate::conversation::MonoRoute>,
@@ -340,6 +381,12 @@ pub struct Monos {
     session_filter_anchor: AnchorSlot,
     pub app_results: HashMap<(i64, String), (String, Result<serde_json::Value, String>)>,
     app_pending: HashSet<(i64, String)>,
+    /// The audit row of each running call that changes something, written when it finishes
+    /// (`mono::action_log`).
+    audit_drafts: HashMap<(i64, String), monocode_core::mono::action_log::Entry>,
+    quick_error: Option<String>,
+    /// Settings > Actions: the action being edited (`None`: a new one).
+    quick_editing: Option<String>,
     /// What the workflows.* actions and the workflow runner tell each other. The actions read
     /// `is_running` and call `request_check_now`, which rings the waker `start_workflow_checks`
     /// installed, so a `run`, `stop` or `resumeRun` request is acted on at once; the runner calls
@@ -361,6 +408,7 @@ pub struct Monos {
 }
 impl EventEmitter<Changed> for Monos {}
 impl EventEmitter<TabOpened> for Monos {}
+impl EventEmitter<TransferRequested> for Monos {}
 impl EventEmitter<ShowDetails> for Monos {}
 impl EventEmitter<OpenWorkflowSession> for Monos {}
 impl EventEmitter<OpenWorkflowTerminal> for Monos {}
@@ -785,6 +833,9 @@ impl Monos {
             memory_edit: None,
             memory_adding: false,
             memory_pending: HashSet::new(),
+            memory_uses: Default::default(),
+            board: board_ui::BoardUi::default(),
+            action_log: action_log_ui::ActionLogUi::default(),
             field_blurs: HashSet::new(),
             file_versions: HashMap::new(),
             saving_files: HashSet::new(),
@@ -836,6 +887,8 @@ impl Monos {
             failed_seen: Default::default(),
             dock_panel: None,
             dock_panel_opening: false,
+            #[cfg(any(test, feature = "test-support"))]
+            last_dock_placement: None,
             dock_panel_request: None,
             dock_launch: Default::default(),
             dock_main_display: None,
@@ -844,6 +897,14 @@ impl Monos {
             #[cfg(any(test, feature = "test-support"))]
             dispatch_limit: None,
             inflight: HashMap::new(),
+            checkpoint_triggers: HashMap::new(),
+            checkpoint_asks: HashMap::new(),
+            checkpoint_seen: HashMap::new(),
+            compactions_seen: HashMap::new(),
+            compacts: HashMap::new(),
+            compact_runs: HashMap::new(),
+            compact_run_seq: 0,
+            compact_deferred: HashSet::new(),
             routes: HashMap::new(),
             peer: peer_primary::PeerPrimary::load(&store_for_peers),
             peer_push: peer_exec::PeerPushState::default(),
@@ -853,6 +914,9 @@ impl Monos {
             session_filter_anchor: AnchorSlot::default(),
             app_results: HashMap::new(),
             app_pending: HashSet::new(),
+            audit_drafts: HashMap::new(),
+            quick_editing: None,
+            quick_error: None,
             workflow_signals: signals.clone(),
             workflows: crate::workflows::WorkflowRunner::new(signals),
             workflows_entity: None,
@@ -863,6 +927,8 @@ impl Monos {
         };
         this.watch_emoji_library(cx);
         this.sweep_asks(cx);
+        this.browser_sites_load();
+        this.browser_trusted_load();
         this.browser_approval_start(cx);
         if let Some(rx) = rx {
             this._bridge_task = Some(cx.spawn(async move |this, cx| {
@@ -965,8 +1031,9 @@ impl Monos {
         }
     }
     pub fn overview_chrome(&self) -> OverviewChrome {
-        let counts = self.current().map_or((0, 0, 0, 0), |mono| {
+        let counts = self.current().map_or((0, 0, 0, 0, 0), |mono| {
             (
+                self.board.open_count(&mono.id),
                 mono.launches.len(),
                 mono.documents.len(),
                 self.habits.len(),
@@ -1084,6 +1151,39 @@ impl Monos {
         attachments: Vec<String>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        self.send_as_user(id, text, attachments, cx).map(|_| ())
+    }
+    /// A message from outside the app (a Slack reply in a thread the Mono watches), queued in
+    /// Mono `id`'s chat as an app message. The outbox is saved, so it survives a restart.
+    pub fn deliver_external(
+        &mut self,
+        id: &str,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.enqueue(id, text, Vec::new(), true, cx)
+            .map(drop)
+            .ok_or_else(|| "Mono is no longer available".to_owned())
+    }
+    /// Queues `text` in Mono `id`'s chat as the user's message; the id of the message.
+    pub(crate) fn send_as_user(
+        &mut self,
+        id: &str,
+        text: String,
+        attachments: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        self.send_as_user_with(id, mono::new_id(), text, attachments, cx)
+    }
+    /// [`Self::send_as_user`] under a message id the caller chose.
+    pub(crate) fn send_as_user_with(
+        &mut self,
+        id: &str,
+        message_id: String,
+        text: String,
+        attachments: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
         if self.roster.get(id).is_none() {
             return Err("Mono is no longer available".into());
         }
@@ -1095,8 +1195,8 @@ impl Monos {
         }
         self.retry_held(id);
         self.ensure_chat(id, cx);
-        self.enqueue(id, text, attachments, false, cx);
-        Ok(())
+        self.enqueue_with(id, message_id, text, attachments, false, cx)
+            .ok_or_else(|| "Mono is no longer available".into())
     }
     /// Clears the error of the user's failed messages, which hold back every later one (see
     /// `next_message`), as Retry does. Failed reports do not hold anything back and keep theirs.
@@ -1327,6 +1427,19 @@ impl Monos {
                 let source = id.clone();
                 this.observations.push(cx.subscribe(
                     &view,
+                    move |this, _, _: &crate::conversation::CompactRequested, cx| {
+                        let _ = this.request_compact(&source, cx);
+                    },
+                ));
+                this.observations.push(cx.subscribe(
+                    &view,
+                    |_, _, transfer: &zptah_base::response_actions::Transfer, cx| {
+                        cx.emit(TransferRequested(transfer.clone()));
+                    },
+                ));
+                let source = id.clone();
+                this.observations.push(cx.subscribe(
+                    &view,
                     move |this, _, event: &MonoSubmitted, cx| {
                         this.enqueue(
                             &source,
@@ -1391,7 +1504,6 @@ impl Monos {
                     },
                 ));
                 let transcript = view.read(cx).transcript.clone();
-                let target = view.clone();
                 let source = id.clone();
                 this.observations.push(cx.subscribe(
                     &transcript,
@@ -1406,17 +1518,6 @@ impl Monos {
                             this.route = None;
                             this.overview_tab = OverviewTab::Activity;
                             cx.notify();
-                        }
-                        crate::transcript::MonoResponseAction::Quote { text, window } => {
-                            let target = target.clone();
-                            let text = text.clone();
-                            let handle = *window;
-                            let app: &mut App = cx;
-                            app.defer(move |cx| {
-                                let _ = handle.update(cx, |_, window, cx| {
-                                    target.update(cx, |v, cx| v.mono_quote(&text, window, cx))
-                                });
-                            });
                         }
                     },
                 ));
@@ -1823,8 +1924,14 @@ impl Monos {
             }
             self.check_completions(cx);
             self.reload_files(id, cx);
+            self.ask_for_checkpoint(id, cx);
         }
         self.dispatch(id, cx);
+        if finished {
+            // After `dispatch`, which drops the delivered checkpoint request from the outbox.
+            self.compact_finished(id, cx);
+            self.run_pending_compact(id, false, cx);
+        }
         self.changed(cx);
     }
     pub fn open(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1839,6 +1946,9 @@ impl Monos {
             self.route = None;
             self.details.update(cx, |details, cx| details.reset(cx));
             self.fields.retain(|k, _| k.starts_with("file:"));
+            // The Actions form and its error belong to the Mono they were opened for.
+            self.quick_editing = None;
+            self.quick_error = None;
             self.files = None;
             self.activity_turn = None;
             self.memory_adding = false;
@@ -1927,7 +2037,7 @@ impl Monos {
         window.focus(&self.settings_focus, cx);
         self.changed(cx);
     }
-    fn reload_files(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn reload_files(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.active.as_deref() != Some(id) {
             return;
         }
@@ -1942,6 +2052,7 @@ impl Monos {
             Ok::<_, String>((
                 mono::load_files(&root, &mono)?,
                 habits::load(&root, &mono.id)?,
+                mono::memory::facts::track(&root, &mono.id, &mono::memory::date()),
             ))
         });
         cx.spawn(async move |this, cx| {
@@ -1949,8 +2060,9 @@ impl Monos {
             let _ = this.update(cx, |this, cx| {
                 if this.active.as_deref() == Some(&id) && this.file_load_revision == revision {
                     match result {
-                        Ok((files, habits)) => {
+                        Ok((files, habits, uses)) => {
                             this.files = Some(files);
+                            this.memory_uses = uses;
                             this.habits = habits;
                             // The app's own workflows.* actions save through here too.
                             if this.workflows_requested() {
@@ -1987,7 +2099,7 @@ impl Monos {
             .roster
             .monos
             .iter()
-            .filter(|m| !m.hidden && project.as_ref().is_none_or(|p| m.works_on(p)))
+            .filter(|m| !m.hidden && project.as_ref().is_none_or(|p| m.listed_under(p)))
             .cloned()
             .collect();
         self.rail_ids = roster.iter().map(|m| m.id.clone()).collect();
@@ -2282,7 +2394,7 @@ impl Monos {
             .roster
             .monos
             .iter()
-            .filter(|m| m.hidden && project.is_none_or(|p| m.works_on(p)))
+            .filter(|m| m.hidden && project.is_none_or(|p| m.listed_under(p)))
             .cloned()
             .collect();
         if compact || hidden.is_empty() {

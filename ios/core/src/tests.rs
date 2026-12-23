@@ -1,9 +1,13 @@
 //! Linux-runnable tests: the shared protocol vectors (web/protocol/vectors.json), the published Noise IK
 //! vectors the PWA and desktop also use, and a full link session against a fake desktop built on snow.
 
-use crate::client::{close_action, origin_of, relay_url, CloseAction};
+use crate::client::{
+    close_action, origin_of, relay_url, run, CloseAction, Command, Config, Listener, Pacer, Status,
+    PACE_BYTES_PER_SECOND,
+};
 use crate::ffi::{
-    check_desktop_pin, parse_deep_link, workspace_alerts, AlertKind, DeepLink, PinCheck, Transcript,
+    approval_can_allow, check_desktop_pin, parse_deep_link, workspace_alerts, AlertKind, DeepLink,
+    PinCheck, Transcript, PAYMENT_APPROVAL_TITLE,
 };
 use crate::frame::{bytes_to_uuid, decode_frame, encode_frame, uuid_to_bytes, FrameType};
 use crate::methods;
@@ -14,7 +18,7 @@ use crate::plaintext::{
 };
 use crate::session::{EndReason, Event, LinkSession, RequestFailure, SessionKeys};
 use serde_json::{json, Value};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 const VECTORS: &str = include_str!("../../../web/protocol/vectors.json");
@@ -850,4 +854,176 @@ fn relay_urls_and_origins() {
         origin_of("https://zptah.app/app/x").unwrap(),
         "https://zptah.app"
     );
+}
+
+#[test]
+fn rids_are_not_reused_by_a_later_session() {
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..2 {
+        let (mut session, mut desktop, _) = start_pair(json!({ "proto": 1 }));
+        feed(&mut session, desktop.send(&confirmed()));
+        for method in ["conversation.watch", "workspace.list"] {
+            let (rid, _) = session.request(method, json!({}), Instant::now()).unwrap();
+            assert!(seen.insert(rid), "rid {rid} was used before");
+        }
+    }
+}
+
+struct Statuses(tokio::sync::mpsc::UnboundedSender<Status>);
+
+impl Listener for Statuses {
+    fn on_status(&self, status: Status) {
+        let _ = self.0.send(status);
+    }
+    fn on_state(&self, _: Value) {}
+    fn on_watch_frame(&self, _: u32, _: Value) {}
+    fn on_watch_closed(&self, _: u32, _: Option<RequestFailure>) {}
+    fn on_presence(&self, _: bool) {}
+}
+
+/// The real driver against a local relay that drops the socket once: the reopened watch gets a new rid.
+#[tokio::test]
+async fn a_watch_reopened_after_a_reconnect_gets_a_new_rid() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let (desktop_private, desktop_public) = generate_keypair();
+    let (device_private, _) = generate_keypair();
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = server.local_addr().unwrap().port();
+    let relay = tokio::spawn(async move {
+        let mut rids = Vec::new();
+        for _ in 0..2 {
+            let (stream, _) = server.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut desktop = FakeDesktop::new(&desktop_private);
+            let Some(Ok(Message::Binary(hs1))) = ws.next().await else {
+                panic!("no HS1");
+            };
+            let (_, hs2) = desktop.accept(&hs1, json!({ "proto": 1 }));
+            ws.send(Message::Binary(hs2.into())).await.unwrap();
+            for frame in desktop.send(&confirmed()) {
+                ws.send(Message::Binary(frame.into())).await.unwrap();
+            }
+            let Some(Ok(Message::Binary(watch))) = ws.next().await else {
+                panic!("no watch request");
+            };
+            let rid = desktop.receive(&[watch.to_vec()])[0]["rid"].clone();
+            rids.push(rid.clone());
+            for frame in desktop.send(&json!({ "rid": rid, "ok": true, "watching": true })) {
+                ws.send(Message::Binary(frame.into())).await.unwrap();
+            }
+            // 1001: the relay goes away, the device reconnects at once.
+            let close = CloseFrame {
+                code: CloseCode::Away,
+                reason: "".into(),
+            };
+            ws.close(Some(close)).await.unwrap();
+            while let Some(Ok(_)) = ws.next().await {}
+        }
+        rids
+    });
+
+    let config = Config {
+        base_url: format!("http://127.0.0.1:{port}"),
+        desktop_id: DESKTOP_ID.into(),
+        device_id: DEVICE_ID.into(),
+        channel: 1,
+        desktop_public_key: desktop_public,
+        device_private_key: Zeroizing::new(device_private.to_vec()),
+        device_name: "zptah iOS".into(),
+        user_agent: "zptah-ios/0.1".into(),
+        session_cookie: Zeroizing::new("test-cookie".into()),
+    };
+    let (status_tx, mut statuses) = tokio::sync::mpsc::unbounded_channel();
+    let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = tokio::spawn(run(
+        config,
+        std::sync::Arc::new(Statuses(status_tx)),
+        command_rx,
+    ));
+    let mut rids = Vec::new();
+    while rids.len() < 2 {
+        let status = tokio::time::timeout(Duration::from_secs(20), statuses.recv())
+            .await
+            .expect("a status")
+            .expect("the client runs");
+        if matches!(status, Status::Confirmed { .. }) {
+            let (reply, answer) = tokio::sync::oneshot::channel();
+            let watch = Command::Watch {
+                method: "conversation.watch".into(),
+                params: json!({ "conversationId": "c1" }),
+                reply,
+            };
+            assert!(commands.send(watch).is_ok());
+            rids.push(answer.await.unwrap().unwrap());
+        }
+    }
+    let sent = relay.await.unwrap();
+    assert_eq!(sent, vec![json!(rids[0]), json!(rids[1])]);
+    assert_ne!(rids[0], rids[1]);
+    assert!(commands.send(Command::Close).is_ok());
+    client.await.unwrap();
+}
+
+#[test]
+fn outgoing_frames_are_paced_under_the_relay_quota() {
+    let start = Instant::now();
+    let mut pacer = Pacer::new(start);
+    assert_eq!(pacer.pop(start), Err(None));
+    // An 8 MiB message is 129 frames: never more than the quota's rate plus one bucket.
+    let frames: Vec<Vec<u8>> = (0..129u8).map(|i| vec![i; 65_535]).collect();
+    pacer.push(frames.clone());
+    assert!(pacer.delay() > Duration::from_secs(7));
+    let (mut now, mut sent) = (start, Vec::new());
+    loop {
+        match pacer.pop(now) {
+            Ok(frame) => {
+                sent.push(frame);
+                let elapsed = now.duration_since(start).as_secs_f64();
+                let allowed = PACE_BYTES_PER_SECOND * (elapsed + 1.0) + 1.0;
+                assert!(
+                    (sent.len() * 65_535) as f64 <= allowed,
+                    "too fast at {elapsed}s"
+                );
+            }
+            Err(Some(wait)) => now += wait,
+            Err(None) => break,
+        }
+    }
+    assert_eq!(sent, frames, "nothing lost or reordered");
+
+    // Small frames: the burst, then the message rate.
+    let mut pacer = Pacer::new(start);
+    pacer.push(vec![vec![0]; 100]);
+    assert_eq!(std::iter::from_fn(|| pacer.pop(start).ok()).count(), 90);
+    let second = start + Duration::from_secs(1);
+    assert_eq!(std::iter::from_fn(|| pacer.pop(second).ok()).count(), 10);
+}
+
+#[test]
+fn allow_is_offered_only_where_the_desktop_leaves_it() {
+    let can = |approval: Value| approval_can_allow(approval.to_string());
+    let plain =
+        json!({ "requestId": "r1", "label": "Run a command", "detail": "ls", "truncated": false });
+    assert!(can(plain.clone()));
+    let with = |key: &str, value: Value| {
+        let mut approval = plain.clone();
+        approval[key] = value;
+        approval
+    };
+    assert!(!can(with("truncated", json!(true))));
+    assert!(!can(with("answerable", json!(false))));
+    assert!(!can(with("label", json!(PAYMENT_APPROVAL_TITLE))));
+    assert!(!can(with("requestId", json!(7))));
+    assert!(!approval_can_allow("not json".into()));
+}
+
+/// A desktop rename of the payment card must fail here, not silently let a phone allow a payment.
+#[test]
+fn the_payment_title_is_the_desktops() {
+    let gate = include_str!("../../../crates/monocode-core/src/mono/browser/gate.rs");
+    let line = format!("Category::Payment => \"{PAYMENT_APPROVAL_TITLE}\"");
+    assert!(gate.contains(&line));
 }

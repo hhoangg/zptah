@@ -700,7 +700,7 @@ impl Monos {
                 );
                 let variables = self.board_variables(w, &id, BoardField::Prompt(id.clone()), cx);
                 let outputs = self.board_outputs(&id, output, window, cx);
-                let how = self.board_session_how(w, node, cx);
+                let how = self.board_session_how(node, cx);
                 let policy = self.board_session_policy(w, node, cx);
                 let warnings = self.board_node_warnings(&id);
                 div()

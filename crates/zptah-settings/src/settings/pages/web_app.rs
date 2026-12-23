@@ -1,4 +1,4 @@
-//! Settings > Connections > Web app: pairing with the web server, the
+//! Settings > Devices > Web app: pairing with the web server, the
 //! devices that use it and the requests that wait for the user.
 mod confirm;
 pub(in crate::settings) mod devices;
@@ -164,9 +164,9 @@ impl SettingsView {
         }
     }
 
-    /// Settings > Connections > Web app, with one device's row expanded.
+    /// Settings > Devices > Web app, with one device's row expanded.
     pub fn show_web_device(&mut self, device_id: String, cx: &mut Context<Self>) {
-        self.select_section(crate::settings::Section::Connections, cx);
+        self.select_section(crate::settings::Section::Devices, cx);
         self.web_app.expanded = Some(device_id);
         cx.notify();
     }
@@ -380,13 +380,6 @@ impl SettingsView {
                 flags.show_push_content,
                 WebPolicyFlag::PushContent,
             ),
-            (
-                "web-policy-browser-setup",
-                "Allow browser setup from the web",
-                "Lets control devices turn on a Mono's browser, choose its profile, raise its trust level and change its sites, each time after confirming with a passkey. Turning a browser off or lowering it never needs this. Off by default",
-                flags.remote_browser_setup,
-                WebPolicyFlag::BrowserSetup,
-            ),
         ];
         let rows = rows
             .into_iter()
@@ -420,6 +413,7 @@ impl SettingsView {
     fn web_app_header(&self) -> AnyElement {
         div()
             .relative()
+            .child(self.reveal_probe("web-app"))
             .mt_10()
             .pt_8()
             .border_t_1()

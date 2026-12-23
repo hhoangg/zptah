@@ -895,3 +895,69 @@ fn an_incomplete_credential_index_drops_the_instructions_and_says_so() {
         .iter()
         .any(|w| w.contains("your instructions were not sent")));
 }
+
+#[test]
+fn credentials_in_args_become_references_and_never_enter_the_tar() {
+    const ARG_FLAG: &str = concat!("fake-flag-", "FFFF6666");
+    const ARG_EQ: &str = concat!("fake-eq-", "GGGG7777");
+    const ARG_ENV: &str = concat!("fake-env-", "HHHH8888");
+    const ARG_BEARER: &str = concat!("fake-bearer-", "IIII9999");
+    let env = env();
+    servers(
+        &env,
+        json!({
+            "tool": {"command": "npx", "args": [
+                "-y", "@scope/pkg",
+                "--token", ARG_FLAG,
+                format!("--api-key={ARG_EQ}"),
+                format!("GITHUB_PERSONAL_ACCESS_TOKEN={ARG_ENV}"),
+                "--header", format!("Authorization: Bearer {ARG_BEARER}"),
+                "--max-tokens", "4096",
+                "--token-file", "/tmp/x",
+                "--password", "${PW}",
+            ]},
+        }),
+    );
+    let packed = pack_env(&env, &all_present());
+    let bytes = std::fs::read(packed.file.path()).unwrap();
+    for secret in [ARG_FLAG, ARG_EQ, ARG_ENV, ARG_BEARER] {
+        assert!(!contains(&bytes, secret), "{secret} is in the tar");
+    }
+    let args = mcp_json(&packed)["mcpServers"]["tool"]["args"].clone();
+    assert_eq!(
+        args,
+        json!([
+            "-y",
+            "@scope/pkg",
+            "--token",
+            "${MONOPTAH_KIT_TOOL_ARG_4}",
+            "--api-key=${MONOPTAH_KIT_TOOL_ARG_5}",
+            "GITHUB_PERSONAL_ACCESS_TOKEN=${MONOPTAH_KIT_TOOL_ARG_6}",
+            "--header",
+            "Authorization: Bearer ${MONOPTAH_KIT_TOOL_ARG_8}",
+            "--max-tokens",
+            "4096",
+            "--token-file",
+            "/tmp/x",
+            "--password",
+            "${PW}",
+        ])
+    );
+    let secrets: BTreeMap<_, _> = packed
+        .secrets
+        .iter()
+        .map(|(n, v)| (n.clone(), v.as_str().to_owned()))
+        .collect();
+    assert_eq!(secrets.len(), 4);
+    assert_eq!(secrets["MONOPTAH_KIT_TOOL_ARG_4"], ARG_FLAG);
+    assert_eq!(secrets["MONOPTAH_KIT_TOOL_ARG_5"], ARG_EQ);
+    assert_eq!(secrets["MONOPTAH_KIT_TOOL_ARG_6"], ARG_ENV);
+    assert_eq!(secrets["MONOPTAH_KIT_TOOL_ARG_8"], ARG_BEARER);
+    let debug = format!(
+        "{packed:?} {:?}",
+        build_inventory(&env.roots, Workspace::Codespace)
+    );
+    for secret in [ARG_FLAG, ARG_EQ, ARG_ENV, ARG_BEARER] {
+        assert!(!debug.contains(secret));
+    }
+}

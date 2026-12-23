@@ -232,12 +232,13 @@ struct ApprovalCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(approval.label).font(.headline)
-            Text(approval.detail).font(.system(.footnote, design: .monospaced)).lineLimit(8)
+            Text(approval.detail).font(.system(.footnote, design: .monospaced))
             HStack {
-                Button("Allow once") { onAnswer(true) }.buttonStyle(.borderedProminent)
+                if approval.canAllow { Button("Allow once") { onAnswer(true) }.buttonStyle(.borderedProminent) }
                 Button("Deny", role: .destructive) { onAnswer(false) }.buttonStyle(.bordered)
             }
             .disabled(!canAnswer)
+            if !approval.canAllow { Text("Allow this one on the desktop.").font(.caption).foregroundStyle(.secondary) }
         }
         .padding().background(Color.yellow.opacity(0.15)).clipShape(RoundedRectangle(cornerRadius: 12))
     }

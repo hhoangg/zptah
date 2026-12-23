@@ -1,0 +1,4 @@
+- main
+  - heading "Log in to Upwork" [level=1]
+  - textbox "Username or Email" [ref=e4]
+  - button "Continue" [ref=e5]

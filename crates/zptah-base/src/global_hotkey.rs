@@ -166,7 +166,8 @@ mod carbon {
                         r.remove(&id);
                     }
                     return Err(
-                        "This shortcut is already in use. Choose another in Keybindings.".into(),
+                        "This shortcut is already in use. Choose another in Keyboard shortcuts."
+                            .into(),
                     );
                 }
             }

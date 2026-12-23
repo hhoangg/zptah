@@ -376,6 +376,7 @@ impl Monos {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let quick = self.quick_actions_row(mono, cx);
         let shown = match &self.dashboard_shown {
             Some((id, at)) if *id == mono.id => *at,
             _ => {
@@ -787,6 +788,7 @@ impl Monos {
             .flex()
             .flex_col()
             .child(header)
+            .children(quick)
             .child(
                 div()
                     .w_full()

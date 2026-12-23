@@ -3,7 +3,7 @@
 // level and its origin rules are changed on the computer and never over this link (H-03, G4). A desktop that does not
 // send these fields (an older one) shows none of the groups.
 import { useState } from "react";
-import { MONO_HEARTBEAT_MINUTES, type MonoBrowserStatus } from "@monoptah/protocol";
+import { MONO_HEARTBEAT_MINUTES, type MonoBrowserStatus, type MonoHardRule } from "@monoptah/protocol";
 import { useLinkQuery } from "@/data";
 import { cn } from "@/lib/utils";
 import { Notice } from "@/ui/Notice";
@@ -32,7 +32,26 @@ export function MonoRemoteSettings({ monoId, save }: RemoteSettingsProps) {
     <>
       {typeof data.heartbeatMinutes === "number" ? <HeartbeatGroup minutes={data.heartbeatMinutes} offered={data.heartbeatIntervals} save={save} /> : null}
       {typeof data.acceptPeerMessages === "boolean" ? <PeerMessagesGroup accepts={data.acceptPeerMessages} save={save} /> : null}
+      {data.hardRules && data.hardRules.length > 0 ? <HardRulesGroup rules={data.hardRules} /> : null}
     </>
+  );
+}
+
+/** The rules the browser always enforces for this Mono, as text: neither the Mono nor this device can change them. */
+export function HardRulesGroup({ rules }: { rules: readonly MonoHardRule[] }) {
+  // Today the desktop sends one rule (payments always ask); the group renders whatever it sends.
+  const title = rules.length === 1 ? "Hard rule" : "Hard rules";
+  return (
+    <Group title={title}>
+      <ul data-testid="mono-hard-rules" aria-label={title} className="flex flex-col">
+        {rules.map((rule) => (
+          <li key={rule.id} className="px-2 py-2">
+            <span className="block text-row">{rule.title}</span>
+            {rule.enforced ? <span className="block text-meta text-muted-text">{rule.enforced}</span> : null}
+          </li>
+        ))}
+      </ul>
+    </Group>
   );
 }
 
@@ -104,7 +123,7 @@ function PeerMessagesGroup({ accepts, save }: { accepts: boolean; save: RemoteSe
 const TRUST_NOTE: Record<MonoBrowserStatus["trust"], string> = {
   "read-only": "Reads and navigates; never clicks, types or changes a page.",
   act: "Acts for you inside the task and asks before risky steps.",
-  "full-auto": "Acts and approves risky steps itself, except payments and a few sensitive ones, which still ask.",
+  "full-auto": "Acts and approves risky steps itself; payments, card numbers, banking sites, account-security changes and steps a page seems to steer still ask.",
 };
 
 /** What the Mono's browser is set to, as text. There is nothing to press: it is changed on the computer. */

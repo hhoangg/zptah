@@ -1,0 +1,37 @@
+schema = 1
+command = "semanticscholar.search"
+version = "1.0.0"
+summary = "Semantic Scholar papers matching a search: paper id, title, year, authors, citations, DOI and link"
+origins = ["api.semanticscholar.org"]
+login = "none"
+channel = ["public"]
+required = ["id", "title"]
+
+[limit]
+default = 10
+max = 50
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,200}'
+description = "What to search for"
+
+[public]
+kind = "http"
+url = "https://api.semanticscholar.org/graph/v1/paper/search?query={query}&limit={limit}&fields=paperId,title,year,authors,citationCount,externalIds,url"
+select = "$.data[*]"
+map = { id = "$.paperId", citations = "$.citationCount", doi = "$.externalIds.DOI" }
+
+[fields]
+id = "string"
+title = "string"
+year = "int"
+authors = "list"
+citations = "int"
+doi = "string"
+url = "url"
+
+[check]
+args = { query = "attention is all you need" }
+min_count = 3
+required = ["id", "title"]
