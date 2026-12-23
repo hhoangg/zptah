@@ -9,10 +9,13 @@ struct TurnItem: Identifiable {
 struct Turn: Identifiable {
     let id: String
     let items: [TurnItem]
+    /// The turn as the desktop sent it, for `Wire.chat`.
+    let json: [String: Any]
 
     init?(_ json: [String: Any]) {
         guard let id = json["id"] as? String else { return nil }
         self.id = id
+        self.json = json
         let raw = json["items"] as? [[String: Any]] ?? []
         items = raw.enumerated().map { index, item in
             TurnItem(id: item["id"] as? String ?? "\(id)-\(index)", type: item["type"] as? String ?? "", text: transcriptItemText(itemJson: JSON.text(item)))

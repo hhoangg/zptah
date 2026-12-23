@@ -2,8 +2,8 @@ import XCTest
 @testable import ZptahUI
 
 final class ApprovalPolicyTests: XCTestCase {
-    private func request(_ kind: ApprovalRequest.Kind, _ risk: ApprovalRequest.Risk?, truncated: Bool = false) -> ApprovalRequest {
-        ApprovalRequest(id: "1", chat: ChatRef(.mono, id: "m", title: "Pixel"), asker: "Pixel", kind: kind, risk: risk, title: "t", summary: "s", detail: "d", truncated: truncated, at: nil)
+    private func request(_ kind: ApprovalRequest.Kind, _ risk: ApprovalRequest.Risk?, desktopOnly: Bool = false) -> ApprovalRequest {
+        ApprovalRequest(id: "1", chat: ChatRef(.mono, id: "m", title: "Pixel"), asker: "Pixel", kind: kind, risk: risk, title: "t", summary: "s", detail: "d", desktopOnly: desktopOnly, at: nil)
     }
 
     private func answers(_ request: ApprovalRequest, canControl: Bool = true, always: Bool = true) -> [ApprovalPolicy.Answer] {
@@ -24,9 +24,9 @@ final class ApprovalPolicyTests: XCTestCase {
         }
     }
 
-    func testWhatIsCutOffCannotBeAllowed() {
-        XCTAssertEqual(answers(request(.editFiles, .low, truncated: true)), [.deny])
-        XCTAssertNotNil(ApprovalPolicy.note(for: request(.command, .low, truncated: true), canControl: true))
+    func testDesktopOnlyRequestsCanOnlyBeDenied() {
+        XCTAssertEqual(answers(request(.editFiles, .low, desktopOnly: true)), [.deny])
+        XCTAssertNotNil(ApprovalPolicy.note(for: request(.command, .low, desktopOnly: true), canControl: true))
     }
 
     func testReadOnlyPhoneAnswersNothing() {
@@ -36,7 +36,7 @@ final class ApprovalPolicyTests: XCTestCase {
 
     func testNotificationAllowNeedsAKnownLowRisk() {
         XCTAssertTrue(ApprovalPolicy.canAllowFromNotification(request(.command, .low), canControl: true))
-        for other in [request(.command, .medium), request(.command, .high), request(.command, nil), request(.payment, .low), request(.editFiles, .low, truncated: true)] {
+        for other in [request(.command, .medium), request(.command, .high), request(.command, nil), request(.payment, .low), request(.editFiles, .low, desktopOnly: true)] {
             XCTAssertFalse(ApprovalPolicy.canAllowFromNotification(other, canControl: true))
         }
         XCTAssertFalse(ApprovalPolicy.canAllowFromNotification(request(.command, .low), canControl: false))

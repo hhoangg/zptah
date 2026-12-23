@@ -88,7 +88,7 @@ final class AppModel: ObservableObject {
     private(set) var link: LinkClient?
     private var events: LinkEvents?
     private var watches = WatchRouter()
-    private var lastWorkspaceJson: String?
+    @Published private(set) var lastWorkspaceJson: String?
     private var pollTask: Task<Void, Never>?
     private(set) var visibleChat: ChatTarget?
 

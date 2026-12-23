@@ -67,21 +67,23 @@ public extension EnvironmentValues {
 
 /// The background fading in behind a floating bar, so rows disappear below it. No line and no solid strip.
 struct BottomFade: View {
+    /// How far the fade starts above the glass.
+    static let lead: CGFloat = 16
     /// Height from the top of the glass down to the screen edge.
     let height: CGFloat
 
     var body: some View {
         LinearGradient(
             stops: [
-                .init(color: Tone.background.opacity(0), location: 0.12),
-                .init(color: Tone.background.opacity(0.16), location: 0.28),
-                .init(color: Tone.background.opacity(0.5), location: 0.48),
-                .init(color: Tone.background.opacity(0.84), location: 0.66),
-                .init(color: Tone.background, location: 0.82),
+                .init(color: Tone.background.opacity(0), location: 0),
+                .init(color: Tone.background.opacity(0.12), location: 0.2),
+                .init(color: Tone.background.opacity(0.5), location: 0.42),
+                .init(color: Tone.background.opacity(0.88), location: 0.6),
+                .init(color: Tone.background, location: 0.72),
             ],
             startPoint: .top, endPoint: .bottom
         )
-        .frame(height: height)
+        .frame(height: height + Self.lead)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -89,15 +91,20 @@ struct BottomFade: View {
 
 /// Rows fade out under the header, so a title never sits on a row.
 struct HeaderFade: View {
+    /// How far the fade runs on below the header.
+    var tail: CGFloat = 12
+
     var body: some View {
         LinearGradient(
             stops: [
                 .init(color: Tone.background, location: 0),
-                .init(color: Tone.background.opacity(0.94), location: 0.5),
+                .init(color: Tone.background.opacity(0.98), location: 0.6),
+                .init(color: Tone.background.opacity(0.95), location: 0.85),
                 .init(color: Tone.background.opacity(0), location: 1),
             ],
             startPoint: .top, endPoint: .bottom
         )
+        .padding(.bottom, -tail)
         .ignoresSafeArea(edges: .top)
         .allowsHitTesting(false)
         .accessibilityHidden(true)

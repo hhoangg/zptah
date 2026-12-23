@@ -8,10 +8,14 @@ the Worker's relay WebSocket (`/relay/device/:desktopId`). It adds no new route,
 ios/
   core/          Rust crate zptah-ios-core: the link (Noise IK, frames, chunking, rekey, requests, watches,
                  reconnects, transcript patches), exposed to Swift with UniFFI. Tested on Linux in CI.
-  App/Sources/   SwiftUI app (iOS 16+): sign-in, desktops, Monos, sessions, chat, approvals, questions,
-                 notifications, settings.
+  App/Sources/   the app target (iOS 17+): sign-in, desktops, keychain, notifications, and LinkBackend, which
+                 connects the core to the screens.
+  UI/            Swift package with the interface: ZptahUI (design system, screens, the Backend protocol),
+                 ZptahWire (the desktop's JSON to view models), ZptahSampleData (invented data, Debug only).
+  SampleApp/     ZptahSample: the same screens with sample data, for the simulator. Never part of the released app.
+  SampleUITests/ taps through the sample app: tabs, scrolling, keyboard, sending, back
   project.yml    XcodeGen project (the .xcodeproj is generated, not committed).
-  scripts/       build-rust.sh, build-ipa.sh, test-core.sh, test-swift.sh
+  scripts/       build-rust.sh, build-ipa.sh, test-core.sh, test-swift.sh, test-ui.sh, screenshots.sh, build-icons.mjs
   Tests/         Swift tests of the app's pure logic (watch routing, cookie origin), run by test-swift.sh
 ```
 
@@ -33,6 +37,31 @@ ios/
 
 Swift gets JSON strings from Rust and decodes only what it renders, so unknown fields from a newer desktop are
 kept, like the PWA's loose schemas.
+
+## Interface and sample data
+
+The screens read `AppStore` and `ChatStore` and act through the `Backend` protocol (`UI/Sources/ZptahUI/Model/Backend.swift`).
+`LinkBackend` implements it over the link, `SampleBackend` with invented data, so both run the same view code. The
+package does not depend on the Rust core, so a view cannot reach it. What the phone may answer is decided only in
+`ApprovalPolicy`.
+
+Sample data cannot reach a released app: the `Zptah` target does not link `ZptahSampleData`, and its source is a compile
+error outside Debug. The sample app has its own name and bundle id and shows a "SAMPLE DATA" tag.
+
+iOS 17 is the minimum because of `@Observable` (a streaming chat redraws one view, not all of them), scroll anchors and
+configurable widgets. The floating glass is the design's own (tint, edge and shadow over a system blur), so it does not
+need iOS 26 and looks the same on every version; Reduce Transparency makes it solid.
+
+The icons are Hugeicons (MIT, `UI/Sources/ZptahUI/Resources/Hugeicons-LICENSE.txt`), written by `scripts/build-icons.mjs`.
+
+```bash
+xcodebuild -downloadPlatform iOS                        # once: the simulator runtime
+ios/scripts/test-ui.sh                                  # unit tests of ios/UI, and taps through the sample app
+ios/scripts/screenshots.sh --design DIR --out DIR       # screenshots, each next to its Figma export S01.png, ...
+```
+
+Both make one simulator (`zptah-iPhone`), shut it down when done, and build into `ZPTAH_IOS_BUILD_DIR` (default
+`ios/.local/build`).
 
 ## Build (Mac)
 

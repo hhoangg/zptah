@@ -22,7 +22,7 @@ struct RootView: View {
 
     var body: some View {
         if model.signedIn {
-            DesktopsView()
+            LinkedRoot { DesktopsView() }
         } else {
             SignInView()
         }

@@ -1,0 +1,172 @@
+import Combine
+import SwiftUI
+import ZptahUI
+import ZptahWire
+
+/// The real `Backend`: passes what the link delivers (through `AppModel` and `ChatModel`) to the screens, and their
+/// actions to the computer. Nothing here decides what may be allowed; see `ApprovalPolicy` and the core.
+@MainActor
+final class LinkBackend: Backend {
+    let store: AppStore
+    private let model: AppModel
+    private var chats: [ObjectIdentifier: (link: ChatModel, updates: AnyCancellable)] = [:]
+    private var updates: Set<AnyCancellable> = []
+
+    init(model: AppModel) {
+        self.model = model
+        store = AppStore(computer: Computer(name: model.currentDesktop?.name ?? "Computer", status: .reconnecting, canControl: false))
+        store.backend = self
+        // `objectWillChange` fires before the change; one hop later the values are the new ones.
+        model.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.sync() } }
+            .store(in: &updates)
+        sync()
+    }
+
+    private var shownWorkspace: String?
+
+    private func sync() {
+        let computer = Computer(name: model.currentDesktop?.name ?? store.computer.name, status: status, canControl: model.confirmed ? model.canControl : store.computer.canControl)
+        if store.computer != computer { store.computer = computer }
+        let settings = SettingsSummary(computers: model.desktops.count, staysConnected: model.prefs.keepAlive)
+        if store.settings != settings { store.settings = settings }
+        if let text = model.lastWorkspaceJson, text != shownWorkspace {
+            shownWorkspace = text
+            let workspace = Wire.workspace(JSON.object(text))
+            store.monos = workspace.monos
+            store.sessions = workspace.sessions
+            store.folders = workspace.folders
+            store.inbox = workspace.inbox
+            store.loaded = true
+        }
+        if let route = model.pendingRoute {
+            model.pendingRoute = nil
+            store.open(ChatRef(route.kind == "mono" ? .mono : .session, id: route.id, title: route.title))
+        }
+    }
+
+    private var status: Computer.Status {
+        switch model.linkStatus {
+        case .confirmed: model.desktopOnline ? .online : .offline
+        case .offline, .stopped, .needsLogin: .offline
+        case .connecting, .reconnecting, .pending: .reconnecting
+        }
+    }
+
+    func refresh() async { await model.refreshWorkspace() }
+
+    func switchComputer() {
+        model.disconnect()
+        model.currentDesktop = nil
+    }
+
+    // MARK: Chats
+
+    func open(_ chat: ChatStore) {
+        let target = ChatTarget(kind: chat.ref.kind == .mono ? "mono" : "session", id: chat.ref.id, title: chat.ref.title)
+        model.setVisible(target)
+        if let open = chats[ObjectIdentifier(chat)] { open.link.start(); return }
+        let link = ChatModel(target: target, app: model)
+        let updates = link.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self, weak chat, weak link] _ in
+                MainActor.assumeIsolated { if let chat, let link { self?.show(link, in: chat) } }
+            }
+        chats[ObjectIdentifier(chat)] = (link, updates)
+        chat.subtitle = subtitle(chat.ref, busy: false)
+        link.start()
+    }
+
+    func close(_ chat: ChatStore) {
+        chats.removeValue(forKey: ObjectIdentifier(chat))?.link.stop()
+        if model.visibleChat?.id == chat.ref.id { model.setVisible(nil) }
+    }
+
+    private func show(_ link: ChatModel, in chat: ChatStore) {
+        let mono = chat.ref.kind == .mono ? store.monos.first { $0.id == chat.ref.id } : nil
+        var items = Wire.chat(turns: link.turns.map(\.json), speaker: mono, now: Date())
+        for approval in link.approvals {
+            // The computer sends a title and a text, no kind and no risk level: shown as they are, never guessed.
+            items.append(ChatItem(id: "approval/\(approval.id)", .approval(ApprovalRequest(
+                id: approval.id, chat: chat.ref, asker: chat.ref.title, kind: .unknown, risk: nil,
+                title: approval.label, summary: "", detail: approval.detail, desktopOnly: !approval.canAllow, at: nil
+            ))))
+        }
+        if let question = link.question { items.append(ChatItem(id: "question/\(question.requestId)", .question(Self.request(question)))) }
+        if chat.items != items { chat.items = items }
+        if chat.isWorking != link.busy { chat.isWorking = link.busy }
+        let subtitle = subtitle(chat.ref, busy: link.busy)
+        if chat.subtitle != subtitle { chat.subtitle = subtitle }
+        if chat.error != link.error { chat.error = link.error }
+    }
+
+    private func subtitle(_ ref: ChatRef, busy: Bool) -> String? {
+        let place = ref.kind == .session ? store.sessions.first { $0.id == ref.id }?.subtitle : nil
+        let parts = [busy ? "Working" : nil, place].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private static func request(_ prompt: QuestionPrompt) -> QuestionRequest {
+        QuestionRequest(id: String(prompt.requestId), questions: prompt.questions.map { question in
+            .init(
+                id: question.id, prompt: question.prompt, options: question.options.map { .init(id: $0.id, label: $0.label) },
+                allowsSeveral: question.multiSelect, allowsOwnAnswer: question.allowCustom
+            )
+        })
+    }
+
+    private func link(_ chat: ChatStore) throws -> ChatModel {
+        guard let link = chats[ObjectIdentifier(chat)]?.link else { throw BackendError("This chat is not connected") }
+        return link
+    }
+
+    func send(_ text: String, to chat: ChatStore) async throws {
+        let link = try link(chat)
+        guard await link.send(text) else { throw BackendError(link.error ?? "The message was not sent") }
+    }
+
+    func stop(_ chat: ChatStore) async throws { await (try link(chat)).cancel() }
+
+    func answer(_ request: ApprovalRequest, with answer: ApprovalPolicy.Answer) async throws {
+        guard answer != .allowForSession else { throw BackendError("This computer cannot keep an approval") }
+        guard let link = chats.values.first(where: { $0.link.approvals.contains { $0.id == request.id } })?.link,
+              let approval = link.approvals.first(where: { $0.id == request.id }) else { throw BackendError("This was already answered") }
+        await link.answer(approval, allow: answer == .allowOnce)
+        if link.approvals.contains(where: { $0.id == request.id }) { throw BackendError(link.error ?? "The answer was not sent") }
+    }
+
+    func answer(_ question: QuestionRequest, in chat: ChatStore, with answer: QuestionAnswer?) async throws {
+        let link = try link(chat)
+        guard let prompt = link.question, String(prompt.requestId) == question.id else { throw BackendError("This was already answered") }
+        if let answer { await link.answer(question: prompt, choices: answer.choices, custom: answer.own) } else { await link.skip(question: prompt) }
+        if link.question?.requestId == prompt.requestId { throw BackendError(link.error ?? "The answer was not sent") }
+    }
+}
+
+/// Shows the workspace once a computer has confirmed this phone, and `chooser` until then. It stays through a lost
+/// connection, so the last data can still be read, and goes when the user switches computers or is signed out.
+struct LinkedRoot<Chooser: View>: View {
+    @EnvironmentObject private var model: AppModel
+    @ViewBuilder let chooser: Chooser
+    @State private var backend: LinkBackend?
+
+    var body: some View {
+        Group {
+            if let backend { ZptahUI.RootView(store: backend.store) } else { chooser }
+        }
+        .onChange(of: model.confirmed, initial: true) { _, confirmed in
+            if confirmed, backend == nil { backend = LinkBackend(model: model) }
+        }
+        .onChange(of: model.currentDesktop?.id) { backend = model.confirmed ? LinkBackend(model: model) : nil }
+        .onChange(of: accessEnded) { _, ended in if ended { backend = nil } }
+    }
+
+    /// Revoked, a changed key, or signed out: the chooser explains it and offers the way back.
+    private var accessEnded: Bool {
+        switch model.linkStatus {
+        case .stopped, .needsLogin, .pending: true
+        default: false
+        }
+    }
+}

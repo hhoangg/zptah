@@ -21,7 +21,7 @@ if pgrep -x cargo >/dev/null || pgrep -x rustc >/dev/null || pgrep -x xcodebuild
   echo "error: another cargo, rustc or xcodebuild is running; run one build at a time" >&2; exit 1
 fi
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
-export IPHONEOS_DEPLOYMENT_TARGET=16.0
+export IPHONEOS_DEPLOYMENT_TARGET=17.0
 targets=(aarch64-apple-ios)
 [ "$sim" = 1 ] && targets+=(aarch64-apple-ios-sim)
 for t in "${targets[@]}"; do

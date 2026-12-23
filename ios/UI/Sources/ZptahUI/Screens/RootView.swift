@@ -95,7 +95,7 @@ struct TabScreen<Content: View>: View {
                 )
                 .background { HeaderFade() }
             } else {
-                HeaderFade().frame(height: 8)
+                HeaderFade(tail: 0).frame(height: 8)
             }
         }
     }

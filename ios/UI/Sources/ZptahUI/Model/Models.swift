@@ -110,11 +110,11 @@ public struct ApprovalRequest: Identifiable, Hashable, Sendable {
     public var summary: String
     /// The command, the files, or the page: shown as code.
     public var detail: String
-    /// The computer cut the text: the whole request is not on screen.
-    public var truncated: Bool
+    /// The computer takes no Allow for this one from a phone (a payment, or a text too long to send whole).
+    public var desktopOnly: Bool
     public var at: Date?
 
-    public init(id: String, chat: ChatRef, asker: String, kind: Kind, risk: Risk?, title: String, summary: String, detail: String, truncated: Bool = false, at: Date?) {
+    public init(id: String, chat: ChatRef, asker: String, kind: Kind, risk: Risk?, title: String, summary: String, detail: String, desktopOnly: Bool = false, at: Date?) {
         self.id = id
         self.chat = chat
         self.asker = asker
@@ -123,7 +123,7 @@ public struct ApprovalRequest: Identifiable, Hashable, Sendable {
         self.title = title
         self.summary = summary
         self.detail = detail
-        self.truncated = truncated
+        self.desktopOnly = desktopOnly
         self.at = at
     }
 }

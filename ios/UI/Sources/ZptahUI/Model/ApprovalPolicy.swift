@@ -7,8 +7,8 @@ public enum ApprovalPolicy {
         guard canControl else { return [] }
         // Payments and a saved password on another site are approved on the computer.
         if request.kind == .payment || request.kind == .savedPassword { return [.deny] }
-        // Never allow what cannot be read in full.
-        if request.truncated { return [.deny] }
+        // The computer refuses Allow from a phone, for example when the whole request could not be sent.
+        if request.desktopOnly { return [.deny] }
         var answers: [Answer] = [.deny, .allowOnce]
         if supportsAlwaysAllow, request.kind == .editFiles, request.risk == .low { answers.append(.allowForSession) }
         return answers
@@ -24,7 +24,7 @@ public enum ApprovalPolicy {
         if !canControl { return "This phone can read, not answer." }
         switch request.kind {
         case .payment, .savedPassword: return "Approve it on the computer. You can deny it here."
-        default: return request.truncated ? "Too long to show here. Approve it on the computer." : nil
+        default: return request.desktopOnly ? "Only the computer can allow this one. You can deny it here." : nil
         }
     }
 }

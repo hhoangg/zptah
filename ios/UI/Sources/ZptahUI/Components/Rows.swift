@@ -219,7 +219,7 @@ struct ListRow: View {
                 if let value { Text(value).type(.labelRegular, valueColor).lineLimit(1) }
                 switch trailing {
                 case .none: EmptyView()
-                case .chevron: Icon(.chevronRight, size: 18).foregroundStyle(Tone.muted)
+                case .chevron: Icon(.chevronRight, size: 18).foregroundStyle(Tone.faint)
                 case .check(let on): Icon(.check, size: 20).foregroundStyle(Tone.accent).opacity(on ? 1 : 0)
                 }
             }
@@ -255,7 +255,7 @@ struct ComputerRow: View {
                 Text("\(computer.status.label) · \(computer.canControl ? "this phone has Control" : "this phone can read only")").type(.meta, Tone.muted)
             }
         } trailing: {
-            Icon(.chevronRight, size: 18).foregroundStyle(Tone.muted)
+            Icon(.chevronRight, size: 18).foregroundStyle(Tone.faint)
         }
         .padding(.leading, 14)
         .padding(.vertical, 10)

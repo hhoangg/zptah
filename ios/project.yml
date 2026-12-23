@@ -15,6 +15,8 @@ targets:
       # Never ZptahSampleData here: sample data is for the ZptahSample app only.
       - package: ZptahUI
         product: ZptahUI
+      - package: ZptahUI
+        product: ZptahWire
       # Built by scripts/build-rust.sh (static library: linked, not embedded).
       - framework: build/ZptahCore.xcframework
         embed: false
@@ -81,6 +83,20 @@ targets:
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTED_PLATFORMS: iphonesimulator
+  # Taps through the sample app in the simulator.
+  ZptahSampleUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - SampleUITests
+    dependencies:
+      - target: ZptahSample
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.zptah.ios.sample.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+        SUPPORTED_PLATFORMS: iphonesimulator
 schemes:
   Zptah:
     build:
@@ -93,3 +109,4 @@ schemes:
     test:
       targets:
         - package: ZptahUI/ZptahUITests
+        - ZptahSampleUITests

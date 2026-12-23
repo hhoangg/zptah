@@ -39,7 +39,9 @@ struct ChatScreen: View {
                     .background { HeaderFade() }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { footer(proxy) }
-            .onChange(of: chat.items.count) { if atBottom { scrollToEnd(proxy) } }
+            .onChange(of: chat.items.count) { before, _ in
+                if before == 0, chat.opensAtTop { atBottom = false } else if atBottom { scrollToEnd(proxy) }
+            }
             .onChange(of: typing) { if typing, atBottom { scrollToEnd(proxy) } }
         }
         .background(Tone.background.ignoresSafeArea())
