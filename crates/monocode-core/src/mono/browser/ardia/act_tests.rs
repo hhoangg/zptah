@@ -2000,3 +2000,37 @@ fn a_vault_value_on_another_site_asks_on_the_computer_and_only_a_secret_field_ta
     assert!(!error, "{text}");
     assert_eq!(a.sent().len(), 2);
 }
+
+#[test]
+fn cards_the_gate_shows_on_a_banking_site_are_allowed_only_on_the_computer() {
+    use crate::mono::browser::trust::remote::{answerable_remotely, money};
+    let bank = "https://vietcombank.com.vn/transfer";
+    // The same click on an ordinary site and on a bank: filed the same way, told apart by site.
+    for (url, remote) in [(LOGIN_URL, true), (bank, false)] {
+        let a = act();
+        a.answer(Some(UserAnswer::Deny));
+        a.on_at(login_page(), url);
+        let (error, text) = a.call("browser_click", json!({"ref": "e12"}));
+        assert!(error && text.contains("Denied"), "{url}: {text}");
+        let cards = a.cards();
+        let card = cards.last().unwrap();
+        assert!(
+            !card.facts.categories.iter().any(|c| money(*c)),
+            "{url}: {:?}",
+            card.facts.categories
+        );
+        assert_eq!(answerable_remotely(card), remote, "{url}");
+    }
+    // Taking over the user's open tab.
+    for (url, remote) in [("https://docs.example/page", true), (bank, false)] {
+        let a = act();
+        a.answer(Some(UserAnswer::Deny));
+        a.on_login();
+        with_user_tab(&a, url);
+        let (error, _) = a.call("browser_tabs", json!({"action": "adopt_active"}));
+        assert!(error, "{url}");
+        let cards = a.cards();
+        assert_eq!(cards.len(), 1, "{url}");
+        assert_eq!(answerable_remotely(&cards[0]), remote, "{url}");
+    }
+}
