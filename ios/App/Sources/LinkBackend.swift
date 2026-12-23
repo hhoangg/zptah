@@ -8,8 +8,18 @@ import ZptahWire
 @MainActor
 final class LinkBackend: Backend {
     let store: AppStore
-    private let model: AppModel
-    private var chats: [ObjectIdentifier: (link: ChatModel, updates: AnyCancellable)] = [:]
+    let model: AppModel
+    /// One open chat: its watch, and the earlier turns paged in above it.
+    final class OpenChat {
+        let link: ChatModel
+        var updates: AnyCancellable?
+        var older: [[String: Any]] = []
+        /// What the last page said; `nil` until one was asked for.
+        var moreOlder: Bool?
+
+        init(_ link: ChatModel) { self.link = link }
+    }
+    private(set) var chats: [ObjectIdentifier: OpenChat] = [:]
     private var updates: Set<AnyCancellable> = []
 
     init(model: AppModel) {
@@ -34,7 +44,11 @@ final class LinkBackend: Backend {
         if let text = model.lastWorkspaceJson, text != shownWorkspace {
             shownWorkspace = text
             let workspace = Wire.workspace(JSON.object(text))
-            store.monos = workspace.monos
+            store.monos = workspace.monos.map { mono in
+                var mono = mono
+                if mono.activity == .idle, store.marks.isUnread(mono.chat) { mono.activity = .unread(1) }
+                return mono
+            }
             store.sessions = workspace.sessions
             store.folders = workspace.folders
             store.inbox = workspace.inbox
@@ -68,12 +82,13 @@ final class LinkBackend: Backend {
         model.setVisible(target)
         if let open = chats[ObjectIdentifier(chat)] { open.link.start(); return }
         let link = ChatModel(target: target, app: model)
-        let updates = link.objectWillChange
+        let open = OpenChat(link)
+        open.updates = link.objectWillChange
             .receive(on: DispatchQueue.main)
-            .sink { [weak self, weak chat, weak link] _ in
-                MainActor.assumeIsolated { if let chat, let link { self?.show(link, in: chat) } }
+            .sink { [weak self, weak chat] _ in
+                MainActor.assumeIsolated { if let chat { self?.show(chat) } }
             }
-        chats[ObjectIdentifier(chat)] = (link, updates)
+        chats[ObjectIdentifier(chat)] = open
         chat.subtitle = subtitle(chat.ref, busy: false)
         link.start()
     }
@@ -83,9 +98,15 @@ final class LinkBackend: Backend {
         if model.visibleChat?.id == chat.ref.id { model.setVisible(nil) }
     }
 
-    private func show(_ link: ChatModel, in chat: ChatStore) {
+    func show(_ chat: ChatStore) {
+        guard let open = chats[ObjectIdentifier(chat)] else { return }
+        let link = open.link
         let mono = chat.ref.kind == .mono ? store.monos.first { $0.id == chat.ref.id } : nil
-        var items = Wire.chat(turns: link.turns.map(\.json), speaker: mono, now: Date())
+        let watched = Set(link.turns.map(\.id))
+        let turns = open.older.filter { !watched.contains($0["id"] as? String ?? "") } + link.turns.map(\.json)
+        var items = Wire.chat(turns: turns, speaker: mono, ref: chat.ref, now: Date())
+        let hasOlder = open.moreOlder ?? link.older
+        if chat.hasOlder != hasOlder { chat.hasOlder = hasOlder }
         for approval in link.approvals {
             // The computer sends a title and a text, no kind and no risk level: shown as they are, never guessed.
             items.append(ChatItem(id: "approval/\(approval.id)", .approval(ApprovalRequest(
@@ -103,7 +124,8 @@ final class LinkBackend: Backend {
 
     private func subtitle(_ ref: ChatRef, busy: Bool) -> String? {
         let place = ref.kind == .session ? store.sessions.first { $0.id == ref.id }?.subtitle : nil
-        let parts = [busy ? "Working" : nil, place].compactMap { $0 }.filter { !$0.isEmpty }
+        let online = ref.kind == .mono && store.computer.status == .online ? "Online" : nil
+        let parts = [busy ? "Working" : online, place].compactMap { $0 }.filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 

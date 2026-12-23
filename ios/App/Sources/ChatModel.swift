@@ -76,6 +76,8 @@ final class ChatModel: ObservableObject {
 
     @Published var turns: [Turn] = []
     @Published var busy = false
+    /// The computer has turns before the ones watched.
+    @Published var older = false
     @Published var approvals: [Approval] = []
     @Published var question: QuestionPrompt?
     @Published var error: String?
@@ -130,6 +132,7 @@ final class ChatModel: ObservableObject {
         }
         turns = JSON.array(update.turnsJson).compactMap(Turn.init)
         if let busy = update.busy { self.busy = busy }
+        if let older = update.older { self.older = older }
         if let q = update.questionJson { question = JSON.object(q).isEmpty ? nil : QuestionPrompt(JSON.object(q)) }
         if let a = update.approvalsJson {
             approvals = JSON.array(a).compactMap { item in
