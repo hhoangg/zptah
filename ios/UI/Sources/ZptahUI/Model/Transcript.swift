@@ -40,7 +40,7 @@ public struct TurnMetrics: Hashable, Sendable {
 
 /// One step of a turn's work, as a label. `note` ("0.8s", "+12 −4") only when the computer says.
 public struct WorkStepRow: Identifiable, Hashable, Sendable {
-    public enum Kind: Hashable, Sendable { case read, edit, run, agent, other }
+    public enum Kind: Hashable, Sendable { case read, edit, run, agent, search, other }
 
     public var id: String
     public var kind: Kind
@@ -61,10 +61,13 @@ public struct WorkStepRow: Identifiable, Hashable, Sendable {
 public struct LiveWork: Hashable, Sendable {
     public var title: String
     public var steps: [WorkStepRow]
+    /// The turn ended and its steps stay listed.
+    public var finished: Bool
 
-    public init(title: String, steps: [WorkStepRow]) {
+    public init(title: String, steps: [WorkStepRow], finished: Bool = false) {
         self.title = title
         self.steps = steps
+        self.finished = finished
     }
 }
 
@@ -248,8 +251,11 @@ public struct ChangeRow: Identifiable, Hashable, Sendable {
     public var kind: Kind
     public var note: String
     public var stat: String?
+    /// "Pull request #128": a row with its own title stands alone as a card.
+    public var title: String?
 
-    public init(kind: Kind, note: String, stat: String? = nil) {
+    public init(kind: Kind, note: String, stat: String? = nil, title: String? = nil) {
+        self.title = title
         self.kind = kind
         self.note = note
         self.stat = stat
@@ -346,6 +352,10 @@ public enum ChatSheet: Hashable, Identifiable, Sendable {
     case link(URL)
     case metrics(TurnMetrics)
     case failure(Failure)
+    case model
+    case context
+    case commands
+    case wake(WakeRequest)
 
     public var id: Self { self }
 }

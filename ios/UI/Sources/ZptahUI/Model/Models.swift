@@ -63,8 +63,11 @@ public struct SessionSummary: Identifiable, Hashable, Sendable {
     public var place: String
     public var status: Status
     public var at: Date
+    /// How full its context is, once the computer knows.
+    public var context: ContextUse?
 
-    public init(id: String, title: String, project: String, place: String, status: Status, at: Date) {
+    public init(id: String, title: String, project: String, place: String, status: Status, at: Date, context: ContextUse? = nil) {
+        self.context = context
         self.id = id
         self.title = title
         self.project = project

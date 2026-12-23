@@ -118,22 +118,90 @@ public final class ChatStore: Identifiable {
     /// This phone's reactions, by item.
     public var reactions: [String: String] = [:]
 
+    /// Files waiting to go with the next message.
+    public var attachments: [ComposerAttachment] = []
+    /// What could not be added, until the next try.
+    public var notices: [ComposerNotice] = []
+    /// A short word about the last thing added ("Photo scaled to 2048 px").
+    public var info: String?
+    /// Held until the turn ends. No computer sends this yet.
+    public var queued: [QueuedMessage] = []
+    public var unsent: UnsentMessage?
+    public var usageLimit: UsageLimit?
+    /// The models, accounts and access modes of this chat; `nil` until the computer told.
+    public var catalog: ModelCatalog?
+    /// Usage of the accounts, by account id.
+    public var usage: [String: AccountUsage] = [:]
+    public var context: ContextUse?
+    /// "Docker sandbox", for a chat that runs in the cloud.
+    public var cloudInstance: String?
+    public var cloudPrice: String?
+    public var dictation: DictationState?
+    /// "draft" or "btw": the next message goes as that command.
+    public var armed: String?
+    /// Opens the keyboard when the chat appears.
+    public var wantsKeyboard = false
+
     public init(_ ref: ChatRef) { self.ref = ref }
 
-    var canSend: Bool { !sending && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    public func add(_ files: [ComposerAttachment]) {
+        let result = AttachmentRules.add(files, to: attachments)
+        attachments = result.attachments
+        notices = result.notices
+    }
 
-    /// Sends the draft. It is cleared only once the computer has it, and only if the user has not typed on.
-    func send(with backend: any Backend) async {
+    public func note(_ notice: ComposerNotice) {
+        notices.removeAll { $0.id == notice.id }
+        notices.append(notice)
+    }
+
+    var canSend: Bool { !sending && (!attachments.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
+
+    /// Sends the draft. It is cleared only once the computer has it, and only if the user has not typed on. A refused
+    /// message is kept as `unsent`; one that would wake a cloud instance asks first.
+    func send(with backend: any Backend, computer: String = "The computer") async {
         guard canSend else { return }
         let sent = draft
         let quoted = replyTo
+        let files = attachments
+        let taken = {
+            if self.draft == sent { self.draft = "" }
+            if self.replyTo == quoted { self.replyTo = nil }
+            self.attachments.removeAll { file in files.contains { $0.id == file.id } }
+        }
+        await deliver(Self.message(sent, replyingTo: quoted), files, wake: false, with: backend, computer: computer, taken: taken)
+    }
+
+    /// One try. `taken` runs when the message has left the box: delivered, or kept as unsent.
+    func deliver(_ text: String, _ files: [ComposerAttachment], wake: Bool, with backend: any Backend, computer: String, taken: () -> Void = {}) async {
+        guard !sending else { return }
         sending = true
         defer { sending = false }
+        notices = []
+        info = nil
         do {
-            try await backend.send(Self.message(sent, replyingTo: quoted), to: self)
-            if draft == sent { draft = "" }
-            if replyTo == quoted { replyTo = nil }
+            if let command = armed, let composer = backend as? any ComposerBackend {
+                guard files.isEmpty else { throw BackendError("Remove the files to save a draft or ask a side question") }
+                info = try await composer.run(command, enabled: nil, text: text, in: self) ?? (command == "draft" ? "Draft saved" : "The answer opens on the computer")
+                armed = nil
+            } else if files.isEmpty, !wake {
+                try await backend.send(text, to: self)
+            } else if let composer = backend as? any ComposerBackend {
+                try await composer.send(OutgoingMessage(text: text, attachments: files, wake: wake), to: self)
+            } else {
+                throw BackendError("This computer cannot take attachments")
+            }
+            taken()
+            unsent = nil
             error = nil
+        } catch let refused as SendRefused {
+            error = nil
+            if refused.code == "wake_required", !wake {
+                sheet = .wake(WakeRequest(action: .send(text: text, attachments: files), instance: cloudInstance ?? "Cloud instance", price: cloudPrice))
+            } else {
+                taken()
+                unsent = UnsentMessage(text: text, attachments: files, problems: [.of(refused.code, computer: computer, message: refused.message)])
+            }
         } catch {
             self.error = error.localizedDescription
         }

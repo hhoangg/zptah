@@ -10,7 +10,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/build-dir.sh"
 design=; out=$IOS/.local/screens; build=1; only=
 # The design screens of phase 3 that are built, by part.
-parts="s05 s27 s29 s30 s31 s38 s62 s154 s155 s156 s157 s160 s161 s162 s163 s164"
+parts="s05 s27 s29 s30 s31 s38 s62 s154 s155 s156 s157 s160 s161 s162 s163 s164 s08 s26 s28 s32 s33 s34 s35 s36 s158 s159 s187"
 while [ $# -gt 0 ]; do
   case $1 in
     --design) design=$2; shift 2 ;;
@@ -39,6 +39,10 @@ if [ "$(xcrun simctl spawn "$sim" defaults read -g AppleLocale 2>/dev/null)" != 
   xcrun simctl shutdown "$sim"; xcrun simctl bootstatus "$sim" -b >/dev/null
 fi
 xcrun simctl ui "$sim" appearance dark
+# A new simulator covers the keyboard with a tip the first time.
+xcrun simctl spawn "$sim" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
+# The design draws the keyboard without the row of suggestions.
+xcrun simctl spawn "$sim" defaults write com.apple.keyboard.preferences KeyboardPrediction -bool false
 xcrun simctl status_bar "$sim" override --time 9:41 --dataNetwork 5g --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 80
 xcrun simctl install "$sim" "$APP"
 

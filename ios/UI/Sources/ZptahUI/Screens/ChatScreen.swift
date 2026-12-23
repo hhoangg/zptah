@@ -6,6 +6,9 @@ struct ChatScreen: View {
     @State private var chat: ChatStore
     @State private var atBottom = true
     @FocusState private var typing: Bool
+    @State private var adding = false
+    @State private var source: AttachmentSource?
+    @State private var dictation = Dictation()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private static let bottom = "bottom"
 
@@ -43,11 +46,26 @@ struct ChatScreen: View {
                             .padding(.top, 14)
                             .task { try? await Task.sleep(for: .seconds(6)); if !Task.isCancelled { chat.throttled = false } }
                     }
+                    if let info = chat.info { InfoChip(text: info).padding(.top, 10) }
+                    if let limit = chat.usageLimit { usageLimit(limit).padding(.top, 8) }
+                    if let unsent = chat.unsent {
+                        UnsentView(message: unsent) { retry(unsent) }.padding(.top, 12)
+                    }
+                    if !chat.notices.isEmpty {
+                        NoticeList(notices: chat.notices) {
+                            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                        }
+                        .padding(.top, 12)
+                    }
+                    if readOnly {
+                        Banner(icon: .keyhole, title: "This phone can read, not send", subtitle: "Confirm control on \(store.computer.name).", style: .info)
+                            .padding(.top, 10)
+                    }
                     if let chips = chat.chips {
                         FlowRow {
-                            if let model = chips.model { Chip(label: model) { store.path.append(.upcoming("Model")) } }
-                            if let access = chips.access { Chip(label: access) { store.path.append(.upcoming("Model")) } }
-                            if let context = chips.context { Chip(label: "Context \(context)%") { store.path.append(.upcoming("Context")) } }
+                            if let model = chips.model { Chip(label: model) { chat.sheet = .model } }
+                            if let access = chips.access { Chip(label: access) { chat.sheet = .model } }
+                            if let context = chips.context { Chip(label: "Context \(context)%") { chat.sheet = .context } }
                         }
                         .padding(.top, 10)
                     }
@@ -75,7 +93,11 @@ struct ChatScreen: View {
                 // The end marker says whether the end is on screen; a chat read from its start is left there.
                 if atBottom, !(before == 0 && chat.opensAtTop) { scrollToEnd(proxy) }
             }
-            .onChange(of: typing) { if typing, atBottom { scrollToEnd(proxy) } }
+            // What appears under the last message is brought into view, like a new one.
+            .onChange(of: [chat.notices.count, chat.unsent == nil ? 0 : 1, chat.usageLimit == nil ? 0 : 1]) { _, now in
+                if atBottom, !chat.opensAtTop, now != [0, 0, 0] { scrollToEnd(proxy) }
+            }
+            .onChange(of: typing) { if typing, atBottom, !chat.opensAtTop { scrollToEnd(proxy) } }
             .onChange(of: acted) { _, id in if let id { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo(id) } } }
         }
         .background((acted == nil ? Tone.background : Color(hex: 0x0B0B0B)).ignoresSafeArea())
@@ -86,11 +108,31 @@ struct ChatScreen: View {
             store.backend?.open(chat)
             takeDraft()
         }
+        .task(id: chat.wantsKeyboard) {
+            guard chat.wantsKeyboard else { return }
+            // Focus is taken only once the chat and any sheet over it have settled.
+            try? await Task.sleep(for: .milliseconds(450))
+            if !Task.isCancelled { typing = true; chat.wantsKeyboard = false }
+        }
+        .onChange(of: chat.draft) { _, text in
+            // "/" in an empty box opens the commands, as on the computer.
+            if text == "/", store.composer != nil { chat.draft = ""; chat.sheet = .commands }
+        }
+        .confirmationDialog("Add", isPresented: $adding, titleVisibility: .hidden) {
+            Button("Photo library") { source = .photos }
+            if CameraAccess.exists { Button("Take a photo") { takePhoto() } }
+            Button("Choose a file") { source = .files }
+            Button("Skills and commands") { chat.sheet = .commands }
+        }
+        .attachmentPicker($source, chat: chat)
         // A page opened over the chat leaves it connected; only leaving it closes it.
-        .onDisappear { if !store.path.contains(.chat(chat.ref)) { store.backend?.close(chat) } }
+        .onDisappear {
+            if chat.dictation != nil { dictation.stop(chat) }
+            if !store.path.contains(.chat(chat.ref)) { store.backend?.close(chat) }
+        }
         .onChange(of: store.drafts[chat.ref]) { takeDraft() }
         .bottomSheet(item: Binding(get: { acted == nil ? chat.sheet : nil }, set: { if acted == nil { chat.sheet = $0 } }), height: ChatSheetView.height) { sheet in
-            ChatSheetView(store: store, sheet: sheet) { chat.sheet = nil }
+            ChatSheetView(store: store, chat: chat, sheet: sheet) { chat.sheet = nil }
         }
         .environment(\.openURL, OpenURLAction { url in
             open(url)
@@ -169,18 +211,15 @@ struct ChatScreen: View {
                 if let error = chat.error {
                     Text(error).type(.meta, Tone.danger).padding(.horizontal, 24).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Composer(
-                    text: $chat.draft,
-                    placeholder: placeholder,
-                    isWorking: chat.isWorking,
-                    canSend: chat.canSend,
-                    blocked: blocked,
-                    onSend: { if let backend = store.backend { Task { await chat.send(with: backend) } } },
-                    onStop: { if let backend = store.backend { Task { await chat.run { try await backend.stop(chat) } } } },
-                    onAttach: { store.path.append(.upcoming("Attachments")) },
-                    onDictate: { store.path.append(.upcoming("Dictation")) },
-                    focus: $typing
-                )
+                if !chat.queued.isEmpty { queue }
+                if let heard = chat.dictation {
+                    DictationCard(text: heard.text).padding(.bottom, 16)
+                    DictationBar(state: heard) { dictation.stop(chat) }
+                } else if readOnly {
+                    ReadOnlyBar(request: store.composer?.canRequestControl == true ? { requestControl() } : nil)
+                } else {
+                    composerBox
+                }
             }
         }
         .padding(.bottom, typing ? 8 : 2)
@@ -188,7 +227,106 @@ struct ChatScreen: View {
         .animation(.easeOut(duration: 0.15), value: atBottom)
     }
 
+    private var composerBox: some View {
+        // Attachments and dictation need a backend that can send them.
+        let composer = store.composer != nil
+        return Composer(
+            text: $chat.draft,
+            placeholder: placeholder,
+            isWorking: chat.isWorking,
+            canSend: chat.canSend,
+            blocked: blocked,
+            attachments: chat.attachments,
+            model: chat.catalog?.modelLabel,
+            access: chat.catalog?.accessLabel,
+            onSend: { send() },
+            onStop: { if let backend = store.backend { Task { await chat.run { try await backend.stop(chat) } } } },
+            onAttach: { if composer { adding = true } },
+            onDictate: composer ? { Task { typing = false; await dictation.start(chat) } } : nil,
+            onModel: { chat.sheet = .model },
+            onRemove: { file in chat.attachments.removeAll { $0.id == file.id } },
+            focus: $typing
+        )
+    }
+
+    private var queue: some View {
+        QueueList(chat: chat) {
+            guard let first = chat.queued.first, let backend = store.backend else { return }
+            chat.queued.removeFirst()
+            Task { await chat.run { try await backend.send(first.text, to: chat) } }
+        } edit: { message in
+            chat.draft = message.text
+            chat.queued.removeAll { $0.id == message.id }
+            typing = true
+        }
+        .padding(.bottom, 8)
+    }
+
+    private func send() {
+        guard let backend = store.backend else { return }
+        Task { await chat.send(with: backend, computer: store.computer.name) }
+    }
+
+    private func retry(_ message: UnsentMessage) {
+        guard let backend = store.backend, store.computer.status == .online, store.computer.canControl else { return }
+        Task { await chat.deliver(message.text, message.attachments, wake: false, with: backend, computer: store.computer.name) { chat.unsent = nil } }
+    }
+
+    private func takePhoto() {
+        Task {
+            if await CameraAccess.allowed() { source = .camera } else { chat.note(.camera) }
+        }
+    }
+
+    private func requestControl() {
+        Task {
+            do {
+                try await store.composer?.requestControl()
+                store.toast = "Confirm it on \(store.computer.name)"
+            } catch {
+                store.toast = error.localizedDescription
+            }
+        }
+    }
+
+    private func usageLimit(_ limit: UsageLimit) -> some View {
+        let others = chat.catalog.map { catalog in catalog.usableAccounts.filter { $0.id != catalog.account } } ?? []
+        return VStack(alignment: .leading, spacing: 20) {
+            UsageLimitCard(
+                limit: limit, now: store.clock(), canSend: canSend,
+                switchAccount: others.isEmpty || !canSend ? nil : { chat.sheet = .model }
+            ) { atReset, enabled in
+                guard let composer = store.composer else { return }
+                Task {
+                    do {
+                        try await composer.resumeUsage(chat, atReset: atReset, enabled: enabled, wake: false)
+                    } catch let refused as SendRefused where refused.code == "wake_required" {
+                        chat.sheet = .wake(WakeRequest(action: .resume(atReset: atReset), instance: chat.cloudInstance ?? "Cloud instance", price: chat.cloudPrice))
+                    } catch {
+                        store.toast = error.localizedDescription
+                    }
+                }
+            }
+            if !others.isEmpty, canSend {
+                OtherAccounts(accounts: others, usage: chat.usage) { account in
+                    guard let composer = store.composer else { return }
+                    Task { await chat.run { try await composer.configure(.account(account.id), in: chat) } }
+                }
+            }
+        }
+        .task {
+            if chat.catalog == nil { try? await store.composer?.loadCatalog(chat) }
+            try? await store.composer?.loadUsage(chat)
+        }
+    }
+
+    private var canSend: Bool { store.computer.status == .online && store.computer.canControl }
+    /// Known to be read only, not merely out of reach.
+    private var readOnly: Bool { store.computer.status == .online && !store.computer.canControl }
+
     private var placeholder: String {
+        if chat.armed == "btw" { return "Ask a side question" }
+        if chat.armed == "draft" { return "Write a draft" }
         if chat.isWorking { return "Send a follow-up…" }
         if chat.ref.kind == .session { return "Send a follow-up" }
         return "Message \(chat.ref.title.count > 18 ? "this Mono" : chat.ref.title)"
@@ -256,7 +394,11 @@ private struct ChatItemView: View {
         case .live(let work):
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) {
-                    Spinner().foregroundStyle(Tone.accent)
+                    if work.finished {
+                        Icon(.chevronRight, size: 18).foregroundStyle(Tone.muted)
+                    } else {
+                        Spinner().foregroundStyle(Tone.accent)
+                    }
                     Text(work.title).type(.label, Tone.soft)
                 }
                 .frame(minHeight: 36)
@@ -324,15 +466,19 @@ private struct ChatItemView: View {
             FailureCard(
                 failure: failure,
                 onDetails: { chat.sheet = .failure(failure) },
-                onSwitchAccount: canSend ? { store.path.append(.upcoming("Accounts")) } : nil,
+                onSwitchAccount: canSend && store.composer != nil ? { chat.sheet = .model } : nil,
                 onRetry: failure.canRetry && canSend ? { send("Try again") } : nil
             )
         case .changes(let rows):
-            RowGroup(rows) { row in
-                Button { store.path.append(.upcoming(row.kind == .changes ? "Changes" : "Pull request")) } label: {
-                    ListRow(icon: row.kind == .changes ? .code : .pr, title: row.kind == .changes ? "Changes" : "Pull request", subtitle: row.note, value: row.stat)
+            if rows.count == 1, let row = rows.first, let title = row.title {
+                OpenCard(icon: row.kind == .changes ? .code : .pr, title: title, note: row.note) { store.path.append(.upcoming("Pull request")) }
+            } else {
+                RowGroup(rows) { row in
+                    Button { store.path.append(.upcoming(row.kind == .changes ? "Changes" : "Pull request")) } label: {
+                        ListRow(icon: row.kind == .changes ? .code : .pr, title: row.kind == .changes ? "Changes" : "Pull request", subtitle: row.note, value: row.stat)
+                    }
+                    .buttonStyle(RowButtonStyle())
                 }
-                .buttonStyle(RowButtonStyle())
             }
         case .caption(let text):
             Text(text).type(.meta, Tone.muted).padding(.horizontal, 4)

@@ -41,7 +41,8 @@ public enum Wire {
                 place: target == "codespace" || target == "sandbox" ? "cloud" : string(json["branch"]) ?? "",
                 // The computer does not say whether a quiet session finished or failed.
                 status: waiting != nil ? .needsYou : json["busy"] as? Bool == true ? .working : .idle,
-                at: date(json["updatedAt"]) ?? .distantPast
+                at: date(json["updatedAt"]) ?? .distantPast,
+                context: context(json)
             )
             if let waiting {
                 let isQuestion = waiting == "question"

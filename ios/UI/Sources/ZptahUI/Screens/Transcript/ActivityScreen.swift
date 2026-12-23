@@ -59,7 +59,7 @@ struct ActivityScreen: View {
             }
         }
         .bottomSheet(item: $metrics, height: ChatSheetView.height) { sheet in
-            ChatSheetView(store: store, sheet: sheet) { metrics = nil }
+            if case .metrics(let turn) = sheet { MetricsSheet(metrics: turn, onDone: { metrics = nil }) }
         }
     }
 

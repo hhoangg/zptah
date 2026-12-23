@@ -65,9 +65,9 @@ struct StepList: View {
             ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
                 HStack(spacing: 14) {
                     VStack(spacing: 2) {
-                        rail.opacity(index == 0 ? 0 : 1)
+                        rail
                         Icon(icon(step.kind), size: 16).foregroundStyle(step.failed ? Tone.danger : Tone.muted)
-                        rail.opacity(index == steps.count - 1 ? 0 : 1)
+                        rail
                     }
                     .frame(width: 18)
                     Text(step.label).type(.labelRegular, Tone.soft).lineLimit(1).truncationMode(.middle)
@@ -90,6 +90,7 @@ struct StepList: View {
         case .edit: .edit
         case .run: .terminal
         case .agent: .bot
+        case .search: .search
         case .other: .circle
         }
     }

@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// The message box: one glass capsule that grows with the text and moves up with the keyboard.
+/// The message box: one glass capsule that grows with the text and moves up with the keyboard. With files, or while
+/// typing where the model is known, it opens into a card with the model and access under the words.
 struct Composer: View {
     @Binding var text: String
     let placeholder: String
@@ -8,11 +9,20 @@ struct Composer: View {
     let canSend: Bool
     /// Why nothing can be sent now; replaces the box.
     let blocked: String?
+    var attachments: [ComposerAttachment] = []
+    /// What the chat runs with; `nil` hides the two buttons.
+    var model: String?
+    var access: String?
     let onSend: () -> Void
     let onStop: () -> Void
     let onAttach: () -> Void
-    let onDictate: () -> Void
+    /// `nil` hides the microphone.
+    var onDictate: (() -> Void)?
+    var onModel: () -> Void = {}
+    var onRemove: (ComposerAttachment) -> Void = { _ in }
     var focus: FocusState<Bool>.Binding
+
+    private var expanded: Bool { blocked == nil && (!attachments.isEmpty || focus.wrappedValue && model != nil) }
 
     var body: some View {
         Group {
@@ -27,25 +37,100 @@ struct Composer: View {
                 .frame(minHeight: 52)
                 .accessibilityElement(children: .combine)
             } else {
-                field
+                // One layout for both shapes, so the field keeps the keyboard when the box opens.
+                VStack(alignment: .leading, spacing: 0) {
+                    if !attachments.isEmpty { files }
+                    HStack(alignment: .bottom, spacing: 0) {
+                        if !expanded { sideButton(.add, "Add", width: 48, action: onAttach) }
+                        field
+                        if !expanded { trailing(micWidth: 48) }
+                    }
+                    .frame(minHeight: expanded ? 44 : 52)
+                    if expanded { controls }
+                }
             }
         }
         .glass(RoundedRectangle(cornerRadius: 26, style: .continuous), elevation: .bar)
-        .padding(.horizontal, Metric.margin)
+        .padding(.horizontal, expanded ? 12 : Metric.margin)
     }
 
     private var field: some View {
+        TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(Tone.soft), axis: .vertical)
+            .lineLimit(1...6)
+            .focused(focus)
+            .type(.body)
+            .tint(Tone.accent)
+            .padding(.vertical, expanded ? 10 : 14.5)
+            .padding(.leading, expanded ? 17 : 2)
+            .padding(.trailing, expanded ? 17 : 0)
+            .accessibilityLabel(placeholder)
+    }
+
+    private var files: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(attachments) { file in
+                    HStack(spacing: 10) {
+                        Icon(file.isImage ? .image : .file, size: 18).foregroundStyle(Tone.soft)
+                        Text(file.name).type(.labelRegular).lineLimit(1).truncationMode(.middle).frame(maxWidth: 160).fixedSize()
+                        Button { onRemove(file) } label: {
+                            Icon(.close, size: 14).foregroundStyle(Tone.muted).frame(width: 24, height: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(PressableStyle())
+                        .accessibilityLabel("Remove \(file.name)")
+                    }
+                    .padding(.leading, 11)
+                    .padding(.trailing, 7)
+                    .frame(height: 44)
+                    .background(Tone.raised, in: RoundedRectangle(cornerRadius: Metric.wellRadius, style: .continuous))
+                }
+            }
+            .padding(.horizontal, 13)
+        }
+        .padding(.top, 13)
+    }
+
+    private var controls: some View {
+        HStack(spacing: 4) {
+            sideButton(.add, "Add", width: 36, action: onAttach)
+            if let model {
+                Button(action: onModel) {
+                    HStack(spacing: 6) {
+                        Text(model).type(.metaMedium).lineLimit(1)
+                        Icon(.chevronDown, size: 14).foregroundStyle(Tone.muted)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .background(Tone.raised, in: Capsule())
+                }
+                .buttonStyle(PressableStyle())
+                .layoutPriority(1)
+                .accessibilityLabel("Model, \(model)")
+            }
+            if let access {
+                Button(action: onModel) {
+                    HStack(spacing: 4) {
+                        Icon(.shield, size: 14)
+                        Text(access).type(.metaMedium).lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(Tone.raised, in: Capsule())
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityLabel("Access, \(access)")
+            }
+            Spacer(minLength: 0)
+            trailing(micWidth: 36)
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .padding(.leading, 7)
+        .padding(.bottom, 1)
+    }
+
+    private func trailing(micWidth: CGFloat) -> some View {
         HStack(alignment: .bottom, spacing: 0) {
-            sideButton(.add, "Attach a file", action: onAttach)
-            TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(Tone.soft), axis: .vertical)
-                .lineLimit(1...6)
-                .focused(focus)
-                .type(.body)
-                .tint(Tone.accent)
-                .padding(.vertical, 14.5)
-                .padding(.leading, 2)
-                .accessibilityLabel(placeholder)
-            sideButton(.mic, "Dictate", action: onDictate)
+            if let onDictate { sideButton(.mic, "Dictate", width: micWidth, action: onDictate) }
             let stops = isWorking && !canSend
             Button(action: stops ? onStop : onSend) {
                 Icon(stops ? .stop : .arrowUp, size: 20)
@@ -60,12 +145,11 @@ struct Composer: View {
             .accessibilityLabel(stops ? "Stop" : "Send")
             .padding(.trailing, 2)
         }
-        .frame(minHeight: 52)
     }
 
-    private func sideButton(_ icon: IconName, _ label: String, action: @escaping () -> Void) -> some View {
+    private func sideButton(_ icon: IconName, _ label: String, width: CGFloat, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Icon(icon).foregroundStyle(Tone.soft).frame(width: 48, height: 52).contentShape(Rectangle())
+            Icon(icon).foregroundStyle(Tone.soft).frame(width: width, height: 52).contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())
         .accessibilityLabel(label)

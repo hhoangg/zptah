@@ -96,6 +96,7 @@ struct FailureSheet: View {
 /// What a sheet of the chat shows, and how tall the design draws it.
 struct ChatSheetView: View {
     let store: AppStore
+    let chat: ChatStore
     let sheet: ChatSheet
     let close: () -> Void
 
@@ -105,6 +106,14 @@ struct ChatSheetView: View {
         case .link(let url): LinkSheet(url: url, onDone: close, onCopied: { store.toast = "Link copied" })
         case .failure(let failure): FailureSheet(failure: failure, onDone: close)
         case .actions: EmptyView()
+        case .commands: CommandsSheet(store: store, chat: chat, close: close)
+        case .context: ContextSheet(store: store, chat: chat, close: close)
+        case .model: ModelSheet(store: store, chat: chat, close: close)
+        case .wake(let request):
+            WakeSheet(request: request) {
+                close()
+                wake(request)
+            } cancel: { close() }
         }
     }
 
@@ -112,7 +121,29 @@ struct ChatSheetView: View {
         switch sheet {
         case .metrics: 560
         case .link: 500
+        case .commands: 716
+        case .context: 560
+        case .model: 766
+        case .wake: 520
         default: 420
+        }
+    }
+
+    /// The user agreed to start the instance.
+    private func wake(_ request: WakeRequest) {
+        switch request.action {
+        case .send(let text, let attachments):
+            guard let backend = store.backend else { return }
+            Task {
+                await chat.deliver(text, attachments, wake: true, with: backend, computer: store.computer.name) {
+                    if ChatStore.message(chat.draft, replyingTo: chat.replyTo) == text { chat.draft = "" }
+                    chat.replyTo = nil
+                    chat.attachments.removeAll { file in attachments.contains { $0.id == file.id } }
+                }
+            }
+        case .resume(let atReset):
+            guard let composer = store.composer else { return }
+            Task { await chat.run { try await composer.resumeUsage(chat, atReset: atReset, enabled: true, wake: true) } }
         }
     }
 }
