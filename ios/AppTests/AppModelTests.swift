@@ -241,6 +241,8 @@ final class AppModelTests: XCTestCase {
     // MARK: Access (I6)
 
     func testARevokedPhoneAsksAgainAsANewDeviceAndKeepsItsPins() async throws {
+        // The pin of A is written again on the way; the one of B shows whether any was dropped.
+        await connect("B")
         await connect("A")
         let old = try XCTUnwrap(model.secrets.store.read(KeychainKey.devicePrivateKey))
         FakeServer.refuse("POST /api/desktops/A/grants", 409, "conflict")
@@ -256,6 +258,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(links.last?.config.deviceId, "device-9")
         XCTAssertNotEqual(try model.secrets.store.read(KeychainKey.devicePrivateKey), old)
         XCTAssertEqual(try model.secrets.pin("A"), key)
+        XCTAssertEqual(try model.secrets.pin("B"), key)
         XCTAssertEqual(FakeServer.calls("DELETE /api/devices/device-1").count, 1)
     }
 

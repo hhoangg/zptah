@@ -979,20 +979,6 @@ impl Listener for Statuses {
     fn on_presence(&self, _: bool) {}
 }
 
-fn local_config(port: u16, desktop_public: Vec<u8>, device_private: &[u8]) -> Config {
-    Config {
-        base_url: format!("http://127.0.0.1:{port}"),
-        desktop_id: DESKTOP_ID.into(),
-        device_id: DEVICE_ID.into(),
-        channel: 1,
-        desktop_public_key: desktop_public,
-        device_private_key: Zeroizing::new(device_private.to_vec()),
-        device_name: "zptah iOS".into(),
-        user_agent: "zptah-ios/0.1".into(),
-        session_cookie: Zeroizing::new("test-cookie".into()),
-    }
-}
-
 /// The relay takes the socket and never answers the upgrade; the user picks another computer meanwhile.
 #[tokio::test]
 async fn close_ends_a_link_that_is_still_connecting() {
