@@ -161,6 +161,9 @@ extension SampleBackend: PreferencesBackend {
             store.showsStateGallery = true
             account.searchDraft = "pass"
             page(.search)
+        case "s228":
+            store.retryPage = { [weak store] in store?.path = [] }
+            page(.notFound)
         default: return false
         }
         return true

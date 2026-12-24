@@ -91,6 +91,8 @@ public final class AppStore {
     }
 
     public var tab: Tab = .home
+    /// What "Try again" does on the page that could not open (S228); `nil` when nothing can be tried again.
+    public var retryPage: (() -> Void)?
     public var path: [Route] = [] {
         didSet {
             closeLeftChats()

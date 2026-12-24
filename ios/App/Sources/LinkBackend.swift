@@ -105,6 +105,10 @@ final class LinkBackend: Backend {
             store.inbox = workspace.inbox
             store.loaded = true
         }
+        if model.unknownLink {
+            model.unknownLink = false
+            if store.path.last != .preferences(.notFound) { store.path.append(.preferences(.notFound)) }
+        }
         if let route = model.pendingRoute {
             model.pendingRoute = nil
             store.open(ChatRef(route.kind == "mono" ? .mono : .session, id: route.id, title: route.title))
