@@ -152,6 +152,9 @@ final class AppModel: ObservableObject {
     let activities = LiveActivities()
     /// Links opened for a button of a notification, until it is answered.
     var actionLinks: [UUID: LinkConnection<LinkClient>] = [:]
+    /// The request last announced or answered of each "ask" notification. The list only says that a chat waits, so
+    /// this is how its next request is noticed.
+    var announced: [String: String] = [:]
     var actionTimeout: Duration = .seconds(12)
     /// How long "Allowed once" and the like stay.
     var resultLifetime: Duration = .seconds(4)
@@ -202,6 +205,7 @@ final class AppModel: ObservableObject {
             self?.actionLinks.values.forEach { $0.close() }
             self?.actionLinks = [:]
             self?.actionRunner.reset()
+            self?.announced = [:]
         }
         if signedIn { shared.signedIn = true }
         // Here, not where a computer is opened: a session can end before one was.
@@ -769,6 +773,7 @@ final class AppModel: ObservableObject {
                 await notifications.post(alert, model: self) { self.connection.isCurrent(ticket) }
             }
         )
+        await followRequests()
         await followActivities() } catch {
             // The next poll retries; the status line shows a dropped link.
             if lastWorkspaceJson == nil, confirmed, desktopOnline { workspaceFailed = true }

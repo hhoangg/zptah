@@ -9,12 +9,19 @@ import ZptahUI
 protocol NotificationShelf {
     func add(_ request: UNNotificationRequest) async
     func removeDelivered(_ identifiers: [String])
+    /// What is on the lock screen now, with the request each one names.
+    func delivered() async -> [(identifier: String, requestId: String?)]
     func removeAll()
 }
 
 struct SystemShelf: NotificationShelf {
     func add(_ request: UNNotificationRequest) async { try? await UNUserNotificationCenter.current().add(request) }
     func removeDelivered(_ identifiers: [String]) { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers) }
+    func delivered() async -> [(identifier: String, requestId: String?)] {
+        await UNUserNotificationCenter.current().deliveredNotifications().map {
+            ($0.request.identifier, NotificationPayload.parse($0.request.content.userInfo)?.requestId)
+        }
+    }
     func removeAll() {
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
@@ -27,6 +34,8 @@ struct SystemShelf: NotificationShelf {
 final class NotificationCenterBridge: NSObject, UNUserNotificationCenterDelegate {
     weak var model: AppModel?
     var shelf: any NotificationShelf = SystemShelf()
+    /// How often each identifier was posted, to tell whether a notification is still the one it was.
+    @MainActor private var posted: [String: Int] = [:]
 
     override init() {
         super.init()
@@ -70,6 +79,8 @@ final class NotificationCenterBridge: NSObject, UNUserNotificationCenterDelegate
         // Two stacks per computer: what waits for the user, and what is over (S243).
         content.threadIdentifier = "\(payload.desktopId).\(payload.kind == .finished || payload.kind == .failed ? "done" : "needs")"
         content.userInfo = payload.userInfo
+        posted[identifier, default: 0] += 1
+        if payload.result == nil, payload.kind != .finished { model?.announced[identifier] = payload.requestId }
         await shelf.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
     }
 
@@ -97,16 +108,21 @@ final class NotificationCenterBridge: NSObject, UNUserNotificationCenterDelegate
         let task = UIApplication.shared.beginBackgroundTask()
         defer { UIApplication.shared.endBackgroundTask(task) }
         let turn = model.accountTurn
+        let before = posted[identifier]
         guard let result = await model.performAction(action, payload, typed: typed), turn == model.accountTurn else { return }
         var replaced = payload
         replaced.result = result
-        shelf.removeDelivered([identifier])
-        await add(replaced, canControl: true, identifier: identifier)
+        // The next request of the chat may have been posted meanwhile, under the same identifier: it stays.
+        let target = posted[identifier] == before ? identifier : identifier + ":result"
+        shelf.removeDelivered([target])
+        await add(replaced, canControl: true, identifier: target)
+        let mine = posted[target]
         // Signed out while it was posted.
-        guard turn == model.accountTurn else { return shelf.removeDelivered([identifier]) }
+        guard turn == model.accountTurn else { return shelf.removeDelivered([target]) }
         guard result.state.isDone else { return }
         try? await Task.sleep(for: model.resultLifetime)
-        shelf.removeDelivered([identifier])
+        guard posted[target] == mine else { return }
+        shelf.removeDelivered([target])
     }
 }
 

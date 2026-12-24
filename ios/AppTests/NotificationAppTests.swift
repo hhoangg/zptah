@@ -8,6 +8,8 @@ private final class FakeShelf: NotificationShelf {
     private(set) var added: [UNNotificationRequest] = []
     private(set) var removed: [String] = []
     private(set) var removedAll = 0
+    var onScreen: [(identifier: String, requestId: String?)] = []
+    func delivered() async -> [(identifier: String, requestId: String?)] { onScreen }
     func add(_ request: UNNotificationRequest) async { added.append(request) }
     func removeDelivered(_ identifiers: [String]) { removed += identifiers }
     func removeAll() { removedAll += 1 }
@@ -275,6 +277,71 @@ final class NotificationAppTests: XCTestCase {
         link.answer("workspace.list", .success(#"{"sessions":[{"id":"s1","title":"One","busy":true}],"monos":[]}"#))
         await model.refreshWorkspace()
         XCTAssertTrue(shelf.removed.contains("A:s1:ask"))
+    }
+
+    private static let asking = #"{"sessions":[{"id":"s1","title":"One","busy":true,"waiting":"approval"}],"monos":[]}"#
+
+    private func approvals(_ id: String) -> String { #"{"approvals":[{"requestId":"\#(id)","label":"Edit 1 file","detail":"a.ts","truncated":false,"risk":"low"}]}"# }
+
+    func testTheNextRequestOfAChatIsAnnouncedAfterAnAnswerFromTheLockScreen() async {
+        let link = await connect("A")
+        model.resultLifetime = .milliseconds(20)
+        link.answer("workspace.list", .success(Self.asking))
+        await model.refreshWorkspace()
+        await model.notifications.handle(action: "ALLOW", typed: nil, userInfo: payload("A").userInfo, identifier: "A:s1:ask")
+        // Still the one just answered: nothing new.
+        let before = shelf.added.count
+        await model.refreshWorkspace()
+        XCTAssertEqual(shelf.added.count, before)
+        // Step 2, and the list looks exactly as before.
+        link.answer("conversation.read", .success(approvals("r2")))
+        await model.refreshWorkspace()
+        XCTAssertEqual(shelf.added.count, before + 1)
+        XCTAssertEqual(shelf.added.last?.identifier, "A:s1:ask")
+        XCTAssertEqual(NotificationPayload.parse(shelf.added.last!.content.userInfo)?.requestId, "r2")
+        // Answered at the computer and replaced at once: announced too.
+        link.answer("conversation.read", .success(approvals("r3")))
+        await model.refreshWorkspace()
+        XCTAssertEqual(NotificationPayload.parse(shelf.added.last!.content.userInfo)?.requestId, "r3")
+        await model.refreshWorkspace()
+        XCTAssertEqual(shelf.added.count, before + 2)
+    }
+
+    func testAResultNeitherReplacesNorRemovesANewerRequest() async {
+        let link = await connect("A")
+        model.resultLifetime = .milliseconds(20)
+        link.hold("session.answerApproval")
+        let tap = Task { await model.notifications.handle(action: "ALLOW", typed: nil, userInfo: payload("A").userInfo, identifier: "A:s1:ask") }
+        await until("sent") { !link.requests("session.answerApproval").isEmpty }
+        var next = payload("A")
+        next.requestId = "r2"
+        await model.notifications.add(next, canControl: true, identifier: "A:s1:ask")
+        link.release("session.answerApproval")
+        await tap.value
+        XCTAssertEqual(shelf.added.map(\.identifier), ["A:s1:ask", "A:s1:ask:result"])
+        XCTAssertFalse(shelf.removed.contains("A:s1:ask"))
+
+        // The other order: the request arrives while the result stands.
+        model.resultLifetime = .milliseconds(300)
+        let later = Task { await model.notifications.handle(action: "DENY", typed: nil, userInfo: next.userInfo, identifier: "A:s1:ask") }
+        await until("the result") { shelf.added.count == 3 }
+        next.requestId = "r3"
+        await model.notifications.add(next, canControl: true, identifier: "A:s1:ask")
+        let removed = shelf.removed.count
+        await later.value
+        XCTAssertEqual(shelf.removed.count, removed)
+    }
+
+    func testARequestLeftOverFromBeforeTheStartIsTakenAway() async {
+        shelf.onScreen = [("A:s9:ask", "r9"), ("A:s1:ask", "r0"), ("B:s9:ask", "r9")]
+        let link = await connect("A")
+        link.answer("workspace.list", .success(Self.asking))
+        await model.refreshWorkspace()
+        XCTAssertTrue(shelf.removed.contains("A:s9:ask"))
+        XCTAssertFalse(shelf.removed.contains("A:s1:ask"))
+        XCTAssertFalse(shelf.removed.contains("B:s9:ask"))
+        // The one of s1 that is shown is not the one that waits.
+        XCTAssertEqual(shelf.added.last.flatMap { NotificationPayload.parse($0.content.userInfo)?.requestId }, "r1")
     }
 
     func testATapGoesToThePlaceOfItsKindAndAGoneRequestToTheInbox() async {

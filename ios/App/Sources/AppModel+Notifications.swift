@@ -81,7 +81,12 @@ extension AppModel {
     /// One button of a notification: sent to the computer of the payload, once. `nil` when there is nothing to say.
     func performAction(_ button: String, _ payload: NotificationPayload, typed: String?) async -> NotificationPayload.Result? {
         let turn = accountTurn
-        return await actionRunner.run(button, payload, typed: typed) { turn == accountTurn && signedIn }
+        let result = await actionRunner.run(button, payload, typed: typed) { turn == accountTurn && signedIn }
+        // That request is over: the next one of the chat is news, even if the list never showed it as not waiting.
+        if let result, turn == accountTurn, payload.kind != .finished, [.allowed, .denied, .paymentDenied, .answered, .alreadyAnswered, .tooLate].contains(result.state) {
+            announced[NotificationCenterBridge.identifier(payload.desktopId, payload.conversationId, asks: true)] = payload.requestId
+        }
+        return result
     }
 
     /// The link of the app when it is to that computer and up, or a short one of its own.
@@ -205,6 +210,52 @@ extension AppModel {
                                      multiSelect: first["multiSelect"] as? Bool == true, count: all.count, partial: options.count < offered.count)
         }
         return payload
+    }
+
+    /// A chat that waited before and waits now says nothing about which request it is: it is read, and a new one
+    /// is announced. After a start, what is still on the lock screen is checked against what waits.
+    func followRequests() async {
+        guard let desktop = currentDesktop, confirmed, lastWorkspaceJson != nil else { return }
+        let turn = accountTurn
+        let delivered = await notifications.shelf.delivered()
+        guard turn == accountTurn, currentDesktop?.id == desktop.id else { return }
+        var waiting: [String: SessionCard] = [:]
+        for card in sessions where card.waiting != nil {
+            let target = ChatTarget(kind: card.monoId == nil ? "session" : "mono", id: card.monoId ?? card.id, title: card.title)
+            waiting[NotificationCenterBridge.identifier(desktop.id, target.conversationId, asks: true)] = card
+        }
+        let asks = { (identifier: String) in identifier.hasPrefix("\(desktop.id):") && identifier.hasSuffix(":ask") }
+        let gone = delivered.map(\.identifier).filter { asks($0) && waiting[$0] == nil }
+        if !gone.isEmpty { notifications.shelf.removeDelivered(gone) }
+        for key in announced.keys where asks(key) && waiting[key] == nil { announced[key] = nil }
+        for notification in delivered where waiting[notification.identifier] != nil && announced[notification.identifier] == nil {
+            announced[notification.identifier] = notification.requestId
+        }
+        guard prefs.alertsOn, !prefs.alertsPaused, prefs.notifyAsks else { return }
+        for (identifier, card) in waiting {
+            let mono = card.monoId != nil
+            let target = ChatTarget(kind: mono ? "mono" : "session", id: card.monoId ?? card.id, title: card.title)
+            guard let id = await pendingRequest(target), turn == accountTurn, currentDesktop?.id == desktop.id else { continue }
+            guard let known = announced[identifier] else { announced[identifier] = id; continue }
+            guard known != id else { continue }
+            announced[identifier] = id
+            // In front of the person it needs no alert, and the one of the request before is out of date.
+            guard target.id != visibleChat?.id || UIApplication.shared.applicationState != .active else {
+                notifications.shelf.removeDelivered([identifier])
+                continue
+            }
+            let alert = Alert(kind: card.waiting == "question" ? .question : .approval, target: target.kind, id: target.id, title: card.title)
+            await notifications.post(alert, model: self) { turn == accountTurn && currentDesktop?.id == desktop.id }
+        }
+    }
+
+    /// The id of what a chat waits on now, in the order `payload` reads it.
+    private func pendingRequest(_ target: ChatTarget) async -> String? {
+        guard let read = try? await request("conversation.read", ["conversationId": target.conversationId]) else { return nil }
+        if let id = (read["approvals"] as? [[String: Any]])?.first?["requestId"] as? String { return id }
+        if let id = (read["question"] as? [String: Any])?["requestId"] as? Int { return String(id) }
+        guard target.kind == "mono", let cards = try? await request("mono.browserApprovals", ["monoId": target.id]) else { return nil }
+        return (cards["cards"] as? [[String: Any]])?.first?["id"] as? String
     }
 
     /// Takes back the alerts of requests that do not wait any more.
