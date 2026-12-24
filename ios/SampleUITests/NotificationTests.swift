@@ -81,6 +81,9 @@ final class NotificationScreenTests: XCTestCase {
 
     /// S245: with "Show Previews" off, iOS shows only the placeholder of the category.
     func testHiddenPreviewsShowNoContent() {
+        // Settings has a page for the app only once it has asked to notify.
+        launch("s245", after: 600)
+        app.terminate()
         showPreviews("Never")
         addTeardownBlock { @MainActor in self.showPreviews("Always") }
         onLockScreen("s245")
