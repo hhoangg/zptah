@@ -28,17 +28,20 @@ final class CommandIds {
     struct Command: Equatable {
         let id: String
         fileprivate let key: String
+        /// The parameters to send: the ones first sent under this id, where a later try may differ.
+        var sent = ""
     }
 
     /// The oldest go first; a retry comes soon or not at all.
     static let limit = 64
-    private var ids: [(key: String, id: String, method: String)] = []
+    private var ids: [(key: String, id: String, method: String, sent: String)] = []
     /// A call's parameters can carry a typed secret (`vault.add`): only a digest under a key of this run is held.
     private let salt = SymmetricKey(size: .bits256)
 
     /// The held id of this very call, or a new one. `params` must be written with sorted keys. `tag` names the action
-    /// inside a method, for `forgetCommits`.
-    func command(desktopId: String, method: String, params: String, tag: String? = nil) -> Command {
+    /// inside a method, for `forgetCommits`. `sending` is what goes out when `params` leaves out a part that a later try
+    /// of the same command may see changed.
+    func command(desktopId: String, method: String, params: String, tag: String? = nil, sending: String? = nil) -> Command {
         let text = Data([desktopId, method, params].joined(separator: "\u{0}").utf8)
         let key = HMAC<SHA256>.authenticationCode(for: text, using: salt).map { String(format: "%02x", $0) }.joined()
         let fresh = { UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
@@ -46,13 +49,13 @@ final class CommandIds {
             // What was asked to run before this stop is an older decision: asked again, it is a new one. A move is
             // not: it makes an instance, and only its own answer ends it.
             ids.removeAll { Self.wakes.contains($0.method) }
-            return Command(id: fresh(), key: key)
+            return Command(id: fresh(), key: key, sent: sending ?? params)
         }
-        if let held = ids.first(where: { $0.key == key }) { return Command(id: held.id, key: key) }
+        if let held = ids.first(where: { $0.key == key }) { return Command(id: held.id, key: key, sent: held.sent) }
         let id = fresh()
-        ids.append((key, id, tag.map { "\(method)#\($0)" } ?? method))
+        ids.append((key, id, tag.map { "\(method)#\($0)" } ?? method, sending ?? params))
         if ids.count > Self.limit { ids.removeFirst(ids.count - Self.limit) }
-        return Command(id: id, key: key)
+        return Command(id: id, key: key, sent: sending ?? params)
     }
 
     /// The cloud calls that only bring an existing instance up or keep it up.

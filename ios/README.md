@@ -209,7 +209,9 @@ Extension; the action handling stays as it is.
   until a stage, sync or pull request succeeds or it says "The commit was already made". An older desktop keeps a
   failure under its id, so a new one is used. With no branch checked out, nothing that pushes is offered.
   Before a push is asked about and again before it is sent, the branch is read; a changed branch, remote or commit count
-  is asked about again. A short gap stays: closing it needs the desktop to take the expected branch and refuse another.
+  is asked about again. A desktop that reports `head` in `project.git` also gets the confirmed branch and commit
+  (`expectedBranch`, `expectedHead`) and refuses when either moved; an older one leaves a short gap between the read
+  and the push.
 - The vault's clearing rules live in `AppStore` and `VaultState`, not in views.
 - What is allowed was on screen: a browser card shows its purpose, lines and site next to the buttons, right-to-left text
   cannot reorder a command, and a text longer than the phone shows can only be denied.

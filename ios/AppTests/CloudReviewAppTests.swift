@@ -51,6 +51,18 @@ final class CloudReviewAppTests: XCTestCase {
 
     private let lost = LinkError.Desktop(message: CommandIds.notAnsweredYet, code: "", retryAfter: nil)
 
+    // MARK: Who was interrupted (I2)
+
+    func testAStopFromAChatKeepsTheComputersWarning() async throws {
+        let link = await connect()
+        let backend = LinkBackend(model: model)
+        defer { backend.close() }
+        let warning = "Sessions that were working on this were interrupted: One"
+        link.answer("cloud.stop", .success(JSON.text(["stopped": true, "warning": warning])))
+        let said = try await backend.stop(session: "s1")
+        XCTAssertEqual(said, warning)
+    }
+
     // MARK: Command ids (I1)
 
     func testEveryStopIsNewAndAStartKeepsItsId() async throws {
@@ -115,6 +127,30 @@ final class CloudReviewAppTests: XCTestCase {
     func testACommitThatCannotGoOnGetsANewId() async {
         let ids = await commitIds(detached: false, message: "The commit was already made, and the branch has moved since.")
         XCTAssertNotEqual(ids[0], ids[1])
+    }
+
+    private func commit(_ head: String) -> [String: Any] {
+        ["projectId": "p1", "action": "commit", "message": "m", "push": true, "expectedBranch": "main", "expectedHead": head]
+    }
+
+    private func pushTries(_ message: String) async -> [FakeLink.Request] {
+        let link = await connect()
+        model.gitResumes = true
+        link.answer("project.gitAction", .failure(LinkError.Desktop(message: message, code: "git", retryAfter: nil)))
+        for head in ["a1", "b2"] { _ = try? await model.gitAction(commit(head)) }
+        return link.requests("project.gitAction")
+    }
+
+    func testAPushTriedAgainAfterItsOwnCommitIsSentAsFirstConfirmed() async {
+        let sent = await pushTries("failed to push some refs")
+        XCTAssertEqual(sent.map(\.commandId).first, sent.map(\.commandId).last)
+        XCTAssertEqual(sent.map { $0.params["expectedHead"] as? String }, ["a1", "a1"])
+    }
+
+    func testARefusalForAMovedRepositoryEndsTheCommand() async {
+        let sent = await pushTries("The repository changed: it is on another branch or commit now.")
+        XCTAssertNotEqual(sent.first?.commandId, sent.last?.commandId)
+        XCTAssertEqual(sent.map { $0.params["expectedHead"] as? String }, ["a1", "b2"])
     }
 
     // MARK: Archiving (I5)

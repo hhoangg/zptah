@@ -6,7 +6,13 @@ import Foundation
     var canPush: Bool { get }
     func projectChanges(_ ref: ProjectRef) async throws -> ProjectChanges
     func projectGit(_ ref: ProjectRef) async throws -> GitStatus
-    func gitAction(_ ref: ProjectRef, _ action: GitAction) async throws -> GitReply
+    func gitAction(_ ref: ProjectRef, _ action: GitAction, expected: GitExpectation?) async throws -> GitReply
+}
+
+extension ChangesBackend {
+    public func gitAction(_ ref: ProjectRef, _ action: GitAction) async throws -> GitReply {
+        try await gitAction(ref, action, expected: nil)
+    }
 }
 
 extension AppStore {
@@ -42,7 +48,7 @@ extension AppStore {
 
     /// Runs one Git action and reads the state again. One at a time.
     @discardableResult
-    func runGit(_ ref: ProjectRef, _ action: GitAction) async -> GitReply? {
+    func runGit(_ ref: ProjectRef, _ action: GitAction, expected: GitExpectation? = nil) async -> GitReply? {
         guard canWriteGit, project.ref == ref, !project.working, let backend = changesBackend else { return nil }
         switch action {
         case .sync, .pullRequest, .commit(_, push: true):
@@ -58,7 +64,7 @@ extension AppStore {
         var reply: GitReply?
         var failure: GitFailure?
         do {
-            reply = try await backend.gitAction(ref, action)
+            reply = try await backend.gitAction(ref, action, expected: expected)
         } catch {
             failure = error as? GitFailure ?? .other("Git could not finish.")
         }
@@ -68,6 +74,8 @@ extension AppStore {
         if reply?.pending == true { project.problem = .pending }
         if let failure { project.problem = failure }
         await loadChanges(ref)
+        // The commit sheet now shows why it was refused; the next tap confirms what is there now.
+        if failure != nil, project.ref == ref { project.commitSeen = project.git.value }
         return project.ref == ref ? reply : nil
     }
 
@@ -113,18 +121,18 @@ extension AppStore {
         project.sheet = nil
         switch step {
         case .commitAndPush:
-            if let reply = await runGit(ref, .commit(message: project.message, push: true)), !reply.pending {
+            if let reply = await runGit(ref, .commit(message: project.message, push: true), expected: git.expectation), !reply.pending {
                 project.message = ""
                 succeeded = "Committed and pushed"
                 toast = succeeded
             }
         case .sync, .publish:
-            if let reply = await runGit(ref, .sync), !reply.pending {
+            if let reply = await runGit(ref, .sync, expected: git.expectation), !reply.pending {
                 succeeded = step == .sync ? "Synced" : "Branch published"
                 toast = succeeded
             }
         case .pullRequest:
-            if let reply = await runGit(ref, .pullRequest), !reply.pending {
+            if let reply = await runGit(ref, .pullRequest, expected: git.expectation), !reply.pending {
                 succeeded = "Pull request created"
                 toast = succeeded
             }

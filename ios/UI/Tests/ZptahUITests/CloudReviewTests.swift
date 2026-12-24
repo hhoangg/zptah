@@ -206,6 +206,29 @@ final class CloudReviewTests: XCTestCase {
         XCTAssertEqual(Wire.gitStatus(["branch": "main"]).detached, false, "an older computer does not say")
     }
 
+    func testAnActionSendsTheBranchAndCommitThatWereConfirmed() async {
+        let ref = ProjectRef(projectId: "p", name: "shop")
+        let expected = GitExpectation(branch: "main", head: "a1")
+        for action in [GitAction.commit(message: "m", push: true), .sync, .pullRequest] {
+            let params = Wire.gitActionParams(ref, action, expected: expected)
+            XCTAssertEqual(params["expectedBranch"] as? String, "main")
+            XCTAssertEqual(params["expectedHead"] as? String, "a1")
+        }
+        XCTAssertNil(Wire.gitActionParams(ref, .stageAll, expected: expected)["expectedHead"])
+        XCTAssertNil(Wire.gitStatus(["branch": "main"]).expectation, "an older computer is sent nothing extra")
+        XCTAssertEqual(Wire.gitStatus(["branch": "main", "head": "a1"]).expectation, expected)
+        XCTAssertFalse(GitStatus(branch: "main", head: "a1").pushesTheSame(as: GitStatus(branch: "main", head: "b2")))
+
+        // The commit sheet keeps what it opened with, also when the branch is read again under it.
+        let backend = SampleBackend(delay: .zero)
+        let store = backend.store
+        store.project.open(ref)
+        store.project.git = .value(GitStatus(branch: "main", head: "a1"))
+        store.project.sheet = .commit
+        store.project.git = .value(GitStatus(branch: "main", head: "b2"))
+        XCTAssertEqual(store.project.commitSeen?.expectation, expected)
+    }
+
     // MARK: The terminal (M14 and on)
 
     private func terminal() async throws -> (SampleBackend, String) {

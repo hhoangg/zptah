@@ -39,6 +39,8 @@ public final class SampleBackend: Backend {
     var delayForVault: Duration { delay }
     var sampleChanges = Samples.changes
     var sampleGit = Samples.git
+    /// What each Git action was sent with.
+    var sampleExpected: [GitExpectation?] = []
     var sampleProfile = Samples.profile
     var samplePasskeys = Samples.passkeys
     var sampleClients = Samples.clients

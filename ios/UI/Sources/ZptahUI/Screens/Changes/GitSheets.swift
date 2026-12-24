@@ -65,7 +65,7 @@ struct WorkSheetView: View {
                 HStack(spacing: 41) {
                     Button("Commit") {
                         Task {
-                            if let reply = await store.runGit(ref, .commit(message: project.message, push: false)), !reply.pending {
+                            if let reply = await store.runGit(ref, .commit(message: project.message, push: false), expected: project.commitSeen?.expectation), !reply.pending {
                                 project.message = ""
                                 project.sheet = nil
                                 store.succeeded = "Committed"

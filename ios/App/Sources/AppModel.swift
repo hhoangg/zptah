@@ -559,7 +559,11 @@ final class AppModel: ObservableObject {
         guard let desktop = currentDesktop else { throw LinkError.NotReady }
         let text = JSON.text(params)
         let action = params["action"] as? String ?? ""
-        let command = commandIds.command(desktopId: desktop.id, method: "project.gitAction", params: text, tag: action)
+        // A commit that pushes may be tried again after its own commit moved HEAD: that is the same command, sent
+        // as first confirmed.
+        var same = params
+        if gitResumes, action == "commit", params["push"] as? Bool == true { same["expectedHead"] = nil }
+        let command = commandIds.command(desktopId: desktop.id, method: "project.gitAction", params: JSON.text(same), tag: action, sending: text)
         // Running these twice does no harm, and an old answer to them would be wrong on a later tap.
         let repeatable = !["commit", "sync", "pr"].contains(action)
         do {
@@ -570,7 +574,7 @@ final class AppModel: ObservableObject {
             ) {
                 // Another computer must never get the same action.
                 guard self.currentDesktop?.id == desktop.id, let link = self.link else { throw LinkError.SessionEnded }
-                let answer = JSON.object(try await link.request(method: "project.gitAction", paramsJson: text, commandId: command.id))
+                let answer = JSON.object(try await link.request(method: "project.gitAction", paramsJson: command.sent, commandId: command.id))
                 guard self.currentDesktop?.id == desktop.id else { throw LinkError.SessionEnded }
                 return answer
             }
@@ -585,16 +589,17 @@ final class AppModel: ObservableObject {
             noteFailure("project.gitAction", error)
             // A commit whose push failed goes on under its id, so nothing is committed twice; unless the computer
             // says it cannot go on from there.
-            let resumes = gitResumes && action == "commit" && !Self.isMadeElsewhere(error)
+            let resumes = gitResumes && action == "commit" && !Self.cannotResume(error)
             if repeatable || Self.isFinal(error) && !resumes { commandIds.succeeded(command) }
             throw error
         }
     }
 
-    /// How the computer's refusal to resume an old commit starts (`still_at_commit` in `mobile/project.rs`).
-    private static func isMadeElsewhere(_ error: Error) -> Bool {
+    /// How the computer refuses an id for good: it cannot resume its commit (`still_at_commit`), or the branch or
+    /// commit is not the one confirmed (`refuse_if_moved`, both in `mobile/project.rs`).
+    private static func cannotResume(_ error: Error) -> Bool {
         guard case LinkError.Desktop(let message, _, _) = error else { return false }
-        return message.hasPrefix("The commit was already made")
+        return message.hasPrefix("The commit was already made") || message.hasPrefix("The repository changed")
     }
 
     private static func isNotAnsweredYet(_ error: Error) -> Bool {
