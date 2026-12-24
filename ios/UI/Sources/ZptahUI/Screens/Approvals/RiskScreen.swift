@@ -19,18 +19,24 @@ struct RiskScreen: View {
         Level(icon: .card, color: Tone.danger, title: "Payment", subtitle: "Money or a saved password", most: "Deny only", style: .danger),
     ]
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
         Page(title: "Risk levels") {
             Text("zptah labels each request, so you know how closely to look.").type(.labelRegular, Tone.muted)
             RowGroup(levels) { level in
                 HStack(spacing: 14) {
                     Icon(level.icon).foregroundStyle(level.color)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(level.title).type(.row)
-                        Text(level.subtitle).type(.meta, Tone.muted)
+                    // Under the words at the largest sizes, or they break in the middle beside it.
+                    let words = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 14))
+                    words {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(level.title).type(.row)
+                            Text(level.subtitle).type(.meta, Tone.muted)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        StatusPill(text: level.most, style: level.style)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    StatusPill(text: level.most, style: level.style)
                 }
                 .padding(.leading, 16)
                 .padding(.trailing, Metric.margin)

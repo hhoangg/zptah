@@ -149,6 +149,31 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Checkout copy two"].firstMatch.waitForExistence(timeout: 5))
     }
 
+    func testTheLargestTextKeepsPagesOnTheScreen() {
+        continueAfterFailure = true
+        for (screen, words) in [("s53", "Full command"), ("s05", "Ran a command"), ("s68", "Staged · 1")] {
+            let app = large(screen)
+            let text = app.staticTexts[words].firstMatch
+            XCTAssertTrue(text.waitForExistence(timeout: 10), screen)
+            XCTAssertGreaterThanOrEqual(text.frame.minX, 8, screen)
+        }
+        let bar = large("s36").staticTexts["Read only"].firstMatch
+        XCTAssertTrue(bar.waitForExistence(timeout: 10))
+        XCTAssertGreaterThan(bar.frame.width, 80, "one letter to a line")
+        let sheet = large("s124")
+        let cancel = sheet.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 10))
+        let title = sheet.staticTexts["Display name"].firstMatch
+        XCTAssertGreaterThanOrEqual(title.frame.minY, cancel.frame.midY, "the title is beside Cancel, with no room for both")
+    }
+
+    private func large(_ screen: String) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-screen", screen, "-hideSampleTag", "YES", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"]
+        app.launch()
+        return app
+    }
+
     func testAPageWithoutABottomBarIsNotDrawnOver() {
         let app = XCUIApplication()
         app.launchArguments = ["-screen", "s98", "-hideSampleTag", "YES"]

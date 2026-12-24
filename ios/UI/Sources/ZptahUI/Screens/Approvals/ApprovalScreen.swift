@@ -86,7 +86,8 @@ struct ApprovalScreen: View {
             subtitle: [request.asker == chatRef.title && request.project == nil ? nil : request.asker, request.at.map { Format.ago($0, now: store.clock()) }, request.project].compactMap { $0 }.joined(separator: " · ")
         )
         if request.risk != nil || request.irreversible {
-            HStack(spacing: 15) {
+            // Side by side they are wider than a small screen at large text, and pushed the whole page off it.
+            FlowRow(spacing: 15) {
                 if let risk = request.risk {
                     Button { store.path.append(.approvals(.risk)) } label: { StatusPill(text: risk.label, style: risk.pill).touchTarget(height: 24) }
                         .buttonStyle(PressableStyle())

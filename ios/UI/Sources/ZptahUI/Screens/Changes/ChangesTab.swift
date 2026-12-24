@@ -95,7 +95,7 @@ struct ChangesTab: View {
                 }
                 .padding(.horizontal, 14)
                 .frame(minHeight: 40)
-                VStack(spacing: 1) { ForEach(Array(shown.enumerated()), id: \.offset) { PatchLineView(line: $0.element, wraps: false) } }
+                VStack(spacing: 1) { ForEach(Array(shown.enumerated()), id: \.offset) { PatchLineView(line: $0.element, wraps: false, clips: true) } }
                     .padding(.bottom, 8)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

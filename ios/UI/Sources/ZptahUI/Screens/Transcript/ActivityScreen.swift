@@ -117,9 +117,12 @@ private struct PreviewCard: View {
     let store: AppStore
     let preview: ActivityDetail.Preview
     @State private var image: UIImage?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: 16) {
+        // Picture beside words does not fit at the largest sizes.
+        let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 16))
+        row {
             if let image {
                 Image(uiImage: image).resizable().scaledToFill()
                     .frame(width: 170, height: 111)
@@ -141,8 +144,7 @@ private struct PreviewCard: View {
                 }
             }
             .padding(.top, 4)
-            .frame(maxHeight: .infinity, alignment: .top)
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, maxHeight: typeSize.isAccessibilitySize ? nil : .infinity, alignment: .topLeading)
         }
         .padding(12)
         .fixedSize(horizontal: false, vertical: true)
