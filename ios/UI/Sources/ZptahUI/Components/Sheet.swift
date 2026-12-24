@@ -10,11 +10,14 @@ struct SheetScaffold<Content: View>: View {
     var cancel: (title: String, run: () -> Void)?
     let onDone: () -> Void
     @ViewBuilder let content: Content
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(spacing: 0) {
-            ZStack {
-                Text(title).type(.headline).lineLimit(1).padding(.horizontal, 56).accessibilityAddTraits(.isHeader)
+            // At the largest sizes the two words leave no room between them: the title goes under them.
+            let header = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(ZStackLayout())
+            header {
+                if !typeSize.isAccessibilitySize { heading.lineLimit(1).padding(.horizontal, 56) }
                 HStack {
                     if let cancel {
                         Button(action: cancel.run) { Text(cancel.title).type(.row, Tone.muted).touchTarget(height: 21) }.buttonStyle(PressableStyle())
@@ -25,6 +28,7 @@ struct SheetScaffold<Content: View>: View {
                             .disabled(!canDone).opacity(canDone ? 1 : 0.4)
                     }
                 }
+                if typeSize.isAccessibilitySize { heading.lineLimit(2).multilineTextAlignment(.center) }
             }
             .padding(.horizontal, Metric.margin)
             .frame(minHeight: 52)
@@ -34,6 +38,8 @@ struct SheetScaffold<Content: View>: View {
             .scrollBounceBehavior(.basedOnSize)
         }
     }
+
+    private var heading: some View { Text(title).type(.headline).accessibilityAddTraits(.isHeader) }
 }
 
 extension View {

@@ -234,8 +234,12 @@ struct ListRow: View {
             }
         } trailing: {
             HStack(spacing: 6) {
-                // A long one (a name, a title) gives way to the row instead of pushing it off the screen.
-                if let value { Text(value).type(.labelRegular, valueColor).lineLimit(1).fixedSize(horizontal: value.count <= 28, vertical: false) }
+                // A long one (a name, a title) gives way to the row instead of pushing it off the screen. At the largest
+                // sizes every one may wrap: even a short one is then wider than the screen.
+                if let value {
+                    Text(value).type(.labelRegular, valueColor).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                        .fixedSize(horizontal: !typeSize.isAccessibilitySize && value.count <= 28, vertical: false)
+                }
                 if let pill { StatusPill(text: pill.text, style: pill.style).fixedSize() }
                 switch trailing {
                 case .none: EmptyView()

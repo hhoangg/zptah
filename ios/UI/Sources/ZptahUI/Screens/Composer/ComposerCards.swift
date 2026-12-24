@@ -187,9 +187,12 @@ struct OtherAccounts: View {
 struct ReadOnlyBar: View {
     /// `nil` when the phone cannot ask for control from here.
     let request: (() -> Void)?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: 12) {
+        // The largest sizes leave no room beside the button: the words came out one letter to a line.
+        let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 12))
+        row {
             Icon(.keyhole).foregroundStyle(Tone.muted)
             VStack(alignment: .leading, spacing: 0) {
                 Text("Read only").type(.label)
@@ -213,6 +216,8 @@ struct ReadOnlyBar: View {
         .glass(RoundedRectangle(cornerRadius: 20, style: .continuous), elevation: .bar)
         .padding(.horizontal, Metric.margin)
         .padding(.bottom, -4)
+        // It stands over the chat: the very largest sizes would leave none of it.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 }
 

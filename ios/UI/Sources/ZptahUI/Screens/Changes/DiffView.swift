@@ -4,6 +4,8 @@ import SwiftUI
 struct PatchLineView: View {
     let line: PatchLine
     var wraps = true
+    /// Not wrapped and nothing to scroll sideways in: a long line is cut short.
+    var clips = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -13,7 +15,7 @@ struct PatchLineView: View {
             Text(line.kind == .add ? "+" : line.kind == .del ? "-" : " ").type(.codeSmall, color).frame(width: 14, alignment: .leading)
             Text(line.text.isEmpty ? " " : HiddenText.plain(HiddenText.segments(line.text))).type(.codeSmall, color)
                 .lineLimit(wraps ? nil : 1)
-                .fixedSize(horizontal: !wraps, vertical: true)
+                .fixedSize(horizontal: !wraps && !clips, vertical: true)
         }
         .padding(.leading, 8)
         .padding(.vertical, 1.5)
