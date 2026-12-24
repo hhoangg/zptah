@@ -425,6 +425,7 @@ final class AppModel: ObservableObject {
         desktopState = [:]
         desktopOnline = true
         changedKey = nil
+        errorLog = []
     }
 
     /// The open computer got a new name or look; the link stays.
@@ -509,16 +510,37 @@ final class AppModel: ObservableObject {
     func request(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
         guard let link, let desktop = currentDesktop else { throw LinkError.NotReady }
         let text = JSON.text(params)
-        guard keepsCommandId(method: method) else { return JSON.object(try await link.request(method: method, paramsJson: text, commandId: nil)) }
+        guard keepsCommandId(method: method) else {
+            do { return JSON.object(try await link.request(method: method, paramsJson: text, commandId: nil)) } catch {
+                noteFailure(method, error)
+                throw error
+            }
+        }
         let command = commandIds.command(desktopId: desktop.id, method: method, params: text)
         do {
             let answer = JSON.object(try await link.request(method: method, paramsJson: text, commandId: command.id))
             commandIds.answered(command, reply: answer)
             return answer
-        } catch let error as LinkError {
-            if case .Desktop(let message, _, _) = error { commandIds.refused(command, method: method, message: message) }
+        } catch {
+            noteFailure(method, error)
+            if case LinkError.Desktop(let message, _, _) = error { commandIds.refused(command, method: method, message: message) }
             throw error
         }
+    }
+
+    /// The last calls that failed, for a bug report: the time, the method and the computer's error code. No message
+    /// and no parameters, which could carry names, paths or text of the user.
+    private(set) var errorLog: [String] = []
+
+    private func noteFailure(_ method: String, _ error: Error) {
+        let code = if case LinkError.Desktop(_, let code, _) = error, let code { code } else { "failed" }
+        let time = Date().formatted(date: .omitted, time: .shortened)
+        errorLog = Array((errorLog + ["\(time) \(method) \(code)"]).suffix(20))
+    }
+
+    /// The pinned key of a computer, as it shows it.
+    func computerFingerprint(_ desktopId: String) -> String? {
+        (try? secrets.pin(desktopId)).flatMap { $0 }.map { keyFingerprint(publicKey: $0) }
     }
 
     /// `opened` gets the rid before any frame is delivered; returning false stops the watch at once.

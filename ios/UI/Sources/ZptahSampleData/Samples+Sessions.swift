@@ -109,6 +109,16 @@ extension SampleBackend: SessionsBackend {
                 branches: ["main"], sizes: [.init(id: "medium", label: "4 cores, 8 GB")]
             )
         )
+        // The settings page of the default model draws the composer's models.
+        if screen == "s217" {
+            var catalog = Samples.catalog(access: "supervised")
+            catalog.accessModes = [
+                .init(id: "supervised", label: "Supervised", hint: "Asks before commands and edits"),
+                .init(id: "auto-accept-edits", label: "Auto-accept edits", hint: "Asks before other actions"),
+                .init(id: "auto", label: "Auto", hint: "An AI reviewer decides"),
+            ]
+            options.catalog = catalog
+        }
         if sessionOptions != .plain { options.presetNewWorktree = true }
         if sessionOptions == .cloud {
             options.presetNewWorktree = false

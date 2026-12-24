@@ -5,6 +5,15 @@ extension AppStore {
     func settingsRoute(_ title: String) -> Route {
         if title == SettingsPage.vault.title, vaultBackend != nil { return .vault(.list) }
         if title == SettingsPage.appearance.title { return .preferences(.appearance) }
+        if computerSettingsBackend != nil {
+            switch title {
+            case "Computer settings": return .computerSettings(.overview)
+            case SettingsPage.usage.title: return .computerSettings(.usage)
+            case SettingsPage.devices.title: return .computerSettings(.devices)
+            case SettingsPage.bug.title: return .computerSettings(.bugReport)
+            default: break
+            }
+        }
         guard preferencesBackend != nil else { return .upcoming(title) }
         return switch title {
         case SettingsPage.notifications.title: .preferences(.notifications)
