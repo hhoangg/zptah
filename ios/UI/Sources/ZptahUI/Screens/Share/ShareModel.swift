@@ -116,6 +116,13 @@ public enum ShareError: Error, Equatable {
     case failed(String)
 }
 
+/// Without this, `localizedDescription` names the type and a number, and the sentence in `failed` is never shown.
+extension ShareError: LocalizedError {
+    public var errorDescription: String? {
+        if case .failed(let message) = self { message } else { nil }
+    }
+}
+
 /// The way to the computer. Only one computer is open at a time.
 @MainActor
 public protocol ShareBackend: AnyObject {

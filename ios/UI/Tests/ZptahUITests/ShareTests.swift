@@ -48,6 +48,12 @@ final class ShareTests: XCTestCase {
 
     // MARK: Sent, not known, and the same id again
 
+    func testAFailureSaysItsOwnSentenceNotTheNameOfTheError() async {
+        let model = ShareModel(backend: UnreachableBackend(), ledger: FileShareLedger(folder: folder), scratch: scratch)
+        await model.loadComputers()
+        XCTAssertEqual(model.link, .failed("The server cannot be reached."))
+    }
+
     func testNothingIsSentUntilSendIsTapped() async {
         let backend = SampleShareBackend()
         let model = await model(backend)
@@ -390,6 +396,16 @@ final class ShareTests: XCTestCase {
 
 /// Answers `open` when the test says so.
 @MainActor
+private final class UnreachableBackend: ShareBackend {
+    func computers() async throws -> [ShareComputer] { throw ShareError.failed("The server cannot be reached.") }
+    var lastChoice: (computerId: String?, targets: [String: String]) { (nil, [:]) }
+    func remember(computerId: String, target: String?) {}
+    func open(_ computerId: String) async throws -> ShareWorkspace { throw ShareError.offline }
+    func catalog(projectId: String) async throws -> ModelCatalog? { nil }
+    func send(_ request: ShareRequest, commandId: String) async -> ShareOutcome { .notSent }
+    func close() {}
+}
+
 private final class SlowBackend: ShareBackend {
     var waiting: [String: CheckedContinuation<ShareWorkspace, Error>] = [:]
     var lastChoice: (computerId: String?, targets: [String: String]) { ("studio", [:]) }
