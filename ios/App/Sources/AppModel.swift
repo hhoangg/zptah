@@ -119,8 +119,8 @@ final class AppModel: ObservableObject {
     @Published var pendingRoute: ChatTarget?
     @Published var deviceFingerprint: String?
 
-    /// The app's own settings are open.
-    @Published var showsSettings = false
+    /// As the account says it, for the Settings row.
+    @Published var invitesLeft: Int?
 
     /// What other parts keep for the account; see `clearAccount()`.
     let accountData = AccountData()
@@ -162,6 +162,7 @@ final class AppModel: ObservableObject {
         accountData.onClear("marks") { LocalMarks().clear() }
         accountData.onClear("shared files") { ShareFile.clear() }
         accountData.onClear("notifications") { NotificationCenterBridge.removeAll() }
+        accountData.onClear("chat backgrounds") { ChatBackgrounds.shared.clear() }
     }
 
     // MARK: The account
@@ -177,7 +178,7 @@ final class AppModel: ObservableObject {
         pendingRoute = nil
         visibleChat = nil
         needsCodes = false
-        showsSettings = false
+        invitesLeft = nil
         error = nil
         prefs.lastDesktopId = nil
         clearKept()
@@ -329,6 +330,7 @@ final class AppModel: ObservableObject {
                 try adopt(me)
                 turn = accountTurn
                 checkRecoveryCodes(me)
+                invitesLeft = me["invitesLeft"] as? Int
             }
             desktops = listed
             error = nil
@@ -425,6 +427,7 @@ final class AppModel: ObservableObject {
         desktopState = [:]
         desktopOnline = true
         changedKey = nil
+        errorLog = []
     }
 
     /// The open computer got a new name or look; the link stays.
@@ -509,9 +512,18 @@ final class AppModel: ObservableObject {
     func request(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
         guard let link, let desktop = currentDesktop else { throw LinkError.NotReady }
         let text = JSON.text(params)
-        guard keepsCommandId(method: method) else { return JSON.object(try await link.request(method: method, paramsJson: text, commandId: nil)) }
+        guard keepsCommandId(method: method) else {
+            do { return JSON.object(try await link.request(method: method, paramsJson: text, commandId: nil)) } catch {
+                noteFailure(method, error)
+                throw error
+            }
+        }
         let command = commandIds.command(desktopId: desktop.id, method: method, params: text)
-        let answer = try await link.request(method: method, paramsJson: text, commandId: command.id)
+        let answer: String
+        do { answer = try await link.request(method: method, paramsJson: text, commandId: command.id) } catch {
+            noteFailure(method, error)
+            throw error
+        }
         commandIds.succeeded(command)
         return JSON.object(answer)
     }
@@ -540,6 +552,7 @@ final class AppModel: ObservableObject {
                     continue
                 }
             } catch {
+                noteFailure("project.gitAction", error)
                 if repeatable || Self.isFinal(error) { commandIds.succeeded(command) }
                 throw error
             }
@@ -554,6 +567,21 @@ final class AppModel: ObservableObject {
     private static func isFinal(_ error: Error) -> Bool {
         guard case LinkError.Desktop(_, let code, _) = error else { return false }
         return !["timeout", "rate_limited", "busy"].contains(code)
+    }
+
+    /// The last calls that failed, for a bug report: the time, the method and the computer's error code. No message
+    /// and no parameters, which could carry names, paths or text of the user.
+    private(set) var errorLog: [String] = []
+
+    private func noteFailure(_ method: String, _ error: Error) {
+        let code = if case LinkError.Desktop(_, let code, _) = error, let code { code } else { "failed" }
+        let time = Date().formatted(date: .omitted, time: .shortened)
+        errorLog = Array((errorLog + ["\(time) \(method) \(code)"]).suffix(20))
+    }
+
+    /// The pinned key of a computer, as it shows it.
+    func computerFingerprint(_ desktopId: String) -> String? {
+        (try? secrets.pin(desktopId)).flatMap { $0 }.map { keyFingerprint(publicKey: $0) }
     }
 
     /// `opened` gets the rid before any frame is delivered; returning false stops the watch at once.
@@ -598,6 +626,7 @@ final class AppModel: ObservableObject {
                 workspaceAt = Date()
                 if workspaceFailed { workspaceFailed = false }
                 guard let previous else { return [] }
+                guard prefs.alertsOn, !prefs.alertsPaused else { return [] }
                 return workspaceAlerts(previousJson: previous, nextJson: text).filter { alert in
                     (alert.id != visibleChat?.id || UIApplication.shared.applicationState != .active) && (alert.kind == .finished ? prefs.notifyFinished : prefs.notifyAsks)
                 }

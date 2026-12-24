@@ -80,6 +80,7 @@ struct NewSessionScreen: View {
                 draft.settings = catalog.settings
                 draft.access = catalog.access
                 draft.account = catalog.account
+                if let computer = store.computerSettingsBackend?.computerKey { SessionDefault.read(computer).apply(to: &draft, catalog: catalog) }
             }
             if draft.cloud == nil, let preset = loaded.presetCloud { draft.cloud = preset }
             if loaded.presetNewWorktree { draft.workspace = .newWorktree }

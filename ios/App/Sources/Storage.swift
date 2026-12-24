@@ -92,6 +92,9 @@ final class Preferences: ObservableObject {
     @Published var keepAlive: Bool { didSet { defaults.set(keepAlive, forKey: "keepAlive") } }
     @Published var notifyFinished: Bool { didSet { defaults.set(notifyFinished, forKey: "notifyFinished") } }
     @Published var notifyAsks: Bool { didSet { defaults.set(notifyAsks, forKey: "notifyAsks") } }
+    /// "Allow notifications" and "Pause all" of the alerts page. iOS has its own permission on top.
+    @Published var alertsOn: Bool { didSet { defaults.set(alertsOn, forKey: "alertsOn") } }
+    @Published var alertsPaused: Bool { didSet { defaults.set(alertsPaused, forKey: "alertsPaused") } }
     /// The two first-run steps were shown.
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
 
@@ -107,6 +110,8 @@ final class Preferences: ObservableObject {
         keepAlive = defaults.bool(forKey: "keepAlive")
         notifyFinished = defaults.object(forKey: "notifyFinished") as? Bool ?? true
         notifyAsks = defaults.object(forKey: "notifyAsks") as? Bool ?? true
+        alertsOn = defaults.object(forKey: "alertsOn") as? Bool ?? true
+        alertsPaused = defaults.bool(forKey: "alertsPaused")
         onboarded = defaults.bool(forKey: "onboarded")
     }
 

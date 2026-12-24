@@ -107,19 +107,20 @@ public final class AppStore {
     public var clock: () -> Date = { Date() }
 
     @ObservationIgnored public var backend: (any Backend)?
-    /// Opens the app's own settings: signing out, alerts, staying connected. The settings rows lead there until their
-    /// own pages exist (part 4.8).
-    @ObservationIgnored public var openPhoneSettings: (() -> Void)?
     /// The chats that pages on `path` opened, each with the place of its page.
     @ObservationIgnored private var openChats: [OpenedChat] = []
     private struct OpenedChat { let depth: Int; let page: Route?; let chat: ChatStore }
     @ObservationIgnored public var marks = LocalMarks()
     /// What the vault pages hold, and the rules for clearing it.
     @ObservationIgnored public let vault = VaultState()
+    /// What the account and phone pages hold.
+    @ObservationIgnored public let account = AccountState()
     /// What the project pages (files, changes, git) hold.
     @ObservationIgnored public let project = ProjectState()
     /// Words a page put into a chat's message box ("Ask Pixel to fix it").
     public var drafts: [ChatRef: String] = [:]
+    public let computerSettings = ComputerSettingsState()
+    public let terminal = TerminalState()
     /// Approvals on their way to the computer, so a second tap does nothing.
     private(set) var answering: Set<String> = []
 
@@ -215,7 +216,7 @@ public final class AppStore {
     }
 
     func open(_ page: SettingsPage) {
-        if let openPhoneSettings, [.notifications, .profile, .connected].contains(page) { openPhoneSettings() } else { path.append(settingsRoute(page.title)) }
+        path.append(settingsRoute(page.title))
     }
 
     /// The page `page` came on screen and shows `chat`. It stays connected under the pages opened on top, and is closed

@@ -81,6 +81,7 @@ struct SettingsView: View {
     @State private var server = ""
     @State private var serverError: String?
     @State private var confirmForget = false
+    @State private var confirmSignOut = false
 
     var body: some View {
         NavigationStack {
@@ -97,17 +98,15 @@ struct SettingsView: View {
                 } header: { Text("Server") } footer: { Text("The zptah web address you sign in to (your own Worker). Changing it signs you out.") }
 
                 Section {
-                    Toggle("Notify for approvals and questions", isOn: Binding(get: { model.prefs.notifyAsks }, set: { model.objectWillChange.send(); model.prefs.notifyAsks = $0 }))
                     Toggle("Keep running in background", isOn: Binding(get: { model.prefs.keepAlive }, set: { model.setKeepAlive($0) }))
-                    Toggle("Notify when a turn finishes", isOn: Binding(get: { model.prefs.notifyFinished }, set: { model.objectWillChange.send(); model.prefs.notifyFinished = $0 }))
-                } header: { Text("Notifications") } footer: {
-                    Text("Without Apple push (it needs a paid developer account), alerts only arrive while the app runs. \"Keep running in background\" asks for location access only so iOS keeps the app and its connection alive. The location is never read, stored or sent. It costs noticeable battery (roughly like a navigation app in the background) and shows the location indicator. Off by default.")
+                } footer: {
+                    Text("Asks for location access only so iOS keeps the app and its connection alive. The location is never read, stored or sent. It costs noticeable battery and shows the location indicator. Off by default. The choice of alerts is under Settings once a computer is connected.")
                 }
 
                 Section("This device") {
                     if let fp = model.deviceFingerprint { LabeledContent("Fingerprint", value: String(fp.prefix(16)).uppercased()) }
                     if let id = model.prefs.deviceId { LabeledContent("Device id", value: String(id.prefix(8))) }
-                    if model.signedIn { Button("Sign out", role: .destructive) { Task { await model.signOut(); dismiss() } } }
+                    if model.signedIn { Button("Sign out", role: .destructive) { confirmSignOut = true } }
                 }
 
                 Section {
@@ -119,6 +118,12 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .toolbar { Button("Done") { dismiss() } }
             .onAppear { server = model.prefs.baseURL }
+            .alert("Sign out?", isPresented: $confirmSignOut) {
+                Button("Sign out", role: .destructive) { Task { await model.signOut(); dismiss() } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This phone stops getting alerts and removes the saved data of your account. Your computers keep their files and chats.")
+            }
             .alert("Forget this phone?", isPresented: $confirmForget) {
                 Button("Forget this phone", role: .destructive) { Task { await model.forgetPhone(); dismiss() } }
                 Button("Cancel", role: .cancel) {}

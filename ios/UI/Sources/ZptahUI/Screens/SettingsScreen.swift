@@ -61,7 +61,7 @@ struct SettingsScreen: View {
 
     private var accountEntries: [Entry] {
         [
-            Entry(page: .appearance, value: "Classic, dark"),
+            Entry(page: .appearance, value: Look.shared.summary),
             Entry(page: .profile),
             Entry(page: .connected, value: store.settings.staysConnected.map(Self.onOff)),
             Entry(page: .invites, value: store.settings.invitesLeft.map { "\($0) left" }),

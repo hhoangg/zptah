@@ -1,4 +1,5 @@
 import XCTest
+@testable import ZptahSampleData
 @testable import ZptahUI
 import ZptahWire
 
@@ -223,17 +224,13 @@ final class ApprovalTests: XCTestCase {
 
     @MainActor func testTheSettingsThatExistOpenAndTheOthersSayNotYet() {
         let (store, _) = connected()
-        var opened = 0
-        store.openPhoneSettings = { opened += 1 }
-        for page in [SettingsPage.profile, .connected, .notifications] { store.open(page) }
-        XCTAssertEqual(opened, 3)
-        XCTAssertTrue(store.path.isEmpty)
-        store.open(.vault)
-        XCTAssertEqual(store.path, [.upcoming("Vault")])
-        // The sample app has no settings of its own.
-        store.openPhoneSettings = nil
-        store.path = []
+        // A backend without account pages: the rows say they come later rather than opening an empty page.
         store.open(.profile)
-        XCTAssertEqual(store.path.count, 1)
+        store.open(.vault)
+        store.open(.appearance)
+        XCTAssertEqual(store.path, [.upcoming("Profile and security"), .upcoming("Vault"), .preferences(.appearance)])
+        let sample = SampleBackend().store
+        for page in [SettingsPage.notifications, .profile, .connected, .invites] { sample.open(page) }
+        XCTAssertEqual(sample.path, [.preferences(.notifications), .preferences(.profile), .preferences(.connected), .preferences(.invites)])
     }
 }

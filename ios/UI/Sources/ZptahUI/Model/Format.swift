@@ -25,6 +25,14 @@ public enum Format {
         }
     }
 
+    /// `ago` with the hours written out, for a line that has the room.
+    static func longAgo(_ date: Date, now: Date) -> String {
+        let seconds = max(0, now.timeIntervalSince(date))
+        guard seconds >= 3600, seconds < 86_400 else { return ago(date, now: now) }
+        let hours = Int(seconds / 3600)
+        return hours == 1 ? "1 hour ago" : "\(hours) hours ago"
+    }
+
     /// The same age for VoiceOver, which reads "4m" as metres.
     static func spokenAge(_ date: Date, now: Date) -> String {
         if now.timeIntervalSince(date) < 60 { return "now" }

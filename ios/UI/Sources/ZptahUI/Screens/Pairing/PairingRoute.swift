@@ -14,7 +14,7 @@ struct PairingDestination: View {
     var body: some View {
         switch route {
         case .pair: PairPage(store: store)
-        case .selection: SelectionPage(store: store)
+        case .selection: SelectionSettingsScreen(store: store)
         }
     }
 }
@@ -28,59 +28,6 @@ private struct PairPage: View {
     var body: some View {
         ScanScreen(code: $code, back: { dismiss() }, done: { store.toast = "Sample: pair \(code)" }) { Color.clear }
             .swipeToGoBack()
-    }
-}
-
-/// S24 over the link: reads what the phone sees, then saves the change.
-private struct SelectionPage: View {
-    let store: AppStore
-    @State private var selection: PhoneSelection?
-    @State private var problem: String?
-    @State private var failed: String?
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        Group {
-            if let selection {
-                SelectionScreen(computer: store.computer.name, canWiden: store.selectionBackend?.canWiden == true,
-                                selection: selection, problem: problem, back: { dismiss() }, save: save)
-            } else {
-                VStack(spacing: 0) {
-                    PageHeader(title: "On this phone", subtitle: store.computer.name)
-                    Spacer()
-                    if let failed {
-                        EmptyState(icon: .warning, iconColor: Tone.warning, title: "Could not read it", message: failed)
-                    } else {
-                        Spinner(size: 28).foregroundStyle(Tone.muted)
-                    }
-                    Spacer()
-                    Spacer()
-                }
-                .background(Tone.background.ignoresSafeArea())
-                .toolbar(.hidden, for: .navigationBar)
-            }
-        }
-        .swipeToGoBack()
-        .task { await load() }
-    }
-
-    private func load() async {
-        guard let backend = store.selectionBackend else { failed = "This computer cannot be asked from here."; return }
-        do { selection = try await backend.selection() } catch { failed = error.localizedDescription }
-    }
-
-    private func save(_ edited: PhoneSelection) {
-        Task {
-            do {
-                try await store.selectionBackend?.save(edited)
-                store.succeeded = "Saved"
-                store.toast = "Saved"
-                await store.backend?.refresh()
-                dismiss()
-            } catch {
-                problem = error.localizedDescription
-            }
-        }
     }
 }
 

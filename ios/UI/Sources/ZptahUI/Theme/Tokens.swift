@@ -1,28 +1,29 @@
 import SwiftUI
 
-/// The colours of the design (Figma collection `zptah/color`, dark mode). The app is dark only.
+/// The colours of the design (Figma collection `zptah/color`, dark mode). The app is dark only; the surfaces and the
+/// accent follow the theme picked in Appearance (`Look`).
 public enum Tone {
-    public static let background = Color(hex: 0x131313)
-    public static let sheet = Color(hex: 0x181818)
-    public static let surface = Color(hex: 0x202020)
-    public static let raised = Color(hex: 0x2A2A2A)
-    public static let bubble = Color(hex: 0x292929)
-    public static let rail = Color(hex: 0x323232)
-    public static let border = Color(hex: 0x2F2F2F)
+    public static var background: Color { Color(hex: Look.shared.theme.background) }
+    public static var sheet: Color { Color(hex: Look.shared.theme.sheet) }
+    public static var surface: Color { Color(hex: Look.shared.theme.surface) }
+    public static var raised: Color { Color(hex: Look.shared.theme.raised) }
+    public static var bubble: Color { Color(hex: Look.shared.theme.bubble) }
+    public static var rail: Color { Color(hex: Look.shared.theme.rail) }
+    public static var border: Color { Color(hex: Look.shared.theme.border) }
 
     public static let text = Color(hex: 0xEBEBEB)
     public static let soft = Color(hex: 0xB4B4B4)
     public static let muted = Color(hex: 0x919191)
     public static let faint = Color(hex: 0x5C5C5C)
 
-    public static let accent = Color(hex: 0x4C9EF5)
+    public static var accent: Color { Color(hex: Look.shared.accentHex) }
     public static let success = Color(hex: 0x6EE7B7)
     public static let warning = Color(hex: 0xFBBF24)
     public static let danger = Color(hex: 0xF87171)
     public static let badge = Color(hex: 0xD92D20)
     public static let onBadge = Color.white
 
-    public static let accentFill = accent.opacity(0.16)
+    public static var accentFill: Color { accent.opacity(0.16) }
     public static let successFill = success.opacity(0.14)
     public static let warningFill = warning.opacity(0.14)
     public static let dangerFill = danger.opacity(0.14)

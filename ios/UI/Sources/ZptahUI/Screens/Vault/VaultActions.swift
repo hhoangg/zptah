@@ -17,11 +17,6 @@ extension AppStore {
         path.contains { if case .vault = $0 { true } else { false } }
     }
 
-    /// Where a settings row leads: its page once it is built, otherwise the note that it comes later.
-    func settingsRoute(_ title: String) -> Route {
-        title == SettingsPage.vault.title && vaultBackend != nil ? .vault(.list) : .upcoming(title)
-    }
-
     var canWriteVault: Bool { computer.status == .online && computer.canControl && vaultBackend != nil }
     var canUseVaultPasskey: Bool { vaultBackend?.canUsePasskeyForVault == true }
 
