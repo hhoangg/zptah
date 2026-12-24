@@ -134,19 +134,34 @@ public struct WidgetOptions: Codable, Equatable, Sendable {
 }
 
 /// The two files of the widgets. Both go when the account is cleared, with the folder.
-public struct WidgetStore: Sendable {
+public struct WidgetStore {
     public static let stateFile = "widgets.json"
     public static let optionsFile = "widget-options.json"
 
     public let folder: SharedFolder
 
-    public init(folder: SharedFolder) { self.folder = folder }
+    /// Where the privacy switches are kept: the folder goes with every sign-out, they do not.
+    let shared: SharedState
+
+    public init(folder: SharedFolder, shared: SharedState = SharedState()) {
+        self.folder = folder
+        self.shared = shared
+    }
 
     /// `nil` when nobody is signed in.
     public func state() -> WidgetState? { folder.read(WidgetState.self, from: Self.stateFile) }
-    public func options() -> WidgetOptions { folder.read(WidgetOptions.self, from: Self.optionsFile) ?? WidgetOptions() }
+    public func options() -> WidgetOptions {
+        var options = folder.read(WidgetOptions.self, from: Self.optionsFile) ?? WidgetOptions()
+        options.namesAndText = shared.namesAndText
+        options.hiddenComputers = shared.hiddenComputers
+        return options
+    }
     public func save(_ state: WidgetState) throws { try folder.write(state, to: Self.stateFile) }
-    public func save(_ options: WidgetOptions) throws { try folder.write(options, to: Self.optionsFile) }
+    public func save(_ options: WidgetOptions) throws {
+        shared.namesAndText = options.namesAndText
+        shared.hiddenComputers = options.hiddenComputers
+        try folder.write(options, to: Self.optionsFile)
+    }
 
     /// The state with one computer's latest reading, or with it marked offline when there is none. What the person
     /// turned off is not written at all.
@@ -159,7 +174,17 @@ public struct WidgetStore: Sendable {
         }
         if let offline, let at = computers.firstIndex(where: { $0.id == offline }) { computers[at].online = false }
         computers.removeAll { !ids.contains($0.id) || options.hiddenComputers.contains($0.id) }
-        if !options.namesAndText { computers = computers.map(\.withoutNames) }
+        var paired = paired
+        if !options.namesAndText {
+            // A computer's name is a name too.
+            let placeholder = Dictionary(paired.enumerated().map { ($1.id, "Computer \($0 + 1)") }, uniquingKeysWith: { first, _ in first })
+            paired = paired.map { WidgetPaired(id: $0.id, name: placeholder[$0.id] ?? "Computer", server: $0.server) }
+            computers = computers.map { computer in
+                var copy = computer.withoutNames
+                copy.name = placeholder[computer.id] ?? "Computer"
+                return copy
+            }
+        }
         return WidgetState(paired: paired, computers: computers)
     }
 }

@@ -128,7 +128,7 @@ public struct TurnActivityParts {
     public let state: TurnActivity.State
     /// The activity was not updated for a while: the app is not running and there is no push.
     public let stale: Bool
-    /// "Hide while locked": the system covers these words when the phone is locked.
+    /// "Hide while locked": the lock screen card names nothing, and the system is asked to cover the rest.
     public let hide: Bool
     /// "Names and text" is off: no title, project or question, locked or not.
     public let namesOff: Bool
@@ -224,8 +224,16 @@ public struct TurnActivityParts {
         }
     }
 
+    /// What the lock screen card is made of. iOS redaction does not cover a Live Activity while access when locked is
+    /// allowed (its default), so with "Hide while locked" no name or question gets there at all.
+    var onLockScreen: TurnActivityParts {
+        TurnActivityParts(turn: turn, state: state, stale: stale, hide: hide, namesOff: namesOff || hide)
+    }
+
     /// The card on the lock screen (S273 to S276).
-    public var lockScreen: some View {
+    public var lockScreen: some View { onLockScreen.card }
+
+    private var card: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 mark.frame(width: 26).frame(width: 40, height: 40).background(Tone.background, in: RoundedRectangle(cornerRadius: Metric.wellRadius, style: .continuous))

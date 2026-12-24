@@ -92,11 +92,11 @@ struct WidgetSettingsScreen: View {
                 SwitchRow(icon: .eye, title: "Names and text", subtitle: "Off shows only counts",
                           isOn: Binding(get: { settings.options.namesAndText }, set: { on in change { $0.namesAndText = on } }))
                 RowDivider()
-                SwitchRow(icon: .keyhole, title: "Hide while locked", subtitle: "Lock screen widgets show counts",
+                SwitchRow(icon: .keyhole, title: "Hide while locked", subtitle: "Lock screen shows no names",
                           isOn: Binding(get: { settings.options.hideWhileLocked }, set: { on in change { $0.hideWhileLocked = on } }))
             }
             .modifier(Grouped())
-            Text("Widgets never show message text or what an approval says.").type(.meta, Tone.muted).padding(.top, 8)
+            Text("Widgets never show message text or what an approval says. Notifications follow Show Previews in iOS Settings.").type(.meta, Tone.muted).padding(.top, 8)
             SectionLabel(title: "Where the data comes from").padding(.top, 14)
             VStack(spacing: 0) {
                 ForEach(settings.computers) { computer in

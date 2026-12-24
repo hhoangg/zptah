@@ -58,13 +58,29 @@ final class WidgetTests: XCTestCase {
         let computer = SampleWidgets.computer()
         let state = WidgetStore.merged(nil, paired: SampleWidgets.state(computer).paired, reading: computer, offline: nil, options: options)
         let text = try json(state)
-        for name in ["Fix flaky login test", "Push to main", "Which login flow", "storefront", "Pixel"] {
+        for name in ["Fix flaky login test", "Push to main", "Which login flow", "storefront", "Pixel", "Studio Mac", "build-box"] {
             XCTAssertFalse(text.contains(name), name)
         }
         guard case .counts(let counts) = WidgetFace.of(state: state, options: options, computer: nil, now: now, concealed: false) else { return XCTFail("names shown") }
         XCTAssertEqual(counts.waiting, 3)
         XCTAssertEqual(counts.running, 2)
         XCTAssertFalse(counts.locked)
+    }
+
+    /// Signing out wipes the folder; what the person turned off stays off.
+    func testThePrivacySwitchesSurviveASignOut() throws {
+        let suite = "widget-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = SharedFolder(url: FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true))
+        defer { folder.wipe() }
+        let shared = SharedState(defaults: defaults)
+        let store = WidgetStore(folder: folder, shared: shared)
+        try store.save(WidgetOptions(namesAndText: false, hiddenComputers: ["studio"]))
+        folder.wipe()
+        shared.clear()
+        XCTAssertFalse(store.options().namesAndText)
+        XCTAssertEqual(store.options().hiddenComputers, ["studio"])
     }
 
     func testAComputerTurnedOffOrUnpairedLeavesTheState() throws {

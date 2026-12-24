@@ -539,6 +539,22 @@ final class NotificationTests: XCTestCase {
         XCTAssertEqual(off.line, "Waits for you")
     }
 
+    /// iOS redaction does not cover a Live Activity while access when locked is allowed, so the card names nothing.
+    @MainActor
+    func testHideWhileLockedKeepsNamesOffTheLockScreenCard() {
+        let turn = TurnActivity(desktopId: "A", desktopName: "Mac A", target: "session", chatId: "s1", title: "Fix login", project: "web")
+        let state = TurnActivity.State(phase: .waiting, line: "Which branch?", startedAt: 1000)
+        let hidden = TurnActivityParts(turn: turn, state: state, hide: true)
+        XCTAssertEqual(hidden.onLockScreen.names.title, "A session")
+        XCTAssertEqual(hidden.onLockScreen.names.place, "zptah")
+        XCTAssertEqual(hidden.onLockScreen.line, "Waits for you")
+        // The island is only seen unlocked.
+        XCTAssertEqual(hidden.names.title, "Fix login")
+        let shown = TurnActivityParts(turn: turn, state: state, hide: false).onLockScreen
+        XCTAssertEqual(shown.names.title, "Fix login")
+        XCTAssertEqual(shown.line, "Which branch?")
+    }
+
     // MARK: Sample pushes
 
     /// `scripts/push-samples` is what a sender is written against: the app must read each one, and its category and words

@@ -1,8 +1,8 @@
 import Foundation
 
 /// What the app and its extensions share, in the app group. No secrets and no content: only whether someone is signed
-/// in, which computers this phone may answer, and the privacy switch of the widgets and Live Activities.
-/// `AppModel.clearAccount()` removes it.
+/// in, which computers this phone may answer, and the privacy switches of the widgets and Live Activities.
+/// `AppModel.clearAccount()` removes all but the switches.
 public struct SharedState {
     private let defaults: UserDefaults
 
@@ -12,6 +12,7 @@ public struct SharedState {
 
     private enum Key {
         static let signedIn = "shared.signedIn", control = "shared.control", hideWhileLocked = "shared.hideWhileLocked", showActivities = "shared.showActivities"
+        static let namesAndText = "shared.namesAndText", hiddenComputers = "shared.hiddenComputers"
         /// Everything `clear()` removes. A part that keeps something else here adds its key.
         static let all = [signedIn, control]
     }
@@ -34,6 +35,18 @@ public struct SharedState {
     public var hideWhileLocked: Bool {
         get { defaults.object(forKey: Key.hideWhileLocked) as? Bool ?? true }
         nonmutating set { defaults.set(newValue, forKey: Key.hideWhileLocked) }
+    }
+
+    /// "Names and text" (S288): on until the user turns it off, also over a sign-out.
+    public var namesAndText: Bool {
+        get { defaults.object(forKey: Key.namesAndText) as? Bool ?? true }
+        nonmutating set { defaults.set(newValue, forKey: Key.namesAndText) }
+    }
+
+    /// Computers the widgets leave out.
+    public var hiddenComputers: [String] {
+        get { defaults.stringArray(forKey: Key.hiddenComputers) ?? [] }
+        nonmutating set { defaults.set(newValue, forKey: Key.hiddenComputers) }
     }
 
     /// Live Activities for turns started on this phone (S288): on until the user turns it off.
