@@ -15,6 +15,8 @@ public struct TerminalBuffer: Equatable, Sendable {
     public static let columnLimit = 500
 
     public private(set) var lines: [[Cell]] = [[]]
+    /// The program asked for pasted text to be marked as pasted (DEC mode 2004).
+    public private(set) var bracketedPaste = false
     private var column = 0
     private var ink = Ink.plain
     private enum Escape: Equatable { case none, start, control(String), string, stringEnd, skip }
@@ -95,6 +97,8 @@ public struct TerminalBuffer: Equatable, Sendable {
                 default: break
                 }
             }
+        case "h" where parameters == "?2004": bracketedPaste = true
+        case "l" where parameters == "?2004": bracketedPaste = false
         case "K":
             let at = lines.count - 1
             if column < lines[at].count { lines[at].removeSubrange(column...) }
@@ -138,7 +142,14 @@ public enum TerminalRefusal: Error, Hashable, CaseIterable, Sendable {
 
 /// The terminals on screen. Nothing of it is written to disk, and closing one drops what it printed.
 @MainActor @Observable public final class TerminalState {
-    public var terminals: [TerminalInfo] = []
+    public var terminals: [TerminalInfo] = [] {
+        // What was typed for a connection that is gone is never sent over a new one.
+        didSet { for id in queues.keys where !isLive(id) { drop(id) } }
+    }
+    /// Keys on their way, one after the other for each terminal.
+    @ObservationIgnored private var queues: [String: Task<Void, Never>] = [:]
+    /// Text of several lines that waits for a yes, since each line would run.
+    public var pasting: String?
     public private(set) var buffers: [String: TerminalBuffer] = [:]
     public var refusal: TerminalRefusal?
     /// The id of the terminal a sheet asks about.
@@ -152,7 +163,25 @@ public enum TerminalRefusal: Error, Hashable, CaseIterable, Sendable {
         buffers[id, default: TerminalBuffer()].feed(text)
     }
 
+    public func isLive(_ id: String) -> Bool { terminals.first { $0.id == id }?.status == .connected }
+
+    /// Sends after what was typed before it, and only while the terminal is live.
+    func enqueue(_ id: String, _ send: @escaping @MainActor () async -> Void) {
+        guard isLive(id) else { return }
+        let before = queues[id]
+        queues[id] = Task { [weak self] in
+            await before?.value
+            guard !Task.isCancelled, self?.isLive(id) == true else { return }
+            await send()
+        }
+    }
+
+    private func drop(_ id: String) {
+        queues.removeValue(forKey: id)?.cancel()
+    }
+
     public func remove(_ id: String) {
+        drop(id)
         terminals.removeAll { $0.id == id }
         buffers[id] = nil
     }
@@ -160,6 +189,7 @@ public enum TerminalRefusal: Error, Hashable, CaseIterable, Sendable {
     public func wipe() {
         terminals = []
         buffers = [:]
+        pasting = nil
         refusal = nil
         closing = nil
         busy = false
