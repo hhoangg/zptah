@@ -52,7 +52,7 @@ final class NotificationAppTests: XCTestCase {
     override func setUp() async throws {
         FakeServer.reset()
         WorkerAPI.testProtocols = [FakeServer.self]
-        for name in ["deviceId", "owner", "lastDesktopId", "lastHandle", "keepAlive"] { UserDefaults.standard.removeObject(forKey: name) }
+        for name in ["deviceId", "owner", "lastDesktopId", "lastHandle", "keepAlive", "lostAccess"] { UserDefaults.standard.removeObject(forKey: name) }
         UserDefaults.standard.set(server, forKey: "baseURL")
         for account in try Keychain().accounts() { try Keychain().remove(account) }
         SessionCookie.store("cookie-1", from: server)
@@ -178,7 +178,7 @@ final class NotificationAppTests: XCTestCase {
 
     func testASecondContinueIsNotAnsweredByTheReceiptOfTheFirst() async {
         let link = await connect("A")
-        link.script("conversation.send", [.failure(LinkError.Desktop(message: CommandIds.notAnsweredYet, code: nil, retryAfterMs: nil))])
+        link.script("conversation.send", [.failure(LinkError.Desktop(message: CommandIds.notAnsweredYet, code: nil, retryAfter: nil))])
         var finished = NotificationPayload(kind: .finished, desktopId: "A", desktopName: "Mac A", chat: ChatRef(.session, id: "s1", title: "One"))
         finished.at = 1
         let first = await model.performAction("REPLY", finished, typed: "continue")
@@ -336,6 +336,7 @@ final class NotificationAppTests: XCTestCase {
 
         // The other order: the request arrives while the result stands.
         model.resultLifetime = .milliseconds(300)
+        link.answer("conversation.read", .success(approvals("r2")))
         let later = Task { await model.notifications.handle(action: "DENY", typed: nil, userInfo: next.userInfo, identifier: "A:s1:ask") }
         await until("the result") { shelf.added.count == 3 }
         next.requestId = "r3"
@@ -343,6 +344,7 @@ final class NotificationAppTests: XCTestCase {
         let removed = shelf.removed.count
         await later.value
         XCTAssertEqual(shelf.removed.count, removed)
+        XCTAssertEqual(shelf.added[2].content.title, "Denied")
     }
 
     func testARequestLeftOverFromBeforeTheStartIsTakenAway() async {

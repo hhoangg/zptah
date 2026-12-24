@@ -239,7 +239,7 @@ extension AppModel {
         for (identifier, card) in waiting {
             let mono = card.monoId != nil
             let target = ChatTarget(kind: mono ? "mono" : "session", id: card.monoId ?? card.id, title: card.title)
-            guard let id = await pendingRequest(target), turn == accountTurn, currentDesktop?.id == desktop.id else { continue }
+            guard let id = await pendingRequest(target, asks: card.waiting), turn == accountTurn, currentDesktop?.id == desktop.id else { continue }
             guard let known = announced[identifier] else { announced[identifier] = id; continue }
             guard known != id else { continue }
             announced[identifier] = id
@@ -253,11 +253,12 @@ extension AppModel {
         }
     }
 
-    /// The id of what a chat waits on now, in the order `payload` reads it.
-    private func pendingRequest(_ target: ChatTarget) async -> String? {
+    /// The id of what a chat waits on now, chosen as `payload` chooses it: another choice would look like a new
+    /// request on every read.
+    private func pendingRequest(_ target: ChatTarget, asks: String?) async -> String? {
         guard let read = try? await request("conversation.read", ["conversationId": target.conversationId]) else { return nil }
+        if asks == "question" { return ((read["question"] as? [String: Any])?["requestId"] as? Int).map(String.init) }
         if let id = (read["approvals"] as? [[String: Any]])?.first?["requestId"] as? String { return id }
-        if let id = (read["question"] as? [String: Any])?["requestId"] as? Int { return String(id) }
         guard target.kind == "mono", let cards = try? await request("mono.browserApprovals", ["monoId": target.id]) else { return nil }
         return (cards["cards"] as? [[String: Any]])?.first?["id"] as? String
     }
