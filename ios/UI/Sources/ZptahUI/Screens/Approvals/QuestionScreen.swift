@@ -7,6 +7,9 @@ struct QuestionScreen: View {
     @State private var chat: ChatStore
     @State private var seen = false
     @FocusState private var typing: Bool
+    /// The question whose own answer is being written. Not the focus itself: the field that took it goes away with
+    /// the card, and the focus with it.
+    @State private var writing: String?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     init(store: AppStore, chat: ChatRef) {
@@ -26,7 +29,7 @@ struct QuestionScreen: View {
         guard let request else { return false }
         let draft = draft(request)
         let question = request.questions[min(draft.page, request.questions.count - 1)]
-        return question.allowsOwnAnswer && (typing || !(draft.answer.own[question.id] ?? "").isEmpty)
+        return question.allowsOwnAnswer && (writing == question.id || typing || !(draft.answer.own[question.id] ?? "").isEmpty)
     }
 
     var body: some View {
@@ -41,6 +44,11 @@ struct QuestionScreen: View {
             }
         }
         .onAppear { store.connect(chat, on: .approvals(.question(chatRef))) }
+        .onChange(of: typing) { _, focused in
+            guard focused, let request else { return }
+            let page = min(draft(request).page, request.questions.count - 1)
+            writing = request.questions[page].id
+        }
         .onChange(of: request != nil, initial: true) { if request != nil { seen = true } }
         .task(id: chat.wantsKeyboard) {
             guard chat.wantsKeyboard else { return }
@@ -61,7 +69,7 @@ struct QuestionScreen: View {
             }
             .padding(.bottom, 14)
         }
-        if question.allowsOwnAnswer, typing || !own.isEmpty {
+        if question.allowsOwnAnswer, writing == question.id || typing || !own.isEmpty {
             ownAnswer(request, question, index)
         } else {
             QuestionCard(request: request, canAnswer: canAnswer, draft: binding(request), ownFocus: $typing) { answer in send(request, answer) }
@@ -128,6 +136,11 @@ struct QuestionScreen: View {
         }
         .disabled(!canAnswer)
         .onAppear { keepOpen(request) }
+        .task {
+            // The card's field is gone by now; this one takes the focus over.
+            try? await Task.sleep(for: .milliseconds(100))
+            if !Task.isCancelled, canAnswer { typing = true }
+        }
     }
 
     private func draft(_ request: QuestionRequest) -> QuestionDraft {

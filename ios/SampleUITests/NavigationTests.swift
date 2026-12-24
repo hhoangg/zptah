@@ -148,6 +148,24 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Checkout copy two"].firstMatch.waitForExistence(timeout: 5))
     }
 
+    func testOnesOwnAnswerCanBeTypedOnTheQuestionPage() {
+        launch("-screen", "inbox")
+        let question = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Which login flow'")).firstMatch
+        XCTAssertTrue(question.waitForExistence(timeout: 5))
+        app.swipeUp()
+        question.tap()
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Your own answer'")).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1)
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "the keyboard is up")
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "and stays up")
+        app.typeText("only the passkey one")
+        let typed = app.descendants(matching: .any).matching(NSPredicate(format: "value == 'only the passkey one'")).firstMatch
+        XCTAssertTrue(typed.waitForExistence(timeout: 5))
+    }
+
     /// A payment can be denied here and never allowed.
     func testDenyInTheInbox() {
         launch("-screen", "inbox")
