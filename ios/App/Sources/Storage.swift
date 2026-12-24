@@ -95,6 +95,8 @@ final class Preferences: ObservableObject {
     /// "Allow notifications" and "Pause all" of the alerts page. iOS has its own permission on top.
     @Published var alertsOn: Bool { didSet { defaults.set(alertsOn, forKey: "alertsOn") } }
     @Published var alertsPaused: Bool { didSet { defaults.set(alertsPaused, forKey: "alertsPaused") } }
+    /// Computers this phone was forgotten by or lost its access to: nothing of theirs is shown outside the app.
+    @Published var lostAccess: [String] { didSet { defaults.set(lostAccess, forKey: "lostAccess") } }
     /// The two first-run steps were shown.
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
 
@@ -113,6 +115,7 @@ final class Preferences: ObservableObject {
         alertsOn = defaults.object(forKey: "alertsOn") as? Bool ?? true
         alertsPaused = defaults.bool(forKey: "alertsPaused")
         onboarded = defaults.bool(forKey: "onboarded")
+        lostAccess = defaults.stringArray(forKey: "lostAccess") ?? []
     }
 
     /// `https://host[:port]` without a trailing slash, or nil when the text is not an https URL (http only for localhost).

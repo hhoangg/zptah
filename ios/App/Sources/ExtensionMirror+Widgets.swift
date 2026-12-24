@@ -34,6 +34,22 @@ enum WidgetReading {
 }
 
 extension ExtensionMirror {
+    /// Takes one computer out of the ticket and the widgets, also before the list of computers was read.
+    func forget(_ desktopId: String) {
+        if var ticket = try? tickets.read(), ticket.computers.contains(where: { $0.id == desktopId }) {
+            ticket.computers.removeAll { $0.id == desktopId }
+            if ticket.lastDesktopId == desktopId { ticket.lastDesktopId = nil }
+            write(ticket)
+        }
+        guard let folder else { return }
+        let store = WidgetStore(folder: folder)
+        guard var state = store.state() else { return }
+        state.paired.removeAll { $0.id == desktopId }
+        state.computers.removeAll { $0.id == desktopId }
+        try? store.save(state)
+        redraw()
+    }
+
     /// Writes when something changed, or the kept reading is getting old; then the widgets are drawn again.
     func publish(paired: [WidgetPaired], reading: WidgetComputer?, offline: String?) {
         guard let folder else { return }
@@ -61,7 +77,7 @@ extension AppModel {
     /// Only for a signed-in account, and only computers whose key is pinned here.
     func publishWidgets() {
         guard signedIn, desktopsRead else { return }
-        let paired = desktops.filter { ((try? secrets.pin($0.id)) ?? nil) != nil }.map {
+        let paired = desktops.filter { !prefs.lostAccess.contains($0.id) && ((try? secrets.pin($0.id)) ?? nil) != nil }.map {
             WidgetPaired(id: $0.id, name: $0.name, server: $0.os?.lowercased().hasPrefix("linux") == true)
         }
         var reading: WidgetComputer?

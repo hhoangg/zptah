@@ -81,6 +81,7 @@ final class LinkEvents: LinkListener, @unchecked Sendable {
             $0.linkStatus = status
             if case .needsLogin = status { $0.sessionLost() }
             if case .confirmed(let permission) = status, let id = $0.currentDesktop?.id { $0.shared.setControl(permission == "control", id) }
+            if let id = $0.currentDesktop?.id { $0.noteAccess(status, id) }
         }
     }
     func onState(stateJson: String) { deliver { $0.desktopState = JSON.object(stateJson) } }
@@ -199,6 +200,7 @@ final class AppModel: ObservableObject {
         accountData.onClear("shared with extensions") { [weak self] in self?.mirror.wipe() }
         // The Keychain outlives a removed app: a ticket of an earlier install goes before anything can read it.
         if !signedIn { mirror.wipe() }
+        mirror.retryRemoval()
         accountData.onClear("shared flags") { [shared] in shared.clear() }
         accountData.onClear("live activities") { [activities] in activities.endAll() }
         accountData.onClear("action links") { [weak self] in
@@ -239,6 +241,7 @@ final class AppModel: ObservableObject {
     private func clearKept() {
         prefs.deviceId = nil
         prefs.owner = nil
+        prefs.lostAccess = []
         commandIds.clear()
         accountData.clear()
     }
@@ -418,12 +421,47 @@ final class AppModel: ObservableObject {
         guard signedIn, desktopsRead, let owner = prefs.owner, let device = prefs.deviceId, let cookie = api.cookie,
               let key = try? secrets.store.read(KeychainKey.devicePrivateKey) else { return }
         let computers = desktops.compactMap { desktop -> ShareTicket.Computer? in
-            guard let pin = (try? secrets.pin(desktop.id)) ?? nil else { return nil }
+            guard !prefs.lostAccess.contains(desktop.id), let pin = (try? secrets.pin(desktop.id)) ?? nil else { return nil }
             return ShareTicket.Computer(id: desktop.id, name: desktop.name, publicKey: pin)
         }
         mirror.write(ShareTicket(server: prefs.baseURL, userId: owner, deviceId: device, cookie: cookie, privateKey: key,
                                  computers: computers, lastDesktopId: prefs.lastDesktopId))
         publishWidgets()
+    }
+
+    // MARK: Access
+
+    /// Takes everything of a computer off the home and lock screen and out of the share sheet. It stays listed by the
+    /// account and pinned here, so only this says that it must not be shown.
+    func lostAccess(_ desktopId: String) {
+        if !prefs.lostAccess.contains(desktopId) { prefs.lostAccess.append(desktopId) }
+        shared.setControl(false, desktopId)
+        mirror.forget(desktopId)
+        activities.host.dismiss { $0.desktopId == desktopId }
+        let prefix = "\(desktopId):"
+        for key in announced.keys where key.hasPrefix(prefix) { announced[key] = nil }
+        let turn = accountTurn
+        Task {
+            let shown = await notifications.shelf.delivered().map(\.identifier).filter { $0.hasPrefix(prefix) }
+            if turn == accountTurn, prefs.lostAccess.contains(desktopId), !shown.isEmpty { notifications.shelf.removeDelivered(shown) }
+        }
+    }
+
+    /// What a link's status says about the access to its computer.
+    func noteAccess(_ status: LinkStatus, _ desktopId: String) {
+        switch status {
+        case .confirmed where prefs.lostAccess.contains(desktopId):
+            // It confirmed the phone again.
+            prefs.lostAccess.removeAll { $0 == desktopId }
+            shareWithExtensions()
+        case .stopped(let reason, _) where ["revoked", "phone_unknown", "403", "4003"].contains(reason): lostAccess(desktopId)
+        default: break
+        }
+    }
+
+    /// Only the open computer is followed, so the activities of one that was left would stay as they are.
+    private func leaveActivities(for desktopId: String?) {
+        activities.host.dismiss { $0.desktopId != desktopId }
     }
 
     // MARK: Link
@@ -468,6 +506,7 @@ final class AppModel: ObservableObject {
 
     func open(_ desktop: Desktop) async {
         disconnect()
+        leaveActivities(for: desktop.id)
         currentDesktop = desktop
         prefs.lastDesktopId = desktop.id
         linkStatus = .connecting
@@ -478,8 +517,10 @@ final class AppModel: ObservableObject {
                 shareWithExtensions()
             case .signedOut: sessionLost()
             case .revoked:
+                lostAccess(desktop.id)
                 linkStatus = .stopped(reason: "revoked", message: "This phone lost its access to the computer.")
             case .phoneUnknown:
+                lostAccess(desktop.id)
                 linkStatus = .stopped(reason: "phone_unknown", message: "This phone was removed from your account.")
             case .keyChanged(let pinned, let now):
                 changedKey = (pinned.map { keyFingerprint(publicKey: $0) } ?? "", keyFingerprint(publicKey: now))
@@ -518,6 +559,7 @@ final class AppModel: ObservableObject {
     /// Leaves the computer shown. With `next`, opens that one at once.
     func switchTo(_ next: Desktop?) {
         disconnect()
+        leaveActivities(for: next?.id)
         currentDesktop = next
         openedLast = true
         linkStatus = .connecting
@@ -791,6 +833,8 @@ final class AppModel: ObservableObject {
     }
 
     func foreground() {
+        mirror.retryRemoval()
+        shareWithExtensions()
         link?.wake()
         Task { await refreshWorkspace() }
     }

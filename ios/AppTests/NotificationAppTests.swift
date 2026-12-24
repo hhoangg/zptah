@@ -24,6 +24,19 @@ private final class FakeActivities: ActivityHost {
     func update(_ id: String, _ state: TurnActivity.State, staleAt: Date) { if let at = current.firstIndex(where: { $0.id == id }) { current[at].state = state } }
     func end(_ id: String, _ state: TurnActivity.State, dismissAt: Date?) { ended[id] = dismissAt; current.removeAll { $0.id == id } }
     func endAll() { endedAll += 1; current = [] }
+    func dismiss(_ matches: (TurnActivity) -> Bool) { current.removeAll { matches($0.turn) } }
+}
+
+/// A Keychain that refuses the next removals.
+private final class StuckTickets: TicketStore, @unchecked Sendable {
+    var held: ShareTicket?
+    var stuck = 0
+    func read() throws -> ShareTicket? { held }
+    func write(_ ticket: ShareTicket) throws { held = ticket }
+    func remove() throws {
+        if stuck > 0 { stuck -= 1; throw TicketError(status: -25308) }
+        held = nil
+    }
 }
 
 @MainActor
@@ -342,6 +355,80 @@ final class NotificationAppTests: XCTestCase {
         XCTAssertFalse(shelf.removed.contains("B:s9:ask"))
         // The one of s1 that is shown is not the one that waits.
         XCTAssertEqual(shelf.added.last.flatMap { NotificationPayload.parse($0.content.userInfo)?.requestId }, "r1")
+    }
+
+    private func mirrored() -> (StuckTickets, WidgetStore) {
+        let tickets = StuckTickets()
+        let folder = SharedFolder(url: FileManager.default.temporaryDirectory.appendingPathComponent("lost-\(UUID().uuidString)", isDirectory: true))
+        model.mirror = ExtensionMirror(tickets: tickets, folder: folder)
+        model.mirror.redraw = {}
+        addTeardownBlock { folder.wipe() }
+        return (tickets, WidgetStore(folder: folder))
+    }
+
+    /// A connected computer with its names in the widgets, an activity and a request on the lock screen.
+    private func shownEverywhere() async throws -> (FakeLink, StuckTickets, WidgetStore) {
+        let (tickets, widgets) = mirrored()
+        try model.secrets.savePin("B", key)
+        let link = await connect("A")
+        await model.loadDesktops()
+        link.answer("workspace.list", .success(Self.asking))
+        await model.refreshWorkspace()
+        model.turnStarted(sessionId: "s1", title: "One", project: nil)
+        shelf.onScreen = [("A:s1:ask", "r1"), ("B:s1:ask", "r1")]
+        XCTAssertEqual(tickets.held?.computers.map(\.id).sorted(), ["A", "B"])
+        XCTAssertEqual(widgets.state()?.computers.map(\.id), ["A"])
+        return (link, tickets, widgets)
+    }
+
+    private func expectGone(_ tickets: StuckTickets, _ widgets: WidgetStore) async {
+        XCTAssertEqual(tickets.held?.computers.map(\.id), ["B"])
+        XCTAssertEqual(widgets.state()?.paired.map(\.id), ["B"])
+        XCTAssertEqual(widgets.state()?.computers, [])
+        XCTAssertTrue(activities.current.isEmpty)
+        XCTAssertFalse(model.shared.canControl("A"))
+        await until("its notifications removed") { shelf.removed.contains("A:s1:ask") }
+        XCTAssertFalse(shelf.removed.contains("B:s1:ask"))
+        // The account still lists it and the pin stays: a later read must not bring it back.
+        await model.loadDesktops()
+        XCTAssertEqual(tickets.held?.computers.map(\.id), ["B"])
+        XCTAssertEqual(widgets.state()?.paired.map(\.id), ["B"])
+    }
+
+    func testARevokedPhoneShowsNothingOfThatComputerUntilItIsConfirmedAgain() async throws {
+        let (link, tickets, widgets) = try await shownEverywhere()
+        link.listener.onStatus(status: .stopped(reason: "revoked", message: ""))
+        await until("noticed") { model.prefs.lostAccess == ["A"] }
+        await expectGone(tickets, widgets)
+        link.listener.onStatus(status: .confirmed(permission: "control"))
+        await until("back") { tickets.held?.computers.count == 2 }
+        XCTAssertEqual(widgets.state()?.paired.map(\.id).sorted(), ["A", "B"])
+    }
+
+    func testAForgottenComputerLeavesTheWidgetsAndTheShareSheet() async throws {
+        let (_, tickets, widgets) = try await shownEverywhere()
+        let backend = LinkBackend(model: model)
+        defer { backend.close() }
+        try await backend.forgetComputer()
+        await expectGone(tickets, widgets)
+    }
+
+    func testATicketThatCouldNotBeRemovedIsRemovedLater() {
+        let (tickets, _) = mirrored()
+        tickets.held = ShareTicket(server: server, userId: "u1", deviceId: "d", cookie: "fake", privateKey: key, computers: [], lastDesktopId: nil)
+        tickets.stuck = 1
+        model.clearAccount()
+        XCTAssertNotNil(tickets.held)
+        model.foreground()
+        XCTAssertNil(tickets.held)
+    }
+
+    func testLeavingAComputerEndsItsActivities() async {
+        _ = await connect("A")
+        model.turnStarted(sessionId: "s1", title: "One", project: nil)
+        XCTAssertEqual(activities.current.count, 1)
+        model.switchTo(Desktop(["id": "B", "name": "Mac B"])!)
+        XCTAssertTrue(activities.current.isEmpty)
     }
 
     func testATapGoesToThePlaceOfItsKindAndAGoneRequestToTheInbox() async {

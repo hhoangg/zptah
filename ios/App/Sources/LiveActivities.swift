@@ -11,6 +11,8 @@ protocol ActivityHost {
     /// `dismissAt` nil takes it away now.
     func end(_ id: String, _ state: TurnActivity.State, dismissAt: Date?)
     func endAll()
+    /// Takes away at once every activity that matches, ended ones that still show too.
+    func dismiss(_ matches: (TurnActivity) -> Bool)
 }
 
 struct SystemActivities: ActivityHost {
@@ -34,6 +36,12 @@ struct SystemActivities: ActivityHost {
     func end(_ id: String, _ state: TurnActivity.State, dismissAt: Date?) {
         guard let activity = activity(id) else { return }
         Task { await activity.end(.init(state: state, staleDate: nil), dismissalPolicy: dismissAt.map { .after($0) } ?? .immediate) }
+    }
+
+    func dismiss(_ matches: (TurnActivity) -> Bool) {
+        for activity in Activity<TurnActivityAttributes>.activities where matches(activity.attributes.turn) {
+            Task { await activity.end(nil, dismissalPolicy: .immediate) }
+        }
     }
 
     func endAll() {

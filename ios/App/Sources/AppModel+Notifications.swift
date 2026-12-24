@@ -123,7 +123,10 @@ extension AppModel {
             switch outcome {
             case .connected: break
             case .signedOut: throw ActionFailure.signedOut
-            case .revoked, .phoneUnknown, .keyChanged, .badDirectory: throw ActionFailure.noAccess
+            case .revoked, .phoneUnknown:
+                lostAccess(desktopId)
+                throw ActionFailure.noAccess
+            case .keyChanged, .badDirectory: throw ActionFailure.noAccess
             case .failed(let error as APIError) where error.needsLogin: sessionLost(); throw ActionFailure.signedOut
             case .failed(let error as APIError) where ["not_found", "forbidden", "blocked"].contains(error.code): throw ActionFailure.noAccess
             case .failed, nil: throw ActionFailure.offline
@@ -134,6 +137,7 @@ extension AppModel {
                 default: false
                 }
             }
+            noteAccess(events.status, desktopId)
             guard case .confirmed(let permission) = events.status, events.online, let link = connection.link else {
                 if case .needsLogin = events.status { throw ActionFailure.signedOut }
                 if case .stopped = events.status { throw ActionFailure.noAccess }

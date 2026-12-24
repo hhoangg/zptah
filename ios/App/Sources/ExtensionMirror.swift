@@ -9,6 +9,7 @@ final class ExtensionMirror {
     let tickets: any TicketStore
     let folder: SharedFolder?
     private var written: ShareTicket?
+    private static let removalFailed = "ticketRemovalFailed"
     /// Asks WidgetKit to draw the widgets again.
     var redraw: () -> Void = { WidgetCenter.shared.reloadAllTimelines() }
 
@@ -23,6 +24,7 @@ final class ExtensionMirror {
         do {
             try tickets.write(ticket)
             written = ticket
+            UserDefaults.standard.removeObject(forKey: Self.removalFailed)
         } catch {
             written = nil
         }
@@ -31,7 +33,17 @@ final class ExtensionMirror {
     /// The sign-in the share sheet uses, without the rest: the phone is getting another key.
     func dropTicket() {
         written = nil
-        try? tickets.remove()
+        do {
+            try tickets.remove()
+            UserDefaults.standard.removeObject(forKey: Self.removalFailed)
+        } catch {
+            // It holds the key and the session, so it is tried again until it is gone.
+            UserDefaults.standard.set(true, forKey: Self.removalFailed)
+        }
+    }
+
+    func retryRemoval() {
+        if UserDefaults.standard.bool(forKey: Self.removalFailed) { dropTicket() }
     }
 
     func wipe() {
