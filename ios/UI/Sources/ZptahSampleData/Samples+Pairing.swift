@@ -4,7 +4,7 @@ import ZptahUI
 extension SampleBackend: SelectionBackend {
     public var canWiden: Bool { true }
     public var listsInSettings: Bool { false }
-    public func selection() async throws -> PhoneSelection { .sample }
+    public func selection() async throws -> PhoneSelection { sampleSelection }
     public func save(_ selection: PhoneSelection) async throws { store.toast = "Sample data has no computer to tell" }
 
     func showPairing(_ screen: String) -> Bool {

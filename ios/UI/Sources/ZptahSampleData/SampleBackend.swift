@@ -43,6 +43,12 @@ public final class SampleBackend: Backend {
     var sampleInvites = Samples.invites
     var sampleAlerts = Samples.alerts
     var sampleStays = true
+    var sampleSelection = PhoneSelection.sample
+    var sampleDevices = DeviceList(devices: [
+        DeviceAccess(id: "tablet", name: "Tablet browser", fingerprint: "71be 0a4d c8f3", access: .waiting),
+        DeviceAccess(id: "phone", name: "This phone", fingerprint: "9c41 e07d 52ba", access: .control, form: .phone, current: true),
+        DeviceAccess(id: "laptop", name: "Work laptop browser", fingerprint: "4be2 90ac 17d5", access: .read, form: .laptop, lastUsed: Samples.ago(minutes: 120)),
+    ], webTerminal: true)
     public private(set) var sent: [String] = []
     /// What was taken back from the list of allowed actions.
     var revoked: Set<String> = []
@@ -62,6 +68,7 @@ public final class SampleBackend: Backend {
         Look.shared.theme = .classic
         Look.shared.accent = nil
         Look.shared.monosOnly = false
+        SessionDefault.clear()
         store.backend = self
         if scenario != .loading { load() }
     }

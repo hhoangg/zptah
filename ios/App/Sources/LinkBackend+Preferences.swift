@@ -116,7 +116,7 @@ extension LinkBackend: PreferencesBackend {
     // MARK: -
 
     /// One call to the server for the signed-in account. A session the server ended signs the phone out.
-    private func account(_ method: String, _ path: String, _ body: [String: Any]? = nil) async throws -> [String: Any] {
+    func account(_ method: String, _ path: String, _ body: [String: Any]? = nil) async throws -> [String: Any] {
         let server = model.api
         let owner = model.prefs.owner
         do {
@@ -132,9 +132,9 @@ extension LinkBackend: PreferencesBackend {
         }
     }
 
-    private static func date(_ value: Any?) -> Date? { (value as? Double).map { Date(timeIntervalSince1970: $0 / 1000) } }
+    static func date(_ value: Any?) -> Date? { (value as? Double).map { Date(timeIntervalSince1970: $0 / 1000) } }
 
-    private static func segment(_ id: String) -> String { id.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_"))) ?? "" }
+    static func segment(_ id: String) -> String { id.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_"))) ?? "" }
 
     /// What a signed-in client is called, from its user agent.
     static func client(_ agent: String?) -> (name: String, phone: Bool) {

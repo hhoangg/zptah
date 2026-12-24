@@ -107,6 +107,7 @@ public final class AppStore {
     @ObservationIgnored public let project = ProjectState()
     /// Words a page put into a chat's message box ("Ask Pixel to fix it").
     public var drafts: [ChatRef: String] = [:]
+    public let computerSettings = ComputerSettingsState()
     /// Approvals on their way to the computer, so a second tap does nothing.
     private(set) var answering: Set<String> = []
 

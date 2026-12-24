@@ -41,6 +41,10 @@ final class LinkBackend: Backend {
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.sync() } }
             .store(in: &updates)
         model.accountData.onClear("vault") { [weak store] in store?.vault.wipe() }
+        model.accountData.onClear("computer settings") { [weak store] in
+            SessionDefault.clear()
+            store?.computerSettings.wipe()
+        }
         sync()
         offerNotifications()
     }
