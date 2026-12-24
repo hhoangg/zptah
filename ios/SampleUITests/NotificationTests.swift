@@ -225,8 +225,8 @@ final class NotificationScreenTests: XCTestCase {
             lock()
             pause(3)
             // The first time, iOS asks under the card whether to keep them.
-            let allow = springboard.buttons["Always Allow"].firstMatch
-            if allow.waitForExistence(timeout: 2) { allow.tap(); pause(1) }
+            let answers = springboard.buttons.matching(NSPredicate(format: "label IN %@", ["Allow", "Always Allow"]))
+            if answers.firstMatch.waitForExistence(timeout: 2) { answers.firstMatch.tap(); pause(1) }
             shot(screen)
             tearDown()
         }

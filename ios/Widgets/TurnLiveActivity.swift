@@ -9,6 +9,8 @@ struct TurnLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: TurnActivityAttributes.self) { context in
             parts(context).lockScreen
+                // The tint alone is not always applied, so the card is painted too.
+                .background(Color(hex: 0x2A2A2A))
                 .activityBackgroundTint(Color(hex: 0x2A2A2A))
                 .activitySystemActionForegroundColor(Tone.text)
                 .widgetURL(context.attributes.turn.link(.open))
