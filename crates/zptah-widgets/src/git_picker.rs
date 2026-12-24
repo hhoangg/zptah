@@ -16,171 +16,6 @@ pub enum Mode {
     Refs,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::TestAppContext;
-
-    #[gpui::test]
-    fn a_refs_picker_offers_the_typed_text_when_the_validator_accepts_it(cx: &mut TestAppContext) {
-        let picker = cx.new(|cx| {
-            GitPicker::refs(
-                vec!["main".into(), "dev".into()],
-                None,
-                true,
-                None,
-                |name| !name.starts_with('-') && !name.contains(' '),
-                cx,
-            )
-        });
-        let labels = |picker: &Entity<GitPicker>, query: &str, cx: &mut TestAppContext| {
-            picker.update(cx, |view, cx| {
-                view.search
-                    .update(cx, |input, cx| input.set_text(query.into(), cx));
-                view.choices(cx)
-                    .into_iter()
-                    .map(|choice| match choice {
-                        Choice::Ref(None) => "default".to_owned(),
-                        Choice::Ref(Some(name)) => name,
-                        Choice::Typed(name) => format!("use {name}"),
-                        _ => "other".into(),
-                    })
-                    .collect::<Vec<_>>()
-            })
-        };
-        assert_eq!(labels(&picker, "", cx), ["default", "main", "dev"]);
-        // A tag or SHA that is not in the list can be used as typed.
-        assert_eq!(labels(&picker, "v1.0", cx), ["use v1.0"]);
-        // A listed name is not offered twice; a refused one is not offered at all.
-        assert_eq!(labels(&picker, "main", cx), ["main"]);
-        assert!(labels(&picker, "-x", cx).is_empty());
-    }
-
-    #[gpui::test]
-    fn all_picker_modes_start_with_cached_choices_and_keep_them_after_refresh_failure(
-        cx: &mut TestAppContext,
-    ) {
-        let cwd = "/nonexistent/monocode-cached-git-picker";
-        crate::git_cache::remember(
-            cwd,
-            &Snapshot {
-                current: Some("main".into()),
-                branches: vec![
-                    git::Branch {
-                        name: "main".into(),
-                        remote: None,
-                    },
-                    git::Branch {
-                        name: "feature".into(),
-                        remote: None,
-                    },
-                ],
-                worktrees: vec![git::Worktree {
-                    path: cwd.into(),
-                    branch: Some("main".into()),
-                    main: true,
-                    ..Default::default()
-                }],
-                ..Default::default()
-            },
-        );
-        let pickers: Vec<_> = [Mode::Branch, Mode::Base, Mode::Worktree]
-            .into_iter()
-            .map(|mode| {
-                let picker = cx.new(|cx| GitPicker::new(cwd.into(), mode, None, cx));
-                picker.update(cx, |view, cx| {
-                    assert!(
-                        view.state.is_some(),
-                        "choices are available before any background work"
-                    );
-                    assert_eq!(
-                        view.choices(cx).len(),
-                        if mode == Mode::Worktree { 1 } else { 2 }
-                    );
-                });
-                picker
-            })
-            .collect();
-        cx.run_until_parked();
-        for picker in pickers {
-            picker.update(cx, |view, cx| {
-                assert!(view.error.is_some());
-                assert!(
-                    !view.choices(cx).is_empty(),
-                    "a failed refresh retains usable choices"
-                );
-            });
-        }
-        assert!(crate::git_cache::get(cwd).is_some());
-    }
-
-    /// Checkout and create-branch change the agent's directory: refused while a turn runs in the
-    /// workspace, confirmed when idle. A local checkout is not asked.
-    #[gpui::test]
-    fn changing_branch_in_a_cloud_workspace_follows_the_remote_policy(cx: &mut TestAppContext) {
-        use crate::git_gate::{Gate, set};
-        let cwd = "remote://env-octo-abc/workspaces/widgets";
-        let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |_, cx| {
-                cx.new(|cx| {
-                    let mut picker = GitPicker::bare(Mode::Branch, None, cx);
-                    picker.cwd = cwd.into();
-                    picker.state = Some(Snapshot::default());
-                    picker
-                })
-            })
-            .unwrap()
-        });
-        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        let create = |visual: &mut gpui::VisualTestContext| {
-            window
-                .update(visual, |picker, window, cx| {
-                    picker.change_or_ask(Choice::Create("topic".into()), window, cx);
-                })
-                .unwrap();
-            visual.run_until_parked();
-        };
-        set(Gate::running_in(&["env-octo-abc"]));
-        create(visual);
-        assert!(!visual.has_pending_prompt());
-        window
-            .update(visual, |picker, _, _| {
-                assert!(
-                    picker
-                        .error
-                        .as_deref()
-                        .unwrap()
-                        .contains("agent is working")
-                );
-                assert!(!picker.busy);
-            })
-            .unwrap();
-        set(Gate::running_in(&[]));
-        create(visual);
-        let (message, _) = visual.pending_prompt().expect("the confirmation");
-        assert!(
-            message.contains("changes the working directory"),
-            "{message}"
-        );
-        // A turn starts while the dialog is open: the answer is refused.
-        set(Gate::running_in(&["env-octo-abc"]));
-        visual.simulate_prompt_answer("Continue");
-        visual.run_until_parked();
-        window
-            .update(visual, |picker, _, _| {
-                assert!(
-                    picker
-                        .error
-                        .as_deref()
-                        .unwrap()
-                        .contains("agent is working")
-                );
-                assert!(!picker.busy);
-            })
-            .unwrap();
-        set(Gate::default());
-    }
-}
 pub enum Picked {
     Changed,
     Base(String),
@@ -758,5 +593,171 @@ impl gpui::Render for GitPicker {
                         .child(error),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn a_refs_picker_offers_the_typed_text_when_the_validator_accepts_it(cx: &mut TestAppContext) {
+        let picker = cx.new(|cx| {
+            GitPicker::refs(
+                vec!["main".into(), "dev".into()],
+                None,
+                true,
+                None,
+                |name| !name.starts_with('-') && !name.contains(' '),
+                cx,
+            )
+        });
+        let labels = |picker: &Entity<GitPicker>, query: &str, cx: &mut TestAppContext| {
+            picker.update(cx, |view, cx| {
+                view.search
+                    .update(cx, |input, cx| input.set_text(query.into(), cx));
+                view.choices(cx)
+                    .into_iter()
+                    .map(|choice| match choice {
+                        Choice::Ref(None) => "default".to_owned(),
+                        Choice::Ref(Some(name)) => name,
+                        Choice::Typed(name) => format!("use {name}"),
+                        _ => "other".into(),
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(labels(&picker, "", cx), ["default", "main", "dev"]);
+        // A tag or SHA that is not in the list can be used as typed.
+        assert_eq!(labels(&picker, "v1.0", cx), ["use v1.0"]);
+        // A listed name is not offered twice; a refused one is not offered at all.
+        assert_eq!(labels(&picker, "main", cx), ["main"]);
+        assert!(labels(&picker, "-x", cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn all_picker_modes_start_with_cached_choices_and_keep_them_after_refresh_failure(
+        cx: &mut TestAppContext,
+    ) {
+        let cwd = "/nonexistent/monocode-cached-git-picker";
+        crate::git_cache::remember(
+            cwd,
+            &Snapshot {
+                current: Some("main".into()),
+                branches: vec![
+                    git::Branch {
+                        name: "main".into(),
+                        remote: None,
+                    },
+                    git::Branch {
+                        name: "feature".into(),
+                        remote: None,
+                    },
+                ],
+                worktrees: vec![git::Worktree {
+                    path: cwd.into(),
+                    branch: Some("main".into()),
+                    main: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        let pickers: Vec<_> = [Mode::Branch, Mode::Base, Mode::Worktree]
+            .into_iter()
+            .map(|mode| {
+                let picker = cx.new(|cx| GitPicker::new(cwd.into(), mode, None, cx));
+                picker.update(cx, |view, cx| {
+                    assert!(
+                        view.state.is_some(),
+                        "choices are available before any background work"
+                    );
+                    assert_eq!(
+                        view.choices(cx).len(),
+                        if mode == Mode::Worktree { 1 } else { 2 }
+                    );
+                });
+                picker
+            })
+            .collect();
+        cx.run_until_parked();
+        for picker in pickers {
+            picker.update(cx, |view, cx| {
+                assert!(view.error.is_some());
+                assert!(
+                    !view.choices(cx).is_empty(),
+                    "a failed refresh retains usable choices"
+                );
+            });
+        }
+        assert!(crate::git_cache::get(cwd).is_some());
+    }
+
+    /// Checkout and create-branch change the agent's directory: refused while a turn runs in the
+    /// workspace, confirmed when idle. A local checkout is not asked.
+    #[gpui::test]
+    fn changing_branch_in_a_cloud_workspace_follows_the_remote_policy(cx: &mut TestAppContext) {
+        use crate::git_gate::{Gate, set};
+        let cwd = "remote://env-octo-abc/workspaces/widgets";
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut picker = GitPicker::bare(Mode::Branch, None, cx);
+                    picker.cwd = cwd.into();
+                    picker.state = Some(Snapshot::default());
+                    picker
+                })
+            })
+            .unwrap()
+        });
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let create = |visual: &mut gpui::VisualTestContext| {
+            window
+                .update(visual, |picker, window, cx| {
+                    picker.change_or_ask(Choice::Create("topic".into()), window, cx);
+                })
+                .unwrap();
+            visual.run_until_parked();
+        };
+        set(Gate::running_in(&["env-octo-abc"]));
+        create(visual);
+        assert!(!visual.has_pending_prompt());
+        window
+            .update(visual, |picker, _, _| {
+                assert!(
+                    picker
+                        .error
+                        .as_deref()
+                        .unwrap()
+                        .contains("agent is working")
+                );
+                assert!(!picker.busy);
+            })
+            .unwrap();
+        set(Gate::running_in(&[]));
+        create(visual);
+        let (message, _) = visual.pending_prompt().expect("the confirmation");
+        assert!(
+            message.contains("changes the working directory"),
+            "{message}"
+        );
+        // A turn starts while the dialog is open: the answer is refused.
+        set(Gate::running_in(&["env-octo-abc"]));
+        visual.simulate_prompt_answer("Continue");
+        visual.run_until_parked();
+        window
+            .update(visual, |picker, _, _| {
+                assert!(
+                    picker
+                        .error
+                        .as_deref()
+                        .unwrap()
+                        .contains("agent is working")
+                );
+                assert!(!picker.busy);
+            })
+            .unwrap();
+        set(Gate::default());
     }
 }

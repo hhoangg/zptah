@@ -92,7 +92,7 @@ impl Range {
 }
 
 fn fraction(current: f64, previous: f64) -> Option<f64> {
-    (previous != 0.0).then(|| (current - previous) / previous)
+    (previous != 0.0).then_some((current - previous) / previous)
 }
 
 /// What `of` did in a range: the same figures the KPIs total.
