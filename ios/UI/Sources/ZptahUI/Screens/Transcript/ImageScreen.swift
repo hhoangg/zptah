@@ -6,7 +6,6 @@ struct ImageScreen: View {
     let ref: FileRef
     @State private var image: UIImage?
     @State private var file: FileContent?
-    @State private var shared: URL?
     @State private var problem: String?
     @State private var zoom: CGFloat = 1
     @State private var pinched: CGFloat = 1
@@ -14,7 +13,7 @@ struct ImageScreen: View {
     @State private var dragged: CGSize = .zero
 
     var body: some View {
-        Page(title: ref.name, subtitle: subtitle, action: shared.map { url in (.download, "Save the image", { Self.share(url) }) }, scrolls: false) {
+        Page(title: HiddenText.name(ref.name), subtitle: subtitle, action: file.map { _ in (.download, "Save the image", { share() }) }, scrolls: false) {
             ZStack {
                 if let image {
                     Image(uiImage: image).resizable().scaledToFit()
@@ -51,7 +50,6 @@ struct ImageScreen: View {
                 guard content.kind == .image, let loaded = UIImage(data: content.data) else { throw BackendError("This file is not an image the phone can draw.") }
                 file = content
                 image = loaded
-                shared = ShareFile.url(name: ref.name, data: content.data)
             } catch { problem = error.localizedDescription }
         }
     }
@@ -64,8 +62,8 @@ struct ImageScreen: View {
             tool(.add, "Zoom in") { set(zoom * 1.5) }
             Button { set(1) } label: { Text("Fit").type(.label).frame(maxWidth: .infinity, minHeight: 52) }.buttonStyle(PressableStyle())
             Text("\(Int((zoom * pinched * 100).rounded()))%").type(.label, Tone.muted).frame(maxWidth: .infinity)
-            if let shared {
-                ShareLink(item: shared) { Icon(.share).frame(maxWidth: .infinity, minHeight: 52).contentShape(Rectangle()) }
+            if file != nil {
+                Button { share() } label: { Icon(.share).frame(maxWidth: .infinity, minHeight: 52).contentShape(Rectangle()) }
                     .foregroundStyle(Tone.text)
                     .accessibilityLabel("Share the image")
             }
@@ -79,6 +77,11 @@ struct ImageScreen: View {
             .accessibilityLabel(label)
     }
 
+    /// Written for the moment of sharing, and removed when the share sheet closes.
+    private func share() {
+        if let file, let url = ShareFile.url(name: ref.name, data: file.data) { Self.share(url) }
+    }
+
     private func set(_ value: CGFloat) {
         zoom = min(max(value, 1), 8)
         if zoom == 1 { offset = .zero }
@@ -88,6 +91,7 @@ struct ImageScreen: View {
         let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
         var top = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first
         while let presented = top?.presentedViewController { top = presented }
+        controller.completionWithItemsHandler = { _, _, _, _ in ShareFile.remove(url) }
         controller.popoverPresentationController?.sourceView = top?.view
         top?.present(controller, animated: true)
     }

@@ -11,7 +11,7 @@ struct PatchLineView: View {
                 .frame(minWidth: 26, alignment: .leading)
                 .accessibilityHidden(true)
             Text(line.kind == .add ? "+" : line.kind == .del ? "-" : " ").type(.codeSmall, color).frame(width: 14, alignment: .leading)
-            Text(line.text.isEmpty ? " " : line.text).type(.codeSmall, color)
+            Text(line.text.isEmpty ? " " : HiddenText.plain(HiddenText.segments(line.text))).type(.codeSmall, color)
                 .lineLimit(wraps ? nil : 1)
                 .fixedSize(horizontal: !wraps, vertical: true)
         }
@@ -75,10 +75,10 @@ struct DiffScreen: View {
     }
 
     var body: some View {
-        Page(title: ProjectPath.name(path), subtitle: subtitle.isEmpty ? ref.name : subtitle) {
+        Page(title: HiddenText.name(ProjectPath.name(path)), subtitle: subtitle.isEmpty ? ref.name : HiddenText.name(subtitle)) {
             if let file {
                 if file.hidden {
-                    Banner(icon: .keyhole, title: "Hidden by zptah", subtitle: "Keys, tokens and .env files never leave your computer.", style: .warning)
+                    Banner(icon: .keyhole, title: "Hidden by zptah", subtitle: "Keys, tokens and .env files are not shown on the phone.", style: .warning)
                 } else if file.lines.isEmpty {
                     Banner(icon: .file, title: "No diff to show", subtitle: "Deleted, binary and large files have none.", style: .info)
                 } else {

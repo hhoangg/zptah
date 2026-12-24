@@ -17,7 +17,7 @@ struct FileScreen: View {
         if store.showsStateGallery {
             FileProblemGallery(project: ref.name)
         } else {
-            Page(title: name, subtitle: folder.isEmpty ? ref.name : folder, action: share) {
+            Page(title: HiddenText.name(name), subtitle: folder.isEmpty ? ref.name : HiddenText.name(folder), action: share) {
                 switch content {
                 case .loading:
                     Spinner(size: 28).foregroundStyle(Tone.muted).frame(maxWidth: .infinity).padding(.top, 80).accessibilityLabel("Loading the file")

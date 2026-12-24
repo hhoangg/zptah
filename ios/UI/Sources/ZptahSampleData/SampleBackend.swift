@@ -32,6 +32,8 @@ public final class SampleBackend: Backend {
     /// The names and looks saved in this run, by computer id.
     var looks: [String: ComputerLook] = [:]
     var vaultStored = Samples.vault
+    /// The values saved here; the invented entries reveal `Samples.vaultValue`.
+    var vaultValues: [String: VaultSecret] = [:]
     /// The samples draw the screens of a phone that has a passkey; the released app has none yet.
     public var vaultHasPasskey = true
     var delayForVault: Duration { delay }

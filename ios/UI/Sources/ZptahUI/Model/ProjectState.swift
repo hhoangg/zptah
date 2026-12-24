@@ -14,10 +14,13 @@ public enum Loaded<Value> {
 public enum WorkSheet: Identifiable, Equatable, Sendable {
     case commit
     case confirm(PushStep)
+    /// An address to open, shown first.
+    case link(URL)
     public var id: String {
         switch self {
         case .commit: "commit"
         case .confirm(let step): step.rawValue
+        case .link: "link"
         }
     }
 }
@@ -40,8 +43,14 @@ public final class ProjectState {
     public var git: Loaded<GitStatus> = .loading
     /// What the commit sheet holds.
     public var message = ""
-    /// A Git action is on its way.
-    public var working = false
+    /// The working copies with a Git action on its way. Opening another one and coming back does not forget it, so
+    /// its buttons stay off.
+    private var running: Set<ProjectRef> = []
+    public var working: Bool { ref.map(running.contains) ?? false }
+    /// What the question before a push was asked about.
+    public var asked: GitStatus?
+    /// The branch changed between the question and the tap, so it was asked again.
+    public var askedAgain = false
     public var problem: GitFailure?
     public var sheet: WorkSheet?
 
@@ -59,9 +68,14 @@ public final class ProjectState {
         changes = .loading
         git = .loading
         message = ""
-        working = false
+        asked = nil
+        askedAgain = false
         problem = nil
         sheet = nil
+    }
+
+    public func setRunning(_ ref: ProjectRef, _ on: Bool) {
+        if on { running.insert(ref) } else { running.remove(ref) }
     }
 
     /// The rows of the tree in the order they show, with their depth.

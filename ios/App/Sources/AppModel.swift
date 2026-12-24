@@ -157,6 +157,8 @@ final class AppModel: ObservableObject {
         if let key = try? secrets.store.read(KeychainKey.devicePrivateKey), let pub = try? devicePublicKey(privateKey: key) {
             deviceFingerprint = keyFingerprint(publicKey: pub)
         }
+        // What an earlier run left in the share folder.
+        ShareFile.clear()
         accountData.onClear("marks") { LocalMarks().clear() }
         accountData.onClear("shared files") { ShareFile.clear() }
         accountData.onClear("notifications") { NotificationCenterBridge.removeAll() }
@@ -512,6 +514,46 @@ final class AppModel: ObservableObject {
         let answer = try await link.request(method: method, paramsJson: text, commandId: command.id)
         commandIds.succeeded(command)
         return JSON.object(answer)
+    }
+
+    /// How long to wait before asking a slow Git action again, and how often; the web app's numbers.
+    var gitPollDelay: Duration = .milliseconds(500)
+    var gitRounds = 240
+
+    /// `project.gitAction`. The computer answers `pending` while the action runs, and hands over the result only to the
+    /// same command id, so it is asked again with that id until there is one. The id of a commit or push also stays
+    /// while its answer is missing: the same tap again reads the first run's result and starts nothing new.
+    func gitAction(_ params: [String: Any]) async throws -> [String: Any] {
+        guard let desktop = currentDesktop else { throw LinkError.NotReady }
+        let text = JSON.text(params)
+        let command = commandIds.command(desktopId: desktop.id, method: "project.gitAction", params: text)
+        // Running these twice does no harm, and an old answer to them would be wrong on a later tap.
+        let repeatable = !["commit", "sync", "pr"].contains(params["action"] as? String)
+        for _ in 0..<gitRounds {
+            let answer: [String: Any]
+            do {
+                guard currentDesktop?.id == desktop.id, let link else { throw LinkError.SessionEnded }
+                answer = JSON.object(try await link.request(method: "project.gitAction", paramsJson: text, commandId: command.id))
+                guard currentDesktop?.id == desktop.id else { throw LinkError.SessionEnded }
+                if answer["pending"] as? Bool == true {
+                    try await Task.sleep(for: gitPollDelay)
+                    continue
+                }
+            } catch {
+                if repeatable || Self.isFinal(error) { commandIds.succeeded(command) }
+                throw error
+            }
+            commandIds.succeeded(command)
+            return answer
+        }
+        if repeatable { commandIds.succeeded(command) }
+        return ["pending": true]
+    }
+
+    /// The computer's own refusal or failure, as opposed to an answer that did not arrive.
+    private static func isFinal(_ error: Error) -> Bool {
+        guard case LinkError.Desktop(_, let code, _) = error else { return false }
+        return !["timeout", "rate_limited", "busy"].contains(code)
     }
 
     /// `opened` gets the rid before any frame is delivered; returning false stops the watch at once.

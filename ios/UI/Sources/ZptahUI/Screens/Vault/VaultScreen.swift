@@ -25,9 +25,7 @@ struct VaultScreen: View {
                 content
             }
         }
-        .task(id: online) { await store.loadVault() }
-        // Nothing of the vault is kept for later.
-        .onChange(of: online) { if !online { vault.list = .loading } }
+        .task(id: store.canAnswerNow) { await store.loadVault() }
     }
 
     private var listing: Bool {

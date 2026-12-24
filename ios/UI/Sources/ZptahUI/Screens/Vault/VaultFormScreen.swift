@@ -10,7 +10,12 @@ struct VaultFormScreen: View {
     @Environment(\.dismiss) private var dismiss
 
     private var vault: VaultState { store.vault }
-    private var entry: VaultEntry? { id.flatMap(vault.entry) }
+    private var entry: VaultEntry? {
+        guard let id else { return nil }
+        if case .loaded = vault.list { return vault.entry(id) }
+        // The list went with the link: the page keeps what it opened with.
+        return vault.editing
+    }
     private var adding: Bool { id == nil }
     /// A changed value or site needs a passkey; without one those boxes are off.
     private var locked: Bool { !adding && !store.canUseVaultPasskey }
@@ -27,10 +32,6 @@ struct VaultFormScreen: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboard = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboard = false }
-        .onDisappear {
-            // Gone for good, not just under a sheet.
-            if !store.path.contains(.vault(id.map { .edit(id: $0) } ?? .add)) { vault.endForm() }
-        }
     }
 
     private func binding(_ key: WritableKeyPath<VaultDraft, String>) -> Binding<String> {
@@ -40,10 +41,11 @@ struct VaultFormScreen: View {
     @ViewBuilder private var form: some View {
         let errors = vault.errors
         VStack(alignment: .leading, spacing: 14) {
+            if !store.canWriteVault { VaultUnavailable(computer: store.computer) }
             if store.showsStateGallery, !adding {
                 gallery
             } else if let problem = vault.problem {
-                VaultBanner(notice: .of(problem, computer: store.computer.name, saving: true)) { Task { await store.saveVaultForm(editing: entry) } }
+                VaultBanner(notice: .of(problem, computer: store.computer.name, saving: true)) { store.submitVaultForm(editing: entry) }
             } else if errors.name?.contains("already exists") == true {
                 VaultBanner(notice: .of(.field(errors), computer: store.computer.name, saving: true))
             }
@@ -60,7 +62,11 @@ struct VaultFormScreen: View {
                     .disabled(locked)
                 LabeledField(placeholder: "", label: "Username (optional)", text: binding(\.username), error: errors.username, verbatim: true, autofocus: vault.scrollTo == "username-focus").id("username")
                 if !vault.saving || !vault.draft.note.isEmpty {
-                    LabeledField(placeholder: "", label: "Note (optional)", text: binding(\.note), hint: adding ? "Every Mono can read the note: never put a secret or a recovery code in it." : nil, error: errors.note, multiline: true)
+                    VStack(alignment: .leading, spacing: 7) {
+                        LabeledField(placeholder: "", label: "Note (optional)", text: binding(\.note), error: errors.note, multiline: true)
+                        // Also beside an error and when editing: a changed password may well end up here.
+                        Text("Every Mono can read the note: never put a secret or a recovery code in it.").type(.meta, Tone.muted)
+                    }
                 }
                 if adding, vault.draft.origin.trimmed.isEmpty, !vault.draft.value.isEmpty, errors.isEmpty, !vault.saving {
                     Banner(icon: .info, title: "No site, no typing", subtitle: "Monos skip it. You can still reveal it.", style: .info)
@@ -69,7 +75,7 @@ struct VaultFormScreen: View {
                     Text("A new value or site asks for your passkey.").type(.meta, Tone.muted)
                 }
             }
-            .disabled(vault.saving)
+            .disabled(vault.saving || !store.canWriteVault)
         }
     }
 

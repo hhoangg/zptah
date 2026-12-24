@@ -5,11 +5,10 @@ struct DocumentScreen: View {
     let store: AppStore
     let ref: DocumentRef
     @State private var content: DocumentContent?
-    @State private var shared: URL?
     @State private var problem: String?
 
     var body: some View {
-        Page(title: ref.title, subtitle: subtitle, action: shared.map { url in (.share, "Share the document", { ImageScreen.share(url) }) }) {
+        Page(title: HiddenText.name(ref.title), subtitle: subtitle, action: markdown.map { text in (.share, "Share the document", { share(text) }) }) {
             if let content {
                 if let tree = content.tree {
                     VisualView(node: tree, onEvent: nil)
@@ -43,9 +42,14 @@ struct DocumentScreen: View {
                 guard let backend = store.transcript else { throw BackendError("No computer is connected") }
                 let loaded = try await backend.document(ref)
                 content = loaded
-                if !loaded.markdown.isEmpty { shared = ShareFile.url(name: "\(ref.title).md", data: Data(loaded.markdown.utf8)) }
             } catch { problem = error.localizedDescription }
         }
+    }
+
+    private var markdown: String? { content.flatMap { $0.markdown.isEmpty ? nil : $0.markdown } }
+
+    private func share(_ text: String) {
+        if let url = ShareFile.url(name: "\(ref.title).md", data: Data(text.utf8)) { ImageScreen.share(url) }
     }
 
     private var subtitle: String? {

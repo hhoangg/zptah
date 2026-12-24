@@ -39,6 +39,8 @@ public struct ChangedFile: Identifiable, Hashable, Sendable {
     }
     /// Wholly staged; a partly staged file stays with the others.
     public var isStaged: Bool { staged && !unstaged }
+    /// Part of it is staged: that part goes into the next commit.
+    public var isPartlyStaged: Bool { staged && unstaged }
     /// "+12 −4".
     public var stat: String { ChangedFile.stat(additions, deletions) }
     public static func stat(_ additions: Int, _ deletions: Int) -> String {
@@ -59,6 +61,8 @@ public struct ProjectChanges: Equatable, Sendable {
     }
     public var staged: [ChangedFile] { files.filter(\.isStaged) }
     public var unstaged: [ChangedFile] { files.filter { !$0.isStaged } }
+    /// The files a commit takes something of, partly staged ones included.
+    public var committed: [ChangedFile] { files.filter(\.staged) }
     /// "3 files, +43 −4".
     public var summary: String {
         let count = files.count == 1 ? "1 file" : "\(files.count) files"
@@ -113,7 +117,14 @@ public struct GitStatus: Equatable, Sendable {
     /// What can be sent from here: publishing, syncing or opening a pull request.
     public var syncStep: PushStep? {
         guard !remote.isEmpty else { return nil }
-        return upstream ? .sync : .publish
+        if !upstream { return .publish }
+        return ahead > 0 || behind > 0 ? .sync : nil
+    }
+
+    /// Whether a push asked about on `other` still sends the same: same branch, remote and commits.
+    public func pushesTheSame(as other: GitStatus) -> Bool {
+        branch == other.branch && remote == other.remote && upstream == other.upstream && defaultBranch == other.defaultBranch
+            && ahead == other.ahead && behind == other.behind && aheadOfDefault == other.aheadOfDefault
     }
 
     public var canCreatePullRequest: Bool {
@@ -124,6 +135,61 @@ public struct GitStatus: Equatable, Sendable {
 /// An action that leaves the computer, and so is asked about first.
 public enum PushStep: String, Hashable, Sendable {
     case commitAndPush, sync, publish, pullRequest
+
+    /// The same intent on the branch as it is now; `nil` when there is nothing of it left to do.
+    public func on(_ git: GitStatus) -> PushStep? {
+        switch self {
+        case .commitAndPush: git.remote.isEmpty ? nil : self
+        case .sync, .publish: git.syncStep
+        case .pullRequest: git.canCreatePullRequest ? self : nil
+        }
+    }
+}
+
+/// What the question before a push says.
+public struct PushQuestion: Equatable, Sendable {
+    public var title: String
+    public var message: String
+    public var button: String
+    /// The red warning: the default branch, or a branch that may be it.
+    public var toDefault: Bool
+    /// "3 commits", where the sheet lists it.
+    public var sends: String?
+
+    public init(_ step: PushStep, _ git: GitStatus, computer: String) {
+        let branch = HiddenText.name(git.branch), remote = HiddenText.name(git.remote)
+        // Without knowing the default branch, this one may be it.
+        let unknown = git.defaultBranch.isEmpty
+        toDefault = step != .pullRequest && (git.onDefaultBranch || unknown)
+        title = switch step {
+        case .pullRequest: "Create a pull request?"
+        case .publish: "Publish \(branch)?"
+        case .commitAndPush, .sync: toDefault ? "Push to \(branch)?" : "Push \(branch)?"
+        }
+        button = step == .pullRequest ? "Create pull request" : toDefault ? (unknown ? "Push anyway" : "Push to default branch") : step == .publish ? "Publish" : "Push"
+        sends = toDefault || step == .pullRequest ? nil : step == .publish ? "The branch" : Self.commits(git.ahead + (step == .commitAndPush ? 1 : 0))
+        if step == .pullRequest {
+            message = "Pushes \(branch) to \(remote) if needed, then asks to merge it into \(HiddenText.name(git.defaultBranch))."
+            return
+        }
+        var lines: [String] = []
+        if git.behind > 0, step == .sync {
+            lines.append("First brings in \(Self.commits(git.behind)) from \(remote), with a merge if needed.")
+        } else if git.behind > 0, step == .commitAndPush {
+            // A commit is followed by a plain push, which git refuses when the branch is behind.
+            lines.append("\(remote) has \(Self.commits(git.behind)) that \(branch) does not have, so the push will be rejected. Your commit stays on \(computer); use Sync after it.")
+        }
+        if git.onDefaultBranch {
+            lines.append("\(branch) is the default branch. Your commits go to everyone who uses the repository.")
+        } else if unknown {
+            lines.append("\(computer) did not say which branch is the default, so this may be it.")
+        } else {
+            lines.append("This sends your work to \(remote).\nOther people can see it.")
+        }
+        message = lines.joined(separator: " ")
+    }
+
+    private static func commits(_ count: Int) -> String { count == 1 ? "1 commit" : "\(count) commits" }
 }
 
 public enum GitAction: Equatable, Sendable {

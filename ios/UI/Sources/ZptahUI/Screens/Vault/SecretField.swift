@@ -80,10 +80,14 @@ struct SecretTextField: UIViewRepresentable {
         func textFieldDidBeginEditing(_ field: UITextField) { parent.typing = true }
         func textFieldDidEndEditing(_ field: UITextField) { parent.typing = false }
         func textFieldShouldReturn(_ field: UITextField) -> Bool { field.resignFirstResponder() }
-        /// A secure field empties itself on the first key after getting focus back; keep what is there.
+        /// A secure field empties itself on the first key after getting focus back; keep what is there. Setting the text
+        /// sends the cursor to the end, so it is put back after what was typed: a correction in the middle stays there.
         func textField(_ field: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
             guard field.isSecureTextEntry, let text = field.text, let swiftRange = Range(range, in: text) else { return true }
             field.text = text.replacingCharacters(in: swiftRange, with: string)
+            if let cursor = field.position(from: field.beginningOfDocument, offset: range.location + string.utf16.count) {
+                field.selectedTextRange = field.textRange(from: cursor, to: cursor)
+            }
             field.sendActions(for: .editingChanged)
             return false
         }

@@ -7,20 +7,28 @@ struct VaultEntryScreen: View {
     let id: String
 
     private var vault: VaultState { store.vault }
+    @Environment(\.isSceneCaptured) private var captured
 
     var body: some View {
-        let entry = vault.entry(id)
+        let entry = store.canWriteVault ? vault.entry(id) : nil
         Page(title: entry?.name ?? "Vault", subtitle: entry == nil ? nil : "Vault", action: edit(entry)) {
-            if let entry {
+            if !store.canWriteVault {
+                VaultUnavailable(computer: store.computer)
+            } else if let entry {
                 if let problem = vault.problem, vault.sheet == nil {
                     VaultBanner(notice: .of(problem, computer: store.computer.name, saving: false)).padding(.bottom, 14)
                 }
                 details(entry)
             } else {
-                VaultBanner(notice: .of(.gone, computer: store.computer.name, saving: false))
+                switch vault.list {
+                case .loading: Spinner(size: 28).foregroundStyle(Tone.muted).frame(maxWidth: .infinity).padding(.top, 80).accessibilityLabel("Loading the entry")
+                case .failed(let failure): VaultBanner(notice: .of(failure, computer: store.computer.name, saving: false))
+                case .loaded: VaultBanner(notice: .of(.gone, computer: store.computer.name, saving: false))
+                }
             }
         }
-        .onDisappear { vault.leftEntry() }
+        // The list was thrown away with the link: ask again once it is back.
+        .task(id: store.canAnswerNow) { if vault.list == .loading { await store.loadVault() } }
     }
 
     private func edit(_ entry: VaultEntry?) -> (icon: IconName, label: String, run: () -> Void)? {
@@ -39,6 +47,9 @@ struct VaultEntryScreen: View {
             RowGroup(rows, id: \.1) { row in
                 ListRow(icon: row.0, title: row.1, value: row.2, trailing: .none)
             }
+        }
+        if entry.isUnencrypted {
+            Banner(icon: .warning, title: "Not encrypted", subtitle: "This address starts with http.", style: .warning).padding(.top, 12)
         }
         heading("Value").padding(.top, rows.isEmpty ? 0 : 16)
         value(shown).padding(.top, 8)
@@ -96,7 +107,9 @@ struct VaultEntryScreen: View {
     /// button, which limits the clipboard.
     private func value(_ shown: VaultSecret?) -> some View {
         Group {
-            if let shown {
+            if let shown, captured {
+                Text("Hidden while the screen is recorded or mirrored").type(.meta, Tone.muted)
+            } else if let shown {
                 Text(shown.reveal()).type(.code).privacySensitive()
             } else {
                 Text("••••••••••••").type(.row, Tone.muted).accessibilityLabel("Value hidden")
@@ -105,5 +118,18 @@ struct VaultEntryScreen: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .background(Tone.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
+/// In place of an entry or above a form while the vault cannot be reached: offline is not "deleted".
+struct VaultUnavailable: View {
+    let computer: Computer
+
+    var body: some View {
+        if computer.status != .online {
+            Banner(icon: .computerOff, title: "\(computer.name) is offline", subtitle: "The vault opens when it is back.", style: .danger)
+        } else {
+            Banner(icon: .lock, title: "This phone can only read", subtitle: "Open the vault from a device with Control.", style: .warning)
+        }
     }
 }

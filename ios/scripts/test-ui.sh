@@ -9,7 +9,7 @@ require_free_mac
 sim=$(simulator)
 trap 'xcrun simctl shutdown "$sim" 2>/dev/null || true' EXIT
 [ -n "${ZPTAH_SHOTS:-}" ] && export TEST_RUNNER_ZPTAH_SHOTS=$ZPTAH_SHOTS
-LOG=$BUILD_DIR/test-ui.log
+LOG=$BUILD_DIR/test-ui.log; mkdir -p "$BUILD_DIR"
 status=0
 xcodebuild -project "$IOS/Zptah.xcodeproj" -scheme ZptahSample -configuration Debug -destination "id=$sim" \
   -derivedDataPath "$DERIVED" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test >"$LOG" 2>&1 || status=$?

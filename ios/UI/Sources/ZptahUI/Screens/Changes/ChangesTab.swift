@@ -56,7 +56,7 @@ struct ChangesTab: View {
         HStack(spacing: 0) {
             Button { Task { await store.runGit(ref, file.isStaged ? .unstage([file.path]) : .stage([file.path])) } } label: {
                 Icon(file.isStaged ? .check : .circle, size: 22)
-                    .foregroundStyle(file.isStaged ? Tone.success : Tone.text)
+                    .foregroundStyle(file.isStaged ? Tone.success : file.isPartlyStaged ? Tone.warning : Tone.text)
                     .frame(width: 52)
                     .frame(maxHeight: .infinity)
                     .contentShape(Rectangle())
@@ -67,8 +67,8 @@ struct ChangesTab: View {
             Button { store.path.append(.changes(.diff(ref, path: file.path))) } label: {
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(ProjectPath.name(file.path)).type(.row).lineLimit(1)
-                        Text([ProjectPath.folder(file.path), file.status].filter { !$0.isEmpty }.joined(separator: " · ")).type(.meta, Tone.muted).lineLimit(1)
+                        Text(HiddenText.name(ProjectPath.name(file.path))).type(.row).lineLimit(1)
+                        Text([HiddenText.name(ProjectPath.folder(file.path)), file.status, file.isPartlyStaged ? "partly staged" : ""].filter { !$0.isEmpty }.joined(separator: " · ")).type(.meta, Tone.muted).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Text(file.stat).type(.labelRegular, Tone.muted)
@@ -91,7 +91,7 @@ struct ChangesTab: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) {
                     Icon(.file, size: 18).foregroundStyle(Tone.muted)
-                    Text(file.path).type(.metaMedium).lineLimit(1).truncationMode(.middle)
+                    Text(HiddenText.name(file.path)).type(.metaMedium).lineLimit(1).truncationMode(.middle)
                 }
                 .padding(.horizontal, 14)
                 .frame(minHeight: 40)
@@ -118,7 +118,7 @@ struct ChangesTab: View {
             }
             .padding(.top, 28)
             if store.canPushGit, let step = git.syncStep {
-                Button { project.sheet = .confirm(step) } label: {
+                Button { Task { await store.askPush(ref, step) } } label: {
                     Label { Text(step == .publish ? "Publish branch" : "Sync") } icon: { Icon(.refresh, size: 18) }
                 }
                 .buttonStyle(PillButtonStyle(variant: .secondary, height: 50))

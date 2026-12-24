@@ -97,6 +97,10 @@ public enum HiddenText {
     /// The same as text, for places that take no marks in color: a button, a notification.
     public static func line(_ raw: String) -> String { plain(label(raw)) }
 
+    /// A name from the computer (a file, a branch, a vault entry): hidden and direction-changing characters are marked,
+    /// spaces stay as they are.
+    public static func name(_ raw: String) -> String { plain(segments(raw, max: maxLabel)) + (isCut(raw, max: maxLabel) ? "…" : "") }
+
     /// Whether showing `raw` leaves some of it out.
     public static func isCut(_ raw: String, max: Int = maxDetail) -> Bool { raw.replacingOccurrences(of: "\r\n", with: "\n").utf16.count > max }
 

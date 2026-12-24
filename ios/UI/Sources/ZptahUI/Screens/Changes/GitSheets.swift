@@ -14,10 +14,12 @@ struct WorkSheetView: View {
         switch sheet {
         case .commit: commit
         case .confirm(let step): confirm(step)
+        case .link(let url): LinkSheet(url: url, onDone: { project.sheet = nil }, onCopied: { store.toast = "Link copied" })
         }
     }
 
-    private var staged: Int { project.changes.value?.staged.count ?? 0 }
+    private var staged: Int { project.changes.value?.committed.count ?? 0 }
+    private var stagedHidden: [ChangedFile] { project.changes.value?.committed.filter(\.hidden) ?? [] }
 
     private var commit: some View {
         @Bindable var project = store.project
@@ -43,6 +45,14 @@ struct WorkSheetView: View {
                     .background(Tone.surface, in: RoundedRectangle(cornerRadius: Metric.wellRadius, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: Metric.wellRadius, style: .continuous).strokeBorder(typing ? Tone.accent : Tone.border, lineWidth: 1))
                     .padding(.top, 7)
+                if let file = stagedHidden.first {
+                    Banner(
+                        icon: .warning, title: "A hidden file is staged",
+                        subtitle: "\(HiddenText.name(file.path))\(stagedHidden.count > 1 ? " and \(stagedHidden.count - 1) more" : "") will be committed, and sent if you push.",
+                        style: .warning
+                    )
+                    .padding(.top, 10)
+                }
                 if let problem = project.problem { GitNotice(problem: problem, computer: store.computer.name).padding(.top, 10) }
                 if git?.canGenerate == true {
                     Button(project.working ? "Working…" : "Write a message for me") {
@@ -70,7 +80,7 @@ struct WorkSheetView: View {
                                 project.problem = .emptyMessage
                             } else {
                                 typing = false
-                                project.sheet = .confirm(.commitAndPush)
+                                Task { await store.askPush(ref, .commitAndPush) }
                             }
                         }
                         .buttonStyle(PillButtonStyle(padding: 6))
@@ -91,59 +101,32 @@ struct WorkSheetView: View {
     }
 
     @ViewBuilder private func confirm(_ step: PushStep) -> some View {
-        if let git {
-            let toDefault = git.onDefaultBranch && step != .pullRequest
+        if let git = project.asked ?? git {
+            let question = PushQuestion(step, git, computer: store.computer.name)
             ConfirmSheet(
-                icon: toDefault ? .shieldAlert : .upload, color: toDefault ? Tone.danger : Tone.accent, fill: toDefault ? Tone.dangerFill : Tone.accentFill,
-                title: title(step, git), message: message(step, git)
+                icon: question.toDefault ? .shieldAlert : .upload, color: question.toDefault ? Tone.danger : Tone.accent, fill: question.toDefault ? Tone.dangerFill : Tone.accentFill,
+                title: question.title, message: question.message
             ) {
-                if !toDefault, step != .pullRequest {
+                if project.askedAgain {
+                    Banner(icon: .warning, title: "The branch changed", subtitle: "Check it again before you send.", style: .warning)
+                        .multilineTextAlignment(.leading)
+                        .padding(.top, 14)
+                }
+                if let problem = project.problem {
+                    GitNotice(problem: problem, computer: store.computer.name).multilineTextAlignment(.leading).padding(.top, 14)
+                }
+                if let sends = question.sends {
                     RowGroup([0], id: \.self, fill: Tone.raised) { _ in
-                        ListRow(icon: .commit, title: "Sends", value: sends(step, git), trailing: .none)
+                        ListRow(icon: .commit, title: "Sends", value: sends, trailing: .none)
                     }
                     .padding(.top, 20)
                 }
             } buttons: {
-                Button(action(step, toDefault)) { Task { await store.push(ref, step) } }
-                    .buttonStyle(PillButtonStyle(variant: toDefault ? .destructive : .primary, height: 50))
+                Button(question.button) { Task { await store.push(ref, step) } }
+                    .buttonStyle(PillButtonStyle(variant: question.toDefault ? .destructive : .primary, height: 50))
                     .disabled(!store.canPushGit || project.working)
                 Button("Cancel") { project.sheet = nil }.buttonStyle(PillButtonStyle(variant: .secondary, height: 50))
             }
         }
-    }
-
-    private func title(_ step: PushStep, _ git: GitStatus) -> String {
-        switch step {
-        case .pullRequest: "Create a pull request?"
-        case .publish: "Publish \(git.branch)?"
-        case .commitAndPush, .sync: git.onDefaultBranch ? "Push to \(git.branch)?" : "Push \(git.branch)?"
-        }
-    }
-
-    private func message(_ step: PushStep, _ git: GitStatus) -> String {
-        if step == .pullRequest { return "Pushes \(git.branch) to \(git.remote) if needed, then asks to merge it into \(git.defaultBranch)." }
-        var lines: [String] = []
-        if step != .publish, git.behind > 0 {
-            lines.append("First brings in \(commits(git.behind)) from \(git.remote), with a merge if needed.")
-        }
-        if git.onDefaultBranch {
-            lines.append("\(git.branch) is the default branch. Your commits go to everyone who uses the repository.")
-        } else {
-            lines.append("This sends your work to \(git.remote).\nOther people can see it.")
-        }
-        return lines.joined(separator: " ")
-    }
-
-    private func sends(_ step: PushStep, _ git: GitStatus) -> String {
-        if step == .publish { return "The branch" }
-        return commits(git.ahead + (step == .commitAndPush ? 1 : 0))
-    }
-
-    private func commits(_ count: Int) -> String { count == 1 ? "1 commit" : "\(count) commits" }
-
-    private func action(_ step: PushStep, _ toDefault: Bool) -> String {
-        if step == .pullRequest { return "Create pull request" }
-        if toDefault { return "Push to default branch" }
-        return step == .publish ? "Publish" : "Push"
     }
 }

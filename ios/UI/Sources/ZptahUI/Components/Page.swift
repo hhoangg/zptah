@@ -163,6 +163,8 @@ public struct ShareFile {
     /// Removes every file shared so far.
     public static func clear() { try? FileManager.default.removeItem(at: folder) }
 
+    static func remove(_ url: URL) { try? FileManager.default.removeItem(at: url) }
+
     static func url(name: String, data: Data) -> URL? {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent(name.replacingOccurrences(of: "/", with: "-"))

@@ -31,7 +31,7 @@ struct FileProblem: View {
 
     private var message: String {
         switch failure {
-        case .hidden: "Keys, tokens and .env files never leave your computer."
+        case .hidden: "Keys, tokens and .env files are not shown on the phone."
         case .outside: "Only files of this project open."
         case .tooLarge(let megabytes?): "Files over \(megabytes) MB open on the computer."
         case .tooLarge: "You can open files of this size on the computer."
