@@ -10,7 +10,7 @@
    "id": "t4",
    "items": [
     {
-     "at": 1799999959000,
+     "at": 1799999909000,
      "id": "r4",
      "text": "Write a lot [stream]",
      "type": "user"
@@ -21,13 +21,13 @@
      "id": "t4:header",
      "live": true,
      "model": "claude-test",
-     "startedAt": 1799999959000,
+     "startedAt": 1799999909000,
      "type": "header"
     },
     {
      "id": "r5",
      "streaming": true,
-     "text": "Line 1: đang viết 🙂 a bit more text.\nLine 2: đang viết 🙂 a bit more text.\nLine 3: đang viết 🙂 a bit more text.\nLine 4: đang viết 🙂 a bit more text.\nLine 5: đang viết 🙂 a bit more text.\nLine 6: đang viết 🙂 a bit more text.\nLine 7: đang",
+     "text": "Line 1: đang viết 🙂 a bit more text.\nLine 2: đang viết 🙂 a bit more text.\nLine 3: đang viết 🙂 a bit more text.\nLine 4: đang viết 🙂 a bit mor",
      "type": "text"
     }
    ]

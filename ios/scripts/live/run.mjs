@@ -12,6 +12,7 @@ import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { anonymise } from "./anonymise.mjs";
+import { pageCases, VAULT_VALUES } from "./pages.mjs";
 
 const repo = resolve(fileURLToPath(import.meta.url), "../../../..");
 const target = join(repo, "crates/monocode-gpui/target/native-dev");
@@ -183,7 +184,7 @@ let desktop;
 const samples = {};
 const data = join(tmp, "desktop");
 const project = join(tmp, "example-site");
-const environment = { ...process.env, HOME: join(tmp, "home"), MONOCODE_NATIVE_DATA_DIR: data, MONOCODE_CLAUDE_BINARY: join(repo, "ios/scripts/live/fake-claude.mjs"), ZED_HEADLESS: "1" };
+const environment = { ...process.env, HOME: join(tmp, "home"), MONOCODE_NATIVE_DATA_DIR: data, MONOCODE_CLAUDE_BINARY: join(repo, "ios/scripts/live/fake-claude.mjs"), LIVE_APP_CLI: bin.app, ZED_HEADLESS: "1" };
 for (const name of ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "DISPLAY", "WAYLAND_DISPLAY", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"]) delete environment[name];
 
 function database(file, use) {
@@ -361,7 +362,8 @@ async function main() {
     }, ms);
     const seconds = ((Date.now() - started) / 1000).toFixed(1);
     check(phone.closed.has(watched.rid), "the open watch was not closed");
-    watched = await phone.watch(watched.id ?? "e2e-session");
+    const id = watched.id ?? "e2e-session";
+    watched = { ...(await phone.watch(id)), id };
     return `back after ${seconds} s`;
   };
   const works = async (text, id = "e2e-session") => {
@@ -601,6 +603,56 @@ async function main() {
       }
       check(failed.length === 0, failed.join("; "));
     });
+    await pageCases({
+      step, check, until, sleep, refused, samples, project, tmp, environment, mono,
+      phone: () => phone,
+      reader: () => reader,
+      /** A second link whose answers can be lost: `lose` sends `call`, waits for `ran`, then lets the link come back. */
+      async lossy(name) {
+        const network = await hop(Number(new URL(server.origin).port));
+        const lossy = await connect(name, "spare", { skipGrant: true, baseUrl: network.origin });
+        await lossy.confirmed("control", 45_000);
+        return {
+          phone: lossy,
+          async lose(ran, call) {
+            network.loseAnswers();
+            const lost = refused(lossy.request(...call));
+            await ran();
+            const before = lossy.statuses.length;
+            await core("wake", { client: name });
+            const error = await lost;
+            check(["SessionEnded", "timeout"].includes(error.code), `the lost answer is ${error.code}: ${error.message}`);
+            await until("the link back", () => lossy.statuses.length > before && lossy.status.status === "confirmed", 45_000);
+          },
+        };
+      },
+      /** Only the computer can turn the Chief on: its roster is edited while the app is closed. */
+      async turnChiefOn(monoWithAction) {
+        const note = await comesBack("turning the Chief on", async () => {
+          await desktop.kill("SIGTERM");
+          // The roster is a setting; where it is kept depends on the store the app opened.
+          let found = 0;
+          for (const file of readdirSync(data).filter((name) => /\.(db|sqlite3)$/.test(name))) {
+            database(file, (db) => {
+              for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%setting%'").all()) {
+                const row = db.prepare(`SELECT value FROM "${name}" WHERE key = 'mono-roster'`).get();
+                if (!row) continue;
+                const roster = JSON.parse(row.value);
+                roster.chief = { ...roster.chief, enabled: true, allowWebSend: true, harness: "claude" };
+                const mono = roster.monos.find((m) => m.id === monoWithAction);
+                mono.quickActions = [{ id: "livetest-action", name: "Summarise", prompt: "Say the made-up summary" }];
+                db.prepare(`UPDATE "${name}" SET value = ? WHERE key = 'mono-roster'`).run(JSON.stringify(roster));
+                found++;
+              }
+            });
+          }
+          check(found, `no database holds the roster: ${readdirSync(data)}`);
+          await startApp();
+        });
+        await until("the Chief", async () => (await phone.request("chief.profile")).enabled, 30_000);
+        return note;
+      },
+    });
     await step("app: restarts while the phone watches; the chat goes on", async () => {
       const note = await comesBack("an app restart", async () => {
         await desktop.kill("SIGTERM");
@@ -694,6 +746,8 @@ try {
 }
 if (fixtures && !crashed) {
   mkdirSync(fixtures, { recursive: true });
+  const text = JSON.stringify(samples);
+  if (VAULT_VALUES.some((value) => text.includes(value))) throw new Error("a vault value is in the samples");
   for (const [name, value] of Object.entries(anonymise(samples, { tmp, project }))) writeFileSync(join(fixtures, `${name}.json`), `${JSON.stringify(value, null, 1)}\n`);
   console.log(`samples: ${fixtures}`);
 }

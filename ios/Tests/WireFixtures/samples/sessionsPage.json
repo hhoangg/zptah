@@ -1,0 +1,48 @@
+{
+ "hasMore": false,
+ "sessions": [
+  {
+   "branch": "mc/native-0000000000000015-1798080475615",
+   "busy": false,
+   "compactWindow": "standard",
+   "compactWindowOverride": null,
+   "contextThreshold": 200000,
+   "contextUsed": 1280,
+   "contextWindow": 200000,
+   "harness": "claude",
+   "id": "00000000-0000-4000-8000-000000000006",
+   "live": true,
+   "model": "claude:test",
+   "modelName": "claude-test",
+   "projectId": "%2Fhome%2Fexample%2Fexample-site",
+   "runtimeMode": "supervised",
+   "target": {
+    "kind": "local"
+   },
+   "title": "Renamed on the phone",
+   "updatedAt": 1799999960000,
+   "worktreePath": "/home/example/example-site-worktrees/mc-native-0000000000000015-1798080475615"
+  },
+  {
+   "branch": "main",
+   "busy": false,
+   "compactWindow": "standard",
+   "compactWindowOverride": null,
+   "contextThreshold": 200000,
+   "contextUsed": 1280,
+   "contextWindow": 200000,
+   "harness": "claude",
+   "id": "00000000-0000-4000-8000-000000000001",
+   "live": true,
+   "model": "claude:test",
+   "modelName": "claude-test",
+   "projectId": "%2Fhome%2Fexample%2Fexample-site",
+   "runtimeMode": "supervised",
+   "target": {
+    "kind": "local"
+   },
+   "title": "Say hello",
+   "updatedAt": 1799999919000
+  }
+ ]
+}

@@ -517,13 +517,15 @@ final class AppModel: ObservableObject {
             }
         }
         let command = commandIds.command(desktopId: desktop.id, method: method, params: text)
-        let answer: String
-        do { answer = try await link.request(method: method, paramsJson: text, commandId: command.id) } catch {
+        do {
+            let answer = JSON.object(try await link.request(method: method, paramsJson: text, commandId: command.id))
+            commandIds.answered(command, reply: answer)
+            return answer
+        } catch {
             noteFailure(method, error)
+            if case LinkError.Desktop(let message, _, _) = error { commandIds.refused(command, method: method, message: message) }
             throw error
         }
-        commandIds.succeeded(command)
-        return JSON.object(answer)
     }
 
     /// The last calls that failed, for a bug report: the time, the method and the computer's error code. No message

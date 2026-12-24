@@ -12,7 +12,7 @@
    "id": "t0",
    "items": [
     {
-     "at": 1799999958000,
+     "at": 1799999908000,
      "id": "r0",
      "text": "Say hello",
      "type": "user"
@@ -22,7 +22,7 @@
      "harness": "claude",
      "id": "t0:header",
      "live": true,
-     "startedAt": 1799999958000,
+     "startedAt": 1799999908000,
      "type": "header"
     }
    ]

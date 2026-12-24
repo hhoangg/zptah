@@ -939,6 +939,7 @@ fn only_a_call_that_changes_something_keeps_its_command_id() {
         "conversation.send",
         "session.start",
         "session.answerApproval",
+        "project.gitAction",
     ] {
         assert!(methods::keeps_command_id(method), "{method}");
     }

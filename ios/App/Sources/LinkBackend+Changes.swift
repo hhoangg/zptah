@@ -15,8 +15,21 @@ extension LinkBackend: ChangesBackend {
     }
 
     func gitAction(_ ref: ProjectRef, _ action: GitAction) async throws -> GitReply {
+        let params = Wire.gitActionParams(ref, action)
+        let computer = model.currentDesktop?.id
         do {
-            return Wire.gitReply(try await model.request("project.gitAction", Wire.gitActionParams(ref, action)))
+            let reply = try await LongCommand.finish(
+                pause: { try await Task.sleep(for: .seconds(1)) },
+                stillRunning: { error in
+                    if case LinkError.Desktop(let message, _, _) = error { return message == CommandIds.notAnsweredYet }
+                    return false
+                }
+            ) {
+                // Another computer must never get the same action.
+                guard model.currentDesktop?.id == computer else { throw GitFailure.offline }
+                return try await model.request("project.gitAction", params)
+            }
+            return Wire.gitReply(reply)
         } catch LinkError.Desktop(let message, let code, _) {
             throw GitFailure.from(code: code ?? "", message: message)
         } catch {

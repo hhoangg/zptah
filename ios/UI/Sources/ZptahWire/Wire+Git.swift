@@ -10,7 +10,9 @@ extension Wire {
             let lines = objects(item["lines"]).compactMap { line -> PatchLine? in
                 guard let kind = string(line["kind"]).flatMap(PatchLine.Kind.init(rawValue:)) else { return nil }
                 let runs = (line["runs"] as? [Any]).map { codeRuns([$0], palette: palette)[0] }
-                return PatchLine(kind, string(line["text"]) ?? "", old: number(line["oldNumber"]).map { Int($0) }, new: number(line["newNumber"]).map { Int($0) }, runs: runs)
+                // The diff of a CRLF file keeps the `\r` on its lines.
+                let text = withoutReturn([CodeRun(string(line["text"]) ?? "")])
+                return PatchLine(kind, "", old: number(line["oldNumber"]).map { Int($0) }, new: number(line["newNumber"]).map { Int($0) }, runs: runs.map(withoutReturn) ?? text)
             }
             return ChangedFile(
                 path: path, status: string(item["status"]) ?? "modified",

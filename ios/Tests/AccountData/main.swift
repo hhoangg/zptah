@@ -87,6 +87,42 @@ do {
     check(earlier.more == false, "an empty page is the start of the chat")
 }
 
+// A Git action: its id stays while the computer has not said how it ended, and goes with that answer, good or bad.
+do {
+    let ids = CommandIds()
+    let send = { ids.command(desktopId: "A", method: "project.gitAction", params: "{\"action\":\"sync\"}") }
+    let first = send()
+    ids.answered(first, reply: ["pending": true])
+    check(send() == first, "a pending action is asked again under its id")
+    ids.refused(first, method: "project.gitAction", message: CommandIds.notAnsweredYet)
+    check(send() == first, "so is one the computer has not answered")
+    ids.refused(first, method: "project.gitAction", message: "failed to push some refs")
+    check(send() != first, "a failure is kept by the computer: trying again is a new command")
+    let other = ids.command(desktopId: "A", method: "conversation.send", params: "{}")
+    ids.refused(other, method: "conversation.send", message: "busy")
+    check(ids.command(desktopId: "A", method: "conversation.send", params: "{}") == other, "a refused send keeps its id")
+    let done = send()
+    ids.answered(done, reply: [:])
+    check(send() != done, "an answer ends the command")
+}
+
+struct Slow: Error {}
+struct Broken: Error {}
+func finish(_ answers: [Result<[String: Any], Error>]) async -> (reply: [String: Any]?, sent: Int) {
+    var sent = 0
+    let reply = try? await LongCommand.finish(rounds: 4, pause: {}, stillRunning: { $0 is Slow }) {
+        defer { sent += 1 }
+        return try answers[min(sent, answers.count - 1)].get()
+    }
+    return (reply, sent)
+}
+let slow = await finish([.failure(Slow()), .success(["pending": true]), .success(["url": "u"])])
+check(slow.sent == 3 && slow.reply?["url"] as? String == "u", "asked until it is done: \(slow)")
+let endless = await finish([.success(["pending": true])])
+check(endless.sent == 4 && endless.reply?["pending"] as? Bool == true, "but not for ever: \(endless)")
+let broken = await finish([.success(["pending": true]), .failure(Broken())])
+check(broken.sent == 2 && broken.reply == nil, "another failure ends it")
+
 // A notification is answered only on the computer that is open.
 check(NotificationRoute.of(desktopId: "A", current: "A") == .here, "its computer is open")
 check(NotificationRoute.of(desktopId: "A", current: "B") == .other(desktopId: "A"), "another one is")

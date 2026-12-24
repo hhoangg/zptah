@@ -89,7 +89,10 @@ Linux checks of the core (what CI runs): `ios/scripts/test-core.sh` (fmt, clippy
 `ios/scripts/test-live.sh` runs the core against a Worker started with `wrangler dev --local` and two real desktops:
 the scripted `web_link_headless`, then the zptah app itself without a display. It covers pairing, the handshake,
 reads, live chats, approvals, questions, reconnects, a command sent again after its answer was lost, and lost access
-(revoked, forgotten, signed out), and prints PASS or FAIL per case. The account is
+(revoked, forgotten, signed out), and prints PASS or FAIL per case. With the zptah app it also covers files, changes
+and Git (against a bare repository made for the run), the vault (made-up values only), Monos, the Chief, sessions and
+the reads of the cloud, and that a read-only device is refused their writes (`scripts/live/pages.mjs`). Nothing
+billable is called. The account is
 a throwaway one with a software passkey, and `scripts/live/fake-claude.mjs` stands in for the agent, so no model is
 called. It talks to localhost only and deletes its temp folder at the end.
 
@@ -104,8 +107,9 @@ ios/scripts/test-live.sh --fixtures ios/Tests/WireFixtures/samples   # also save
 ```
 
 The samples get made-up ids, paths and times (`scripts/live/anonymise.mjs`); read them before you commit them.
-`test-swift.sh` maps them with `ZptahWire`. Not covered: a payment card of a Mono's browser (it needs a real browser
-session; unit tests cover the guard), the desktop's own rekey (after 2^16 messages or an hour) and everything of iOS
+`test-swift.sh` maps them with `ZptahWire`; commit the ones it reads. Not covered: a payment card of a Mono's browser
+(it needs a real browser session; unit tests cover the guard), a linked computer, a pull request (it needs GitHub),
+anything of the cloud beyond its reads, `vault.reveal` and `vault.remove` (the app cannot send them), the desktop's own rekey (after 2^16 messages or an hour) and everything of iOS
 itself, such as passkeys, the Keychain, and suspending the app.
 
 ## Install on an iPhone

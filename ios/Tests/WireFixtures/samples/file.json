@@ -1,0 +1,57 @@
+{
+ "highlighted": {
+  "lines": [
+   [
+    [
+     "export",
+     0
+    ],
+    [
+     " ",
+     1
+    ],
+    [
+     "const",
+     0
+    ],
+    [
+     " ",
+     1
+    ],
+    [
+     "greeting",
+     2
+    ],
+    [
+     " = ",
+     1
+    ],
+    [
+     "\"hello\"",
+     3
+    ],
+    [
+     ";",
+     1
+    ]
+   ],
+   [
+    [
+     "// a comment",
+     4
+    ]
+   ],
+   []
+  ],
+  "palette": [
+   "#569CD6",
+   "#D4D4D4",
+   "#9CDCFE",
+   "#CE9178",
+   "#6A9955"
+  ]
+ },
+ "path": "src/app.ts",
+ "text": "export const greeting = \"hello\";\n// a comment\n",
+ "truncated": false
+}
