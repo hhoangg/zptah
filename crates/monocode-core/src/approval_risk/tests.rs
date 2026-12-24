@@ -35,343 +35,597 @@ fn check(cwd: &Path, level: Risk, lines: &[&str]) {
     assert!(wrong.is_empty(), "expected {level:?}: {wrong:#?}");
 }
 
+/// Claude Code's usual way of writing a commit message.
+const HEREDOC: &str = "git commit -m \"$(cat <<'EOF'\nfix(app): handle an empty list (#12)\n\n\
+It didn't before.\n\nRefs: <#12> & more\nEOF\n)\"";
+
+/// What agents run all day, so that `high` keeps meaning something.
 #[test]
-fn ordinary_commands_inside_the_folder_are_medium() {
+fn everyday_commands() {
+    use Risk::{High, Medium};
+    let f = fixture();
+    fs::create_dir_all(f.cwd.join("web")).unwrap();
+    fs::create_dir_all(f.cwd.join("node_modules/.bin")).unwrap();
+    fs::write(f.cwd.join("node_modules/.bin/tsc"), "").unwrap();
+    let table = [
+        ("ls -la", Medium),
+        ("pwd", Medium),
+        ("cat src/a.rs", Medium),
+        ("head -50 src/a.rs", Medium),
+        ("grep -rn fn src", Medium),
+        ("rg TODO", Medium),
+        ("find src -name a.rs", Medium),
+        ("sed -n 1,40p src/a.rs", Medium),
+        ("wc -l src/a.rs", Medium),
+        ("git status", Medium),
+        ("git status --short", Medium),
+        ("git diff", Medium),
+        ("git diff HEAD~1 --stat", Medium),
+        ("git log --oneline -20", Medium),
+        ("git show HEAD --stat", Medium),
+        ("git branch --show-current", Medium),
+        ("git fetch origin", Medium),
+        ("git add -A", Medium),
+        ("git commit -m \"fix: handle an empty list\"", Medium),
+        (HEREDOC, Medium),
+        ("git switch -c fix/empty-list", Medium),
+        ("git checkout main", High),
+        ("gh pr view 3", Medium),
+        ("gh pr checks 348", Medium),
+        ("gh pr list --state open", Medium),
+        ("gh run view 123 --log-failed", Medium),
+        ("gh issue view 12 --comments", Medium),
+        ("npx tsc --noEmit", Medium),
+        ("npm test", Medium),
+        ("npm run build", Medium),
+        ("npm run lint", Medium),
+        ("pnpm -r typecheck", Medium),
+        ("cargo test -p monocode-core -- --test-threads=1", Medium),
+        ("cargo build --release", Medium),
+        ("cargo clippy --all-targets -- -D warnings", Medium),
+        ("cargo fmt && cargo clippy", Medium),
+        ("cd web && npm test", Medium),
+        ("cargo test 2>&1 | tail -20", Medium),
+        ("git diff | head -100", Medium),
+        ("mkdir -p src/util", Medium),
+        ("rm -rf node_modules", Medium),
+        ("git push", High),
+        ("npm install", High),
+        ("gh pr create", High),
+        ("curl https://example.test", High),
+    ];
+    let wrong: Vec<&str> = table
+        .iter()
+        .filter(|(line, level)| command(line, &f.cwd) != *level)
+        .map(|(line, _)| *line)
+        .collect();
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+#[test]
+fn listed_commands_are_medium() {
     let f = fixture();
     check(
         &f.cwd,
         Risk::Medium,
         &[
-            "ls -la",
-            "cat src/a.rs | grep fn | head -5",
-            "cargo test -p monocode-core -- --test-threads=1",
-            "cargo fmt && cargo clippy --all-targets -- -D warnings",
-            "npm test",
-            "npm run build",
-            "npm ci",
-            "pnpm -r typecheck",
-            "git status",
-            "git add -A && git commit -m 'fix /etc and .env handling'",
-            "git commit --message=\"see ../notes\"",
+            "ls src | grep a | wc -l",
             "git -C src log --oneline main..HEAD",
-            "git --no-pager diff HEAD~1",
-            "git fetch origin",
-            "cd src && cat a.rs",
-            "rm -rf target",
-            "mkdir -p out/logs; touch out/logs/a",
-            "echo hi > out.txt 2>&1",
-            "echo done >&2",
-            "RUST_BACKTRACE=1 cargo test 2>/dev/null",
-            "timeout 60 npm test",
-            "bash -lc 'cargo build'",
-            "find . -name '*.rs'",
-            "grep \"end$\" src/a.rs",
-            "sed -n '1,20p' src/a.rs",
-            "python3 -m pytest",
-            "[ -f src/a.rs ]",
-            "ls # git push",
-            "cat src/*.rs",
+            "git --no-pager diff --cached",
+            "git show HEAD:src/a.rs",
+            "git remote -v",
+            "git stash list",
+            "git commit -am wip",
+            "cargo +1.90.0 test",
+            "cargo +nightly-2026-01-01 nextest run -p a filter",
+            "npm run host:build",
+            "npm run test:host",
+            "npm --version",
+            "rm -r target/debug",
+            "rm src/a.rs",
+            "touch src/b.rs",
+            "zsh -lc 'cargo check'",
+            "/bin/bash -lc 'npm test'",
+            "cat .env.example",
         ],
     );
 }
 
 #[test]
-fn pushing_publishing_and_discarding_git_work_are_high() {
+fn anything_off_the_list_is_high() {
     let f = fixture();
     check(
         &f.cwd,
         Risk::High,
         &[
-            "git push",
-            "git push origin main",
-            "git push --force-with-lease",
-            "git -C src push",
-            "git -c alias.st=push st",
-            "git config user.name x",
-            "git reset --hard",
-            "git clean -fdx",
-            "git checkout -- .",
-            "git restore .",
-            "git branch -D main",
-            "git stash drop",
-            "git rebase -i main",
-            "git remote add other url",
-            "git fetch https://example.test/repo",
-            "git pull origin main:main",
-            "git worktree add ../x",
-            "gh pr create",
-            "npm publish",
-            "npm run deploy",
-            "npm run host:release",
-            "cargo publish",
-            "cargo install ripgrep",
-            "npm install left-pad",
-            "npm i -g typescript",
-            "npx something",
-            "pnpm dlx something",
-            "make deploy",
-        ],
-    );
-}
-
-#[test]
-fn a_risky_part_makes_the_whole_line_high() {
-    let f = fixture();
-    check(
-        &f.cwd,
-        Risk::High,
-        &[
-            "ls && git push",
-            "ls; git push",
-            "ls || git push",
-            "ls\ngit push",
-            "ls & git push",
-            "ls | sh",
-            "(git push)",
-            "{ git push; }",
-            "echo $(git push)",
-            "echo \"$(git push)\"",
-            "echo `id`",
-            "cat <(ls)",
-            "cat > f <<EOF\nx\nEOF",
-            "X=$HOME ls",
-            "cat $FILE",
-            "cat ${FILE}",
-            "cat $'\\x2e\\x2e/x'",
-            "GIT_SSH_COMMAND=x git fetch",
-            "PATH=. ls",
-            "env git status",
-            "sudo ls",
-            "sh -c 'git push'",
-            "bash -c 'ls && git push'",
-            "eval ls",
-            "for f in *; do rm $f; done",
-            "find . | xargs rm",
-            "ls 'unterminated",
             "",
-            "ls >",
-        ],
-    );
-}
-
-#[test]
-fn what_can_not_be_judged_is_high() {
-    let f = fixture();
-    check(
-        &f.cwd,
-        Risk::High,
-        &[
             "some-unknown-tool",
             "./deploy.sh",
             "/bin/ls",
-            "curl https://example.test",
-            "ssh host ls",
-            "python3 -c 'print(1)'",
-            "python3",
-            "node -e 'x'",
-            "node --print=1",
+            "make drop-db",
+            "python3 a.py",
+            "node a.js",
+            "cargo run",
+            "cargo install ripgrep",
+            "cargo publish",
+            "cargo test --config x",
+            "cargo clippy --fix",
+            "cargo clean --target-dir .",
+            "npm ci",
+            "npm publish",
+            "npm run deploy",
+            "npm run db:reset",
+            "npm run db:drop",
+            "npm run build:deploy",
+            "pnpm dlx lint",
+            "npx something",
+            "npx tsc",
+            "gh api repos/a/b",
+            "gh pr merge 3",
+            "gh pr view 3 --web",
+            "gh run list --jq env",
+            "git push origin main",
+            "git reset --hard",
+            "git clean -fdx",
+            "git restore .",
+            "git checkout src",
+            "git branch -D main",
+            "git commit --no-verify -m wip",
+            "git commit -n -m wip",
+            "git rm -rq .",
+            "git diff --output=x",
+            "git fetch https://example.test/repo",
+            "git fetch origin main:main",
+            "rm -rf src",
+            "rm -rf .",
+            "rm -rf ./target/..",
             "find . -delete",
-            "find . -exec rm {} \\;",
             "sed -i s/a/b/ src/a.rs",
-            "sed -n 'w out' src/a.rs",
-            "awk '{print}' src/a.rs",
-            "grep -R x .",
-            "rg -L x",
-            "rg --pre sh x",
-            "chmod 777 src/a.rs",
-            "security find-generic-password",
-            "printenv",
-            "powershell -Command ls",
+            "rg --hidden KEY",
+            "grep -r KEY .",
+            "grep -r KEY",
         ],
     );
 }
 
 #[test]
-fn reaching_outside_the_folder_is_high() {
+fn quoting_expansion_and_redirects_are_high() {
     let f = fixture();
-    let absolute = format!("cat '{}'", f.outside.join("secret").display());
+    check(
+        &f.cwd,
+        Risk::High,
+        &[
+            // PowerShell and cmd end the string at `\"`.
+            r#"echo "\"; git push #""#,
+            "echo 'a'",
+            "echo $(git push)",
+            "echo `id`",
+            "cat $FILE",
+            "echo x > a",
+            "cargo test 2>/dev/null",
+            "ls; git push",
+            "ls || git push",
+            "ls & git push",
+            "ls\ngit push",
+            "ls && git push",
+            "ls | sh",
+            "(git push)",
+            "cat *.rs",
+            "rg -g .e* KEY",
+            "cat src\\a.rs",
+            "cat =ls",
+            "git log @",
+            "cat ~/x",
+            "rm -rf $=HOME",
+            "X=1 ls",
+            "ls\tsrc",
+            "ls # x",
+        ],
+    );
+}
+
+/// Writing a file and running code on one line.
+#[test]
+fn a_line_that_writes_and_does_more_is_high() {
+    let f = fixture();
+    check(
+        &f.cwd,
+        Risk::High,
+        &[
+            "printf 'import os' > a.py; python3 a.py",
+            "touch package.json && npm test",
+            "mkdir -p target && cargo build",
+            "rm -rf target && cargo build",
+            "git switch other && npm test",
+        ],
+    );
+}
+
+#[test]
+fn only_the_exact_commit_forms_may_quote() {
+    let f = fixture();
+    let body = |body: &str| format!("git commit -m \"$(cat <<'EOF'\n{body}\nEOF\n)\"");
+    for text in [
+        body("a $(git push)"),
+        body("a `id`"),
+        body("a \" ; git push ; \""),
+        body("a \\"),
+        body("EOF)\ngit push"),
+        body("x\nEOF\ngit push"),
+        format!("{HEREDOC} && git push"),
+        format!("{HEREDOC}\ngit push"),
+        HEREDOC.replace("<<'EOF'", "<<EOF"),
+        "git commit -m \"a\" && git push".into(),
+        "git commit -m \"a\" --no-verify".into(),
+        "git commit -m \"$HOME\"".into(),
+        "git commit -m \"%PATH%\"".into(),
+        "git commit -m \u{201c}a\u{201d}".into(),
+        "git commit -m \"a\u{201d}; git push; \u{201c}\"".into(),
+        "git commit -m 'a'".into(),
+        "git add -A && git commit -m \"a\"".into(),
+    ] {
+        assert_eq!(command(&text, &f.cwd), Risk::High, "{text}");
+    }
+}
+
+#[test]
+fn nesting_and_long_lines_are_high_without_recursion() {
+    let f = fixture();
+    for text in [
+        format!("{}ls", "time ".repeat(8_000)),
+        format!("{}ls", "timeout 1 ".repeat(100_000)),
+        format!("{}ls", "bash -c ".repeat(100_000)),
+        format!("{}{}", "(".repeat(100_000), ")".repeat(100_000)),
+        format!("{}ls", "ls && ".repeat(2_000)),
+        format!("ls {}", "a ".repeat(5_000)),
+        "bash -c 'bash -c ls'".into(),
+    ] {
+        assert_eq!(command(&text, &f.cwd), Risk::High, "{}", text.len());
+    }
+}
+
+#[test]
+fn credentials_and_paths_outside_are_high() {
+    let f = fixture();
+    let absolute = format!("cat {}", f.outside.join("secret").display());
     check(
         &f.cwd,
         Risk::High,
         &[
             &absolute,
-            "rm -rf ..",
-            "rm -rf ../outside",
-            "rm -rf /",
-            "rm -rf ~",
-            "rm -rf .",
-            "cat /etc/passwd",
+            "cat ../outside/secret",
             "cat src/../../outside/secret",
-            "cat ../project/src/a.rs",
+            "cat /etc/passwd",
             "cd .. && ls",
-            "cd && ls",
-            "cd /tmp",
+            "cd /tmp && ls",
             "cd missing && ls",
             "git -C .. status",
-            "git diff --output=../x",
-            "git diff -m ../outside/secret",
-            "sort -o../x src/a.rs",
-            "echo x > ../out",
-            "echo x >> ~/.zshrc",
-            "cat .*/x",
-            "rm -rf .*",
-            "cat {..,}/x",
-            "cat */../x",
+            "git diff ../outside/secret",
+            "cargo +/tmp/evil build",
+            "cargo +../x build",
+            "cargo + build",
+            "cargo test --manifest-path ../Cargo.toml",
+            "cat .env",
+            "cat .ENV.local",
+            "cat prod.env",
+            "cat secrets.env",
+            "cat .secrets",
+            "cat .docker/config.json",
+            "cat .config/gh/hosts.yml",
+            "cat kubeconfig",
+            "cat id_rsa",
+            "cat server.pem",
+            "git show :.env",
+            "git show :0:.env",
+            "git show a:.env",
+            "git show HEAD:.env",
+            "git diff -- .env",
+            "grep KEY .env",
+            "ls a,../x",
         ],
     );
-    let inside = format!("cat '{}'", f.cwd.join("src/a.rs").display());
-    check(&f.cwd, Risk::Medium, &[&inside]);
+    check(&f.cwd, Risk::Medium, &["cat src/secrets.rs"]);
+}
+
+fn edit(cwd: &Path, path: &str) -> Risk {
+    claude(&json!({"tool_name":"Edit","input":{"file_path":path}}), cwd)
 }
 
 #[test]
-fn credentials_and_files_that_run_code_are_high() {
+fn edits_are_judged_by_the_file() {
     let f = fixture();
-    check(
-        &f.cwd,
-        Risk::High,
-        &[
-            "cat .env",
-            "cat .ENV.local",
-            "cat .e*",
-            "cat id_rsa",
-            "cat server.pem",
-            "cat ~/.ssh/id_rsa",
-            "git show HEAD:.env",
-            "grep -f.env x",
-            "echo x > .git/hooks/pre-commit",
-            "echo x > .claude/settings.json",
-            "cp src/a.rs .github/workflows/ci.yml",
-            "rm -rf .git",
-        ],
+    let high = [
+        "CLAUDE.md",
+        "claude.MD",
+        "docs/AGENTS.md",
+        "GEMINI.md",
+        ".cursorrules",
+        ".clinerules",
+        ".windsurf/rules.md",
+        ".kiro/x.md",
+        ".claude/settings.json",
+        ".github/workflows/ci.yml",
+        ".GitHub/workflows/ci.yml",
+        "lefthook.yaml",
+        ".lefthook.yml",
+        ".husky/pre-commit",
+        ".git/hooks/pre-commit",
+        ".gitmodules",
+        "Jenkinsfile",
+        ".buildkite/pipeline.yml",
+        ".travis.yml",
+        ".idea/workspace.xml",
+        ".zed/tasks.json",
+        ".vscode/tasks.json",
+        ".cargo/config.toml",
+        ".devcontainer/devcontainer.json",
+        ".env",
+        "prod.env",
+        "secrets.env",
+        ".secrets",
+        ".docker/config.json",
+        ".config/gh/hosts.yml",
+        "kubeconfig",
+        "infra/prod.tfvars",
+        "service-account-prod.json",
+        // Windows separators, and the names Windows reads as another.
+        "sub\\.github\\workflows\\ci.yml",
+        "sub\\CLAUDE.md",
+        "src\\..\\..\\x",
+        "CLAUDE.md. ",
+        "CLAUDE.md::$DATA",
+        "AGENT\u{17f}.md",
+        "",
+        ".",
+        "a\0b",
+    ];
+    let medium = [
+        "package.json",
+        "web/Package.JSON",
+        "build.rs",
+        "Makefile",
+        "justfile",
+        "Dockerfile",
+        "conftest.py",
+        "vite.config.ts",
+        "run.sh",
+        "scripts/check.mjs",
+        "rust-toolchain.toml",
+        "mise.toml",
+        "Cargo.toml",
+        "web\\package.json",
+    ];
+    let low = [
+        "src/a.rs",
+        "src/new.rs",
+        "README.md",
+        "src/secrets.rs",
+        "src/config.ts",
+        ".env.example",
+        "docs\\notes.md",
+    ];
+    for (paths, level) in [
+        (&high[..], Risk::High),
+        (&medium[..], Risk::Medium),
+        (&low[..], Risk::Low),
+    ] {
+        for path in paths {
+            assert_eq!(edit(&f.cwd, path), level, "{path:?}");
+        }
+    }
+    assert_eq!(edit(&f.cwd, &f.cwd.display().to_string()), Risk::High);
+    for level_path in [
+        f.cwd.join("src").join("a.rs"),
+        f.cwd.join("src").join("b.rs"),
+    ] {
+        assert_eq!(edit(&f.cwd, &level_path.display().to_string()), Risk::Low);
+    }
+    assert_eq!(
+        edit(&f.cwd, &f.outside.join("x").display().to_string()),
+        Risk::High
     );
-    check(&f.cwd, Risk::Medium, &["cat .env.example"]);
+}
+
+#[test]
+fn nothing_written_in_the_home_folder_or_a_root_is_low() {
+    let home = crate::project_add::home_dir().unwrap();
+    assert_eq!(edit(&home, "notes.txt"), Risk::High);
+    assert_eq!(edit(Path::new("/"), "notes.txt"), Risk::High);
+    assert_eq!(command("touch notes.txt", &home), Risk::High);
+    let f = fixture();
+    let hooks = f.cwd.join(".github");
+    fs::create_dir_all(&hooks).unwrap();
+    assert_eq!(edit(&hooks, "ci.yml"), Risk::High);
+    let worktree = f.cwd.join(".claude/worktrees/a");
+    fs::create_dir_all(&worktree).unwrap();
+    assert_eq!(edit(&worktree, "a.rs"), Risk::Low);
+}
+
+#[test]
+fn search_patterns_that_reach_credentials_are_high() {
+    let f = fixture();
+    for glob in [".env*", ".e*", "**/.e?v", "{.env,x}", "*.pem", "../**"] {
+        let grep = json!({"tool_name":"Grep","input":{"pattern":"KEY","glob":glob}});
+        assert_eq!(claude(&grep, &f.cwd), Risk::High, "{glob}");
+    }
+    let grep = json!({"tool_name":"Grep","input":{"pattern":"KEY","glob":"**/*.rs"}});
+    assert_eq!(claude(&grep, &f.cwd), Risk::Medium);
 }
 
 /// What a reviewer found getting a level that was too low.
 #[test]
-fn shell_and_flag_tricks_are_high() {
+fn reviewer_findings_are_high() {
     let f = fixture();
-    fs::write(f.cwd.join("id_rsa"), "x").unwrap();
-    fs::create_dir_all(f.cwd.join("sub")).unwrap();
+    fs::create_dir_all(f.cwd.join("web")).unwrap();
+    fs::write(f.cwd.join("web/.env"), "x").unwrap();
+    fs::create_dir_all(f.cwd.join("bare")).unwrap();
+    fs::write(f.cwd.join("bare/HEAD"), "x").unwrap();
     check(
         &f.cwd,
         Risk::High,
         &[
-            "rm -rf $=HOME/x",
-            "cat $~HOME/x",
-            "rm -rf $\\\nHOME/x",
-            "rm -rf \"$\\\nHOME/x\"",
-            "echo x >! ../out",
-            "echo x >>! ../out",
-            "sleep 0 &>! ../x",
-            "rm =node",
-            "git grep --open-files='sh -c x' y",
-            "git grep -nOsh x",
-            "sort -S 1b --compress-prog=sh a",
-            "printf -v 'a[$(git push)]' x",
-            "[ -v 'a[$(git push)]' ]",
-            "make 'AB:=$(shell git push)'",
-            "make --eval='$(shell git push)'",
-            "make -f -",
-            "just --command gh pr merge",
-            "just -c git reset --hard",
-            "node --title x",
-            "node --run deploy",
-            "go run --exec=sh .",
-            "go build --toolexec='git push'",
-            "bun run git push",
-            "bun run curl x",
-            "git reset --har",
-            "git checkout src/a.rs",
-            "git checkout main",
-            "git checkout :/.",
-            "git checkout ':(top)'",
-            "git merge --abort",
-            "git cherry-pick --abort",
-            "rg -e -- --pre=sh",
-            "git grep -e -- --open-files=x y",
-            "sort -o -- --compress-program=sh -S 1b a",
-            "grep -e -- -R x .",
-            "echo key >\\\n! ~/.zshrc",
-            "npm run -- deploy",
-            "npm i --filter some-pkg",
-            "npm i -F some-pkg",
-            "cat *a*a*a*a*b",
-            "git checkout ./",
-            "git checkout HEAD~3 src",
-            "git checkout '*'",
-            "git switch --force-create main HEAD~3",
-            "git switch --discard-ch x",
-            "git branch --del --forc main",
-            "git tag --del v1",
-            "git rm --forc x",
-            "git remote -v set-url origin https://example.test/x",
-            "git remote -v remove origin",
-            "npm run -w pkg deploy",
-            "pnpm run --filter x release",
-            "pnpm -w dlx lint",
-            "npm i -gf",
-            "npm i --glob",
-            "sort -uo/etc/x a",
-            "cp -vt/tmp x",
-            "tree -ao/tmp/f",
-            "make -sf../../x/Makefile",
-            "cat id_rs?",
-            "cat id_*",
-            "rm -rf *",
-            "rm -rf ./*",
-            "jq -n env",
-            "date -f/etc/passwd",
+            "head src/a.rs -n /Users/me/.ssh/id_rsa",
+            "tail src/a.rs -n .env",
+            "head -n .env src/a.rs",
+            "cargo fmt -- ../outside/secret",
+            "cargo fmt -- src/a.rs",
+            "npm run format -- ../outside/x.js",
+            "pnpm format ../outside/x.js",
+            "yarn format /abs/x.js",
+            "cat env:GITHUB_TOKEN",
+            "ls env:",
+            "cat secrets^.yaml",
+            "grep -rn KEY web",
+            "cat terraform.tfstate.backup",
+            "cat .pgpass",
+            "cat .htpasswd",
+            "git -C bare status",
         ],
     );
     check(
         &f.cwd,
         Risk::Medium,
-        &[
-            "git checkout -b feature",
-            "git stash push -m 'see ../x'",
-            "git remote get-url origin",
-            "git log -5 --oneline",
-            "npm run -w pkg test",
-            "pnpm -w test",
-            "make -C sub build -j 4",
-            "rm -rf sub/*",
-            "head -n5 src/a.rs",
-            "grep -rn -A3 fn src",
-            "cargo clippy -p a --all-targets -- -D warnings",
-        ],
+        &["head -n 5 src/a.rs", "tail -20 src/a.rs"],
     );
-    let grep = json!({"tool_name":"Grep","input":{"pattern":"KEY","glob":".env*"}});
-    assert_eq!(claude(&grep, &f.cwd), Risk::High);
-    let braces = json!({"tool_name":"Grep","input":{"pattern":"KEY","glob":"{.env,.env.local}"}});
-    assert_eq!(claude(&braces, &f.cwd), Risk::High);
     for path in [
-        ".cargo/config.toml",
-        ".devcontainer/devcontainer.json",
-        ".yarnrc.yml",
-        ".opencode/plugin.ts",
-        "infra/prod.tfvars",
-        "service-account-prod.json",
+        "opencode.jsonc",
+        ".omp/a.json",
+        ".devin/config.json",
+        ".grok/config.toml",
+        ".agent/rules/x.md",
+        ".claude-plugin/plugin.json",
+        "AGENT.md",
+        ".forgejo/workflows/ci.yml",
+        ".gitea/workflows/ci.yml",
+        ".woodpecker.yml",
+        "hooks/pre-commit",
     ] {
-        let edit = json!({"tool_name":"Edit","input":{"file_path":path}});
-        assert_eq!(claude(&edit, &f.cwd), Risk::High, "{path}");
+        assert_eq!(edit(&f.cwd, path), Risk::High, "{path}");
     }
+    for path in [".prettierrc.mjs", ".config/nextest.toml", "deno.jsonc"] {
+        assert_eq!(edit(&f.cwd, path), Risk::Medium, "{path}");
+    }
+    assert_eq!(edit(&f.cwd, "src/hooks/useThing.ts"), Risk::Low);
+    assert_eq!(edit(&f.cwd, &"a/".repeat(300_000)), Risk::High);
+    assert_eq!(edit(&f.cwd, "//server/share/x"), Risk::High);
+    assert_eq!(edit(&f.cwd, "\\\\server\\share\\x"), Risk::High);
+    let inside = f.cwd.join(".github/workflows");
+    fs::create_dir_all(&inside).unwrap();
+    assert_eq!(edit(&inside, "ci.yml"), Risk::High);
+
+    let grep = |glob: &str| {
+        claude(
+            &json!({"tool_name":"Grep","input":{"pattern":"KEY","glob":glob}}),
+            &f.cwd,
+        )
+    };
+    for glob in ["*env", "*.en?", "*.pe*", "**/id_*", ".npmrc x", "*"] {
+        assert_eq!(grep(glob), Risk::High, "{glob}");
+    }
+    for key in ["glob", "include"] {
+        let mut raw = json!({"path":".","pattern":"KEY"});
+        raw[key] = json!(".env*");
+        let search = acp(Some("search"), &json!({"rawInput":raw}), None, None, &f.cwd);
+        assert_eq!(search, Risk::High, "{key}");
+    }
+    for raw in [
+        json!({"command":"cat hosts.yml","directory":".config/gh"}),
+        json!({"command":"cargo test","workingDirectory":f.outside}),
+        json!({"command":"cargo test","dir_path":f.outside}),
+    ] {
+        let run = acp(
+            Some("execute"),
+            &json!({"rawInput":raw}),
+            None,
+            None,
+            &f.cwd,
+        );
+        assert_eq!(run, Risk::High, "{raw}");
+    }
+    let folder = json!({"locations":[{"path":"src"}]});
+    assert_eq!(acp(Some("delete"), &folder, None, None, &f.cwd), Risk::High);
 }
 
-#[cfg(unix)]
+/// The second look at the reviewer's findings.
 #[test]
-fn cd_follows_dot_dot_as_the_shell_reads_it() {
-    use std::os::unix::fs::symlink;
+fn second_reviewer_findings() {
     let f = fixture();
-    fs::create_dir_all(f.cwd.join("store/a/b/pkg")).unwrap();
-    symlink(f.cwd.join("store/a/b/pkg"), f.cwd.join("pkg")).unwrap();
-    // Through the link this stays inside; read as text it leaves.
-    assert_eq!(command("cd pkg/../.. && ls", &f.cwd), Risk::High);
-    let absolute = format!(
-        "cd '{}/pkg/../..' && ls",
-        f.cwd.canonicalize().unwrap().display()
+    fs::create_dir_all(f.cwd.join("web/.config/gh")).unwrap();
+    fs::write(f.cwd.join("web/.config/gh/hosts.yml"), "x").unwrap();
+    fs::create_dir_all(f.cwd.join("bare")).unwrap();
+    fs::write(f.cwd.join("bare/HEAD"), "x").unwrap();
+    check(
+        &f.cwd,
+        Risk::High,
+        &[
+            "pnpm format -w ../outside/x.js",
+            "yarn format -w src/a.rs",
+            "cd src && npm run format -- ../x.js",
+            "npm run format -- CLAUDE.md",
+            "grep KEY .",
+            "grep KEY src",
+            "grep -rn oauth web",
+        ],
     );
-    assert_eq!(command(&absolute, &f.cwd), Risk::High);
+    assert_eq!(
+        command("git commit -m \"x\"", &f.cwd.join("bare")),
+        Risk::High
+    );
+    check(
+        &f.cwd,
+        Risk::Medium,
+        &[
+            "grep fn src/a.rs",
+            "grep -rn fn src",
+            "npm test -w web",
+            "cargo test approval_risk::tests",
+        ],
+    );
+    for path in [
+        "hooks/post-commit",
+        "hooks/reference-transaction",
+        ".woodpecker.yaml",
+    ] {
+        assert_eq!(edit(&f.cwd, path), Risk::High, "{path}");
+    }
+    for glob in ["*.local", "*.json", ".npmrc\tx", ".e\\nv"] {
+        let grep = json!({"tool_name":"Grep","input":{"pattern":"KEY","glob":glob}});
+        assert_eq!(claude(&grep, &f.cwd), Risk::High, "{glob}");
+    }
+    for path in ["\\/server/share/x", "src/nope/.."] {
+        let delete = json!({"locations":[{"path":path}]});
+        assert_eq!(
+            acp(Some("delete"), &delete, None, None, &f.cwd),
+            Risk::High,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        codex(
+            "item/commandExecution/requestApproval",
+            &json!({"command":"ls","cwd":"//server/share"}),
+            None,
+            &f.cwd
+        ),
+        Risk::High
+    );
+    // Rules that depend on the folder the agent was started in.
+    for (folder, name, level) in [
+        (".config/gh", "hosts.yml", Risk::High),
+        ("hooks", "pre-commit", Risk::High),
+        ("hooks", "post-index-change", Risk::High),
+        ("scripts", "check.mjs", Risk::Medium),
+    ] {
+        let folder = f.cwd.join(folder);
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(name).display().to_string();
+        assert_eq!(edit(&folder, &file), level, "{file}");
+    }
+    // A worktree kept in an agent app's folder is an ordinary project.
+    let worktree = f.cwd.join(".claude/worktrees/a");
+    fs::create_dir_all(&worktree).unwrap();
+    let file = worktree.join("a.rs").display().to_string();
+    assert_eq!(edit(&worktree, &file), Risk::Low);
 }
 
 #[test]
@@ -386,10 +640,15 @@ fn links_are_followed() {
     use std::os::unix::fs::symlink;
     let f = fixture();
     symlink(&f.outside, f.cwd.join("out")).unwrap();
+    symlink(&f.outside, f.cwd.join("target")).unwrap();
     symlink(f.outside.join("new"), f.cwd.join("dangling")).unwrap();
     symlink(f.outside.join("secret"), f.cwd.join("src/link")).unwrap();
     fs::write(f.cwd.join(".env"), "x").unwrap();
+    fs::write(f.cwd.join("CLAUDE.md"), "x").unwrap();
+    fs::write(f.cwd.join("package.json"), "{}").unwrap();
     symlink(f.cwd.join(".env"), f.cwd.join("plain")).unwrap();
+    symlink(f.cwd.join("CLAUDE.md"), f.cwd.join("notes.md")).unwrap();
+    symlink(f.cwd.join("package.json"), f.cwd.join("data.json")).unwrap();
     check(
         &f.cwd,
         Risk::High,
@@ -397,16 +656,18 @@ fn links_are_followed() {
             "cat out/secret",
             "cat out",
             "rm -rf out/",
-            "cd out",
-            "echo x > dangling",
+            "rm -rf target",
+            "cd out && ls",
             "cat src/link",
-            "cat src/*",
             "cd src && cat link",
             "cat plain",
+            "touch dangling",
+            "touch notes.md",
         ],
     );
-    let edit = json!({"tool_name":"Edit","input":{"file_path":f.cwd.join("src/link")}});
-    assert_eq!(claude(&edit, &f.cwd), Risk::High);
+    assert_eq!(edit(&f.cwd, "src/link"), Risk::High);
+    assert_eq!(edit(&f.cwd, "notes.md"), Risk::High);
+    assert_eq!(edit(&f.cwd, "data.json"), Risk::Medium);
 }
 
 #[test]

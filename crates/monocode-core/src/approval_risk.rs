@@ -4,12 +4,16 @@
 //! The level comes from structured data (the tool's name, its paths, the parsed command), never
 //! from text the agent wrote about itself. What can not be judged is [`Risk::High`].
 //!
-//! * [`Risk::Low`]: editing files inside the working directory, and nothing else, so a client
-//!   may treat `low` as "a file edit".
-//! * [`Risk::Medium`]: a command on the known list, or reading inside the working directory.
-//! * [`Risk::High`]: pushing and publishing, discarding Git work, anything outside the working
-//!   directory, credentials, files that run code or grant permissions, and everything else.
+//! * [`Risk::Low`]: editing an ordinary file inside the working directory.
+//! * [`Risk::Medium`]: a command on the short list (see the `command` module), reading inside
+//!   the working directory, or editing a file that decides what a later command runs.
+//! * [`Risk::High`]: agent instructions, hooks, CI, IDE tasks and credentials, anything outside
+//!   the working directory, every edit when that is the home folder or a filesystem root, and
+//!   every command that is not on the list.
 //! * [`Risk::Payment`]: browser payments, banks and wallets. See [`browser_card`].
+//!
+//! A level describes a request; it is not a reason to approve one without asking. An ordinary
+//! source file also runs when the project is built or tested.
 //!
 //! Paths are resolved as the filesystem is when the request arrives; a link made later, or a
 //! shell that moved to another folder in an earlier command, is not seen.
@@ -20,6 +24,7 @@ use crate::mono::browser::risk::signals::{
 };
 use crate::mono::browser::risk::Category;
 use serde_json::Value;
+use std::cell::Cell;
 use std::path::{Component, Path, PathBuf};
 
 mod command;
@@ -48,107 +53,331 @@ impl Risk {
 struct Scope {
     /// Canonical.
     root: PathBuf,
+    /// As given.
+    raw: PathBuf,
+    /// Entries that recursive searches may still look through, for one whole request.
+    search_budget: Cell<usize>,
+    /// The home folder, a filesystem root, or a folder that is itself sensitive: nothing
+    /// written here counts as kept inside a project.
+    broad: bool,
 }
 
-/// A file or folder name that holds credentials, runs code by itself or grants an agent
-/// permissions. `name` is lower case.
-fn sensitive(name: &str) -> bool {
-    // Windows ignores trailing dots and spaces.
-    let name = name.trim_end_matches([' ', '.']);
+/// Holds credentials. Reading one is high too. `name` is as [`folded`] gives it.
+fn secret(name: &str) -> bool {
     if matches!(
         name,
-        ".git"
-            | ".github"
-            | ".husky"
-            | ".claude"
-            | ".codex"
-            | ".cursor"
-            | ".vscode"
-            | ".agents"
-            | ".gemini"
-            | ".opencode"
-            | ".pi"
-            | "opencode.json"
-            | ".cargo"
-            | ".circleci"
-            | ".devcontainer"
-            | ".gitattributes"
-            | ".githooks"
-            | ".gitlab-ci.yml"
-            | ".pnpmfile.cjs"
-            | ".pre-commit-config.yaml"
+        ".aws"
+            | ".credentials.json"
+            | ".dev.vars"
+            | ".docker"
+            | ".envrc"
+            | ".git"
+            | ".git-credentials"
+            | ".gnupg"
+            | ".htpasswd"
+            | ".pgpass"
+            | ".vault-token"
+            | ".kube"
+            | ".mcp.json"
+            | ".netrc"
+            | ".npmrc"
+            | ".pypirc"
+            | ".ssh"
             | ".yarnrc"
             | ".yarnrc.yml"
-            | "bunfig.toml"
-            | "lefthook.yml"
-            | ".dev.vars"
-            | ".mcp.json"
-            | ".envrc"
-            | ".ssh"
-            | ".aws"
-            | ".gnupg"
-            | ".kube"
-            | ".npmrc"
-            | ".netrc"
-            | ".pypirc"
-            | ".git-credentials"
-            | ".credentials.json"
-            | "credentials"
-            | "credentials.json"
-            | "credentials.toml"
-            | "secrets.json"
-            | "secrets.toml"
-            | "secrets.yaml"
-            | "secrets.yml"
             | "auth.json"
-            | "id_rsa"
             | "id_dsa"
             | "id_ecdsa"
             | "id_ed25519"
+            | "id_rsa"
+            | "kubeconfig"
     ) {
         return true;
     }
-    // Also a pattern such as `.env*`.
-    if let Some(rest) = name.strip_prefix(".env") {
-        return !matches!(rest, ".example" | ".sample" | ".template");
+    // `.env`, `.env.local`, `prod.env`, but not the examples.
+    let env = name
+        .strip_prefix(".env")
+        .map(|rest| rest.trim_start_matches('.'));
+    let env = env.or_else(|| name.strip_suffix(".env"));
+    if let Some(rest) = env {
+        return !matches!(rest, "example" | "sample" | "template");
+    }
+    // `secrets.yaml` and `.secrets`, but not `secrets.rs`.
+    let (stem, ext) = name
+        .trim_start_matches('.')
+        .split_once('.')
+        .unwrap_or((name.trim_start_matches('.'), ""));
+    if matches!(stem, "credentials" | "secrets")
+        && matches!(
+            ext,
+            "" | "conf" | "env" | "ini" | "json" | "toml" | "txt" | "yaml" | "yml"
+        )
+    {
+        return true;
     }
     if name.starts_with("service-account") && name.ends_with(".json") {
         return true;
     }
     [
-        ".pem",
-        ".key",
-        ".p12",
-        ".pfx",
         ".jks",
-        ".keystore",
-        ".keychain",
         ".kdbx",
+        ".key",
+        ".keychain",
+        ".keystore",
+        ".kubeconfig",
+        ".p12",
+        ".pem",
+        ".pfx",
         ".tfstate",
         ".tfvars",
     ]
     .iter()
     .any(|ext| name.ends_with(ext))
+        || name.contains(".tfstate.")
 }
 
-fn sensitive_path(path: &Path) -> bool {
-    path.components().any(|part| match part {
-        Component::Normal(name) => sensitive(&name.to_string_lossy().to_lowercase()),
-        _ => false,
-    })
+/// Instructs or permits an agent, or runs by itself: a hook, CI or an IDE task. Writing one is
+/// high.
+fn control(name: &str) -> bool {
+    matches!(
+        name,
+        ".agent"
+            | ".agents"
+            | ".aider.conf.yml"
+            | ".claude-plugin"
+            | ".devin"
+            | ".forgejo"
+            | ".fx"
+            | ".gitea"
+            | ".grok"
+            | ".hermes"
+            | ".omp"
+            | ".woodpecker"
+            | ".woodpecker.yaml"
+            | ".woodpecker.yml"
+            | "agent.md"
+            | "opencode.jsonc"
+            | ".buildkite"
+            | ".circleci"
+            | ".claude"
+            | ".clinerules"
+            | ".codex"
+            | ".cursor"
+            | ".cursorrules"
+            | ".devcontainer"
+            | ".drone.yml"
+            | ".gemini"
+            | ".gitattributes"
+            | ".gitconfig"
+            | ".githooks"
+            | ".github"
+            | ".gitlab"
+            | ".gitlab-ci.yml"
+            | ".gitmodules"
+            | ".husky"
+            | ".idea"
+            | ".kiro"
+            | ".lefthook"
+            | ".opencode"
+            | ".pi"
+            | ".pnpmfile.cjs"
+            | ".pre-commit-config.yaml"
+            | ".pre-commit-config.yml"
+            | ".travis.yml"
+            | ".vscode"
+            | ".windsurf"
+            | ".windsurfrules"
+            | ".yarn"
+            | ".zed"
+            | ".cargo"
+            | "agents.md"
+            | "agents.override.md"
+            | "appveyor.yml"
+            | "azure-pipelines.yml"
+            | "bitbucket-pipelines.yml"
+            | "bunfig.toml"
+            | "claude.local.md"
+            | "claude.md"
+            | "gemini.md"
+            | "jenkinsfile"
+            | "opencode.json"
+    ) || name.trim_start_matches('.').starts_with("lefthook")
+}
+
+/// Decides what a later command runs.
+fn run_by_a_command(name: &str) -> bool {
+    if matches!(
+        name,
+        ".babelrc"
+            | ".justfile"
+            | "deno.jsonc"
+            | "nextest.toml"
+            | ".mise.toml"
+            | ".tool-versions"
+            | "bin"
+            | "build.gradle"
+            | "build.gradle.kts"
+            | "build.rs"
+            | "bun.lock"
+            | "cargo.lock"
+            | "cargo.toml"
+            | "cmakelists.txt"
+            | "composer.json"
+            | "conftest.py"
+            | "containerfile"
+            | "deno.json"
+            | "gemfile"
+            | "gnumakefile"
+            | "go.mod"
+            | "justfile"
+            | "makefile"
+            | "mise.toml"
+            | "noxfile.py"
+            | "package-lock.json"
+            | "package.json"
+            | "pnpm-lock.yaml"
+            | "pnpm-workspace.yaml"
+            | "pom.xml"
+            | "pyproject.toml"
+            | "rakefile"
+            | "rust-toolchain"
+            | "rust-toolchain.toml"
+            | "scripts"
+            | "setup.cfg"
+            | "setup.py"
+            | "tox.ini"
+            | "yarn.lock"
+    ) {
+        return true;
+    }
+    let parts: Vec<&str> = name.split('.').collect();
+    let config = matches!(
+        parts[..],
+        [_, .., "config", "cjs" | "cts" | "js" | "mjs" | "mts" | "ts"]
+    );
+    config
+        || name.starts_with(".eslintrc")
+        || name.starts_with(".lintstagedrc")
+        || name.starts_with(".prettierrc")
+        || name.starts_with("dockerfile")
+        || name.starts_with("docker-compose")
+        || name.starts_with("compose.")
+        || name.starts_with("tsconfig")
+        || [
+            ".bash",
+            ".bat",
+            ".cmd",
+            ".dockerfile",
+            ".mk",
+            ".ps1",
+            ".sh",
+            ".zsh",
+        ]
+        .iter()
+        .any(|ext| name.ends_with(ext))
+}
+
+/// A network share: looking it up contacts its server, before anyone has approved anything.
+fn network(path: &str) -> bool {
+    let mut start = path.chars();
+    matches!(start.next(), Some('/' | '\\')) && matches!(start.next(), Some('/' | '\\'))
+}
+
+/// A file name as a case-blind filesystem reads it. Windows ignores trailing dots and spaces.
+fn folded(name: &str) -> String {
+    name.trim_end_matches([' ', '.'])
+        .to_uppercase()
+        .to_lowercase()
+}
+
+/// The names along a path, with either separator.
+fn names(path: &str) -> Vec<String> {
+    path.split(['/', '\\'])
+        .filter(|part| !part.is_empty() && *part != ".")
+        .map(folded)
+        .collect()
+}
+
+fn holds_secret(path: &str) -> bool {
+    let names = names(path);
+    names.iter().any(|name| secret(name))
+        || names
+            .windows(2)
+            .any(|pair| pair[0] == "gh" && pair[1] == "hosts.yml")
+}
+
+/// What the names of a path alone make a write to it.
+fn name_level(path: &str) -> Risk {
+    let names = names(path);
+    // Git hooks kept in a `hooks` folder, and not the hooks of a web app.
+    let git_hook = names.windows(2).any(|pair| {
+        pair[0] == "hooks"
+            && matches!(
+                pair[1].as_str(),
+                "applypatch-msg"
+                    | "commit-msg"
+                    | "fsmonitor-watchman"
+                    | "post-applypatch"
+                    | "post-index-change"
+                    | "pre-auto-gc"
+                    | "push-to-checkout"
+                    | "sendemail-validate"
+                    | "post-commit"
+                    | "post-rewrite"
+                    | "pre-applypatch"
+                    | "pre-merge-commit"
+                    | "reference-transaction"
+                    | "post-checkout"
+                    | "post-merge"
+                    | "pre-commit"
+                    | "pre-push"
+                    | "pre-rebase"
+                    | "prepare-commit-msg"
+            )
+    });
+    if git_hook || holds_secret(path) || names.iter().any(|name| control(name)) {
+        Risk::High
+    } else if names.iter().any(|name| run_by_a_command(name)) {
+        Risk::Medium
+    } else {
+        Risk::Low
+    }
 }
 
 impl Scope {
     fn new(cwd: &Path) -> Option<Self> {
+        let root = cwd.canonicalize().ok()?;
+        let home = crate::project_add::home_dir().and_then(|home| home.canonicalize().ok());
+        // Inside a sensitive folder, other than a worktree an agent app keeps in one.
+        let parts = names(&root.to_string_lossy());
+        let sensitive = parts.iter().enumerate().any(|(at, name)| {
+            (secret(name) || control(name))
+                && parts.get(at + 1).is_none_or(|next| next != "worktrees")
+        });
+        let broad = root.parent().is_none()
+            || home.is_some_and(|home| home.starts_with(&root))
+            || sensitive;
+        let raw = cwd.to_path_buf();
+        let search_budget = Cell::new(5_000);
         Some(Self {
-            root: cwd.canonicalize().ok()?,
+            root,
+            raw,
+            search_budget,
+            broad,
         })
     }
 
     /// Where `text` leads from `base`, following links and `..` as the filesystem does. `None`
-    /// when it is outside the working directory, or passes outside it on the way from `base`.
-    fn resolve(&self, base: &Path, text: &str, glob: bool) -> Option<PathBuf> {
-        if text.starts_with('~') {
+    /// when it is empty, outside the working directory, or passes outside it on the way.
+    fn resolve(&self, base: &Path, text: &str) -> Option<PathBuf> {
+        if text.is_empty() || text.len() > 4096 || text.contains('\0') || text.starts_with('~') {
+            return None;
+        }
+        if network(text) {
+            return None;
+        }
+        // A separator on Windows only, so `..` behind one is not walked here.
+        if text.contains('\\') && text.split(['/', '\\']).any(|part| part == "..") {
             return None;
         }
         let path = Path::new(text);
@@ -166,30 +395,15 @@ impl Scope {
         } else {
             base.to_path_buf()
         };
-        let mut globbed = false;
         for part in path.components() {
             match part {
                 Component::Prefix(_) | Component::RootDir | Component::CurDir => continue,
                 Component::ParentDir => {
-                    if globbed || !current.pop() {
+                    if !current.pop() {
                         return None;
                     }
                 }
                 Component::Normal(name) => {
-                    // Only the last part may be a pattern: what it matches is not walked.
-                    if globbed {
-                        return None;
-                    }
-                    let name_text = name.to_string_lossy();
-                    if glob && name_text.contains(['*', '?', '[']) {
-                        // `.*` and `[.].` match `..`.
-                        if name_text.starts_with(['.', '?', '['])
-                            || self.matches_risky(&current, &name_text)
-                        {
-                            return None;
-                        }
-                        globbed = true;
-                    }
                     let next = current.join(name);
                     current = match std::fs::symlink_metadata(&next) {
                         Ok(meta) => match next.canonicalize() {
@@ -209,95 +423,89 @@ impl Scope {
         current.starts_with(&self.root).then_some(current)
     }
 
-    /// Whether `pattern` could match, in `dir`, a link that leads outside or a sensitive name.
-    fn matches_risky(&self, dir: &Path, pattern: &str) -> bool {
-        // Matching many stars takes too long to be worth judging.
-        if pattern.matches('*').count() > 3 {
-            return true;
+    /// The path below the working directory, links followed.
+    fn below(&self, target: &Path) -> Option<String> {
+        let rest = target.strip_prefix(&self.root).ok()?;
+        Some(rest.to_string_lossy().into_owned())
+    }
+
+    /// `text` without the working directory in front, so that the folders the project is in
+    /// do not count against it.
+    fn asked(&self, text: &str) -> String {
+        let rest = [&self.raw, &self.root]
+            .iter()
+            .find_map(|root| Path::new(text).strip_prefix(root).ok());
+        match rest {
+            Some(rest) => self.with_folder(&rest.to_string_lossy()),
+            None => text.into(),
         }
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return false;
+    }
+
+    /// A path below the root, with the root's own name in front where a rule depends on it, as
+    /// for `gh/hosts.yml` or `hooks/pre-commit`.
+    fn with_folder(&self, below: &str) -> String {
+        match self.root.file_name().and_then(|name| name.to_str()) {
+            Some(folder)
+                if matches!(folded(folder).as_str(), "bin" | "gh" | "hooks" | "scripts") =>
+            {
+                format!("{folder}/{below}")
+            }
+            _ => below.into(),
+        }
+    }
+
+    /// Where `text` leads, when it may be read: inside, and no credential.
+    fn readable(&self, base: &Path, text: &str) -> Option<PathBuf> {
+        let target = self.resolve(base, text)?;
+        let in_credentials = names(&self.root.to_string_lossy())
+            .iter()
+            .any(|name| secret(name));
+        (!in_credentials
+            && !holds_secret(&self.asked(text))
+            && !holds_secret(&self.with_folder(&self.below(&target)?)))
+        .then_some(target)
+    }
+
+    /// What writing `text` is, by the name asked for and by where it leads.
+    fn write_level(&self, base: &Path, text: &str) -> Risk {
+        let Some(target) = self.resolve(base, text) else {
+            return Risk::High;
         };
-        for (count, entry) in entries.enumerate() {
-            let Ok(entry) = entry else { return true };
-            if count >= 2_000 {
-                return true;
+        // The folder itself, and on Windows a `name:stream` that writes `name`.
+        let stream = Path::new(text)
+            .components()
+            .any(|part| matches!(part, Component::Normal(n) if n.to_string_lossy().contains(':')));
+        match self.below(&target) {
+            Some(below) if !self.broad && !stream && !below.is_empty() => {
+                name_level(&self.asked(text)).max(name_level(&self.with_folder(&below)))
             }
-            let name = entry.file_name().to_string_lossy().to_lowercase();
-            // A pattern that does not start with a dot skips hidden names.
-            if !name.starts_with('.')
-                && sensitive(&name)
-                && wildcard(&pattern.to_lowercase(), &name)
-            {
-                return true;
-            }
-            if entry.file_type().map_or(true, |t| t.is_symlink())
-                && !entry
-                    .path()
-                    .canonicalize()
-                    .is_ok_and(|target| target.starts_with(&self.root))
-            {
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Whether `text`, used from `base`, stays inside and names nothing sensitive.
-    fn allows(&self, base: &Path, text: &str, glob: bool) -> bool {
-        !sensitive_path(Path::new(text))
-            && self.resolve(base, text, glob).is_some_and(|target| {
-                target
-                    .strip_prefix(&self.root)
-                    .is_ok_and(|rest| !sensitive_path(rest))
-            })
-    }
-
-    fn all_inside<'a>(&self, paths: impl IntoIterator<Item = &'a str>) -> Option<bool> {
-        let mut any = false;
-        for path in paths {
-            any = true;
-            if !self.allows(&self.root, path, false) {
-                return Some(false);
-            }
-        }
-        any.then_some(true)
-    }
-}
-
-/// Whether `name` matches a shell pattern. A bracket set counts as any one character.
-fn wildcard(pattern: &str, name: &str) -> bool {
-    let mut pattern = pattern.chars();
-    match pattern.next() {
-        None => name.is_empty(),
-        Some('*') => {
-            let rest = pattern.as_str();
-            (0..=name.len())
-                .filter(|at| name.is_char_boundary(*at))
-                .any(|at| wildcard(rest, &name[at..]))
-        }
-        Some(first) => {
-            let mut chars = name.chars();
-            let Some(found) = chars.next() else {
-                return false;
-            };
-            let matched = match first {
-                '?' => true,
-                '[' => {
-                    pattern.by_ref().skip(1).find(|c| *c == ']');
-                    true
-                }
-                c => c == found,
-            };
-            matched && wildcard(pattern.as_str(), chars.as_str())
+            _ => Risk::High,
         }
     }
 }
 
-/// `level` when there is at least one path and all stay inside, else high.
-fn paths_at(level: Risk, paths: &[&str], cwd: &Path) -> Risk {
-    match Scope::new(cwd).and_then(|scope| scope.all_inside(paths.iter().copied())) {
-        Some(true) => level,
+/// Medium when there is at least one path and all may be read, else high.
+fn reads(paths: &[&str], cwd: &Path) -> Risk {
+    match Scope::new(cwd) {
+        Some(scope)
+            if !paths.is_empty()
+                && paths
+                    .iter()
+                    .all(|path| scope.readable(&scope.root, path).is_some()) =>
+        {
+            Risk::Medium
+        }
+        _ => Risk::High,
+    }
+}
+
+/// The highest level of writing any of `paths`, and at least `least`; high for none.
+fn writes(least: Risk, paths: &[&str], cwd: &Path) -> Risk {
+    match Scope::new(cwd) {
+        Some(scope) if !paths.is_empty() => paths
+            .iter()
+            .map(|path| scope.write_level(&scope.root, path))
+            .fold(least, Risk::max),
         _ => Risk::High,
     }
 }
@@ -330,29 +538,26 @@ pub fn claude(request: &Value, cwd: &Path) -> Risk {
             reached.push(dir);
         }
     }
-    if !reached.is_empty() && paths_at(Risk::Low, &reached, cwd) == Risk::High {
+    if !reached.is_empty() && reads(&reached, cwd) == Risk::High {
         return Risk::High;
     }
-    let file = |level, key| match text(key) {
-        Some(path) => paths_at(level, &[path], cwd),
-        None => Risk::High,
-    };
+    let edit = |key| text(key).map_or(Risk::High, |path| writes(Risk::Low, &[path], cwd));
+    let read = |key| text(key).map_or(Risk::High, |path| reads(&[path], cwd));
     match tool {
-        "Edit" | "Write" | "MultiEdit" => file(Risk::Low, "file_path"),
-        "NotebookEdit" => file(Risk::Low, "notebook_path"),
-        "Read" => file(Risk::Medium, "file_path"),
-        "LS" => file(Risk::Medium, "path"),
+        "Edit" | "Write" | "MultiEdit" => edit("file_path"),
+        "NotebookEdit" => edit("notebook_path"),
+        "Read" => read("file_path"),
+        "LS" => read("path"),
         "Glob" | "Grep" => {
-            let pattern = if tool == "Glob" { "pattern" } else { "glob" };
-            if text(pattern).is_some_and(|p| {
-                p.starts_with(['/', '~'])
-                    || p.contains("..")
-                    || p.contains('{')
-                    || sensitive_path(Path::new(p))
-            }) {
+            let risky = if tool == "Glob" {
+                text("pattern").is_some_and(risky_pattern)
+            } else {
+                text("glob").is_some_and(risky_filter)
+            };
+            if risky {
                 Risk::High
             } else {
-                paths_at(Risk::Medium, &[text("path").unwrap_or(".")], cwd)
+                reads(&[text("path").unwrap_or(".")], cwd)
             }
         }
         "Bash" if input["dangerouslyDisableSandbox"] != true => {
@@ -360,6 +565,35 @@ pub fn claude(request: &Value, cwd: &Path) -> Risk {
         }
         _ => Risk::High,
     }
+}
+
+/// A search pattern that can reach outside the folder or a credential. `.e*` matches `.env`.
+fn risky_pattern(pattern: &str) -> bool {
+    pattern.starts_with(['/', '~'])
+        || pattern.contains("..")
+        || pattern.contains('{')
+        || holds_secret(pattern)
+        || pattern
+            .split(['/', '\\'])
+            .any(|part| part.starts_with(['.', '?', '[']) && part.contains(['*', '?', '[']))
+}
+
+/// Extensions of source files, none of which a credential file commonly has.
+const SOURCE: [&str; 26] = [
+    "c", "cc", "cjs", "cpp", "cs", "css", "go", "h", "hpp", "html", "java", "js", "jsx", "kt",
+    "md", "mjs", "php", "py", "rb", "rs", "scss", "svelte", "swift", "ts", "tsx", "vue",
+];
+
+/// A filter on the files a search reads. Past a plain name, only `*.ext` of a source file is
+/// taken; a space or comma may make it several filters, and a backslash escapes.
+fn risky_filter(filter: &str) -> bool {
+    let name = filter.rsplit(['/', '\\']).next().unwrap_or(filter);
+    let by_extension = name
+        .strip_prefix("*.")
+        .is_some_and(|ext| SOURCE.contains(&ext));
+    risky_pattern(filter)
+        || filter.contains(|c: char| c.is_whitespace() || matches!(c, ',' | '\\'))
+        || (name.contains(['*', '?', '[']) && !by_extension)
 }
 
 /// Whether any of `keys` of a request is set.
@@ -407,7 +641,7 @@ pub fn codex(method: &str, params: &Value, item: Option<&str>, cwd: &Path) -> Ri
             } else {
                 Risk::Low
             };
-            paths_at(level, &paths, cwd)
+            writes(level, &paths, cwd)
         }
         "applyPatchApproval" => {
             let Some(changes) = params["fileChanges"].as_object() else {
@@ -424,7 +658,7 @@ pub fn codex(method: &str, params: &Value, item: Option<&str>, cwd: &Path) -> Ri
                     level = Risk::Medium;
                 }
             }
-            paths_at(level, &paths, cwd)
+            writes(level, &paths, cwd)
         }
         _ => Risk::High,
     }
@@ -511,7 +745,7 @@ pub fn acp(
             let dir = if paths.is_empty() {
                 Risk::Medium
             } else {
-                paths_at(Risk::Medium, &paths, cwd)
+                reads(&paths, cwd)
             };
             commands
                 .into_iter()
@@ -524,9 +758,34 @@ pub fn acp(
                 })
                 .fold(dir, Risk::max)
         }
-        Some("edit") if commands.is_empty() => paths_at(Risk::Low, &paths, cwd),
-        Some("read" | "search" | "delete") if commands.is_empty() => {
-            paths_at(Risk::Medium, &paths, cwd)
+        Some("edit") if commands.is_empty() => writes(Risk::Low, &paths, cwd),
+        // Removing a folder is `rm -r`.
+        Some("delete") if commands.is_empty() => {
+            let folder = Scope::new(cwd).is_some_and(|scope| {
+                paths.iter().any(|path| {
+                    scope
+                        .resolve(&scope.root, path)
+                        .is_some_and(|path| path.is_dir())
+                })
+            });
+            if folder {
+                Risk::High
+            } else {
+                writes(Risk::Medium, &paths, cwd)
+            }
+        }
+        Some("read" | "search") if commands.is_empty() => {
+            let filtered = inputs.iter().any(|input| {
+                ["glob", "include"]
+                    .iter()
+                    .filter_map(|key| input.get(*key))
+                    .any(|filter| filter.as_str().is_none_or(risky_filter))
+            });
+            if filtered {
+                Risk::High
+            } else {
+                reads(&paths, cwd)
+            }
         }
         _ => Risk::High,
     }
@@ -534,11 +793,20 @@ pub fn acp(
 
 /// The folders a tool's arguments say it runs in; `None` for one that is not text.
 fn working_dirs(input: &Value) -> impl Iterator<Item = Option<&str>> {
-    ["workdir", "working_dir", "working_directory", "cwd"]
-        .iter()
-        .filter_map(|key| input.get(*key))
-        .filter(|value| !value.is_null())
-        .map(Value::as_str)
+    [
+        "workdir",
+        "working_dir",
+        "working_directory",
+        "workingDirectory",
+        "cwd",
+        "dir",
+        "dir_path",
+        "directory",
+    ]
+    .iter()
+    .filter_map(|key| input.get(*key))
+    .filter(|value| !value.is_null())
+    .map(Value::as_str)
 }
 
 /// An OpenCode permission request. `call` is the recorded arguments of the tool call that asks,
@@ -601,11 +869,11 @@ pub fn opencode(permission: &Value, call: Option<&Value>, cwd: &Path) -> Risk {
                 }
             }
             paths.extend(patterns);
-            paths_at(level, &paths, cwd)
+            writes(level, &paths, cwd)
         }
         "read" | "list" => {
             paths.extend(patterns);
-            paths_at(Risk::Medium, &paths, cwd)
+            reads(&paths, cwd)
         }
         _ => Risk::High,
     }

@@ -400,15 +400,18 @@ read and change the browser under these rules, decided on the desktop by compari
   who may allow what is decided as above, whatever the level. A missing or unknown value is read as `high`.
   The desktop takes it from structured data (tool name, paths, the parsed command; for browser cards the
   typed facts), never from text the agent wrote about itself, and picks `high` for what it can not judge
-  (`crates/monocode-core/src/approval_risk.rs`). `low` is only a file edit inside the working directory.
-  `medium` is a command on a known list, or a read, inside it. `high` covers pushing and publishing,
-  discarding Git work, anything outside the directory (links and `..` followed), credentials, files that
-  run code or grant permissions (`.git`, `.claude`, `.github` and the like), substitutions, variables,
-  inline code, PowerShell, MCP and network tools, and every request of a remote host or a Pi extension.
-  `payment` is a browser payment, bank, wallet or crypto step. Limits: a command is judged by its words,
-  so a `medium` one still runs the project's own code (tests, build scripts) and can read files by
-  recursion; paths are resolved when the request arrives, and a shell that changed folder in an earlier
-  command is not seen. Treat `medium` as "look at it", not as safe.
+  (`crates/monocode-core/src/approval_risk.rs`). `low` is an edit of an ordinary file inside the working directory. `medium` is a command on a short list
+  (reads, tests, builds, lint, read-only `gh` and Git, a plain commit), a read inside the directory, or an
+  edit of a file that decides what a later command runs (`package.json`, `build.rs`, `Makefile`,
+  `Dockerfile`, scripts and the like). `high` covers agent instructions, hooks, CI, IDE tasks and
+  credentials, anything outside the directory (links and `..` followed), every edit when the directory is
+  the home folder or a filesystem root, and every command not on the list: there is no shell parser, so
+  quotes, expansions, patterns and redirects are `high` apart from a few exact forms. `payment` is a
+  browser payment, bank, wallet or crypto step. Limits: a `medium` command still runs the project's own
+  code (tests, build scripts, commit hooks), an ordinary source file runs too once the project is built,
+  `rg` and the Grep tool can match lines of a credential file that Git does not ignore,
+  and paths are resolved when the request arrives, so a shell that changed folder in an earlier command is
+  not seen. A level describes a request; it is not a reason to approve one without asking.
 - **Passwords and codes**: typing into a password, one-time code or recovery code field stays refused, except a value taken
   from the Vault below with `browser_fill_secret`: only into a password or one-time code field, at once on the entry's own
   site and after the owner's approval on the computer anywhere else, without the Mono seeing the value (PR #323, replacing the earlier per-Mono password site list, which is removed).

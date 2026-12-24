@@ -108,7 +108,7 @@ export const ApprovalSchema = z.looseObject({
   detail: z.string(),
   /** The desktop cut the label or detail: the whole request cannot be shown, so allowing it is refused. */
   truncated: z.boolean().optional(),
-  /** `low` is only ever a file edit inside the project. */
+  /** Describes the request; not a reason to approve it without asking. */
   risk: RiskSchema,
 });
 export type Approval = z.infer<typeof ApprovalSchema>;

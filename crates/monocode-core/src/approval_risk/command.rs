@@ -1,1161 +1,810 @@
-//! The risk of a shell command: medium only when every part of it is understood and on the
-//! known list, else high. It reads POSIX shell syntax; PowerShell and `cmd` are not on the list.
-use super::{Risk, Scope};
-use std::path::{Component, Path, PathBuf};
+//! The short list of commands judged `medium`. Every other command is `high`.
+//!
+//! This is not a shell parser and must not grow into one. A line is split at spaces, and any
+//! word with a character outside [`plain`] makes the whole line `high`: no quotes, expansions,
+//! patterns or redirects are read. The only exceptions are written out exactly: a trailing
+//! `2>&1`, the `zsh -lc '…'` wrapper an agent adds, and [`commit_message`].
 
-#[derive(Default)]
-struct Word {
-    text: String,
-    /// Holds an unquoted `*`, `?` or `[`.
-    glob: bool,
-    /// Holds no quote or escape, so a leading `NAME=` is an assignment.
-    bare: bool,
+use super::{holds_secret, network, Risk, Scope};
+use std::path::{Path, PathBuf};
+
+/// A longer line is not read.
+const LINE_MAX: usize = 8 * 1024;
+
+/// What a listed command does to the files of the project.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Does {
+    /// Reads them.
+    Reads,
+    /// Runs the project's code, or changes only Git's own records.
+    Runs,
+    /// Creates, changes or removes files. Not allowed on a line with another command.
+    Writes,
 }
 
-#[derive(Default)]
-struct Simple {
-    words: Vec<Word>,
-    redirects: Vec<Word>,
-}
-
-/// The commands of a line. `None` for what can not be judged: expansions, substitutions,
-/// subshells, groups, here documents and unfinished quotes.
-fn parse(line: &str) -> Option<Vec<Simple>> {
-    let mut commands = Vec::new();
-    let mut command = Simple::default();
-    let mut word: Option<Word> = None;
-    let mut redirect = false;
-    let mut chars = line.chars().peekable();
-    fn finish(word: &mut Option<Word>, command: &mut Simple, redirect: &mut bool) {
-        if let Some(word) = word.take() {
-            if std::mem::take(redirect) {
-                command.redirects.push(word);
-            } else {
-                command.words.push(word);
-            }
-        }
-    }
-    fn current(word: &mut Option<Word>) -> &mut Word {
-        word.get_or_insert_with(|| Word {
-            bare: true,
-            ..Word::default()
-        })
-    }
-    // Only a `$` that ends its word is literal: shells differ on what else it starts, and a
-    // line continuation can join it to a name.
-    let literal_dollar = |next: Option<&char>, quoted: bool| match next {
-        None => true,
-        Some('"') => quoted,
-        Some(c) => matches!(c, ' ' | '\t' | '\n'),
-    };
-    // A line continuation joins operators and names after they were read; none is accepted.
-    if line.contains("\\\n") {
-        return None;
-    }
-    while let Some(c) = chars.next() {
-        match c {
-            ' ' | '\t' => finish(&mut word, &mut command, &mut redirect),
-            '\'' => {
-                let word = current(&mut word);
-                word.bare = false;
-                loop {
-                    match chars.next()? {
-                        '\'' => break,
-                        c => word.text.push(c),
-                    }
-                }
-            }
-            '"' => {
-                let word = current(&mut word);
-                word.bare = false;
-                loop {
-                    match chars.next()? {
-                        '"' => break,
-                        '`' => return None,
-                        '$' if !literal_dollar(chars.peek(), true) => return None,
-                        '\\' => match chars.next()? {
-                            c @ ('"' | '\\' | '$' | '`') => word.text.push(c),
-                            c => word.text.extend(['\\', c]),
-                        },
-                        c => word.text.push(c),
-                    }
-                }
-            }
-            '\\' => {
-                let c = chars.next()?;
-                let word = current(&mut word);
-                word.bare = false;
-                word.text.push(c);
-            }
-            '$' if !literal_dollar(chars.peek(), false) => return None,
-            // zsh reads `=name` as the path of that program.
-            '=' if word.is_none() => return None,
-            '`' | '(' | ')' | '{' | '}' | '\r' => return None,
-            '#' if word.is_none() => {
-                while chars.peek().is_some_and(|c| *c != '\n') {
-                    chars.next();
-                }
-            }
-            '<' | '>' => {
-                // `2>` names a stream, not a word.
-                if word
-                    .as_ref()
-                    .is_some_and(|w| w.bare && w.text.chars().all(|c| c.is_ascii_digit()))
-                {
-                    word = None;
-                }
-                finish(&mut word, &mut command, &mut redirect);
-                if redirect || (c == '<' && chars.peek() == Some(&'<')) {
-                    return None;
-                }
-                if c == '>' && matches!(chars.peek(), Some('>' | '|')) {
-                    chars.next();
-                }
-                if chars.next_if_eq(&'&').is_some() {
-                    // `>&2` and `>&-` move a stream; `>&file` writes one.
-                    let mut moved = false;
-                    while chars.next_if(|c| c.is_ascii_digit() || *c == '-').is_some() {
-                        moved = true;
-                    }
-                    if moved {
-                        if chars.peek().is_some_and(|c| !" \t\n;&|<>".contains(*c)) {
-                            return None;
-                        }
-                        continue;
-                    }
-                }
-                // `>!` is zsh's forced write, so the file comes after.
-                if matches!(chars.peek(), Some('(' | '!')) {
-                    return None;
-                }
-                redirect = true;
-            }
-            '&' if chars.peek() == Some(&'>') => finish(&mut word, &mut command, &mut redirect),
-            ';' | '&' | '|' | '\n' => {
-                finish(&mut word, &mut command, &mut redirect);
-                if redirect {
-                    return None;
-                }
-                commands.push(std::mem::take(&mut command));
-            }
-            c => {
-                let word = current(&mut word);
-                word.glob |= matches!(c, '*' | '?' | '[');
-                word.text.push(c);
-            }
-        }
-    }
-    finish(&mut word, &mut command, &mut redirect);
-    if redirect {
-        return None;
-    }
-    commands.push(command);
-    commands.retain(|c| !c.words.is_empty() || !c.redirects.is_empty());
-    (!commands.is_empty()).then_some(commands)
-}
-
-struct Run {
-    scope: Scope,
-    /// Every folder the line may be in: the start, and each one it changes to.
-    bases: Vec<PathBuf>,
-}
-
-/// `text` as a command line run from `dir`, inside `root`.
+/// A command line run in `dir`, a folder of the project at `root`.
 pub(super) fn line(text: &str, root: &Path, dir: &Path) -> Risk {
-    match Run::new(root, dir) {
-        Some(mut run) => run.line(text, 0),
-        None => Risk::High,
-    }
-}
-
-/// An argument list run from `dir`, inside `root`.
-pub(super) fn argv(words: &[&str], root: &Path, dir: &Path) -> Risk {
-    let Some(mut run) = Run::new(root, dir) else {
-        return Risk::High;
-    };
-    if let Some(script) = shell_script(words) {
-        return run.line(script, 1);
-    }
-    let words = words
-        .iter()
-        .map(|text| Word {
-            text: (*text).to_owned(),
-            ..Word::default()
-        })
-        .collect::<Vec<_>>();
-    level(run.command(&words, 0))
-}
-
-fn level(known: bool) -> Risk {
-    if known {
-        Risk::Medium
-    } else {
-        Risk::High
-    }
-}
-
-/// The script of `bash -lc <script>` and the like, as Codex wraps its commands.
-fn shell_script<'a>(words: &[&'a str]) -> Option<&'a str> {
-    let [shell, flag, script] = words else {
-        return None;
-    };
-    let known = [
-        "sh",
-        "bash",
-        "zsh",
-        "/bin/sh",
-        "/bin/bash",
-        "/bin/zsh",
-        "/usr/bin/bash",
-        "/usr/bin/zsh",
-    ]
-    .contains(shell);
-    (known && matches!(*flag, "-c" | "-lc")).then_some(script)
-}
-
-/// Variables that change how output looks and nothing about what runs.
-const HARMLESS_VARIABLES: [&str; 10] = [
-    "CI",
-    "FORCE_COLOR",
-    "NO_COLOR",
-    "LANG",
-    "LC_ALL",
-    "TZ",
-    "NODE_ENV",
-    "RUST_LOG",
-    "RUST_BACKTRACE",
-    "RUST_TEST_THREADS",
-];
-
-/// The flags a program may be given. Anything else makes the command high, so a flag that runs
-/// a program, follows links or installs system wide needs no list of its own, nor do the
-/// abbreviations and bundles of one.
-struct Flags {
-    /// Short flags without a value.
-    short: &'static str,
-    /// Short flags whose value is the rest of the word or the next one.
-    valued: &'static str,
-    /// Long flags, exactly as written, without `=value`.
-    long: &'static [&'static str],
-}
-
-const fn flags(short: &'static str, valued: &'static str, long: &'static [&'static str]) -> Flags {
-    Flags {
-        short,
-        valued,
-        long,
-    }
-}
-
-/// Commands that only read, write or remove the files they are given.
-fn file_command(program: &str) -> Option<Flags> {
-    Some(match program {
-        "ls" => flags(
-            "1aAbcCdfFghGiklmnopqrRsStTuUx@eO",
-            "",
-            &["--all", "--color", "--human-readable"],
-        ),
-        "cat" => flags("AbeEnstTuv", "", &[]),
-        "head" | "tail" => flags("fFqrvz", "bcn", &["--bytes", "--lines"]),
-        "wc" => flags("clLmw", "", &[]),
-        "pwd" => flags("LP", "", &[]),
-        "which" => flags("as", "", &[]),
-        "sort" => flags(
-            "bcCdfghiMmnRrsuVz",
-            "kot",
-            &["--ignore-case", "--numeric-sort", "--reverse", "--unique"],
-        ),
-        "uniq" => flags("cdiu", "fsw", &[]),
-        "cut" => flags("nsz", "bcdf", &["--delimiter", "--fields"]),
-        "tr" => flags("cCdsu", "", &[]),
-        "diff" => flags(
-            "abBcinNpqrstuwy",
-            "U",
-            &["--brief", "--color", "--recursive", "--unified"],
-        ),
-        "cmp" => flags("bls", "", &[]),
-        "stat" => flags("Llnqrsx", "cft", &["--format"]),
-        "file" => flags("bhiL", "", &["--mime-type"]),
-        "du" => flags("acghkms", "d", &["--human-readable", "--max-depth"]),
-        "df" => flags("ghHkmPT", "", &["--human-readable"]),
-        "basename" => flags("az", "s", &[]),
-        "dirname" => flags("z", "", &[]),
-        "realpath" => flags("emqsz", "", &[]),
-        "tree" => flags("adCDfFghinpsu", "ILoP", &[]),
-        "grep" | "egrep" | "fgrep" => flags(
-            "abcEFGhHiIlLnoPqrsvwxz",
-            "ABCdDefm",
-            &[
-                "--after-context",
-                "--before-context",
-                "--color",
-                "--context",
-                "--count",
-                "--exclude",
-                "--exclude-dir",
-                "--extended-regexp",
-                "--files-with-matches",
-                "--fixed-strings",
-                "--ignore-case",
-                "--include",
-                "--line-number",
-                "--max-count",
-                "--no-messages",
-                "--recursive",
-                "--word-regexp",
-            ],
-        ),
-        "rg" => flags(
-            "cFhHiIlnNopPqsSuUvwx0.",
-            "ABCdefgjmMrtT",
-            &[
-                "--color",
-                "--context",
-                "--count",
-                "--files",
-                "--files-with-matches",
-                "--fixed-strings",
-                "--glob",
-                "--heading",
-                "--hidden",
-                "--ignore-case",
-                "--json",
-                "--line-number",
-                "--max-count",
-                "--max-depth",
-                "--no-heading",
-                "--no-ignore",
-                "--smart-case",
-                "--sort",
-                "--type",
-                "--type-not",
-                "--word-regexp",
-            ],
-        ),
-        "nl" => flags("p", "bdfhilnsvw", &[]),
-        "column" => flags("tx", "cs", &[]),
-        "jq" => flags(
-            "cCeMnrRsS",
-            "",
-            &[
-                "--arg",
-                "--argjson",
-                "--compact-output",
-                "--raw-output",
-                "--slurp",
-                "--sort-keys",
-            ],
-        ),
-        "mkdir" => flags("pv", "m", &[]),
-        "touch" => flags("acm", "drt", &[]),
-        "cp" => flags("afinprRv", "", &["--recursive"]),
-        "mv" => flags("finv", "", &[]),
-        "rm" => flags("dfiIrRv", "", &["--force", "--recursive"]),
-        "rmdir" => flags("pv", "", &[]),
-        _ => return None,
+    judge(root, dir, |scope, dir| {
+        text.len() <= LINE_MAX && scope.line(unwrap_shell(text), dir)
     })
 }
 
-/// Build, test and lint tools. They run the project's own code whatever their flags.
-const TOOLS: [&str; 7] = [
-    "tsc", "eslint", "prettier", "vitest", "jest", "pytest", "rustfmt",
-];
-
-/// A script or target name that sends something out or installs it system wide.
-fn publishes(name: &str) -> bool {
-    let name = name.to_lowercase();
-    ["publish", "release", "deploy", "push", "upload", "install"]
-        .iter()
-        .any(|word| name.contains(word))
+/// A command given as its program and arguments.
+pub(super) fn argv(words: &[&str], root: &Path, dir: &Path) -> Risk {
+    judge(root, dir, |scope, dir| {
+        if words.iter().map(|word| word.len() + 1).sum::<usize>() > LINE_MAX {
+            return false;
+        }
+        match words {
+            [shell, "-c" | "-lc", script] if is_shell(shell) => scope.line(script, dir),
+            _ => words.iter().all(|word| plain(word)) && scope.part(words, dir).is_some(),
+        }
+    })
 }
 
-fn number(text: &str) -> bool {
-    !text.is_empty() && text.chars().all(|c| c.is_ascii_digit() || c == '.')
-}
-
-impl Run {
-    fn new(root: &Path, dir: &Path) -> Option<Self> {
-        let scope = Scope::new(root)?;
-        let dir = dir.canonicalize().ok()?;
-        dir.starts_with(&scope.root).then(|| Self {
-            scope,
-            bases: vec![dir],
-        })
+fn judge(root: &Path, dir: &Path, listed: impl FnOnce(&Scope, &Path) -> bool) -> Risk {
+    let Some(scope) = Scope::new(root) else {
+        return Risk::High;
+    };
+    if network(&dir.to_string_lossy()) {
+        return Risk::High;
     }
+    match dir.canonicalize() {
+        Ok(dir) if dir.starts_with(&scope.root) && listed(&scope, &dir) => Risk::Medium,
+        _ => Risk::High,
+    }
+}
 
-    fn line(&mut self, text: &str, depth: usize) -> Risk {
-        let Some(commands) = parse(text) else {
-            return Risk::High;
+fn is_shell(program: &str) -> bool {
+    let name = program
+        .strip_prefix("/bin/")
+        .or_else(|| program.strip_prefix("/usr/bin/"))
+        .unwrap_or(program);
+    matches!(name, "bash" | "zsh" | "sh")
+}
+
+/// The script of `zsh -lc 'script'`, which is how Codex words a command; else the line itself.
+/// Unwrapped once only.
+fn unwrap_shell(line: &str) -> &str {
+    let script = || {
+        let (shell, rest) = line.split_once(' ')?;
+        let rest = rest
+            .strip_prefix("-lc ")
+            .or_else(|| rest.strip_prefix("-c "))?;
+        let inner = rest.strip_prefix('\'')?.strip_suffix('\'')?;
+        (is_shell(shell) && !inner.contains('\'')).then_some(inner)
+    };
+    script().unwrap_or(line)
+}
+
+/// A word that every shell passes on as written.
+fn plain(word: &str) -> bool {
+    let bytes = word.as_bytes();
+    // zsh reads `=name` as the path of a program, PowerShell `@name` as a list.
+    if bytes.is_empty() || matches!(bytes[0], b'=' | b'@') {
+        return false;
+    }
+    bytes.iter().enumerate().all(|(at, byte)| match byte {
+        b'-' | b'_' | b'.' | b'/' | b':' | b'=' | b',' | b'@' | b'+' => true,
+        // Only as in `HEAD~2` or `HEAD^`.
+        b'~' | b'^' => {
+            at > 0
+                && (bytes[at - 1].is_ascii_alphanumeric() || matches!(bytes[at - 1], b'~' | b'^'))
+                && bytes
+                    .get(at + 1)
+                    .is_none_or(|next| next.is_ascii_digit() || matches!(next, b'~' | b'^'))
+        }
+        byte => byte.is_ascii_alphanumeric(),
+    })
+}
+
+/// `git commit -m "message"` or Claude Code's `git commit -m "$(cat <<'EOF' … EOF\n)"`, alone
+/// on the line.
+///
+/// Both put the message inside double quotes, so only `"`, `$`, a backtick or a backslash
+/// could end it or run something, and none may appear. That holds even where an old shell
+/// misreads where the here-document ends. A line starting `EOF` is refused, so nothing can
+/// follow the here-document inside the `$( )`.
+fn commit_message(line: &str) -> bool {
+    let Some(quoted) = line
+        .strip_prefix("git commit -m \"")
+        .or_else(|| line.strip_prefix("git commit -am \""))
+        .and_then(|rest| rest.strip_suffix('"'))
+    else {
+        return false;
+    };
+    let literal = |text: &str| !text.contains(['"', '$', '`', '\\', '\0']);
+    if let Some(body) = quoted
+        .strip_prefix("$(cat <<'EOF'\n")
+        .and_then(|rest| rest.strip_suffix("\nEOF\n)"))
+    {
+        return literal(body)
+            && !body
+                .split('\n')
+                .any(|line| line.trim_start().starts_with("EOF"));
+    }
+    // ASCII, since PowerShell also ends a string at a curly quote; `%` is for cmd.
+    literal(quoted)
+        && quoted.is_ascii()
+        && !quoted.contains(['%', '\n', '\r'])
+        && !quoted.is_empty()
+}
+
+/// Flags and operands of a command, against what it is allowed to take.
+struct Args<'a> {
+    operands: Vec<&'a str>,
+    /// Each flag given, with its value.
+    flags: Vec<(&'a str, Option<&'a str>)>,
+}
+
+impl<'a> Args<'a> {
+    /// `letters` are one-letter flags that may be bundled, `#` standing for `-20`; `long` are
+    /// flags without a value and `valued` flags with one. `None` for any other flag.
+    fn read(args: &[&'a str], letters: &str, long: &[&str], valued: &[&str]) -> Option<Self> {
+        let mut read = Args {
+            operands: Vec::new(),
+            flags: Vec::new(),
         };
-        for command in &commands {
-            if !command
-                .redirects
-                .iter()
-                .all(|target| target.text == "/dev/null" || self.inside(&target.text, target.glob))
+        let mut words = args.iter().copied();
+        while let Some(word) = words.next() {
+            if !word.starts_with('-') || word == "-" {
+                read.operands.push(word);
+            } else if long.contains(&word) {
+                read.flags.push((word, None));
+            } else if valued.contains(&word) {
+                let value = words.next().filter(|value| !value.starts_with('-'))?;
+                read.flags.push((word, Some(value)));
+            } else if let Some((name, value)) = word
+                .split_once('=')
+                .filter(|(name, _)| name.starts_with("--") && valued.contains(name))
             {
-                return Risk::High;
-            }
-            if command.words.is_empty() {
-                continue;
-            }
-            if !self.command(&command.words, depth) {
-                return Risk::High;
+                read.flags.push((name, Some(value)));
+            } else {
+                let bundle = &word[1..];
+                let number = letters.contains('#') && bundle.bytes().all(|b| b.is_ascii_digit());
+                let known = bundle.chars().all(|c| c != '#' && letters.contains(c));
+                if bundle.is_empty() || !(number || known) {
+                    return None;
+                }
+                read.flags.push((word, None));
             }
         }
-        Risk::Medium
+        Some(read)
     }
 
-    fn inside(&self, text: &str, glob: bool) -> bool {
-        self.bases
+    fn has_letter(&self, letter: char) -> bool {
+        self.flags
             .iter()
-            .all(|base| self.scope.allows(base, text, glob))
+            .any(|(flag, _)| !flag.starts_with("--") && flag[1..].contains(letter))
+    }
+}
+
+/// A branch, remote, package or toolchain name.
+fn name(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && !word.contains("..")
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '@'))
+}
+
+/// Whether a package script is a test, build or lint and not named for something that can not
+/// be taken back.
+fn safe_script(script: &str) -> bool {
+    let script = script.to_ascii_lowercase();
+    let wanted = [
+        "test",
+        "tests",
+        "build",
+        "lint",
+        "typecheck",
+        "check",
+        "fmt",
+        "format",
+    ];
+    let refused = [
+        "reset", "drop", "deploy", "release", "publish", "push", "clean", "wipe", "destroy",
+        "purge",
+    ];
+    script
+        .split([':', '-', '_', '.'])
+        .any(|part| wanted.contains(&part))
+        && !refused.iter().any(|word| script.contains(word))
+}
+
+/// The `gh` commands that only read.
+const GH_READS: [(&str, &str); 14] = [
+    ("pr", "view"),
+    ("pr", "checks"),
+    ("pr", "list"),
+    ("pr", "diff"),
+    ("pr", "status"),
+    ("issue", "view"),
+    ("issue", "list"),
+    ("issue", "status"),
+    ("run", "view"),
+    ("run", "list"),
+    ("release", "view"),
+    ("release", "list"),
+    ("repo", "view"),
+    ("workflow", "list"),
+];
+
+impl Scope {
+    fn line(&self, line: &str, dir: &Path) -> bool {
+        let line = line.trim_matches([' ', '\n', '\r']);
+        if commit_message(line) {
+            return !self.bare_repository(dir);
+        }
+        let words: Vec<&str> = line.split(' ').filter(|word| !word.is_empty()).collect();
+        let mut dir = dir.to_path_buf();
+        let mut words = words.as_slice();
+        // `cd folder && …`, first only.
+        if let ["cd", folder, "&&", rest @ ..] = words {
+            match self.folder(&dir, folder) {
+                Some(folder) => dir = folder,
+                None => return false,
+            }
+            words = rest;
+        }
+        let parts: Vec<&[&str]> = words.split(|word| matches!(*word, "&&" | "|")).collect();
+        let joined = parts.len() > 1;
+        parts.into_iter().all(|mut part| {
+            while let [rest @ .., "2>&1"] = part {
+                part = rest;
+            }
+            part.iter().all(|word| plain(word))
+                && self
+                    .part(part, &dir)
+                    .is_some_and(|does| !(joined && does == Does::Writes))
+        })
     }
 
-    /// Whether a word that names a file, or holds a value, stays inside.
-    fn argument(&self, text: &str, glob: bool) -> bool {
-        // `HEAD:.env` and `of=/dev/disk0`.
-        self.inside(text, glob)
-            && text
-                .split_once([':', '='])
-                .filter(|(before, _)| before.len() > 1)
-                .is_none_or(|(_, after)| self.inside(after, glob))
+    /// A folder laid out as a bare repository brings its own Git configuration, which can
+    /// run programs.
+    fn bare_repository(&self, dir: &Path) -> bool {
+        dir.ancestors()
+            .take_while(|folder| folder.starts_with(&self.root))
+            .any(|folder| folder.join("HEAD").is_file())
     }
 
-    /// Whether every flag is allowed and every other word, and value, stays inside.
-    fn checked(&self, words: &[Word], allowed: &Flags) -> bool {
-        let mut plain = false;
-        words.iter().all(|word| {
-            let text = word.text.as_str();
-            if text == "-" || !text.starts_with('-') {
-                return self.argument(text, word.glob);
-            }
-            if plain {
-                return false;
-            }
-            if text == "--" {
-                plain = true;
+    /// A folder under the one `dir` names, to run commands in.
+    fn folder(&self, dir: &Path, folder: &str) -> Option<PathBuf> {
+        if !plain(folder) || folder.starts_with('-') || folder.split('/').any(|part| part == "..") {
+            return None;
+        }
+        self.readable(dir, folder).filter(|path| path.is_dir())
+    }
+
+    /// One command with its arguments; `None` when it is not on the list.
+    fn part(&self, words: &[&str], dir: &Path) -> Option<Does> {
+        let (&program, args) = words.split_first()?;
+        if args == ["--version"]
+            && matches!(
+                program,
+                "cargo" | "gh" | "git" | "node" | "npm" | "pnpm" | "python3" | "rustc" | "yarn"
+            )
+        {
+            return Some(Does::Reads);
+        }
+        let does = match program {
+            "pwd" => args.is_empty().then_some(Does::Reads),
+            "echo" | "which" => Some(Does::Reads),
+            "ls" => self.reads(dir, Args::read(args, "1adhlrtARSFG", &[], &[])?),
+            "cat" => self.reads(dir, Args::read(args, "bn", &[], &[])?),
+            "head" | "tail" => self.reads(dir, head_args(args)?),
+            "wc" => self.reads(dir, Args::read(args, "clmw", &[], &[])?),
+            "grep" => self.search(
+                dir,
+                Args::read(args, "EFHchilnorsvw", &[], &["-A", "-B", "-C", "-m"])?,
+                true,
+            ),
+            "rg" => self.search(
+                dir,
+                Args::read(
+                    args,
+                    "FSchilnosw",
+                    &["--files", "--line-number"],
+                    &["-A", "-B", "-C", "-m", "-t", "--type"],
+                )?,
+                false,
+            ),
+            "sed" => match args {
+                ["-n", range, files @ ..] if print_range(range) => files
+                    .iter()
+                    .all(|file| !file.starts_with('-') && self.path(dir, file))
+                    .then_some(Does::Reads),
+                _ => None,
+            },
+            "find" => self.find(dir, args),
+            "mkdir" => self.writes(dir, Args::read(args, "p", &[], &[])?),
+            "touch" => self.writes(dir, Args::read(args, "", &[], &[])?),
+            "rm" => self.remove(dir, Args::read(args, "frRv", &[], &[])?),
+            "git" => self.git(dir, args),
+            "gh" => gh(args),
+            "cargo" => self.cargo(dir, args),
+            "npm" | "pnpm" | "yarn" => self.package_script(dir, program, args),
+            "npx" => self.tsc(dir, args),
+            _ => None,
+        }?;
+        // In the home folder there is no project to keep a change inside.
+        (!(self.broad && does == Does::Writes)).then_some(does)
+    }
+
+    fn path(&self, dir: &Path, word: &str) -> bool {
+        // PowerShell reads `a,b` as two paths and `env:NAME` as a variable.
+        !word.contains([',', ':']) && self.readable(dir, word).is_some()
+    }
+
+    fn reads(&self, dir: &Path, args: Args) -> Option<Does> {
+        args.operands
+            .iter()
+            .all(|word| self.path(dir, word))
+            .then_some(Does::Reads)
+    }
+
+    /// Whether a folder has a credential file in it, or more than is left to look through.
+    fn secret_under(&self, folder: &Path) -> bool {
+        let mut folders = vec![folder.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            let Ok(entries) = std::fs::read_dir(&folder) else {
                 return true;
-            }
-            if text.starts_with("--") {
-                let (name, value) = text.split_once('=').unwrap_or((text, ""));
-                return allowed.long.contains(&name)
-                    && (value.is_empty() || self.argument(value, word.glob));
-            }
-            for (at, flag) in text.char_indices().skip(1) {
-                if allowed.valued.contains(flag) {
-                    let value = &text[at + flag.len_utf8()..];
-                    return value.is_empty() || self.argument(value, word.glob);
+            };
+            for entry in entries {
+                let Ok(entry) = entry else { return true };
+                let path = entry.path();
+                let left = self.search_budget.get();
+                if left == 0 || self.below(&path).is_none_or(|path| holds_secret(&path)) {
+                    return true;
                 }
-                if !flag.is_ascii_digit() && !allowed.short.contains(flag) {
-                    return false;
+                self.search_budget.set(left - 1);
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    folders.push(path);
                 }
             }
-            true
-        })
+        }
+        false
     }
 
-    /// The words of a build tool, whose flags are not listed: a value written into a flag is
-    /// checked, and a path glued to a short flag is refused.
-    fn tool(&self, words: &[Word]) -> bool {
-        words.iter().all(|word| {
-            let text = word.text.as_str();
-            if !text.starts_with('-') {
-                return self.argument(text, word.glob);
+    /// `grep` and `rg`: a pattern, then paths.
+    fn search(&self, dir: &Path, args: Args, grep: bool) -> Option<Does> {
+        let files = args.flags.iter().any(|(flag, _)| *flag == "--files");
+        let paths = args.operands.get(usize::from(!files)..)?;
+        // `grep` reads hidden files such as `.env`: a folder is searched only with `-r`, and
+        // only one below the root with no credential in it. Claude Code's `grep` also reads
+        // the files of a folder without `-r`.
+        if grep {
+            let recursive = args.has_letter('r');
+            let folders_clear = paths.iter().all(|path| {
+                self.readable(dir, path).is_some_and(|path| {
+                    !path.is_dir() || (recursive && path != self.root && !self.secret_under(&path))
+                })
+            });
+            if !folders_clear || (recursive && paths.is_empty()) {
+                return None;
             }
-            match text.split_once('=') {
-                Some((_, value)) => value.is_empty() || self.argument(value, word.glob),
-                None => text.starts_with("--") || !text.contains(['/', '\\', '~', '.']),
-            }
-        })
+        }
+        paths
+            .iter()
+            .all(|path| self.path(dir, path))
+            .then_some(Does::Reads)
     }
 
-    /// Whether one command is understood, known and stays inside.
-    fn command(&mut self, words: &[Word], depth: usize) -> bool {
-        let mut words = words;
-        while let Some(first) = words.first() {
-            match first.text.split_once('=') {
-                Some((name, value))
-                    if first.bare
-                        && HARMLESS_VARIABLES.contains(&name)
-                        && value
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || "_-.,:=".contains(c)) =>
-                {
-                    words = &words[1..];
+    fn find(&self, dir: &Path, mut args: &[&str]) -> Option<Does> {
+        while let [first, rest @ ..] = args {
+            if first.starts_with('-') {
+                break;
+            }
+            if !self.path(dir, first) {
+                return None;
+            }
+            args = rest;
+        }
+        while let [flag, value, rest @ ..] = args {
+            let known = match *flag {
+                "-type" => matches!(*value, "f" | "d"),
+                "-maxdepth" => value.bytes().all(|b| b.is_ascii_digit()),
+                "-name" => true,
+                _ => false,
+            };
+            if !known {
+                return None;
+            }
+            args = rest;
+        }
+        args.is_empty().then_some(Does::Reads)
+    }
+
+    fn writes(&self, dir: &Path, args: Args) -> Option<Does> {
+        let ok = !args.operands.is_empty()
+            && args
+                .operands
+                .iter()
+                .all(|path| !path.contains(',') && self.write_level(dir, path) < Risk::High);
+        ok.then_some(Does::Writes)
+    }
+
+    /// `rm` of named files, and `rm -r` of build output only.
+    fn remove(&self, dir: &Path, args: Args) -> Option<Does> {
+        if args.has_letter('r') || args.has_letter('R') {
+            let built = args.operands.iter().all(|path| {
+                self.resolve(dir, path).is_some_and(|target| {
+                    target.strip_prefix(&self.root).is_ok_and(|rest| {
+                        rest.components().any(|part| {
+                            matches!(
+                                part.as_os_str().to_str(),
+                                Some("target" | "dist" | "node_modules")
+                            )
+                        })
+                    })
+                })
+            });
+            if !built {
+                return None;
+            }
+        }
+        self.writes(dir, args)
+    }
+
+    fn git(&self, dir: &Path, mut args: &[&str]) -> Option<Does> {
+        let mut dir = dir.to_path_buf();
+        loop {
+            match args {
+                ["--no-pager", rest @ ..] => args = rest,
+                ["-C", folder, rest @ ..] => {
+                    dir = self.folder(&dir, folder)?;
+                    args = rest;
                 }
                 _ => break,
             }
         }
-        let Some((program, rest)) = words.split_first() else {
-            return false;
+        let (&command, args) = args.split_first()?;
+        if self.bare_repository(&dir) {
+            return None;
+        }
+        const SHOWN: [&str; 14] = [
+            "--all",
+            "--cached",
+            "--check",
+            "--decorate",
+            "--graph",
+            "--name-only",
+            "--name-status",
+            "--no-color",
+            "--no-merges",
+            "--numstat",
+            "--oneline",
+            "--reverse",
+            "--staged",
+            "--stat",
+        ];
+        match command {
+            "status" => {
+                let args = Args::read(args, "bs", &["--short", "--porcelain", "--branch"], &[])?;
+                self.revisions(&dir, &args.operands)
+            }
+            "diff" | "log" | "show" => {
+                let args = Args::read(
+                    args,
+                    "pw#",
+                    &SHOWN,
+                    &["-n", "--author", "--max-count", "--since"],
+                )?;
+                self.revisions(&dir, &args.operands)
+            }
+            "rev-parse" => {
+                let long = ["--abbrev-ref", "--short", "--show-toplevel"];
+                let args = Args::read(args, "", &long, &[])?;
+                self.revisions(&dir, &args.operands)
+            }
+            "branch" => {
+                let long = ["--list", "--show-current", "--merged", "--no-merged"];
+                let args = Args::read(args, "arv", &long, &[])?;
+                args.operands.is_empty().then_some(Does::Reads)
+            }
+            "remote" => (args.is_empty() || args == ["-v"]).then_some(Does::Reads),
+            "stash" => (args == ["list"]).then_some(Does::Reads),
+            // A remote by name, never a URL, a folder or a refspec.
+            "fetch" => {
+                let long = ["--all", "--prune", "--tags"];
+                let args = Args::read(args, "pqt", &long, &[])?;
+                let named = args.operands.first().is_none_or(|remote| {
+                    !remote.contains('/') && args.operands.iter().all(|word| name(word))
+                });
+                named.then_some(Does::Runs)
+            }
+            "add" => {
+                let args = Args::read(args, "Au", &["--all", "--update"], &[])?;
+                args.operands
+                    .iter()
+                    .all(|path| self.path(&dir, path))
+                    .then_some(Does::Runs)
+            }
+            // `--no-verify` and `-n` skip the hooks, and are not here.
+            "commit" => match args {
+                ["-m" | "-am", _] => Some(Does::Runs),
+                _ => None,
+            },
+            // `git checkout name` also restores a file of that name, dropping its changes;
+            // `git switch name` only takes a branch.
+            "switch" => match args {
+                [branch] if name(branch) => Some(Does::Writes),
+                ["-c", branch] if name(branch) => Some(Does::Runs),
+                _ => None,
+            },
+            "checkout" => match args {
+                ["-b", branch] if name(branch) => Some(Does::Runs),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Revisions and paths of a Git command. Every side of a `:` is checked, since any of
+    /// them can name the file, as in `HEAD:.env` and `:0:.env`.
+    fn revisions(&self, dir: &Path, words: &[&str]) -> Option<Does> {
+        words
+            .iter()
+            .flat_map(|word| word.split(':'))
+            .filter(|side| !side.is_empty())
+            // A stage number, as in `:0:path`.
+            .filter(|side| !matches!(*side, "0" | "1" | "2" | "3"))
+            .all(|side| self.path(dir, side))
+            .then_some(Does::Reads)
+    }
+
+    fn cargo(&self, dir: &Path, mut args: &[&str]) -> Option<Does> {
+        if let [toolchain, rest @ ..] = args {
+            if let Some(toolchain) = toolchain.strip_prefix('+') {
+                let simple = toolchain
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'));
+                if toolchain.is_empty() || !simple {
+                    return None;
+                }
+                args = rest;
+            }
+        }
+        let (command, args) = match args {
+            ["nextest", "run", rest @ ..] => ("test", rest),
+            [command, rest @ ..] => (*command, rest),
+            [] => return None,
         };
-        if program.glob && program.text != "[" {
-            return false;
-        }
-        let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
-        if let Some(script) = shell_script(&texts) {
-            return depth == 0 && self.line(script, depth + 1) == Risk::Medium;
-        }
-        // Some builtins run a substitution that reaches them quoted, as in `test -v 'a[$(x)]'`.
-        if texts.iter().any(|w| w.contains("$(") || w.contains('`')) {
-            return false;
-        }
-        let args = &texts[1..];
-        let program = program.text.as_str();
-        match program {
-            "true" | "false" => true,
-            // Printing names no file; redirects are checked on their own. `printf -v` sets a
-            // variable.
-            "echo" => rest.iter().all(|w| !w.glob || self.argument(&w.text, true)),
-            "printf" => {
-                !args.iter().any(|a| a.starts_with("-v") || a.contains('['))
-                    && rest.iter().all(|w| !w.glob || self.argument(&w.text, true))
-            }
-            "date" => args
-                .iter()
-                .all(|a| a.starts_with('+') || matches!(*a, "-u" | "-I" | "-R")),
-            "sleep" => args
-                .iter()
-                .all(|a| number(a.strip_suffix(['s', 'm', 'h']).unwrap_or(a))),
-            "[" | "test" => {
-                !args.contains(&"-v")
-                    && rest.iter().all(|w| {
-                        matches!(w.text.as_str(), "[" | "]" | "!" | "=" | "!=")
-                            || self.argument(&w.text, w.glob)
-                    })
-            }
-            "time" => !rest.is_empty() && self.command(rest, depth),
-            "timeout" => {
-                let duration = args
-                    .first()
-                    .is_some_and(|d| number(d.strip_suffix(['s', 'm', 'h']).unwrap_or(d)));
-                duration && rest.len() > 1 && self.command(&rest[1..], depth)
-            }
-            "cd" => self.cd(rest),
-            "git" => self.git(rest),
-            "find" => self.find(rest),
-            // Only printing lines: a sed script can also write files and run commands.
-            "sed" => {
-                matches!(args, ["-n", script, files @ ..] if script.ends_with('p')
-                    && script.chars().all(|c| c.is_ascii_digit() || ",$p".contains(c))
-                    && files.iter().all(|f| !f.starts_with('-')))
-                    && rest[2..].iter().all(|w| self.argument(&w.text, w.glob))
-            }
-            "cargo" => self.cargo(rest),
-            "npm" | "pnpm" | "yarn" | "bun" => self.package_manager(program, rest),
-            "node" => self.node(rest),
-            "python" | "python3" => self.python(rest),
-            "go" => self.go(rest),
-            "make" | "just" => self.make(program, rest),
-            // `jq` can print the environment.
-            "jq" if args.iter().any(|a| a.to_lowercase().contains("env")) => false,
-            "rm" | "rmdir" | "mv" => {
-                file_command(program).is_some_and(|allowed| self.checked(rest, &allowed))
-                    && self.spares_the_project(rest)
-            }
-            _ if TOOLS.contains(&program) => self.tool(rest),
-            _ => file_command(program).is_some_and(|allowed| self.checked(rest, &allowed)),
-        }
-    }
-
-    /// Whether no word removes or moves the whole project, by name or by `*`.
-    fn spares_the_project(&self, words: &[Word]) -> bool {
-        words.iter().filter(|w| !w.text.starts_with('-')).all(|w| {
-            let path = Path::new(&w.text);
-            let everything = w.glob
-                && path
-                    .file_name()
-                    .is_some_and(|n| n.to_string_lossy().chars().all(|c| "*?".contains(c)));
-            let named = if everything {
-                path.parent().map_or(".", |p| p.to_str().unwrap_or("."))
-            } else {
-                w.text.as_str()
+        if command == "clean" {
+            return match args {
+                [] => Some(Does::Writes),
+                ["-p", package] if name(package) => Some(Does::Writes),
+                _ => None,
             };
-            let named = if named.is_empty() { "." } else { named };
-            self.bases.iter().all(|base| {
-                self.scope
-                    .resolve(base, named, w.glob && !everything)
-                    .is_some_and(|target| target != self.scope.root)
-            })
-        })
-    }
-
-    /// Shells follow `..` in a `cd` by the text, not through links, so both readings must stay
-    /// inside.
-    fn cd(&mut self, words: &[Word]) -> bool {
-        let [target] = words else { return false };
-        if target.glob || target.text.starts_with('-') || !self.inside(&target.text, false) {
-            return false;
         }
-        let path = Path::new(&target.text);
-        let parents = path.components().any(|p| p == Component::ParentDir);
-        let mut moved = Vec::new();
-        for base in &self.bases {
-            if parents {
-                // As text, from the folder or, for an absolute target, from its root.
-                let mut logical = base.clone();
-                for part in path.components() {
-                    match part {
-                        Component::Prefix(_) | Component::RootDir => logical.push(part),
-                        Component::Normal(name) => logical.push(name),
-                        Component::ParentDir => {
-                            logical.pop();
-                        }
-                        Component::CurDir => {}
-                    }
-                }
-                if !logical.starts_with(&self.scope.root) {
-                    return false;
-                }
-                moved.extend(logical.canonicalize().ok());
-            }
-            moved.extend(self.scope.resolve(base, &target.text, false));
+        if !matches!(
+            command,
+            "build"
+                | "check"
+                | "clippy"
+                | "fmt"
+                | "test"
+                | "tree"
+                | "nbuild"
+                | "ncheck"
+                | "nclippy"
+                | "ntest"
+        ) {
+            return None;
         }
-        moved.retain(|dir| dir.is_dir());
-        if moved.iter().any(|dir| !dir.starts_with(&self.scope.root)) {
-            return false;
-        }
-        if moved.is_empty() {
-            return false;
-        }
-        for dir in moved {
-            if !self.bases.contains(&dir) {
-                self.bases.push(dir);
-            }
-        }
-        self.bases.len() <= 32
-    }
-
-    fn find(&self, words: &[Word]) -> bool {
-        words.iter().all(|word| {
-            let text = word.text.as_str();
-            let flag = text.len() > 1
-                && text.starts_with('-')
-                && !text[1..].chars().all(|c| c.is_ascii_digit());
-            if flag {
-                matches!(
-                    text,
-                    "-a" | "-empty"
-                        | "-iname"
-                        | "-ipath"
-                        | "-iregex"
-                        | "-maxdepth"
-                        | "-mindepth"
-                        | "-mmin"
-                        | "-mtime"
-                        | "-name"
-                        | "-newer"
-                        | "-not"
-                        | "-o"
-                        | "-path"
-                        | "-print"
-                        | "-print0"
-                        | "-prune"
-                        | "-regex"
-                        | "-size"
-                        | "-type"
-                )
-            } else {
-                self.argument(text, word.glob)
-            }
-        })
-    }
-
-    fn cargo(&self, words: &[Word]) -> bool {
-        const ALLOWED: Flags = flags(
-            "qrv",
-            "DWAEFjp",
+        let split = args.iter().position(|word| *word == "--");
+        let (own, passed) = match split {
+            Some(at) => (&args[..at], &args[at + 1..]),
+            None => (args, &[][..]),
+        };
+        let own = Args::read(
+            own,
+            "qv",
             &[
                 "--all",
                 "--all-features",
                 "--all-targets",
-                "--bench",
-                "--benches",
-                "--bin",
                 "--bins",
                 "--check",
-                "--color",
-                "--doc",
-                "--example",
-                "--examples",
-                "--exclude",
-                "--features",
-                "--format-version",
                 "--frozen",
-                "--jobs",
                 "--lib",
                 "--locked",
-                "--manifest-path",
-                "--message-format",
                 "--no-default-features",
-                "--no-deps",
                 "--no-fail-fast",
+                "--no-run",
                 "--offline",
-                "--package",
-                "--profile",
                 "--quiet",
                 "--release",
-                "--target",
-                "--target-dir",
-                "--test",
                 "--tests",
                 "--verbose",
                 "--workspace",
             ],
-        );
-        let mut words = words;
-        while words.first().is_some_and(|w| {
-            w.text.starts_with('+')
-                || matches!(w.text.as_str(), "-q" | "--quiet" | "--locked" | "-v")
-        }) {
-            words = &words[1..];
-        }
-        let Some((sub, rest)) = words.split_first() else {
-            return false;
-        };
-        let rest = match sub.text.as_str() {
-            "nextest" => match rest.split_first() {
-                Some((mode, rest)) if matches!(mode.text.as_str(), "run" | "list") => rest,
-                _ => return false,
-            },
-            "build" | "b" | "check" | "c" | "test" | "t" | "clippy" | "fmt" | "run" | "r"
-            | "doc" | "d" | "bench" | "tree" | "metadata" | "clean" | "ncheck" | "ntest"
-            | "nclippy" | "nbuild" | "nrun" => rest,
-            _ => return false,
-        };
-        // After `--` the words go to the compiler, the test binary or the program.
-        let split = rest
-            .iter()
-            .position(|w| w.text == "--")
-            .unwrap_or(rest.len());
-        let (own, passed) = rest.split_at(split);
-        self.checked(own, &ALLOWED) && self.tool(passed.get(1..).unwrap_or_default())
+            &[
+                "--bin",
+                "--example",
+                "--exclude",
+                "--features",
+                "--jobs",
+                "--manifest-path",
+                "--package",
+                "--profile",
+                "--test",
+                "-F",
+                "-j",
+                "-p",
+            ],
+        )?;
+        let inside = own.operands.iter().chain(passed).all(|word| {
+            word.starts_with('-') || (below(word) && self.readable(dir, word).is_some())
+        });
+        let manifest_inside = own.flags.iter().all(|(flag, value)| {
+            *flag != "--manifest-path" || value.is_some_and(|path| self.path(dir, path))
+        });
+        let passed_known = passed.iter().all(|word| {
+            !word.starts_with('-')
+                || matches!(
+                    *word,
+                    "--exact"
+                        | "--ignored"
+                        | "--include-ignored"
+                        | "--list"
+                        | "--nocapture"
+                        | "--quiet"
+                        | "--check"
+                        | "-A"
+                        | "-D"
+                        | "-W"
+                )
+                || word.starts_with("--test-threads=")
+        });
+        // `cargo fmt -- file` rewrites that file.
+        let formats_more = command == "fmt"
+            && (!own.operands.is_empty() || passed.iter().any(|word| *word != "--check"));
+        (inside && manifest_inside && passed_known && !formats_more).then_some(Does::Runs)
     }
 
-    fn package_manager(&self, program: &str, words: &[Word]) -> bool {
-        // Skips the flags before a subcommand or script name. `None` for one not listed.
-        let skip = |mut words: &'_ [Word]| -> Option<usize> {
-            let total = words.len();
-            loop {
-                let Some(word) = words.first() else {
-                    return Some(total);
-                };
-                let text = word.text.as_str();
-                // npm has no `--filter`: it would install the value as a package.
-                let valued = matches!(text, "--prefix" | "--workspace")
-                    || (matches!(text, "--filter" | "-F") && program != "npm")
-                    || (text == "-w" && program == "npm");
-                if valued {
-                    let value = words.get(1)?;
-                    if !self.argument(&value.text, value.glob) {
-                        return None;
-                    }
-                    words = &words[2..];
-                } else if matches!(
-                    text,
-                    "-r" | "--recursive"
-                        | "-s"
-                        | "--silent"
-                        | "--if-present"
-                        | "--frozen-lockfile"
-                        | "--ignore-scripts"
-                        | "--no-audit"
-                        | "--no-fund"
-                ) || (text == "-w" && program == "pnpm")
-                {
-                    words = &words[1..];
-                } else if text.starts_with('-') && text != "--" {
-                    return None;
-                } else {
-                    return Some(total - words.len());
-                }
-            }
+    /// `npx tsc --noEmit`, with the project's own compiler: `npx` fetches one it does not find.
+    fn tsc(&self, dir: &Path, args: &[&str]) -> Option<Does> {
+        let (installed_only, args) = match args {
+            ["--no-install", rest @ ..] => (true, rest),
+            _ => (false, args),
         };
-        let Some(start) = skip(words) else {
-            return false;
+        let ["tsc", rest @ ..] = args else {
+            return None;
         };
-        let Some((sub, rest)) = words[start..].split_first() else {
-            return false;
-        };
-        // What follows a script name belongs to the script; `bun run` also runs system
-        // programs, so only usual script names are taken from it.
-        const SCRIPTS: [&str; 8] = [
-            "test",
-            "lint",
-            "build",
-            "typecheck",
-            "format",
-            "check",
-            "dev",
-            "start",
-        ];
-        match sub.text.as_str() {
-            // Installing a named package fetches and runs code the project does not list.
-            "install" | "i" | "ci" => skip(rest) == Some(rest.len()),
-            "run" | "run-script" => {
-                let Some(at) = skip(rest) else {
-                    return false;
-                };
-                rest.get(at).is_none_or(|script| {
-                    let name = script.text.as_str();
-                    !name.starts_with('-')
-                        && !publishes(name)
-                        && (program != "bun" || SCRIPTS.contains(&name))
-                        && self.tool(&rest[at + 1..])
-                })
-            }
-            "ls" | "list" | "outdated" => self.tool(rest),
-            "test" | "t" | "lint" | "build" | "start" => self.tool(rest),
-            "typecheck" | "format" | "check" | "dev" => program != "npm" && self.tool(rest),
-            _ => false,
-        }
+        let rest = Args::read(rest, "", &["--noEmit", "--pretty"], &["-p", "--project"])?;
+        let checks_only = rest.operands.is_empty()
+            && rest.flags.iter().any(|(flag, _)| *flag == "--noEmit")
+            && rest
+                .flags
+                .iter()
+                .all(|(_, value)| value.is_none_or(|path| self.path(dir, path)));
+        let installed = dir
+            .ancestors()
+            .take_while(|folder| folder.starts_with(&self.root))
+            .any(|folder| folder.join("node_modules/.bin/tsc").exists());
+        (checks_only && (installed_only || installed)).then_some(Does::Runs)
     }
+}
 
-    fn node(&self, words: &[Word]) -> bool {
-        let mut words = words;
-        let mut alone = false;
-        while let Some(word) = words.first() {
-            match word.text.as_str() {
-                "--test" | "--version" | "-v" => alone = true,
-                "--no-warnings"
-                | "--trace-warnings"
-                | "--enable-source-maps"
-                | "--experimental-strip-types" => {}
-                flag if flag.starts_with('-') => return false,
-                _ => break,
-            }
-            words = &words[1..];
-        }
-        // Without a script Node reads one from its input.
-        (alone || !words.is_empty()) && self.tool(words)
-    }
-
-    fn python(&self, words: &[Word]) -> bool {
-        let mut words = words;
-        while words
-            .first()
-            .is_some_and(|w| matches!(w.text.as_str(), "-u" | "-B" | "-I" | "-E" | "-s"))
-        {
-            words = &words[1..];
-        }
-        match words.first().map(|w| w.text.as_str()) {
-            Some("--version" | "-V") => words.len() == 1,
-            Some("-m") => {
-                words.get(1).is_some_and(|module| {
-                    matches!(
-                        module.text.as_str(),
-                        "pytest"
-                            | "unittest"
-                            | "mypy"
-                            | "ruff"
-                            | "black"
-                            | "compileall"
-                            | "json.tool"
-                    )
-                }) && self.tool(&words[2..])
-            }
-            // Inline code (`-c`) and code read from input can not be judged.
-            Some(script) => !script.starts_with('-') && self.tool(words),
-            None => false,
-        }
-    }
-
-    fn go(&self, words: &[Word]) -> bool {
-        let Some((sub, mut rest)) = words.split_first() else {
-            return false;
-        };
-        match sub.text.as_str() {
-            "build" | "test" | "vet" | "fmt" | "run" | "list" | "version" => {}
-            "mod" => match rest.split_first() {
-                Some((mode, more))
-                    if matches!(mode.text.as_str(), "tidy" | "download" | "verify") =>
-                {
-                    rest = more;
-                }
-                _ => return false,
-            },
-            _ => return false,
-        }
-        rest.iter().all(|word| {
-            let text = word.text.as_str();
-            if let Some(flag) = text.strip_prefix('-') {
-                // Go takes one or two dashes; `-exec` and `-toolexec` run programs.
-                let (name, value) = flag
-                    .trim_start_matches('-')
-                    .split_once('=')
-                    .unwrap_or((flag.trim_start_matches('-'), ""));
-                matches!(
-                    name,
-                    "v" | "race"
-                        | "run"
-                        | "count"
-                        | "cover"
-                        | "timeout"
-                        | "short"
-                        | "bench"
-                        | "tags"
-                        | "o"
-                        | "json"
-                        | "failfast"
-                        | "p"
-                        | "n"
-                ) && (value.is_empty() || self.argument(value, word.glob))
-            } else {
-                // `name@version` fetches code.
-                !text.contains('@') && self.argument(text, word.glob)
-            }
+/// `head` and `tail` take `-n` and `-c` with a number, before the files. macOS reads anything
+/// after the first file as another file.
+fn head_args<'a>(args: &[&'a str]) -> Option<Args<'a>> {
+    let read = Args::read(args, "q#", &[], &["-n", "-c"])?;
+    let numbers = read.flags.iter().all(|(_, value)| {
+        value.is_none_or(|n| {
+            let n = n.strip_prefix('+').unwrap_or(n);
+            !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
         })
-    }
+    });
+    let flags_first = args
+        .iter()
+        .skip(args.len() - read.operands.len())
+        .eq(read.operands.iter());
+    (numbers && flags_first).then_some(read)
+}
 
-    fn make(&mut self, program: &str, words: &[Word]) -> bool {
-        let mut words = words;
-        while let Some((word, rest)) = words.split_first() {
-            words = rest;
-            let text = word.text.as_str();
-            match text {
-                "-s" | "-k" | "-B" | "-q" => {}
-                "-j" => {
-                    if words.first().is_some_and(|w| number(&w.text)) {
-                        words = &words[1..];
-                    }
-                }
-                _ if text.strip_prefix("-j").is_some_and(number) => {}
-                "-C" if program == "make" => {
-                    let Some((dir, rest)) = words.split_first() else {
-                        return false;
-                    };
-                    if !self.cd(std::slice::from_ref(dir)) {
-                        return false;
-                    }
-                    words = rest;
-                }
-                // Only plain target names: variables and other flags can run anything.
-                _ => {
-                    if text.starts_with('-')
-                        || text.contains(['=', '$', ':', '('])
-                        || publishes(text)
-                        || !self.argument(text, word.glob)
-                    {
-                        return false;
-                    }
-                }
-            }
-        }
-        true
-    }
+/// Without `..`: a tool may read it from a folder above the one the command runs in.
+fn below(word: &str) -> bool {
+    !word.split('/').any(|part| part == "..")
+}
 
-    fn git(&mut self, mut words: &[Word]) -> bool {
+/// `10p` or `10,20p`.
+fn print_range(range: &str) -> bool {
+    range.strip_suffix('p').is_some_and(|numbers| {
+        numbers
+            .split(',')
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+fn gh(args: &[&str]) -> Option<Does> {
+    let [group, command, rest @ ..] = args else {
+        return None;
+    };
+    if !GH_READS.contains(&(*group, *command)) {
+        return None;
+    }
+    // Not `--web`, and not `--jq` or `--template`, which can print the environment.
+    Args::read(
+        rest,
+        "",
+        &[
+            "--comments",
+            "--log",
+            "--log-failed",
+            "--name-only",
+            "--patch",
+            "--required",
+            "--watch",
+        ],
+        &[
+            "--author",
+            "--base",
+            "--branch",
+            "--head",
+            "--job",
+            "--json",
+            "--label",
+            "--limit",
+            "--repo",
+            "--state",
+            "--workflow",
+            "-L",
+            "-R",
+        ],
+    )?;
+    Some(Does::Reads)
+}
+
+impl Scope {
+    /// A test, build or lint script run through a package manager.
+    fn package_script(&self, dir: &Path, manager: &str, mut args: &[&str]) -> Option<Does> {
         loop {
-            match words.first().map(|w| w.text.as_str()) {
-                Some("--no-pager" | "-P") => words = &words[1..],
-                Some("-C") => {
-                    let Some(dir) = words.get(1) else {
-                        return false;
-                    };
-                    if dir.glob || !self.inside(&dir.text, false) {
-                        return false;
-                    }
-                    let moved: Vec<PathBuf> = self
-                        .bases
-                        .iter()
-                        .filter_map(|base| self.scope.resolve(base, &dir.text, false))
-                        .collect();
-                    self.bases.extend(moved);
-                    if self.bases.len() > 32 {
-                        return false;
-                    }
-                    words = &words[2..];
+            match args {
+                ["-s" | "--silent", rest @ ..] => args = rest,
+                ["-r" | "--recursive", rest @ ..] if manager == "pnpm" => args = rest,
+                ["--filter", package, rest @ ..] if manager == "pnpm" && name(package) => {
+                    args = rest
                 }
-                // `-c`, `--git-dir` and the like change what Git runs or where.
-                Some(flag) if flag.starts_with('-') => return false,
+                ["-w" | "--workspace", package, rest @ ..] if manager == "npm" && name(package) => {
+                    args = rest
+                }
                 _ => break,
             }
         }
-        let Some((sub, rest)) = words.split_first() else {
-            return false;
+        let rest = match args {
+            ["test", rest @ ..] => rest,
+            ["run", script, rest @ ..] if safe_script(script) => rest,
+            // pnpm and yarn run a script by its name.
+            [script, rest @ ..] if manager != "npm" && safe_script(script) => rest,
+            _ => return None,
         };
-        let sub = sub.text.as_str();
-        let args: Vec<&str> = rest.iter().map(|w| w.text.as_str()).collect();
-        let bare: Vec<&str> = args
-            .iter()
-            .copied()
-            .filter(|a| !a.starts_with('-'))
-            .collect();
-        const READ: &[&str] = &[
-            "--abbrev-ref",
-            "--all",
-            "--author",
-            "--branch",
-            "--cached",
-            "--color",
-            "--count",
-            "--decorate",
-            "--exclude-standard",
-            "--first-parent",
-            "--follow",
-            "--format",
-            "--graph",
-            "--ignore-all-space",
-            "--ignore-space-change",
-            "--ignored",
-            "--is-inside-work-tree",
-            "--max-count",
-            "--merges",
-            "--name-only",
-            "--name-status",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-merges",
-            "--no-patch",
-            "--no-textconv",
-            "--numstat",
-            "--oneline",
-            "--others",
-            "--patch",
-            "--porcelain",
-            "--pretty",
-            "--reverse",
-            "--short",
-            "--shortstat",
-            "--show-current",
-            "--show-toplevel",
-            "--since",
-            "--staged",
-            "--stat",
-            "--summary",
-            "--unified",
-            "--until",
-            "--untracked-files",
-            "--verify",
-            "--word-diff",
-        ];
-        // `O` opens matches in a program, so it is left out.
-        const READ_SHORT: &str = "abcdefghilmnpqrstuvwxzBEFHLMPRSUW";
-        let allowed = match sub {
-            "status" | "diff" | "log" | "show" | "rev-parse" | "ls-files" | "blame"
-            | "describe" | "merge-base" | "cat-file" | "shortlog" | "rev-list" | "for-each-ref"
-            | "grep" => flags(READ_SHORT, "", READ),
-            "init" => flags("q", "", &["--quiet"]),
-            "add" => flags(
-                "AnNpuv",
-                "",
-                &[
-                    "--all",
-                    "--dry-run",
-                    "--intent-to-add",
-                    "--patch",
-                    "--update",
-                ],
-            ),
-            "mv" => flags("knv", "", &[]),
-            "rm" => flags("nqr", "", &["--cached"]),
-            "commit" => flags(
-                "aqsv",
-                "",
-                &[
-                    "--all",
-                    "--allow-empty",
-                    "--amend",
-                    "--no-edit",
-                    "--no-verify",
-                    "--quiet",
-                    "--signoff",
-                ],
-            ),
-            "merge" => flags(
-                "qv",
-                "",
-                &[
-                    "--continue",
-                    "--ff-only",
-                    "--no-edit",
-                    "--no-ff",
-                    "--squash",
-                ],
-            ),
-            "cherry-pick" | "revert" => flags("x", "", &["--continue", "--no-edit"]),
-            "fetch" => flags(
-                "pqtv",
-                "",
-                &["--all", "--prune", "--quiet", "--tags", "--verbose"],
-            ),
-            "pull" => flags(
-                "qrv",
-                "",
-                &["--ff-only", "--no-rebase", "--quiet", "--rebase"],
-            ),
-            "branch" => flags(
-                "alrv",
-                "",
-                &[
-                    "--all",
-                    "--contains",
-                    "--format",
-                    "--list",
-                    "--merged",
-                    "--no-merged",
-                    "--remotes",
-                    "--show-current",
-                    "--sort",
-                ],
-            ),
-            "tag" => flags(
-                "aln",
-                "",
-                &["--annotate", "--contains", "--list", "--merged", "--sort"],
-            ),
-            "switch" => flags("cq", "", &["--create", "--quiet"]),
-            "checkout" => flags("bq", "", &["--quiet"]),
-            "reset" => flags("q", "", &["--mixed", "--quiet", "--soft"]),
-            "stash" => flags(
-                "kpqu",
-                "",
-                &["--include-untracked", "--keep-index", "--patch", "--stat"],
-            ),
-            // Only these forms: any of them can be followed by a write.
-            "remote" => {
-                return matches!(args.as_slice(), [] | ["-v"])
-                    || matches!(args.as_slice(), ["show" | "get-url", name] if !name.starts_with('-'));
-            }
-            "worktree" => return args.first() == Some(&"list") && args.len() <= 2,
-            // `push`, `clean`, `restore`, `rebase`, `config` and what is not known.
-            _ => return false,
+        let split = rest.iter().position(|word| *word == "--");
+        let (own, passed) = match split {
+            Some(at) => (&rest[..at], &rest[at + 1..]),
+            None => (rest, &[][..]),
         };
-        let known = match sub {
-            "grep" => !args.iter().any(|a| a.starts_with('-') && a.contains('O')),
-            // A configured remote only: a URL or a refspec can bring in or overwrite anything.
-            "fetch" | "pull" => !args.iter().any(|a| a.contains(':')),
-            // Only a new branch: a name may be a file, a deleted one or a pattern, and then
-            // its changes are discarded.
-            "checkout" => matches!(args.as_slice(), ["-b", ..] | ["-q", "-b", ..]),
-            "stash" => matches!(
-                bare.first(),
-                None | Some(&("push" | "pop" | "apply" | "list" | "show"))
-            ),
-            _ => true,
-        };
-        if !known {
-            return false;
-        }
-        // The words after `-m` are free text, not a path.
-        let text_flag = matches!(sub, "commit" | "tag" | "merge" | "stash");
-        let mut kept = Vec::new();
-        let mut skip = false;
-        for word in rest {
-            let text = word.text.as_str();
-            if std::mem::take(&mut skip) {
-                continue;
-            }
-            if text_flag && matches!(text, "-m" | "-am" | "--message") {
-                skip = true;
-            } else if !(text_flag && text.starts_with("--message=")) {
-                kept.push(Word {
-                    text: text.to_owned(),
-                    glob: word.glob,
-                    bare: word.bare,
-                });
-            }
-        }
-        self.checked(&kept, &allowed)
+        let own = Args::read(
+            own,
+            "s",
+            &["--if-present", "--silent", "--workspaces"],
+            // To pnpm and yarn, and the script they pass it to, `-w` is something else.
+            if manager == "npm" {
+                &["-w", "--workspace"]
+            } else {
+                &[]
+            },
+        )?;
+        let passed_known = passed.iter().chain(&own.operands).all(|word| {
+            !word.starts_with('-') || matches!(*word, "--coverage" | "--run" | "--watch=false")
+        });
+        let workspaces = own.flags.iter().all(|(_, value)| value.is_none_or(name));
+        // A script may rewrite the files it is given, and runs at its package's root.
+        let inside = workspaces
+            && passed.iter().chain(&own.operands).all(|word| {
+                word.starts_with('-') || (below(word) && self.write_level(dir, word) < Risk::High)
+            });
+        (passed_known && inside).then_some(Does::Runs)
     }
 }

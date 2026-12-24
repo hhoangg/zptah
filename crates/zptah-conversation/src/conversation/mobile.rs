@@ -695,7 +695,7 @@ fn question_prompt(request: &Question) -> Value {
                 "options": options,
             });
             if !item.header.is_empty() {
-                question["header"] = json!(item.header);
+                question["header"] = json!(capped(&item.header, APPROVAL_LABEL_MAX).0);
             }
             question
         })
@@ -1416,6 +1416,14 @@ mod question_tests {
         let fruit = &prompt["questions"][0];
         assert_eq!(fruit["header"], "Fruit");
         assert!(prompt["questions"][1].get("header").is_none());
+        let mut long = question();
+        long.items[0].header = "h".repeat(10_000);
+        let header = question_prompt(&long)["questions"][0]["header"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count();
+        assert!(header <= APPROVAL_LABEL_MAX + 1, "{header}");
         assert_eq!(fruit["multiSelect"], false);
         assert_eq!(fruit["allowCustom"], true);
         assert_eq!(
