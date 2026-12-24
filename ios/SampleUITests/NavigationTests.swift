@@ -34,6 +34,18 @@ final class NavigationTests: XCTestCase {
 
     private func title(_ text: String) -> XCUIElement { app.staticTexts[text].firstMatch }
 
+    /// iOS may offer to keep what was typed into a secret field, and its card takes the next tap.
+    private func dismissSavePassword() {
+        let later = app.buttons["Not Now"].firstMatch
+        guard later.waitForExistence(timeout: 3) else { return }
+        // A tap while the card is still coming up does nothing.
+        for _ in 0..<3 where later.exists {
+            Thread.sleep(forTimeInterval: 1)
+            if later.exists { tapAtRest(later) }
+        }
+        XCTAssertTrue(later.waitForNonExistence(timeout: 5), "the offer to save the password is gone")
+    }
+
     func testTabsOpenTheirScreens() {
         launch()
         for (tab, row) in [("Sessions", "Working now"), ("Inbox", "Approvals"), ("Settings", "Vault"), ("Home", "Monos")] {
@@ -186,6 +198,7 @@ final class NavigationTests: XCTestCase {
         let entry = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Caret'")).firstMatch
         XCTAssertTrue(entry.waitForExistence(timeout: 5))
         entry.tap()
+        dismissSavePassword()
         app.buttons["Reveal"].tap()
         tapAtRest(app.buttons["Continue with passkey"])
         XCTAssertTrue(title("abcdef").waitForExistence(timeout: 5), app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " | "))
