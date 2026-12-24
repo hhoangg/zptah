@@ -41,7 +41,7 @@ public struct HeldNotification: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             if !words.text.isEmpty {
-                MarkedText(segments: words.text).type(.labelRegular).fixedSize(horizontal: false, vertical: true).padding(.top, 12)
+                MarkedText(segments: words.text).type(.labelRegular).fixedSize(horizontal: false, vertical: true).padding(.top, 12).padding(.bottom, 3)
             }
             if let well = words.well { RequestWell(text: well, color: Tone.text, fill: Tone.background, padding: 12).padding(.top, 10) }
             if let note = words.note { Text(note).type(.meta, Tone.muted).fixedSize(horizontal: false, vertical: true).padding(.top, 12) }

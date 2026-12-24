@@ -49,7 +49,7 @@ struct ChatScreen: View {
                             if acted == item.id, case .text(let text) = item.content { actions(item.id, text) }
                         }
                         .id(item.id)
-                        .padding(.top, Self.space(before: item.content, after: index > 0 ? chat.items[index - 1].content : nil))
+                        .padding(.top, isHidden(item) ? 0 : Self.space(before: item.content, after: index > 0 ? chat.items[index - 1].content : nil))
                     }
                     if waitsForTheComputer {
                         RemoteOffCard(computer: store.computer.name) { if let backend = store.backend { Task { await chat.run { try await backend.stop(chat) } } } }
@@ -177,6 +177,11 @@ struct ChatScreen: View {
             || store.inbox.contains { item in
                 if case .waiting(let waiting) = item { waiting.kind == .approval && waiting.chat.id == chat.ref.id } else { false }
             })
+    }
+
+    /// With approvals off the request has no card of its own.
+    private func isHidden(_ item: ChatItem) -> Bool {
+        if case .approval = item.content { !store.remoteApprovals } else { false }
     }
 
     /// The message whose actions are open.

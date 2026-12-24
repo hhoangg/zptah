@@ -29,14 +29,13 @@ struct TurnLiveActivity: Widget {
                     .padding(.horizontal, 4)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    // iOS cuts the island off at 160 points.
-                    VStack(spacing: 8) {
+                    // iOS cuts the island off at 160 points; more spacing than this cuts the buttons.
+                    VStack(spacing: 6) {
                         parts.status
                         parts.buttons
                     }
                     .foregroundStyle(Tone.text)
                     .padding(.horizontal, 4)
-                    .padding(.top, 2)
                 }
             } compactLeading: {
                 parts.mark.frame(width: 20, height: 20)

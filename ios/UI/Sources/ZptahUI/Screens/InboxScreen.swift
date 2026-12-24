@@ -93,11 +93,14 @@ struct InboxScreen: View {
                         Text(HiddenText.line(words.0)).type(.row).lineLimit(1)
                         Text(HiddenText.line(words.1)).type(.meta, Tone.muted).lineLimit(1)
                     }
-                    Spacer(minLength: 8)
-                    StatusPill(text: "Needs you", style: .warning)
+                    Spacer(minLength: 0)
+                    VStack(alignment: .trailing, spacing: 6) {
+                        if case .waiting(let waiting) = item, let at = waiting.at { Text(Format.age(at, now: store.clock())).type(.caption, Tone.muted) }
+                        StatusPill(text: "Needs you", style: .warning)
+                    }
                 }
                 .padding(.horizontal, 14)
-                .frame(minHeight: 72)
+                .frame(minHeight: 76)
                 .contentShape(Rectangle())
                 .accessibilityElement(children: .combine)
             }

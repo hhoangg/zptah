@@ -150,8 +150,8 @@ extension SampleBackend {
             }
         case "s227":
             store.inbox = [
-                .waiting(.init(kind: .question, chat: Samples.pixel, title: "Pixel", subtitle: "Asks about the date format")),
-                .waiting(.init(kind: .approval, chat: Samples.atlas, title: "Atlas", subtitle: "Wants to buy the Pro plan")),
+                .waiting(.init(kind: .question, chat: Samples.pixel, title: "Pixel", subtitle: "Asks about the date format", at: store.clock().addingTimeInterval(-120))),
+                .waiting(.init(kind: .approval, chat: Samples.atlas, title: "Atlas", subtitle: "Wants to buy the Pro plan", at: store.clock().addingTimeInterval(-720))),
             ]
             store.go(to: .approval(ChatRef(.session, id: "sample-gone", title: "Fix flaky login test"), id: "sample-gone"))
         case "s59":

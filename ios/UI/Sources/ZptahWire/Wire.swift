@@ -35,7 +35,7 @@ public enum Wire {
             let mono = MonoSummary(id: id, name: name, look: look(json), line: status == "working" ? "Working…" : last ?? "No messages yet", activity: activity, at: date(json["lastActiveAt"]))
             result.monos.append(mono)
             if activity == .needsYou {
-                result.inbox.append(.waiting(.init(kind: .approval, chat: mono.chat, title: name, subtitle: "Needs you")))
+                result.inbox.append(.waiting(.init(kind: .approval, chat: mono.chat, title: name, subtitle: "Needs you", at: mono.at)))
             }
         }
         for json in objects(json["sessions"]) {
@@ -43,7 +43,7 @@ public enum Wire {
             let title = session.title
             if let waiting = string(json["waiting"]) {
                 let isQuestion = waiting == "question"
-                result.inbox.append(.waiting(.init(kind: isQuestion ? .question : .approval, chat: session.chat, title: title, subtitle: [session.project, isQuestion ? "Question" : "Approval"].filter { !$0.isEmpty }.joined(separator: " · "))))
+                result.inbox.append(.waiting(.init(kind: isQuestion ? .question : .approval, chat: session.chat, title: title, subtitle: [session.project, isQuestion ? "Question" : "Approval"].filter { !$0.isEmpty }.joined(separator: " · "), at: date(json["updatedAt"]))))
             }
             // What a Mono started belongs to that Mono; the list shows the user's own sessions.
             if json["monoId"] == nil || json["monoId"] is NSNull { result.sessions.append(session) }

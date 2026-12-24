@@ -285,8 +285,13 @@ enum SampleNotes {
             done.text = "The notes are ready, 4 fixes and 2 changes."
             var broke = failed()
             broke.text = "A migration could not start."
+            // The design's short words.
+            var edit = low(), push = high(), buy = pay()
+            edit.summary = "edit session.ts in storefront"
+            push.summary = "push 3 commits to main"
+            buy.summary = "$49.00 to hosting.example"
             return AnyView(BannerKindsPage([
-                ("Low-risk approval", low()), ("High-risk approval", high()), ("Payment", pay()), ("Session question", question()),
+                ("Low-risk approval", edit), ("High-risk approval", push), ("Payment", buy), ("Session question", question()),
                 ("Finished session", done), ("Failed session", broke),
             ]))
         case "s277":

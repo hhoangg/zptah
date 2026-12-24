@@ -219,7 +219,7 @@ public struct TurnActivityParts {
         Link(destination: turn.link(to)) {
             Text(title).font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(primary ? Tone.inverse : Tone.text)
-                .frame(maxWidth: .infinity, minHeight: 34)
+                .frame(maxWidth: .infinity, minHeight: 30)
                 .background(primary ? Tone.inverseSurface : Color(hex: 0x2A2A2A), in: Capsule())
         }
     }
@@ -234,7 +234,7 @@ public struct TurnActivityParts {
     public var lockScreen: some View { onLockScreen.card }
 
     private var card: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 mark.frame(width: 26).frame(width: 40, height: 40).background(Tone.background, in: RoundedRectangle(cornerRadius: Metric.wellRadius, style: .continuous))
                 heading
@@ -250,8 +250,10 @@ public struct TurnActivityParts {
                     }
                 }
             }
+            .frame(minHeight: 36)
         }
-        .padding(16)
+        .padding([.top, .horizontal], 16)
+        .padding(.bottom, 5)
         .foregroundStyle(Tone.text)
     }
 }

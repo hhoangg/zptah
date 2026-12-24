@@ -28,6 +28,8 @@ final class WireTests: XCTestCase {
         XCTAssertEqual(workspace.monos[1].line, "No messages yet")
         XCTAssertEqual(workspace.monos.map(\.activity), [.needsYou, .idle, .working, .unread(2)])
         XCTAssertEqual(workspace.sessions.map(\.id), ["s1", "s2", "s3"], "what a Mono started is not in the list")
+        let waitingSince = workspace.inbox.map { item -> Date? in if case .waiting(let waiting) = item { waiting.at } else { nil } }
+        XCTAssertEqual(waitingSince, Array(repeating: Date(timeIntervalSince1970: 1_800_000_000), count: 3), "a waiting row has the time its chat changed")
         XCTAssertEqual(workspace.sessions.map(\.status), [.working, .needsYou, .idle])
         XCTAssertEqual(workspace.sessions.map(\.subtitle), ["storefront · main", "storefront · cloud", ""])
         XCTAssertEqual(workspace.folders, [SessionFolder(id: "f", name: "Folder", sessionIds: ["s1"], projectId: "p")])

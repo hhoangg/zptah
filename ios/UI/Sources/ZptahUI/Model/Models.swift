@@ -286,12 +286,15 @@ public enum InboxItem: Identifiable, Hashable, Sendable {
         public var chat: ChatRef
         public var title: String
         public var subtitle: String
+        /// The chat's last change, when the computer says.
+        public var at: Date?
 
-        public init(kind: Kind, chat: ChatRef, title: String, subtitle: String) {
+        public init(kind: Kind, chat: ChatRef, title: String, subtitle: String, at: Date? = nil) {
             self.kind = kind
             self.chat = chat
             self.title = title
             self.subtitle = subtitle
+            self.at = at
         }
     }
 

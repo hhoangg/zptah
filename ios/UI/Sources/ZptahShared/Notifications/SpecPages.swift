@@ -51,8 +51,8 @@ public struct BannerKindsPage: View {
     public var body: some View {
         SpecPage(title: "Banners", subtitle: "Spec for the app") {
             ForEach(Array(kinds.enumerated()), id: \.offset) { index, kind in
-                Text(kind.0).type(.meta, Tone.muted).padding(.leading, 4).padding(.top, index == 0 ? 0 : 14).padding(.bottom, 6)
-                banner(kind.1)
+                Text(kind.0).type(.meta, Tone.muted).padding(.leading, 4).padding(.top, index == 0 ? 0 : 12).padding(.bottom, 8)
+                banner(kind.1).padding(.horizontal, -4)
             }
         }
     }
@@ -73,7 +73,7 @@ public struct BannerKindsPage: View {
             Text("now").type(.caption, Tone.muted)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 16)
+        .padding(.vertical, 19)
         .background(Color(hex: 0x2A2A2A), in: RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous))
         .accessibilityElement(children: .combine)
     }
@@ -87,7 +87,7 @@ public struct IslandPage: View {
     public var body: some View {
         SpecPage(title: "Dynamic Island", subtitle: "Compact and minimal") {
             ForEach(Array(turns.enumerated()), id: \.offset) { index, turn in
-                Text(turn.0).type(.meta, Tone.muted).padding(.leading, 4).padding(.top, index == 0 ? 0 : 14).padding(.bottom, 8)
+                Text(turn.0).type(.meta, Tone.muted).padding(.leading, 4).padding(.top, index == 0 ? 6 : 16).padding(.bottom, 9)
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
                         HStack {
@@ -103,7 +103,8 @@ public struct IslandPage: View {
                     }
                     Text(turn.1).type(.meta, Tone.soft)
                 }
-                .padding(16)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 17)
                 .background(Color(hex: 0x2A2A2A), in: RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous))
             }
             Text("Minimal shows when another app uses the island too.").type(.meta, Tone.muted).padding(.top, 16)
