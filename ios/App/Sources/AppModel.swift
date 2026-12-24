@@ -677,15 +677,20 @@ final class AppModel: ObservableObject {
     /// over the result only to the same command id, so it is asked again with that id until there is one. The id of a
     /// commit or push also stays while its answer is missing: the same tap again reads the first run's result and
     /// starts nothing new.
-    func gitAction(_ params: [String: Any]) async throws -> [String: Any] {
+    func gitAction(_ params: [String: Any], staged: Bool = false) async throws -> [String: Any] {
         guard let desktop = currentDesktop else { throw LinkError.NotReady }
         let text = JSON.text(params)
         let action = params["action"] as? String ?? ""
         // A commit that pushes may be tried again after its own commit moved HEAD: that is the same command, sent
         // as first confirmed.
         var same = params
-        if gitResumes, action == "commit", params["push"] as? Bool == true { same["expectedHead"] = nil }
-        let command = commandIds.command(desktopId: desktop.id, method: "project.gitAction", params: JSON.text(same), tag: action, sending: text)
+        let resumesPush = gitResumes && action == "commit" && params["push"] as? Bool == true
+        if resumesPush { same["expectedHead"] = nil }
+        let command = commandIds.command(desktopId: desktop.id, method: "project.gitAction", params: JSON.text(same), tag: action, sending: text) { sent in
+            // The commit moved and files are staged: the held id would answer for the old commit and leave these
+            // uncommitted. With nothing staged it goes on at the push.
+            resumesPush && staged && JSON.object(sent)["expectedHead"] as? String != params["expectedHead"] as? String
+        }
         // Running these twice does no harm, and an old answer to them would be wrong on a later tap.
         let repeatable = !["commit", "sync", "pr"].contains(action)
         do {
@@ -718,9 +723,11 @@ final class AppModel: ObservableObject {
     }
 
     /// How the computer refuses an id for good: it cannot resume its commit (`still_at_commit`), or the branch or
-    /// commit is not the one confirmed (`refuse_if_moved`, both in `mobile/project.rs`).
+    /// commit is not the one confirmed (`refuse_if_moved`, both in `mobile/project.rs`). The wording is only read
+    /// from a computer that sends no code.
     private static func cannotResume(_ error: Error) -> Bool {
-        guard case LinkError.Desktop(let message, _, _) = error else { return false }
+        guard case LinkError.Desktop(let message, let code, _) = error else { return false }
+        if let code, !code.isEmpty { return code == "commit_already_made" || code == "repository_changed" }
         return message.hasPrefix("The commit was already made") || message.hasPrefix("The repository changed")
     }
 

@@ -40,8 +40,9 @@ final class CommandIds {
 
     /// The held id of this very call, or a new one. `params` must be written with sorted keys. `tag` names the action
     /// inside a method, for `forgetCommits`. `sending` is what goes out when `params` leaves out a part that a later try
-    /// of the same command may see changed.
-    func command(desktopId: String, method: String, params: String, tag: String? = nil, sending: String? = nil) -> Command {
+    /// of the same command may see changed. `outdated` says of what was first sent under a held id that this call is a
+    /// new command all the same.
+    func command(desktopId: String, method: String, params: String, tag: String? = nil, sending: String? = nil, outdated: (String) -> Bool = { _ in false }) -> Command {
         let text = Data([desktopId, method, params].joined(separator: "\u{0}").utf8)
         let key = HMAC<SHA256>.authenticationCode(for: text, using: salt).map { String(format: "%02x", $0) }.joined()
         let fresh = { UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
@@ -51,7 +52,10 @@ final class CommandIds {
             ids.removeAll { Self.wakes.contains($0.method) }
             return Command(id: fresh(), key: key, sent: sending ?? params)
         }
-        if let held = ids.first(where: { $0.key == key }) { return Command(id: held.id, key: key, sent: held.sent) }
+        if let held = ids.first(where: { $0.key == key }) {
+            guard outdated(held.sent) else { return Command(id: held.id, key: key, sent: held.sent) }
+            ids.removeAll { $0.key == key }
+        }
         let id = fresh()
         ids.append((key, id, tag.map { "\(method)#\($0)" } ?? method, sending ?? params))
         if ids.count > Self.limit { ids.removeFirst(ids.count - Self.limit) }

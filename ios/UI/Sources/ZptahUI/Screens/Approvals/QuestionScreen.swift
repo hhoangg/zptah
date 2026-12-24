@@ -71,7 +71,7 @@ struct QuestionScreen: View {
             PartLabel(text: "Already answered").padding(.top, 16)
             RowGroup(Array(request.questions.prefix(index))) { question in
                 Button { chat.questionDraft?.page = request.questions.firstIndex { $0.id == question.id } ?? 0 } label: {
-                    ListRow(icon: .success, title: question.header ?? question.prompt, subtitle: Self.answered(question, draft.answer), iconColor: Tone.success)
+                    ListRow(icon: .success, title: HiddenText.name(question.header ?? question.prompt), subtitle: Self.answered(question, draft.answer), iconColor: Tone.success)
                 }
                 .buttonStyle(RowButtonStyle())
             }
@@ -92,6 +92,7 @@ struct QuestionScreen: View {
         let last = index == request.questions.count - 1
         return VStack(alignment: .leading, spacing: 0) {
             Text(request.questions.count > 1 ? "Question \(index + 1) of \(request.questions.count)" : "Question").type(.metaMedium, Tone.accent)
+            QuestionHeader(question: question).padding(.top, 6)
             Text(question.prompt).type(.headline).fixedSize(horizontal: false, vertical: true).padding(.top, 6)
             VStack(spacing: 8) {
                 ForEach(question.options) { option in

@@ -90,6 +90,21 @@ extension AppStore {
         return git
     }
 
+    private func readChanges(_ ref: ProjectRef) async -> ProjectChanges? {
+        guard let backend = changesBackend else { return nil }
+        project.setRunning(ref, true)
+        let changes = try? await backend.projectChanges(ref)
+        project.setRunning(ref, false)
+        guard project.ref == ref else { return nil }
+        if let changes {
+            project.changes = .value(changes)
+            project.marks = changes.marks
+        } else {
+            project.problem = .offline
+        }
+        return changes
+    }
+
     /// Asks before something leaves the computer, about the branch as it is now.
     func askPush(_ ref: ProjectRef, _ step: PushStep) async {
         guard canPushGit, project.ref == ref, !project.working else { return }
@@ -118,10 +133,16 @@ extension AppStore {
             project.sheet = .confirm(next)
             return
         }
+        var expected = git.expectation
+        // Whether something new is staged decides whether this is the first try again, so it is read now too.
+        if step == .commitAndPush {
+            guard let changes = await readChanges(ref) else { return }
+            expected?.staged = !changes.committed.isEmpty
+        }
         project.sheet = nil
         switch step {
         case .commitAndPush:
-            if let reply = await runGit(ref, .commit(message: project.message, push: true), expected: git.expectation), !reply.pending {
+            if let reply = await runGit(ref, .commit(message: project.message, push: true), expected: expected), !reply.pending {
                 project.message = ""
                 succeeded = "Committed and pushed"
                 toast = succeeded

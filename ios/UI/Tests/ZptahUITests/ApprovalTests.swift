@@ -24,12 +24,14 @@ final class ApprovalTests: XCTestCase {
         XCTAssertEqual(ApprovalRequest.Risk.wire(3), .high)
     }
 
-    func testAlwaysAllowNeedsALowRiskFileEdit() {
-        let all = ApprovalPolicy.answers(for: request(.low, kind: .editFiles), canControl: true, supportsAlwaysAllow: true)
-        XCTAssertEqual(all, [.deny, .allowOnce, .allowForSession])
-        for other in [request(nil, kind: .editFiles), request(.high, kind: .editFiles), request(.low, kind: .command)] {
-            XCTAssertEqual(ApprovalPolicy.answers(for: other, canControl: true, supportsAlwaysAllow: true), [.deny, .allowOnce])
-        }
+    func testAlwaysAllowNeedsTheComputersOfferOnAFileEdit() {
+        var edit = request(.high, kind: .editFiles)
+        XCTAssertEqual(ApprovalPolicy.answers(for: edit, canControl: true, supportsAlwaysAllow: true), [.deny, .allowOnce])
+        edit.canRemember = true
+        XCTAssertEqual(ApprovalPolicy.answers(for: edit, canControl: true, supportsAlwaysAllow: true), [.deny, .allowOnce, .allowForSession])
+        var run = request(.low, kind: .command)
+        run.canRemember = true
+        XCTAssertEqual(ApprovalPolicy.answers(for: run, canControl: true, supportsAlwaysAllow: true), [.deny, .allowOnce])
     }
 
     func testPaymentAndCutRequestsAreDenyOnly() {
@@ -50,9 +52,16 @@ final class ApprovalTests: XCTestCase {
         for category in ["payment", "credential_entry", "sensitive_site"] {
             XCTAssertEqual(ApprovalPolicy.answers(for: card(["answerable": true, "categories": [category]]), canControl: true, remoteApprovals: true), [.deny], category)
         }
-        // No risk level: no standing permission.
-        XCTAssertEqual(ApprovalPolicy.answers(for: card(["answerable": true]), canControl: true, remoteApprovals: true), [.deny, .allowOnce])
-        XCTAssertEqual(ApprovalPolicy.answers(for: card(["answerable": true, "risk": "low"]), canControl: true, remoteApprovals: true), [.deny, .allowOnce, .allowConversation])
+        // A lasting answer is there when the computer offers it, at any level, and never because a card is low.
+        for risk in ["low", "medium", "high", nil] {
+            var offered: [String: Any] = ["answerable": true]
+            offered["risk"] = risk
+            XCTAssertEqual(ApprovalPolicy.answers(for: card(offered), canControl: true, remoteApprovals: true), [.deny, .allowOnce, .allowConversation], risk ?? "none")
+        }
+        XCTAssertEqual(ApprovalPolicy.answers(for: card(["answerable": true, "risk": "low", "allowConversation": ""]), canControl: true, remoteApprovals: true), [.deny, .allowOnce])
+        XCTAssertEqual(ApprovalPolicy.answers(for: card(["answerable": true, "risk": "payment"]), canControl: true, remoteApprovals: true), [.deny])
+        // No level at all is high.
+        XCTAssertEqual(card([:]).risk, .high)
         XCTAssertEqual(ApprovalPolicy.answers(for: card(["answerable": true]), canControl: true, remoteApprovals: false), [])
         XCTAssertEqual(ApprovalPolicy.answers(for: card(["answerable": true]), canControl: false, remoteApprovals: true), [])
     }

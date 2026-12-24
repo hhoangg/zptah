@@ -25,6 +25,7 @@ struct QuestionCard: View {
                         Button { onAnswer(nil) } label: { Text("Skip").type(.metaMedium, Tone.muted).touchTarget(height: 18) }.buttonStyle(PressableStyle())
                     }
                 }
+                QuestionHeader(question: question)
                 Text(question.prompt).type(.headline).fixedSize(horizontal: false, vertical: true)
                 if question.allowsSeveral { Text("Select all that apply").type(.meta, Tone.muted) }
                 ForEach(question.options) { option in
@@ -112,6 +113,17 @@ struct QuestionCard: View {
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(isSelected ? Tone.muted : Tone.border, lineWidth: 1))
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+/// The short name a question carries, above its text. An older computer sends none.
+struct QuestionHeader: View {
+    let question: QuestionRequest.Question
+
+    var body: some View {
+        if let header = question.header, !header.isEmpty {
+            Text(HiddenText.name(header)).type(.meta, Tone.muted).fixedSize(horizontal: false, vertical: true)
         }
     }
 }

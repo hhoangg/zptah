@@ -189,7 +189,7 @@ extension AppModel {
                 payload.detail = first["detail"] as? String
                 // Cut by the computer, or one it does not take an Allow for: never allowable.
                 payload.truncated = first["truncated"] as? Bool == true || !approvalCanAllow(approvalJson: JSON.text(first))
-                payload.risk = ApprovalRequest.Risk.wire(first["risk"])
+                payload.risk = ApprovalRequest.Risk.wire(first["risk"]) ?? .high
             } else if isMono, let cards = try? await request("mono.browserApprovals", ["monoId": alert.id]),
                       let card = Wire.browserApprovals(cards, chat: chat, asker: alert.title).cards.first {
                 payload.kind = .browser

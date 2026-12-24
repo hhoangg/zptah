@@ -243,9 +243,9 @@ final class LinkBackend: Backend {
         open.approvalList = link.approvalLists
         // A request the browser card list covers is shown from that list, which says who may answer it.
         for approval in link.approvals where !listed.contains(approval.id) {
-            // The computer sends a title and a text, no kind: shown as they are, never guessed. `risk` is optional.
+            // The computer sends a title and a text, no kind: shown as they are, never guessed. No `risk` is high.
             var request = ApprovalRequest(
-                id: approval.id, chat: chat.ref, asker: chat.ref.title, kind: .unknown, risk: ApprovalRequest.Risk.wire(approval.risk),
+                id: approval.id, chat: chat.ref, asker: chat.ref.title, kind: .unknown, risk: ApprovalRequest.Risk.wire(approval.risk) ?? .high,
                 // The computer sends no such list for a Mono's chat and takes no such answer there: a Mono's steps,
                 // passwords included, come as browser cards, which say who may allow them. So no Allow here, whether
                 // or not that list has arrived.

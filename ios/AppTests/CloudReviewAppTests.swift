@@ -100,7 +100,7 @@ final class CloudReviewAppTests: XCTestCase {
 
     // MARK: A commit and push that failed (PR #347)
 
-    private func commitIds(detached: Bool?, message: String) async -> [String?] {
+    private func commitIds(detached: Bool?, message: String, code: String? = "git") async -> [String?] {
         let link = await connect()
         let backend = LinkBackend(model: model)
         defer { backend.close() }
@@ -108,7 +108,7 @@ final class CloudReviewAppTests: XCTestCase {
         if let detached { git["detached"] = detached }
         link.answer("project.git", .success(JSON.text(git)))
         _ = try? await backend.projectGit(project)
-        link.answer("project.gitAction", .failure(LinkError.Desktop(message: message, code: "git", retryAfter: nil)))
+        link.answer("project.gitAction", .failure(LinkError.Desktop(message: message, code: code, retryAfter: nil)))
         for _ in 0..<2 { _ = try? await model.gitAction(["projectId": "p1", "action": "commit", "message": "m"]) }
         return link.requests("project.gitAction").map(\.commandId)
     }
@@ -125,19 +125,31 @@ final class CloudReviewAppTests: XCTestCase {
     }
 
     func testACommitThatCannotGoOnGetsANewId() async {
-        let ids = await commitIds(detached: false, message: "The commit was already made, and the branch has moved since.")
-        XCTAssertNotEqual(ids[0], ids[1])
+        let coded = await commitIds(detached: false, message: "Any words", code: "commit_already_made")
+        XCTAssertNotEqual(coded[0], coded[1])
+    }
+
+    /// A computer that sends no code is told apart by its words.
+    func testACommitThatCannotGoOnIsKnownByItsWordsWithoutACode() async {
+        let worded = await commitIds(detached: false, message: "The commit was already made, and the branch has moved since.", code: nil)
+        XCTAssertNotEqual(worded[0], worded[1])
+    }
+
+    /// With a code, the wording is not read: git's own text could start the same way.
+    func testTheWordingIsNotReadFromARefusalWithACode() async {
+        let ids = await commitIds(detached: false, message: "The commit was already made, said a hook.", code: "git")
+        XCTAssertEqual(ids[0], ids[1])
     }
 
     private func commit(_ head: String) -> [String: Any] {
         ["projectId": "p1", "action": "commit", "message": "m", "push": true, "expectedBranch": "main", "expectedHead": head]
     }
 
-    private func pushTries(_ message: String) async -> [FakeLink.Request] {
+    private func pushTries(_ message: String, code: String? = "git", heads: [String] = ["a1", "b2"], staged: Bool = false) async -> [FakeLink.Request] {
         let link = await connect()
         model.gitResumes = true
-        link.answer("project.gitAction", .failure(LinkError.Desktop(message: message, code: "git", retryAfter: nil)))
-        for head in ["a1", "b2"] { _ = try? await model.gitAction(commit(head)) }
+        link.answer("project.gitAction", .failure(LinkError.Desktop(message: message, code: code, retryAfter: nil)))
+        for head in heads { _ = try? await model.gitAction(commit(head), staged: staged) }
         return link.requests("project.gitAction")
     }
 
@@ -148,9 +160,26 @@ final class CloudReviewAppTests: XCTestCase {
     }
 
     func testARefusalForAMovedRepositoryEndsTheCommand() async {
-        let sent = await pushTries("The repository changed: it is on another branch or commit now.")
+        let sent = await pushTries("Any words", code: "repository_changed")
         XCTAssertNotEqual(sent.first?.commandId, sent.last?.commandId)
         XCTAssertEqual(sent.map { $0.params["expectedHead"] as? String }, ["a1", "b2"])
+    }
+
+    func testARefusalForAMovedRepositoryIsKnownByItsWordsWithoutACode() async {
+        let sent = await pushTries("The repository changed: it is on another branch or commit now.", code: nil)
+        XCTAssertNotEqual(sent.first?.commandId, sent.last?.commandId)
+    }
+
+    /// A lost answer, then new files staged: the same words again are a new commit, not the old one's success.
+    func testNewlyStagedFilesAfterTheCommitMovedMakeANewCommand() async {
+        let sent = await pushTries("Desktop did not finish", code: "timeout", staged: true)
+        XCTAssertNotEqual(sent.first?.commandId, sent.last?.commandId)
+        XCTAssertEqual(sent.map { $0.params["expectedHead"] as? String }, ["a1", "b2"])
+    }
+
+    func testStagedFilesOnTheSameCommitKeepTheCommand() async {
+        let sent = await pushTries("Desktop did not finish", code: "timeout", heads: ["a1", "a1"], staged: true)
+        XCTAssertEqual(sent.first?.commandId, sent.last?.commandId)
     }
 
     // MARK: Archiving (I5)

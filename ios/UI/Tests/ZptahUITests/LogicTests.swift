@@ -2,8 +2,8 @@ import XCTest
 @testable import ZptahUI
 
 final class ApprovalPolicyTests: XCTestCase {
-    private func request(_ kind: ApprovalRequest.Kind, _ risk: ApprovalRequest.Risk?, desktopOnly: Bool = false) -> ApprovalRequest {
-        ApprovalRequest(id: "1", chat: ChatRef(.mono, id: "m", title: "Pixel"), asker: "Pixel", kind: kind, risk: risk, title: "t", summary: "s", detail: "d", desktopOnly: desktopOnly, at: nil)
+    private func request(_ kind: ApprovalRequest.Kind, _ risk: ApprovalRequest.Risk?, desktopOnly: Bool = false, canRemember: Bool = true) -> ApprovalRequest {
+        ApprovalRequest(id: "1", chat: ChatRef(.mono, id: "m", title: "Pixel"), asker: "Pixel", kind: kind, risk: risk, title: "t", summary: "s", detail: "d", desktopOnly: desktopOnly, canRemember: canRemember, at: nil)
     }
 
     private func answers(_ request: ApprovalRequest, canControl: Bool = true, always: Bool = true) -> [ApprovalPolicy.Answer] {
@@ -16,10 +16,14 @@ final class ApprovalPolicyTests: XCTestCase {
         }
     }
 
-    func testAlwaysAllowIsForLowRiskFileEditsOnly() {
-        XCTAssertEqual(answers(request(.editFiles, .low)), [.deny, .allowOnce, .allowForSession])
+    func testAlwaysAllowIsTheComputersOfferNotTheRiskLevel() {
+        for risk in [ApprovalRequest.Risk.low, .medium, .high, nil] {
+            XCTAssertEqual(answers(request(.editFiles, risk)), [.deny, .allowOnce, .allowForSession])
+            // A low level alone offers nothing.
+            XCTAssertEqual(answers(request(.editFiles, risk, canRemember: false)), [.deny, .allowOnce])
+        }
         XCTAssertEqual(answers(request(.editFiles, .low), always: false), [.deny, .allowOnce])
-        for other in [request(.editFiles, .medium), request(.editFiles, .high), request(.editFiles, nil), request(.command, .low), request(.unknown, .low)] {
+        for other in [request(.command, .low), request(.unknown, .low)] {
             XCTAssertEqual(answers(other), [.deny, .allowOnce])
         }
     }

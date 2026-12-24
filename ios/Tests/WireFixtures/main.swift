@@ -71,8 +71,8 @@ if let question = (object("question")["question"] as? [String: Any]).flatMap(Que
     check(question.questions.map(\.multiSelect) == [false, true] && question.questions.allSatisfy(\.allowCustom), "one choice, then several")
     check(question.questions.first?.options.map(\.label) == ["Green", "Blue"], "options in order")
     check(question.questions.first?.options.first?.detail == "Like the logo", "and what each one means")
-    // The desktop leaves the header out (crates/zptah-conversation/src/conversation/mobile.rs).
-    check(question.questions.allSatisfy { $0.header == nil }, "no header yet")
+    // The desktop these samples are from leaves the header out (hhoangg/zptah#348 adds it).
+    check(question.questions.allSatisfy { $0.header == nil }, "no header from this computer")
     check(question.questions.allSatisfy { !$0.id.isEmpty && !$0.prompt.isEmpty }, "ids and prompts")
 } else { check(false, "the question was not read") }
 

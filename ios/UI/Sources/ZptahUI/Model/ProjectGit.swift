@@ -204,9 +204,13 @@ public struct PushQuestion: Equatable, Sendable {
 public struct GitExpectation: Equatable, Sendable {
     public var branch: String
     public var head: String
-    public init(branch: String, head: String) {
+    /// Files were staged when it was confirmed: a commit and push at another commit than its first try then has
+    /// something new to commit, and is a new command.
+    public var staged: Bool
+    public init(branch: String, head: String, staged: Bool = false) {
         self.branch = branch
         self.head = head
+        self.staged = staged
     }
 }
 
@@ -236,6 +240,8 @@ public enum GitFailure: Error, Equatable, Sendable {
     case noGitHubCLI
     case pushOff
     case notRepository
+    /// Another branch or commit than the one confirmed: nothing ran.
+    case moved
     case offline
     /// What git said.
     case other(String)
@@ -243,6 +249,8 @@ public enum GitFailure: Error, Equatable, Sendable {
     public static func from(code: String, message: String) -> GitFailure {
         let text = message.lowercased()
         if code == "forbidden" || code == "denied" { return .pushOff }
+        // The wording is only read from a computer that sends no code.
+        if code == "repository_changed" || code.isEmpty && text.hasPrefix("the repository changed") { return .moved }
         if text.contains("not a git repository") { return .notRepository }
         // Only a missing `gh`: a signed out one says how to sign in, and that is shown as it is.
         if text.contains("github cli (`gh`) is not installed") || text.contains("gh: command not found") { return .noGitHubCLI }
