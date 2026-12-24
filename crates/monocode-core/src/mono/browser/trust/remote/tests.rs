@@ -67,6 +67,7 @@ fn a_device_lists_the_open_card_and_answers_it_with_the_cards_own_choices() {
     assert_eq!(card["id"], id.as_str());
     assert_eq!(card["answerable"], true);
     assert!(card["readOnlyReason"].is_null());
+    assert_eq!(card["risk"], "high");
     assert!(card["allowConversation"].is_string(), "{card}");
     assert!(!card["headline"].as_str().unwrap().is_empty());
     // Another Mono's list never shows it.
@@ -152,6 +153,7 @@ fn a_card_on_a_banking_or_payment_site_is_allowed_only_on_the_computer_whatever_
         let listed = &cards_json(&mono, Lang::En, true)["cards"][0];
         assert_eq!(listed["answerable"], false, "{what}");
         assert_eq!(listed["readOnlyReason"], SITE_ON_THE_COMPUTER, "{what}");
+        assert_eq!(listed["risk"], "payment", "{what}");
         for allow in ["allowOnce", "allowConversation"] {
             assert_eq!(
                 answer(&mono, &id, allow),

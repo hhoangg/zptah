@@ -36,6 +36,7 @@ import {
   CloudStateSchema,
   SessionTargetSchema,
   WatchFrameSchema,
+  RiskSchema,
 } from "./watch.ts";
 
 // Wire types are re-exported here so the WS-T stubs (question.ts, models.ts, session.ts)
@@ -486,6 +487,7 @@ export const BrowserApprovalSchema = z.looseObject({
   deny: z.string(),
   answerable: z.boolean(),
   readOnlyReason: z.string().nullable(),
+  risk: RiskSchema,
 });
 export type BrowserApproval = z.infer<typeof BrowserApprovalSchema>;
 export const BrowserApprovalsResultSchema = z.looseObject({

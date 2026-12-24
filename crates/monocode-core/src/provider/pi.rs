@@ -629,6 +629,8 @@ impl Protocol {
                         detail: v["message"].as_str().unwrap_or("").into(),
                         can_remember: false,
                         can_allow_once: true,
+                        // Only the extension's own words: nothing to judge.
+                        risk: crate::approval_risk::Risk::High,
                     }));
                 } else if matches!(method, "select" | "input" | "editor") {
                     self.question(v["id"].clone(), "pi", v.clone(), &mut events, stdin)?;

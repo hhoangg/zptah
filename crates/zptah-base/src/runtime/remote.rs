@@ -423,6 +423,7 @@ pub(crate) fn question(snapshot: &Value) -> Option<Question> {
         .iter()
         .map(|item| QuestionItem {
             id: item["id"].as_str().unwrap_or("").into(),
+            header: item["header"].as_str().unwrap_or("").into(),
             prompt: item["prompt"].as_str().unwrap_or("").into(),
             multiple: item["multiSelect"] == true,
             allow_custom: item["allowCustom"] == true,
@@ -475,6 +476,8 @@ pub fn approvals(snapshot: &Value) -> Vec<Approval> {
                 // The host snapshot does not list the request's options, and its Cursor, Grok and
                 // Antigravity harnesses fall back to allow-always. A one-time allow cannot be promised.
                 can_allow_once: false,
+                // The host's snapshot has no structured request to judge.
+                risk: monocode_core::approval_risk::Risk::High,
             })
         })
         .collect()

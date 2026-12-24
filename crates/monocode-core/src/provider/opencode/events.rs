@@ -470,7 +470,18 @@ impl State {
                                 form: None,
                             },
                         );
+                        // The patterns of a shell request are not the whole command.
+                        let call = permission["tool"]["callID"].as_str();
+                        let asking = call.and_then(|call| {
+                            self.parts.values().find(|part| part["callID"] == call)
+                        });
+                        let risk = crate::approval_risk::opencode(
+                            permission,
+                            asking.map(|part| &part["state"]["input"]),
+                            &self.protocol.request.cwd,
+                        );
                         events.push(Event::Approval(Approval {
+                            risk,
                             id: ui,
                             title: action.into(),
                             detail: permission.to_string(),
@@ -875,6 +886,15 @@ fn question(ui: &str, raw: &Value, form: bool) -> Question {
             let allow_custom = options.is_empty() || row["custom"].as_bool().unwrap_or(!form);
             QuestionItem {
                 id: id.clone(),
+                header: row["header"]
+                    .as_str()
+                    .filter(|_| {
+                        ["question", "prompt", "title"]
+                            .iter()
+                            .any(|key| row[*key].is_string())
+                    })
+                    .unwrap_or("")
+                    .into(),
                 prompt: row["question"]
                     .as_str()
                     .or_else(|| row["prompt"].as_str())

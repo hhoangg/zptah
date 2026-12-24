@@ -1,6 +1,7 @@
 //! Native provider transports, ported from Monocode's TS adapters.
 //! Blocking work belongs to a worker; never call `run` from a render/input handler.
 use crate::agent::{AccessMode, Approval, Control, Decision, Settings, TurnMetrics};
+use crate::approval_risk::Risk;
 use crate::tool::{ToolCall, ToolState};
 use crate::{process, transcript::snapshot_remainder};
 use serde_json::{json, Value};
@@ -1352,12 +1353,27 @@ impl Protocol {
         } else {
             self.request.kind != Kind::Codex && !file_change
         };
+        let risk = self
+            .approvals
+            .get(&id)
+            .map_or(Risk::High, |(_, kind, request)| {
+                if kind == "claude" {
+                    crate::approval_risk::claude(request, &self.request.cwd)
+                } else {
+                    let item = request["itemId"]
+                        .as_str()
+                        .and_then(|item| self.tools.get(item))
+                        .map(|tool| tool.input.as_str());
+                    crate::approval_risk::codex(kind, request, item, &self.request.cwd)
+                }
+            });
         events.push(Event::Approval(Approval {
             id,
             title,
             detail,
             can_remember,
             can_allow_once: true,
+            risk,
         }));
         Ok(())
     }
@@ -1530,6 +1546,13 @@ impl Protocol {
             tool.input = json!({
                 "path": changes.first().and_then(|c| c["path"].as_str()).unwrap_or("Files"),
                 "paths": changes.iter().filter_map(|c| c["path"].as_str()).collect::<Vec<_>>(),
+                // Read by `approval_risk::codex`.
+                "movePaths": changes.iter().filter_map(|c| {
+                    c["kind"]["move_path"].as_str().or(c["kind"]["movePath"].as_str())
+                }).collect::<Vec<_>>(),
+                "deletes": changes.iter().any(|c| {
+                    c["kind"] == "delete" || c["kind"]["type"] == "delete"
+                }),
             })
             .to_string();
             tool.output = changes
@@ -3774,6 +3797,76 @@ mod tests {
             .unwrap();
         let reply: Value = serde_json::from_slice(&out).unwrap();
         (card.clone(), reply["response"]["response"].clone())
+    }
+    #[test]
+    fn approvals_carry_the_risk_of_what_they_ask() {
+        // A folder that exists on every platform.
+        let dir = tempfile::tempdir().unwrap();
+        let at = |kind| {
+            let mut protocol = protocol(kind);
+            protocol.request.cwd = dir.path().into();
+            protocol
+        };
+        let mut out = Vec::new();
+        let events = at(Kind::Claude)
+            .frame(
+                json!({"type":"control_request","request_id":"p","request":{
+                    "subtype":"can_use_tool","tool_name":"Bash","input":{"command":"touch a"}}}),
+                &mut out,
+            )
+            .unwrap();
+        let [Event::Approval(card)] = events.as_slice() else {
+            panic!("expected an approval, got {events:?}")
+        };
+        assert_eq!(card.risk, Risk::Medium);
+
+        let mut codex = at(Kind::Codex);
+        codex.codex_tool(
+            &json!({"type":"fileChange","id":"edit","status":"inProgress",
+                    "changes":[{"path":"a.rs","diff":"x","kind":{"type":"update"}}]}),
+            false,
+            &mut Vec::new(),
+        );
+        for (request, expected) in [
+            (
+                json!({"id":"a","method":"item/fileChange/requestApproval","params":{"itemId":"edit"}}),
+                Risk::Low,
+            ),
+            (
+                json!({"id":"b","method":"item/commandExecution/requestApproval","params":{"command":"git push","itemId":"c"}}),
+                Risk::High,
+            ),
+        ] {
+            let events = codex.frame(request, &mut out).unwrap();
+            let Some(Event::Approval(card)) = events.first() else {
+                panic!("expected an approval, got {events:?}")
+            };
+            assert_eq!(card.risk, expected);
+        }
+    }
+    #[test]
+    fn claude_question_headers_are_kept() {
+        let mut claude = protocol(Kind::Claude);
+        let events = claude
+            .frame(
+                json!({"type":"control_request","request_id":"q","request":{
+                "subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[
+                    {"header":"Format","question":"Which format?","options":[{"label":"A"}]},
+                    {"header":"Only a header","options":[{"label":"B"}]},
+                ]}}}),
+                &mut Vec::new(),
+            )
+            .unwrap();
+        let question = events
+            .iter()
+            .find_map(|event| match event {
+                Event::Question(question) => Some(question),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(question.items[0].header, "Format");
+        // It already stands in for the question, so it is not said twice.
+        assert_eq!(question.items[1].header, "");
     }
     #[test]
     fn claude_session_approval_never_names_a_settings_file() {

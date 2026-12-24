@@ -817,7 +817,15 @@ impl Protocol {
                             stdin,
                         )?;
                     } else {
+                        let risk = crate::approval_risk::acp(
+                            kind,
+                            tool,
+                            known.map(|call| call.input.as_str()),
+                            known.and_then(|call| call.display.as_ref()),
+                            &self.request.cwd,
+                        );
                         events.push(Event::Approval(Approval {
+                            risk,
                             id,
                             title,
                             detail,

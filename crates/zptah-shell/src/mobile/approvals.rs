@@ -4,6 +4,7 @@
 //! (`PolicyFlags::remote_approvals`): while either is off a device cannot
 //! answer one and sees no approval fields. A request is answered once: the
 //! `(session, requestId)` pair is recorded before the decision is applied.
+use crate::conversation::MobileApproval;
 use crate::shell::Shell;
 use gpui::{App, Context};
 use monocode_core::mobile::{DeviceContext, audit, policy, policy::Failure};
@@ -152,6 +153,10 @@ fn approvals_field(shell: &Shell, session: i64, cx: &App) -> Value {
         .mobile_session_view(session)
         .map(|view| view.read(cx).mobile_approvals(cx))
         .unwrap_or_default();
+    approvals_json(list)
+}
+
+fn approvals_json(list: Vec<MobileApproval>) -> Value {
     Value::Array(
         list.into_iter()
             .map(|a| {
@@ -160,6 +165,7 @@ fn approvals_field(shell: &Shell, session: i64, cx: &App) -> Value {
                     "label": a.label,
                     "detail": a.detail,
                     "truncated": a.truncated,
+                    "risk": a.risk.as_str(),
                 })
             })
             .collect(),
@@ -215,4 +221,32 @@ pub(crate) fn frame_fields(
     cx: &App,
 ) -> Map<String, Value> {
     device_fields(shell, session, device, cx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use monocode_core::approval_risk::Risk;
+
+    #[test]
+    fn a_device_is_told_each_level() {
+        for (risk, name) in [
+            (Risk::Low, "low"),
+            (Risk::Medium, "medium"),
+            (Risk::High, "high"),
+            (Risk::Payment, "payment"),
+        ] {
+            let field = approvals_json(vec![MobileApproval {
+                request_id: "ap-1".into(),
+                label: "Run".into(),
+                detail: "ls".into(),
+                truncated: false,
+                risk,
+            }]);
+            assert_eq!(
+                field,
+                json!([{"requestId":"ap-1","label":"Run","detail":"ls","truncated":false,"risk":name}])
+            );
+        }
+    }
 }

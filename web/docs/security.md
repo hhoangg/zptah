@@ -395,6 +395,20 @@ read and change the browser under these rules, decided on the desktop by compari
   could not read on a checkout page. The card is listed with `answerable: false` and a `readOnlyReason`; an
   Allow is refused with `needs_desktop` and the card stays open on the computer. Limit: an ordinary agent
   tool call (`session.answerApproval`) that happens to spend money is not recognised as a payment.
+- **Risk level** (`risk` on approvals and browser cards: `low`, `medium`, `high`, `payment`). Information
+  for the device's own screens and notifications; the desktop never reads it back and it widens nothing:
+  who may allow what is decided as above, whatever the level. A missing or unknown value is read as `high`.
+  The desktop takes it from structured data (tool name, paths, the parsed command; for browser cards the
+  typed facts), never from text the agent wrote about itself, and picks `high` for what it can not judge
+  (`crates/monocode-core/src/approval_risk.rs`). `low` is only a file edit inside the working directory.
+  `medium` is a command on a known list, or a read, inside it. `high` covers pushing and publishing,
+  discarding Git work, anything outside the directory (links and `..` followed), credentials, files that
+  run code or grant permissions (`.git`, `.claude`, `.github` and the like), substitutions, variables,
+  inline code, PowerShell, MCP and network tools, and every request of a remote host or a Pi extension.
+  `payment` is a browser payment, bank, wallet or crypto step. Limits: a command is judged by its words,
+  so a `medium` one still runs the project's own code (tests, build scripts) and can read files by
+  recursion; paths are resolved when the request arrives, and a shell that changed folder in an earlier
+  command is not seen. Treat `medium` as "look at it", not as safe.
 - **Passwords and codes**: typing into a password, one-time code or recovery code field stays refused, except a value taken
   from the Vault below with `browser_fill_secret`: only into a password or one-time code field, at once on the entry's own
   site and after the owner's approval on the computer anywhere else, without the Mono seeing the value (PR #323, replacing the earlier per-Mono password site list, which is removed).
