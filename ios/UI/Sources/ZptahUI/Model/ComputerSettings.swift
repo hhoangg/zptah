@@ -40,8 +40,10 @@ public struct DeviceAccess: Identifiable, Hashable, Sendable {
     public var form: Form
     public var current: Bool
     public var lastUsed: Date?
+    /// Read only was asked for and the computer has not applied it: it still has Control.
+    public var requestedRead: Bool
 
-    public init(id: String, name: String, fingerprint: String, access: Access, form: Form = .other, current: Bool = false, lastUsed: Date? = nil) {
+    public init(id: String, name: String, fingerprint: String, access: Access, form: Form = .other, current: Bool = false, lastUsed: Date? = nil, requestedRead: Bool = false) {
         self.id = id
         self.name = name
         self.fingerprint = fingerprint
@@ -49,6 +51,7 @@ public struct DeviceAccess: Identifiable, Hashable, Sendable {
         self.form = form
         self.current = current
         self.lastUsed = lastUsed
+        self.requestedRead = requestedRead
     }
 }
 
@@ -124,15 +127,25 @@ public struct UpdateStatus: Equatable, Sendable {
     public var latest: String
     public var available: Bool
     public var running: [RunningSession]
-    /// The update feed could not be read, or the last install failed.
-    public var problem: String?
+    /// Why the last install failed.
+    public var lastFailure: String?
+    /// The update feed could not be read, so `latest` says nothing.
+    public var checkError: String?
+    public var problem: String? { lastFailure ?? checkError }
 
-    public init(current: String, latest: String, available: Bool, running: [RunningSession] = [], problem: String? = nil) {
+    public init(current: String, latest: String, available: Bool, running: [RunningSession] = [], lastFailure: String? = nil, checkError: String? = nil) {
         self.current = current
         self.latest = latest
         self.available = available
         self.running = running
-        self.problem = problem
+        self.lastFailure = lastFailure
+        self.checkError = checkError
+    }
+
+    /// Whether an install that started on version `from` is over: it failed, or the computer runs another one. A
+    /// check that failed says neither.
+    public func ends(updateFrom from: String?) -> Bool {
+        lastFailure != nil || (from.map { current != $0 } ?? false) || (checkError == nil && !available)
     }
 }
 
@@ -238,6 +251,8 @@ public enum ComputerSheet: Identifiable, Hashable, Sendable {
     public var sheet: ComputerSheet?
     public var busy = false
     public var updating = false
+    /// The version the computer had when the install started.
+    public var updatingFrom: String?
     /// Goes up after a change, so the page under a sheet reads again.
     public var revision = 0
     public var bugText = ""
@@ -251,6 +266,7 @@ public enum ComputerSheet: Identifiable, Hashable, Sendable {
         sheet = nil
         busy = false
         updating = false
+        updatingFrom = nil
         bugText = ""
         bugIncludesErrors = true
         bugMono = nil

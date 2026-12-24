@@ -62,10 +62,7 @@ struct AccountSheetView: View {
         case .signOutOthers:
             question(.logout, Tone.warning, Tone.warningFill, "Sign out everywhere else?", "Every other browser and app has to sign in again with a passkey. This phone stays signed in.") {
                 button("Sign them out", .destructive) {
-                    store.accountChange("Signed out everywhere else") { backend in
-                        for client in account.clients ?? [] where !client.current { try await backend.signOut(client: client.id) }
-                        account.clients = try await backend.signedInClients()
-                    }
+                    store.accountChange("Signed out everywhere else") { try await store.signOutOthers($0) }
                 }
                 button("Cancel", .secondary, action: close)
             }
@@ -158,5 +155,19 @@ struct AccountSheetView: View {
         }
         // The link opens an account for whoever has it: not in the app switcher's picture.
         .coversWhenInactive { true }
+    }
+}
+
+extension AppStore {
+    /// "Everywhere else" is the list as it is now, not as the page read it: each one is tried, then it is read again
+    /// and what is left is said.
+    func signOutOthers(_ backend: any PreferencesBackend) async throws {
+        for client in try await backend.signedInClients() where !client.current {
+            // One that did not work shows in the list that is read next.
+            try? await backend.signOut(client: client.id)
+        }
+        account.clients = try await backend.signedInClients()
+        let left = account.clients?.filter { !$0.current }.count ?? 0
+        if left > 0 { throw BackendError(left == 1 ? "1 other sign-in is still there. Try again." : "\(left) other sign-ins are still there. Try again.") }
     }
 }

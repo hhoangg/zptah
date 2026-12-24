@@ -46,7 +46,6 @@ final class LinkBackend: Backend {
             .store(in: &updates)
         model.accountData.onClear("vault") { [weak store] in store?.vault.wipe() }
         model.accountData.onClear("computer settings") { [weak store] in
-            SessionDefault.clear()
             store?.computerSettings.wipe()
             store?.terminal.wipe()
             store?.cloud.wipe()
@@ -297,7 +296,8 @@ final class LinkBackend: Backend {
     /// What the computer refused, with its code. A lost answer is `timeout` whether the wait or the connection ended.
     static func refusal(_ error: Error) -> Error {
         switch error {
-        case LinkError.Desktop(_, let code, _) where code == "timeout": SendRefused(code: "timeout", message: "The computer did not answer. It may have done this.")
+        case LinkError.Desktop(let message, let code, _) where code == "timeout" || message == CommandIds.notAnsweredYet:
+            SendRefused(code: "timeout", message: "The computer did not answer. It may have done this.")
         case LinkError.SessionEnded: SendRefused(code: "timeout", message: "The connection was lost before the computer answered. It may have done this.")
         case LinkError.Desktop(let message, let code, _): SendRefused(code: code ?? "", message: message)
         default: error

@@ -146,16 +146,21 @@ final class ReviewFixAppTests: XCTestCase {
 
     // MARK: The vault's calls (M1, M2)
 
-    func testAFailedSaveLeavesNoCommandId() async throws {
+    /// The computer has a receipt for `vault.add` (hhoangg/zptah#347), so only that call carries an id, the same one
+    /// until it is answered.
+    func testOnlyASaveOfANewEntryKeepsItsCommandId() async throws {
         let link = await connect()
         let backend = LinkBackend(model: model)
         defer { backend.close() }
         link.answer("vault.add", lost())
         link.answer("vault.update", refused("timeout"))
         let draft = VaultDraft(name: "New", value: "not-a-real-value")
-        _ = try? await backend.addVaultEntry(draft)
+        for _ in 0..<2 { _ = try? await backend.addVaultEntry(draft) }
         _ = try? await backend.updateVaultEntry(entry, to: VaultDraft(entry))
-        XCTAssertEqual(link.requests("vault.add").map(\.commandId), [nil])
+        let adds = link.requests("vault.add").map(\.commandId)
+        XCTAssertEqual(adds.count, 2)
+        XCTAssertNotNil(adds[0])
+        XCTAssertEqual(adds[0], adds[1])
         XCTAssertEqual(link.requests("vault.update").map(\.commandId), [nil])
     }
 

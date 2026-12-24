@@ -13,7 +13,7 @@ public extension Wire {
             return CloudInstance(
                 kind: kind, instance: instance, name: string(item["displayName"]) ?? instance, state: state(item["state"]),
                 lastUsedAt: date(item["lastUsedAt"]), sessions: sessions, pricePerHour: number(item["costEstimatePerHour"]),
-                stopRequested: ["stopping", "takingLong"].contains(string(item["stopReport"]) ?? "")
+                stopReport: string(item["stopReport"]).flatMap(StopReport.init)
             )
         }
         return CloudList(instances: instances, others: Int(number(json["otherCount"]) ?? 0), loading: json["loading"] as? Bool == true)
@@ -69,7 +69,8 @@ public extension Wire {
             let codespace = item["codespace"] as? Object ?? [:]
             return .init(id: id, name: string(item["name"]) ?? "Project", backend: backend, machine: string(codespace["machine"]) ?? "",
                          idleMinutes: Int(number(codespace["idleTimeoutMinutes"]) ?? 30), branch: string(codespace["baseRef"]) ?? "",
-                         devcontainer: string(codespace["devcontainerPath"]) ?? "", account: string(item["dockerAccount"]))
+                         devcontainer: string(codespace["devcontainerPath"]) ?? "", account: string(item["dockerAccount"]),
+                         sandboxConfigured: item["sandboxConfigured"] as? Bool ?? true)
         }
         let accounts = objects(json["dockerAccounts"]).compactMap { item -> CloudSettingsInfo.Account? in
             guard let id = string(item["id"]) else { return nil }
@@ -98,10 +99,17 @@ public extension Wire {
             return params
         case .copyInstructions(let on):
             return ["copyInstructions": on]
-        case .project(let project):
-            var codespace: Object = ["baseRef": project.branch, "devcontainerPath": project.devcontainer, "idleTimeoutMinutes": project.idleMinutes]
-            codespace["machine"] = project.machine.isEmpty ? NSNull() : project.machine
-            return ["projectId": project.id, "defaultBackend": project.backend, "dockerAccount": project.account ?? NSNull() as Any, "codespace": codespace]
+        case .project(let project, let old):
+            var params: Object = ["projectId": project.id]
+            if project.backend != old.backend { params["defaultBackend"] = project.backend }
+            if project.account != old.account { params["dockerAccount"] = project.account ?? NSNull() as Any }
+            var codespace: Object = [:]
+            if project.branch != old.branch { codespace["baseRef"] = project.branch }
+            if project.devcontainer != old.devcontainer { codespace["devcontainerPath"] = project.devcontainer }
+            if project.idleMinutes != old.idleMinutes { codespace["idleTimeoutMinutes"] = project.idleMinutes }
+            if project.machine != old.machine { codespace["machine"] = project.machine.isEmpty ? NSNull() : project.machine as Any }
+            if !codespace.isEmpty { params["codespace"] = codespace }
+            return params
         }
     }
 
@@ -113,7 +121,7 @@ public extension Wire {
         return RemovalPlan(
             id: id, accountId: account, name: string(json["dockerId"]) ?? "this account",
             projects: (json["projects"] as? [String] ?? []).map { names[$0] ?? $0 },
-            live: objects(json["live"]).compactMap { string($0["name"]) }, warning: warning
+            live: objects(json["live"]).compactMap { string($0["name"]) }, warning: warning, lines: json["lines"] as? [String] ?? []
         )
     }
 }

@@ -21,6 +21,8 @@ final class AccountData {
 
 /// The command id of every call that did not succeed, so the user's retry of the same call carries the same id and the
 /// computer answers it from its receipts instead of running it twice (`Mutator` in web/app/src/data/mutations.ts).
+/// A stop is the one exception: repeating it is harmless and an old receipt would leave the instance billing, so every
+/// confirmed stop is a new command.
 @MainActor
 final class CommandIds {
     struct Command: Equatable {
@@ -30,33 +32,48 @@ final class CommandIds {
 
     /// The oldest go first; a retry comes soon or not at all.
     static let limit = 64
-    private var ids: [(key: String, id: String)] = []
-    private var cloud: Set<String> = []
+    private var ids: [(key: String, id: String, method: String)] = []
+    /// A call's parameters can carry a typed secret (`vault.add`): only a digest under a key of this run is held.
+    private let salt = SymmetricKey(size: .bits256)
 
-    /// The held id of this very call, or a new one. `params` must be written with sorted keys.
-    func command(desktopId: String, method: String, params: String) -> Command {
-        let key = SHA256.hash(data: Data([desktopId, method, params].joined(separator: "\u{0}").utf8)).map { String(format: "%02x", $0) }.joined()
-        if method.hasPrefix("cloud.") { cloud.insert(key) }
+    /// The held id of this very call, or a new one. `params` must be written with sorted keys. `tag` names the action
+    /// inside a method, for `forgetCommits`.
+    func command(desktopId: String, method: String, params: String, tag: String? = nil) -> Command {
+        let text = Data([desktopId, method, params].joined(separator: "\u{0}").utf8)
+        let key = HMAC<SHA256>.authenticationCode(for: text, using: salt).map { String(format: "%02x", $0) }.joined()
+        let fresh = { UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
+        if method == "cloud.stop" {
+            // What was asked to run before this stop is an older decision: asked again, it is a new one. A move is
+            // not: it makes an instance, and only its own answer ends it.
+            ids.removeAll { Self.wakes.contains($0.method) }
+            return Command(id: fresh(), key: key)
+        }
         if let held = ids.first(where: { $0.key == key }) { return Command(id: held.id, key: key) }
-        let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        ids.append((key, id))
+        let id = fresh()
+        ids.append((key, id, tag.map { "\(method)#\($0)" } ?? method))
         if ids.count > Self.limit { ids.removeFirst(ids.count - Self.limit) }
         return Command(id: id, key: key)
     }
 
+    /// The cloud calls that only bring an existing instance up or keep it up.
+    private static let wakes: Set<String> = ["cloud.resume", "cloud.retryStart", "cloud.keepRunning"]
+
     /// A cloud call that got through changes what the instance does, so an older one whose answer was lost is not the
-    /// same decision any more: repeating its id would return the old answer and, for a stop, leave the instance billing.
-    func succeeded(_ command: Command) {
-        ids.removeAll { $0.key == command.key || (cloud.contains(command.key) && cloud.contains($0.key)) }
+    /// same decision any more: repeating its id would return the old answer. A move keeps its id (see above).
+    func succeeded(_ command: Command, method: String = "") {
+        let cloud = method.hasPrefix("cloud.")
+        ids.removeAll { $0.key == command.key || (cloud && Self.wakes.contains($0.method)) }
     }
-    func clear() { ids = []; cloud = [] }
+    /// The tree moved on (staged, synced, a pull request): a commit held from before is not the same commit any more.
+    func forgetCommits() { ids.removeAll { $0.method == "project.gitAction#commit" } }
+    func clear() { ids = [] }
 
     /// The computer's sentence for a call it has not answered in time. The call goes on there.
     nonisolated static let notAnsweredYet = "Desktop did not answer"
 
     /// A reply arrived. With `pending` the computer is still at it, and the id is what asks it again.
-    func answered(_ command: Command, reply: [String: Any]) {
-        if reply["pending"] as? Bool != true { succeeded(command) }
+    func answered(_ command: Command, method: String = "", reply: [String: Any]) {
+        if reply["pending"] as? Bool != true { succeeded(command, method: method) }
     }
 
     /// The computer refused. It keeps how a `project.gitAction` ended under its id, a failure too, so trying again has

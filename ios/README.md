@@ -199,8 +199,15 @@ Extension; the action handling stays as it is.
   listed) can ask again: it gets a new device key and registers anew. Its pins stay.
 - A command that changes something keeps its id while its answer is missing (`CommandIds`), so the user's retry of the
   same call is answered from the desktop's receipts and does not run twice. The app calls it "may have been sent" then.
-  No `vault.*` call keeps one: the desktop has no receipts for the vault, and the phone holds no hash of a secret.
+  Only an HMAC under a key of this run is held for the parameters. Of the vault only `vault.add` keeps one (the desktop
+  has a receipt for it since hhoangg/zptah#347); no other `vault.*` call does.
+- `cloud.stop` is the exception: every confirmed Stop gets a new id, since a repeated stop is harmless and the old
+  answer to it is not. It also drops the ids held for resume, retry and keep running (not for a move, which creates an
+  instance), so asking those again afterwards is a new decision.
 - A Git action that the desktop answers with `pending` is asked again under the same command id until there is a result.
+  A desktop that sends `detached` in `project.git` also resumes a failed commit and push at the push under that id,
+  until a stage, sync or pull request succeeds or it says "The commit was already made". An older desktop keeps a
+  failure under its id, so a new one is used. With no branch checked out, nothing that pushes is offered.
   Before a push is asked about and again before it is sent, the branch is read; a changed branch, remote or commit count
   is asked about again. A short gap stays: closing it needs the desktop to take the expected branch and refuse another.
 - The vault's clearing rules live in `AppStore` and `VaultState`, not in views.
@@ -212,8 +219,9 @@ Extension; the action handling stays as it is.
 - A Keychain read that fails is an error, never "no pin" or "no key", and a pin that cannot be saved is not trusted
   (`App/Sources/PhoneSecrets.swift`).
 - Cloud calls that can bill (start, resume, retry, keep running, move) come from one tap that says so, and nothing
-  repeats them. A cloud call that got through drops the ids held for earlier cloud calls, so a stop made after a resume
-  is never answered from an old receipt. The desktop reports no progress while a session moves to the cloud.
+  repeats them. The desktop reports no progress while a session moves to the cloud.
+- The app never says an instance is stopped, archived or not billing unless the computer reported it after the action.
+  Until then it says "requested", reads again (about every 7 s for 150 s) and then says "not known, check again".
 - The terminal (part 4.5) is in the sample app only: opening one needs a passkey ticket, which the app cannot get.
 - The app only sends the methods in `core/src/methods.rs`; the desktop still enforces grants (read vs control),
   so a read-only device sees the composer and the answer buttons disabled and gets `read_only` if it tries.

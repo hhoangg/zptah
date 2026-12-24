@@ -31,17 +31,20 @@ public struct SignInScreen: View {
     let lastAccount: String?
     /// Says where accounts are made and recovered when this app cannot.
     let note: String?
+    /// What the sign-out that led here could not do.
+    let notice: String?
     let signIn: () -> Void
     let createAccount: () -> Void
     let recover: () -> Void
     let settings: (() -> Void)?
 
-    public init(busy: Bool = false, signedOut: Bool = false, lastAccount: String? = nil, note: String? = nil,
+    public init(busy: Bool = false, signedOut: Bool = false, lastAccount: String? = nil, note: String? = nil, notice: String? = nil,
                 signIn: @escaping () -> Void, createAccount: @escaping () -> Void, recover: @escaping () -> Void, settings: (() -> Void)? = nil) {
         self.busy = busy
         self.signedOut = signedOut
         self.lastAccount = lastAccount
         self.note = note
+        self.notice = notice
         self.signIn = signIn
         self.createAccount = createAccount
         self.recover = recover
@@ -74,6 +77,7 @@ public struct SignInScreen: View {
                 }
                 .padding(.top, 40)
             }
+            if let notice { Banner(icon: .warning, title: "Not all of it is done", subtitle: notice, style: .warning).padding(.top, 14) }
             if let note { FootNote(note).padding(.top, 14).padding(.horizontal, 4) }
         } buttons: {
             WideButton(label: busy ? "Signing in…" : "Sign in with passkey", icon: .fingerprint, disabled: busy, action: signIn)

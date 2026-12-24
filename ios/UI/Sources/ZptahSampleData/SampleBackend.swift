@@ -45,6 +45,11 @@ public final class SampleBackend: Backend {
     var sampleInvites = Samples.invites
     var sampleAlerts = Samples.alerts
     var sampleStays = true
+    /// The computer takes the request and does not archive, as it does with a shared instance.
+    var sampleArchiveRefused = false
+    /// Sign-ins the server does not end.
+    var sampleStuckClients: Set<String> = []
+    var cloudReads = 0
     var sampleSelection = PhoneSelection.sample
     var sampleCloud = CloudList(instances: [
         CloudInstance(kind: "sandbox", instance: "notes", name: "sandbox-notes", state: .available, lastUsedAt: Samples.ago(minutes: 5),

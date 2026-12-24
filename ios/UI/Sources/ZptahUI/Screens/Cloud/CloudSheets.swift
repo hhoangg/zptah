@@ -25,13 +25,14 @@ struct CloudSheetView: View {
 
     static func height(_ sheet: CloudSheet) -> CGFloat {
         switch sheet {
-        case .stop(let instance): instance.sessions.isEmpty ? 430 : 512
-        case .stopSession: 430
+        case .stop(let instance): instance.sessions.isEmpty ? 430 : 446 + 66 * CGFloat(min(instance.sessions.count, 4))
+        case .stopSession: 578
+        case .retry: 430
         case .resume(let instance): instance.price == nil ? 434 : 472
         case .move: 592
         case .moveBack: 592
         case .cancelMove: 442
-        case .remove(let plan): plan.live.isEmpty ? 503 : 632
+        case .remove(let plan): min(760, (plan.live.isEmpty ? 440 : 560) + 66 * CGFloat(plan.lines.count))
         case .notice: 520
         }
     }
@@ -39,32 +40,27 @@ struct CloudSheetView: View {
     var body: some View {
         switch sheet {
         case .stop(let instance):
-            confirm(.stop, Tone.warning, Tone.warningFill, "Stop \(instance.name)?", "Billing stops. Files stay, and sending a message wakes it again.") {
-                if let session = instance.sessions.first(where: \.busy) ?? instance.sessions.first {
-                    facts { ListRow(icon: .terminal, title: session.title, subtitle: session.busy ? "Still working, it will be interrupted" : "Runs on this instance", trailing: .none) }
+            stopQuestion(title: "Stop \(instance.name)?", session: nil, id: instance.id, instance: instance)
+        case .stopSession(let session, let id):
+            // Who shares the instance is read before anything is asked about it.
+            let found = state.list?.instances.first { $0.id == id || $0.sessions.contains { $0.id == session } }
+            stopQuestion(title: "Stop the instance?", session: session, id: found?.id ?? id, instance: found)
+                .task {
+                    await store.readCloud()
+                    loaded = true
                 }
-            } buttons: {
-                button("Stop instance", .destructive) {
-                    store.cloudChange { backend in
-                        let warning = try await backend.stop(instance: instance)
-                        close()
-                        store.toast = warning ?? "Stop requested"
-                    }
-                }
-                button("Keep it running", .secondary, action: close)
-            }
-        case .stopSession(let session):
-            confirm(.stop, Tone.warning, Tone.warningFill, "Stop the instance?", "Billing stops. Files stay, and sending a message wakes it again.") {
+        case .retry(let session):
+            confirm(.play, Tone.accent, Tone.accentFill, "Retry the start?", "It starts the instance, which bills while it runs.") {
                 EmptyView()
             } buttons: {
-                button("Stop instance", .destructive) {
+                button("Retry and start billing", .primary) {
                     store.cloudChange { backend in
-                        try await backend.stop(session: session)
+                        try await backend.retryStart(session: session)
                         close()
-                        store.toast = "Stop requested"
+                        store.toast = "Retry requested"
                     }
                 }
-                button("Keep it running", .secondary, action: close)
+                button("Cancel", .secondary, action: close)
             }
         case .resume(let instance):
             confirm(.play, Tone.accent, Tone.accentFill, "Resume \(instance.name)?", "A running instance is billable until it stops.") {
@@ -72,7 +68,11 @@ struct CloudSheetView: View {
             } buttons: {
                 button("Resume and start billing", .primary) {
                     guard let session = instance.resumeSession else { return }
-                    store.cloudChange { try await $0.resume(session: session.id); close() }
+                    store.cloudChange { backend in
+                        try await store.asked(.resume, instance.id) { try await backend.resume(session: session.id); return nil }
+                        close()
+                        store.toast = "Resume requested"
+                    }
                 }
                 button("Cancel", .secondary, action: close)
             }
@@ -139,9 +139,11 @@ struct CloudSheetView: View {
             }
         case .remove(let plan):
             let count = plan.projects.count
-            let message = count == 0 ? "No project uses it."
+            // The computer's own words for everything the removal does; an older one that sends none gets these.
+            let message = !plan.lines.isEmpty ? plan.lines.map(HiddenText.name).joined(separator: "\n\n")
+                : count == 0 ? "No project uses it."
                 : "\(count) \(count == 1 ? "project goes" : "projects go") back to no Docker account: \(plan.projects.formatted(.list(type: .and)))."
-            confirm(.cloudOff, Tone.danger, Tone.dangerFill, "Remove \(plan.name)?", message) {
+            confirm(.cloudOff, Tone.danger, Tone.dangerFill, "Remove \(plan.name)?", message, alignment: plan.lines.isEmpty ? .center : .leading) {
                 if !plan.live.isEmpty {
                     let many = plan.live.count > 1
                     facts {
@@ -151,7 +153,7 @@ struct CloudSheetView: View {
                         SwitchRow(icon: .trash, title: many ? "Delete those sandboxes too" : "Delete that sandbox too", subtitle: "It cannot be undone", isOn: $deleteToo)
                     }
                 }
-                if let warning = plan.warning { FootNote(warning).padding(.top, 10) }
+                if plan.lines.isEmpty, let warning = plan.warning { FootNote(warning).padding(.top, 10) }
             } buttons: {
                 button("Remove account", .destructive) {
                     let delete = deleteToo
@@ -182,13 +184,47 @@ struct CloudSheetView: View {
         }
     }
 
+    /// `session` is set when the chat asked; `instance` is missing when it could not be read.
+    private func stopQuestion(title: String, session: String?, id: String?, instance: CloudInstance?) -> some View {
+        let sessions = instance?.sessions ?? []
+        let shared = sessions.count > 1 ? "\(sessions.count) sessions share this instance. " : ""
+        return confirm(.stop, Tone.warning, Tone.warningFill, title, "\(shared)Billing stops once it has stopped. Files stay, and sending a message wakes it again.") {
+            if !sessions.isEmpty {
+                facts {
+                    ForEach(sessions) { session in
+                        if session.id != sessions.first?.id { RowDivider() }
+                        ListRow(icon: .terminal, title: session.title, subtitle: session.busy ? "Busy, it will be interrupted" : "Not working now", trailing: .none)
+                    }
+                }
+            } else if session != nil, instance == nil {
+                if loaded {
+                    Banner(icon: .warning, title: "Could not check who shares it", subtitle: "Other sessions may be working on it and be interrupted.", style: .warning)
+                        .padding(.top, 20)
+                } else {
+                    HStack(spacing: 8) { Spinner(size: 16); Text("Checking who shares it").type(.meta, Tone.muted) }.padding(.top, 20)
+                }
+            }
+        } buttons: {
+            button("Stop instance", .destructive, disabled: session != nil && instance == nil && !loaded) {
+                store.cloudChange { backend in
+                    let warning = try await store.asked(.stop, id) {
+                        if let instance { try await backend.stop(instance: instance) } else { try await backend.stop(session: session ?? "") }
+                    }
+                    close()
+                    store.toast = warning ?? "Stop requested"
+                }
+            }
+            button("Keep it running", .secondary, action: close)
+        }
+    }
+
     private func facts<Rows: View>(@ViewBuilder _ rows: () -> Rows) -> some View {
         VStack(spacing: 0) { rows() }.modifier(Grouped(fill: Tone.raised)).padding(.top, 20)
     }
 
-    private func confirm<Extra: View, Buttons: View>(_ icon: IconName, _ color: Color, _ fill: Color, _ title: String, _ message: String,
+    private func confirm<Extra: View, Buttons: View>(_ icon: IconName, _ color: Color, _ fill: Color, _ title: String, _ message: String, alignment: TextAlignment = .center,
                                                      @ViewBuilder extra: () -> Extra, @ViewBuilder buttons: () -> Buttons) -> some View {
-        ConfirmSheet(icon: icon, color: color, fill: fill, title: title, message: message, extra: extra, buttons: buttons)
+        ConfirmSheet(icon: icon, color: color, fill: fill, title: title, message: message, messageAlignment: alignment, extra: extra, buttons: buttons)
     }
 
     private func button(_ label: String, _ variant: PillButtonStyle.Variant, disabled: Bool = false, action: @escaping () -> Void) -> some View {

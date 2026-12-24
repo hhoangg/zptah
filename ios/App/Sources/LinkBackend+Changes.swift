@@ -11,7 +11,9 @@ extension LinkBackend: ChangesBackend {
     }
 
     func projectGit(_ ref: ProjectRef) async throws -> GitStatus {
-        Wire.gitStatus(try await readCall("project.git", Wire.projectParams(ref)))
+        let reply = try await readCall("project.git", Wire.projectParams(ref))
+        model.gitResumes = reply["detached"] != nil
+        return Wire.gitStatus(reply)
     }
 
     func gitAction(_ ref: ProjectRef, _ action: GitAction) async throws -> GitReply {
