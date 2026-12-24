@@ -11,7 +11,7 @@ public struct SharedState {
     }
 
     private enum Key {
-        static let signedIn = "shared.signedIn", control = "shared.control", hideWhileLocked = "shared.hideWhileLocked"
+        static let signedIn = "shared.signedIn", control = "shared.control", hideWhileLocked = "shared.hideWhileLocked", showActivities = "shared.showActivities"
         /// Everything `clear()` removes. A part that keeps something else here adds its key.
         static let all = [signedIn, control]
     }
@@ -34,6 +34,12 @@ public struct SharedState {
     public var hideWhileLocked: Bool {
         get { defaults.object(forKey: Key.hideWhileLocked) as? Bool ?? true }
         nonmutating set { defaults.set(newValue, forKey: Key.hideWhileLocked) }
+    }
+
+    /// Live Activities for turns started on this phone (S288): on until the user turns it off.
+    public var showActivities: Bool {
+        get { defaults.object(forKey: Key.showActivities) as? Bool ?? true }
+        nonmutating set { defaults.set(newValue, forKey: Key.showActivities) }
     }
 
     public func clear() { for key in Key.all { defaults.removeObject(forKey: key) } }

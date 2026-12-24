@@ -177,6 +177,76 @@ final class AppModelTests: XCTestCase {
 
     // MARK: The account (I5)
 
+    func testTheExtensionsGetASignInOnlyWhileSignedInAndOnlyPinnedComputers() async throws {
+        let tickets = MemoryTickets()
+        let folder = SharedFolder(url: FileManager.default.temporaryDirectory.appendingPathComponent("mirror-\(UUID().uuidString)"))
+        model.mirror = ExtensionMirror(tickets: tickets, folder: folder)
+        await model.loadDesktops()
+        await connect("A")
+        model.shareWithExtensions()
+        let ticket = try XCTUnwrap(tickets.ticket)
+        XCTAssertEqual(ticket.userId, "u1")
+        XCTAssertEqual(ticket.cookie, "cookie-1")
+        XCTAssertEqual(ticket.computers.map(\.id), ["A"], "B was never opened, so its key is not pinned")
+        try folder.write(["x": "y"], to: "widgets.json")
+        await model.signOut()
+        XCTAssertNil(tickets.ticket)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.url.path))
+        // A late call finds nothing to hand over.
+        model.shareWithExtensions()
+        XCTAssertNil(tickets.ticket)
+    }
+
+    func testAnEndedSessionAlsoTakesTheSignInFromTheExtensions() async throws {
+        let tickets = MemoryTickets()
+        model.mirror = ExtensionMirror(tickets: tickets, folder: nil)
+        await model.loadDesktops()
+        await connect("A")
+        model.shareWithExtensions()
+        XCTAssertNotNil(tickets.ticket)
+        model.sessionLost()
+        XCTAssertNil(tickets.ticket)
+    }
+
+    func testWidgetsGetNamesAndCountsButNoMessageTextAndSigningOutTakesThem() async throws {
+        let folder = SharedFolder(url: FileManager.default.temporaryDirectory.appendingPathComponent("widgets-\(UUID().uuidString)"))
+        model.mirror = ExtensionMirror(tickets: MemoryTickets(), folder: folder)
+        var redraws = 0
+        model.mirror.redraw = { redraws += 1 }
+        let json = ##"{"projects":[{"id":"p","name":"storefront"}],"monos":[{"id":"m","name":"Pixel","status":"needs-you","lastMessage":"secret words","mascot":"ghost","color":"#F4BF25"}],"sessions":[{"id":"s","title":"Fix login","projectId":"p","busy":true},{"id":"t","title":"Pay","projectId":"p","waiting":"approval","preview":"approval words","lastMessage":"secret words"}]}"##
+        let reading = WidgetReading.computer(id: "A", name: "Mac", online: true, savedAt: Date(), json: json)
+        XCTAssertEqual(reading.running, 1)
+        XCTAssertEqual(reading.waiting, 2)
+        XCTAssertEqual(reading.monos.first?.color, 0xF4BF25)
+        await model.loadDesktops()
+        await connect("A")
+        model.mirror.publish(paired: [WidgetPaired(id: "A", name: "Mac")], reading: reading, offline: nil)
+        let written = try String(contentsOf: folder.url.appendingPathComponent(WidgetStore.stateFile), encoding: .utf8)
+        XCTAssertTrue(written.contains("Fix login"))
+        XCTAssertFalse(written.contains("secret words"))
+        XCTAssertFalse(written.contains("approval words"))
+        // The same reading a moment later is not written again.
+        let before = redraws
+        var again = reading
+        again.savedAt = reading.savedAt.addingTimeInterval(20)
+        model.mirror.publish(paired: [WidgetPaired(id: "A", name: "Mac")], reading: again, offline: nil)
+        XCTAssertEqual(redraws, before)
+        await model.signOut()
+        XCTAssertNil(WidgetStore(folder: folder).state())
+        XCTAssertGreaterThan(redraws, before)
+        model.publishWidgets()
+        XCTAssertNil(WidgetStore(folder: folder).state(), "a late call wrote for a signed-out phone")
+    }
+
+    func testAWidgetLinkOnlyOpensAPage() async {
+        model.handle(url: URL(string: "zptah://inbox")!)
+        XCTAssertEqual(model.pendingScreen, .inbox)
+        model.pendingScreen = nil
+        model.handle(url: URL(string: "zptah://inbox/allow")!)
+        XCTAssertNil(model.pendingScreen)
+        XCTAssertTrue(links.flatMap { $0.requests("session.answerApproval") }.isEmpty)
+    }
+
     func testSigningOutLeavesNothingOfTheAccountAndTheNextOneIsItsOwnDevice() async throws {
         await model.loadDesktops()
         let link = await connect("A")

@@ -150,12 +150,40 @@ impl LinkClient {
     }
 }
 
-#[uniffi::export(async_runtime = "tokio")]
+#[uniffi::export]
 impl LinkClient {
     #[uniffi::constructor]
     pub fn connect(
         config: LinkConfig,
         listener: Arc<dyn LinkListener>,
+    ) -> Result<Arc<Self>, LinkError> {
+        Self::connect_on(config, listener, APP_CHANNEL)
+    }
+
+    /// The link of the share extension. It runs next to the app's link of the same device, so it takes a channel of
+    /// its own, as each browser tab of the web app does.
+    #[uniffi::constructor]
+    pub fn connect_beside(
+        config: LinkConfig,
+        listener: Arc<dyn LinkListener>,
+    ) -> Result<Arc<Self>, LinkError> {
+        Self::connect_on(config, listener, beside_channel(rand::random()))
+    }
+}
+
+/// The channel of the app itself.
+const APP_CHANNEL: u16 = 1;
+
+/// Never the app's, and below 0x8000, which the relay keeps for linked computers.
+fn beside_channel(random: u16) -> u16 {
+    (random % 0x7ffe) + 2
+}
+
+impl LinkClient {
+    fn connect_on(
+        config: LinkConfig,
+        listener: Arc<dyn LinkListener>,
+        channel: u16,
     ) -> Result<Arc<Self>, LinkError> {
         client::relay_url(&config.base_url, &config.desktop_id, &config.device_id)
             .map_err(|detail| LinkError::Invalid { detail })?;
@@ -168,7 +196,7 @@ impl LinkClient {
             base_url: config.base_url,
             desktop_id: config.desktop_id.to_lowercase(),
             device_id: config.device_id.to_lowercase(),
-            channel: 1,
+            channel,
             desktop_public_key: config.desktop_public_key,
             device_private_key: Zeroizing::new(config.device_private_key),
             device_name: config.device_name,
@@ -178,7 +206,10 @@ impl LinkClient {
         };
         Ok(Self::start(config, listener))
     }
+}
 
+#[uniffi::export(async_runtime = "tokio")]
+impl LinkClient {
     /// Sends one request; resolves with the `result` JSON. `command_id` repeats an earlier try whose answer was lost.
     pub async fn request(
         &self,
@@ -531,4 +562,18 @@ pub fn allowed_methods() -> Vec<String> {
         .filter(|m| crate::methods::is_allowed(m))
         .map(|m| (*m).to_owned())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_beside_the_app_never_takes_its_channel_or_a_peer_one() {
+        for random in [0, 1, 2, 0x7ffd, 0x7ffe, 0x7fff, 0x8000, u16::MAX] {
+            let channel = beside_channel(random);
+            assert!((2..=0x7fff).contains(&channel), "{random} -> {channel}");
+            assert_ne!(channel, APP_CHANNEL);
+        }
+    }
 }

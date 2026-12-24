@@ -217,7 +217,7 @@ extension AppModel {
 
     /// A turn of a session started here gets a Live Activity (S273).
     func turnStarted(sessionId: String, title: String, project: String?) {
-        guard signedIn, let desktop = currentDesktop else { return }
+        guard signedIn, shared.showActivities, let desktop = currentDesktop else { return }
         activities.start(TurnActivity(desktopId: desktop.id, desktopName: desktop.name, target: "session", chatId: sessionId, title: title, project: project))
     }
 

@@ -383,6 +383,17 @@ final class NotificationTests: XCTestCase {
         XCTAssertNil(TurnProgress.next(done!, busy: true, waiting: false, question: nil, sawBusy: true, now: at(90)))
     }
 
+    @MainActor
+    func testNamesAndTextOffKeepsNamesOutOfALiveActivity() {
+        let turn = TurnActivity(desktopId: "A", desktopName: "Mac A", target: "session", chatId: "s1", title: "Fix login", project: "web")
+        let state = TurnActivity.State(phase: .waiting, line: "Which branch?", startedAt: 1000)
+        XCTAssertEqual(TurnActivityParts(turn: turn, state: state, hide: false).line, "Which branch?")
+        let off = TurnActivityParts(turn: turn, state: state, hide: false, namesOff: true)
+        XCTAssertEqual(off.names.title, "A session")
+        XCTAssertEqual(off.names.place, "zptah")
+        XCTAssertEqual(off.line, "Waits for you")
+    }
+
     // MARK: Sample pushes
 
     /// `scripts/push-samples` is what a sender is written against: the app must read each one, and its category and words

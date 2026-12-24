@@ -11,7 +11,11 @@ ios/
   App/Sources/   the app target (iOS 17+): sign-in, desktops, keychain, notifications, and LinkBackend, which
                  connects the core to the screens.
   UI/            Swift package with the interface: ZptahUI (design system, screens, the Backend protocol),
-                 ZptahWire (the desktop's JSON to view models), ZptahSampleData (invented data, Debug only).
+                 ZptahWire (the desktop's JSON to view models), ZptahSampleData (invented data, Debug only),
+                 ZptahGroup (the Foundation-only base the app and its extensions share), ZptahShared (notifications and Live
+                 Activities over ZptahUI).
+  Share/         the share extension: share text, links, images and files into zptah
+  Widgets/       the widget extension: home and lock screen widgets
   SampleApp/     ZptahSample: the same screens with sample data, for the simulator. Never part of the released app.
   NotificationContent/  the held notification (content extension); Widgets/ also draws the Live Activity
   SampleUITests/ taps through the sample app: tabs, scrolling, keyboard, sending, back
@@ -145,6 +149,40 @@ Ways forward (each is a separate, reviewed change):
   to a PKCE challenge, returned through the session's `zptah://` callback, and the app exchanges it for its own
   session cookie. This adds a Worker route, so it gets its own security review.
 
+## Share sheet and widgets
+
+Both extensions reach the app through the app group `group.app.zptah.ios`; the share extension also through the
+keychain group `app.zptah.ios.shared`. They run in the simulator. **On a real phone, app groups and extensions need
+signing with the paid Apple Developer Program; that has not been tried, so nothing here says they work there.**
+`build-ipa.sh` leaves them out of the IPA unless it is given `--extensions`.
+
+**Share** (`Share/`, views in `ZptahUI/Screens/Share`). The app leaves a ticket in the shared keychain (server,
+session cookie, device key, the computers whose key is pinned), readable only while the phone is unlocked. The
+extension opens its own link beside the app's, on another channel.
+
+- Nothing is sent before the person taps Send, and only to the computer and chat shown.
+- "Sent" is said only after the computer confirmed. A lost answer is "not known", and trying again uses the same
+  command id, also after the sheet was closed (only a hash of the request is kept).
+- Shared content is checked before it is loaded: ten files, about 6 MB a message, large pictures scaled by ImageIO.
+  Only `http` and `https` addresses are links, files are taken only from the share sheet, names keep no path, and
+  the temporary copies are removed at once.
+
+**Widgets** (`Widgets/`, views in `ZptahUI/Screens/Widgets`, rules in `ZptahGroup/WidgetFace.swift`). The app writes
+names, states and times to the app group when it reads a computer: no message text, nothing an approval or a question
+says, no secrets. A widget only reads that and opens a page; it never answers.
+
+- What is 15 minutes old says so, and a computer that is away says when it was saved.
+- With "Hide while locked" (on at first) lock screen widgets show counts only; iOS redaction hides names too. With
+  "Names and text" off no name is written at all.
+- The widgets change while the app runs and reads; with no push they cannot learn anything while it is closed.
+
+"Hide while locked" is one setting for widgets, notifications and Live Activities. "Names and text" off also keeps
+names out of Live Activities. "Show running sessions" off ends the Live Activities; only turns started on this phone
+get one.
+
+Signing out and `clearAccount()` remove the ticket and everything in the app group, and redraw the widgets; the share
+sheet then says to sign in.
+
 ## Notifications, actions and Live Activities
 
 **There is no push.** A free Apple ID has no Push Notifications capability and nothing sends one, so the app posts
@@ -190,6 +228,7 @@ unless asked for: `TEST_RUNNER_ZPTAH_NOTIFICATIONS=1` (and `TEST_RUNNER_ZPTAH_SH
 - Associated Domains → passkey sign-in in the app itself.
 - Push Notifications (APNs) → alerts and Live Activity updates while the app is not running, without the location
   keepalive. It also needs a sender on the server and events from the desktop; neither exists.
+- App groups → the share extension and the widgets on a real phone.
 - Signing that lasts a year instead of 7 days, TestFlight distribution.
 
 ## Security notes

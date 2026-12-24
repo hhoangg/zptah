@@ -132,6 +132,14 @@ final class AppModel: ObservableObject {
     /// As the account says it, for the Settings row.
     @Published var invitesLeft: Int?
 
+    /// A screen to open from a widget or the share sheet.
+    @Published var pendingScreen: AppScreen?
+
+    /// What the extensions have of the account.
+    var mirror = ExtensionMirror()
+    /// The computers were read at least once since signing in, so an empty list means there are none.
+    private(set) var desktopsRead = false
+
     /// What other parts keep for the account; see `clearAccount()`.
     let accountData = AccountData()
     private let commandIds = CommandIds()
@@ -182,6 +190,9 @@ final class AppModel: ObservableObject {
         accountData.onClear("shared files") { ShareFile.clear() }
         accountData.onClear("notifications") { [notifications] in notifications.removeAll() }
         accountData.onClear("chat backgrounds") { ChatBackgrounds.shared.clear() }
+        accountData.onClear("shared with extensions") { [weak self] in self?.mirror.wipe() }
+        // The Keychain outlives a removed app: a ticket of an earlier install goes before anything can read it.
+        if !signedIn { mirror.wipe() }
         accountData.onClear("shared flags") { [shared] in shared.clear() }
         accountData.onClear("live activities") { [activities] in activities.endAll() }
         accountData.onClear("action links") { [weak self] in
@@ -205,6 +216,8 @@ final class AppModel: ObservableObject {
         currentDesktop = nil
         desktops = []
         pendingRoute = nil
+        pendingScreen = nil
+        desktopsRead = false
         pendingOpen = nil
         unknownLink = false
         visibleChat = nil
@@ -371,7 +384,9 @@ final class AppModel: ObservableObject {
                 invitesLeft = me["invitesLeft"] as? Int
             }
             desktops = listed
+            desktopsRead = true
             error = nil
+            shareWithExtensions()
             openLast()
         } catch let e as APIError where e.needsLogin {
             if api.cookie == nil { sessionLost() }
@@ -386,6 +401,22 @@ final class AppModel: ObservableObject {
         openedLast = true
         guard currentDesktop == nil, let last = desktops.first(where: { $0.id == prefs.lastDesktopId }) else { return }
         switchTo(last)
+    }
+
+    // MARK: The extensions
+
+    /// Gives the share sheet what it needs to send: only for a signed-in account, and only computers whose key is
+    /// pinned here.
+    func shareWithExtensions() {
+        guard signedIn, desktopsRead, let owner = prefs.owner, let device = prefs.deviceId, let cookie = api.cookie,
+              let key = try? secrets.store.read(KeychainKey.devicePrivateKey) else { return }
+        let computers = desktops.compactMap { desktop -> ShareTicket.Computer? in
+            guard let pin = (try? secrets.pin(desktop.id)) ?? nil else { return nil }
+            return ShareTicket.Computer(id: desktop.id, name: desktop.name, publicKey: pin)
+        }
+        mirror.write(ShareTicket(server: prefs.baseURL, userId: owner, deviceId: device, cookie: cookie, privateKey: key,
+                                 computers: computers, lastDesktopId: prefs.lastDesktopId))
+        publishWidgets()
     }
 
     // MARK: Link
@@ -435,7 +466,9 @@ final class AppModel: ObservableObject {
         linkStatus = .connecting
         await connection.open(desktop.id) { outcome in
             switch outcome {
-            case .connected: startPolling()
+            case .connected:
+                startPolling()
+                shareWithExtensions()
             case .signedOut: sessionLost()
             case .revoked:
                 linkStatus = .stopped(reason: "revoked", message: "This phone lost its access to the computer.")
@@ -502,6 +535,7 @@ final class AppModel: ObservableObject {
             linkStatus = .stopped(reason: "connect", message: error.localizedDescription)
             return
         }
+        mirror.dropTicket()
         prefs.deviceId = nil
         deviceFingerprint = nil
         linkStatus = .connecting
@@ -713,6 +747,7 @@ final class AppModel: ObservableObject {
                 lastWorkspaceJson = text
                 workspaceAt = Date()
                 if workspaceFailed { workspaceFailed = false }
+                publishWidgets()
                 guard let previous else { return [] }
                 removeAnswered(previous: previous, next: text)
                 guard prefs.alertsOn, !prefs.alertsPaused else { return [] }
@@ -763,11 +798,32 @@ final class AppModel: ObservableObject {
             Task { await open(pending: .activity(link)) }
             return
         }
+        // A widget or the share sheet names the computer the thing is on.
+        if let computer = DeepLinks.computer(of: url), signedIn, computer != currentDesktop?.id {
+            var plain = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            plain?.query = nil
+            if let link = plain?.url { Task { await open(url: link, from: computer) } }
+            return
+        }
+        if let screen = AppScreen(url: url) {
+            if signedIn { pendingScreen = screen }
+            return
+        }
         switch parseDeepLink(url: url.absoluteString) {
         case .session(let id): pendingRoute = ChatTarget(kind: "session", id: id, title: sessions.first { $0.id == id }?.title ?? "Session")
         case .mono(let id): pendingRoute = ChatTarget(kind: "mono", id: id, title: monos.first { $0.id == id }?.name ?? "Mono")
         case nil: if url.scheme == "zptah" { unknownLink = true }
         }
+    }
+
+    /// Goes to the computer a link names, then follows the link there. One the account does not have opens nothing.
+    func open(url: URL, from id: String) async {
+        openedLast = true
+        let turn = accountTurn
+        if !desktops.contains(where: { $0.id == id }) { await loadDesktops() }
+        guard turn == accountTurn, let desktop = desktops.first(where: { $0.id == id }) else { return }
+        if currentDesktop?.id != id { switchTo(desktop) }
+        handle(url: url)
     }
 
     // MARK: Answers
@@ -792,5 +848,15 @@ extension LinkStatus {
         case .needsLogin: return "Sign in again"
         case .stopped(_, let message): return message
         }
+    }
+}
+
+/// A screen a widget or the share sheet asks for. Only ever a page: nothing is answered or sent by a link.
+enum AppScreen: String {
+    case home, inbox, sessions, newSession = "new-session", widgetSettings = "widget-settings", pair
+
+    init?(url: URL) {
+        guard url.scheme == DeepLinks.scheme, url.path.isEmpty, let host = url.host else { return nil }
+        self.init(rawValue: host)
     }
 }

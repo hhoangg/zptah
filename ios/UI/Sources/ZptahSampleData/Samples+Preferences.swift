@@ -116,6 +116,7 @@ extension SampleBackend: PreferencesBackend {
 
         switch screen {
         case "s77": page(.notifications)
+        case "s288": page(.widgets)
         case "s214":
             sampleAlerts.permission = .denied
             account.alerts = sampleAlerts

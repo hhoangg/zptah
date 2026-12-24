@@ -38,6 +38,7 @@ public final class SampleBackend: Backend {
     public var vaultHasPasskey = true
     var delayForVault: Duration { delay }
     var sampleChanges = Samples.changes
+    lazy var sampleWidgets = Self.designWidgets
     var sampleGit = Samples.git
     /// What each Git action was sent with.
     var sampleExpected: [GitExpectation?] = []

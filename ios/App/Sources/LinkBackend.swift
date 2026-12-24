@@ -105,6 +105,10 @@ final class LinkBackend: Backend {
             store.inbox = workspace.inbox
             store.loaded = true
         }
+        if let screen = model.pendingScreen {
+            model.pendingScreen = nil
+            show(screen)
+        }
         if model.unknownLink {
             model.unknownLink = false
             if store.path.last != .preferences(.notFound) { store.path.append(.preferences(.notFound)) }
@@ -146,6 +150,17 @@ final class LinkBackend: Backend {
         case .question: .question(payload.chat)
         case .finished, .failed, .message, .delivery: .chat(payload.chat)
         case .test: .notificationSettings
+        }
+    }
+
+    private func show(_ screen: AppScreen) {
+        switch screen {
+        case .home: store.path = []; store.tab = .home
+        case .inbox: store.path = []; store.tab = .inbox
+        case .sessions: store.path = []; store.tab = .sessions
+        case .newSession: store.path = [.sessions(.new)]
+        case .widgetSettings: store.tab = .settings; store.path = [.preferences(.widgets)]
+        case .pair: store.path = []; store.tab = .settings
         }
     }
 

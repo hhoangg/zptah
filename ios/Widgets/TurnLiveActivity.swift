@@ -51,6 +51,7 @@ struct TurnLiveActivity: Widget {
     }
 
     private func parts(_ context: ActivityViewContext<TurnActivityAttributes>) -> TurnActivityParts {
-        TurnActivityParts(turn: context.attributes.turn, state: context.state, stale: context.isStale, hide: SharedState().hideWhileLocked)
+        TurnActivityParts(turn: context.attributes.turn, state: context.state, stale: context.isStale, hide: SharedState().hideWhileLocked,
+                          namesOff: !Kept.read().options.namesAndText)
     }
 }

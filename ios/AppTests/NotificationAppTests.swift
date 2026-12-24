@@ -164,6 +164,40 @@ final class NotificationAppTests: XCTestCase {
         XCTAssertTrue(activities.current.isEmpty)
     }
 
+    func testAWidgetLinkGoesToTheComputerItNames() async {
+        _ = await connect("A")
+        await model.open(url: DeepLinks.session("s1", computer: "nobody"), from: "nobody")
+        XCTAssertEqual(model.currentDesktop?.id, "A")
+        XCTAssertNil(model.pendingRoute)
+
+        model.handle(url: DeepLinks.session("s2", computer: "B"))
+        for _ in 0..<200 where model.pendingRoute == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.currentDesktop?.id, "B")
+        XCTAssertEqual(model.pendingRoute?.id, "s2")
+    }
+
+    func testTheWidgetSettingsSwitchLiveActivitiesOffAndKeepOneHideChoice() async {
+        _ = await connect("A")
+        let backend = LinkBackend(model: model)
+        model.turnStarted(sessionId: "s1", title: "One", project: nil)
+        XCTAssertEqual(activities.current.count, 1)
+
+        backend.setLiveActivities(false)
+        XCTAssertTrue(activities.current.isEmpty)
+        XCTAssertEqual(backend.widgetSettings()?.liveActivity?.shown, false)
+        model.turnStarted(sessionId: "s1", title: "One", project: nil)
+        XCTAssertTrue(activities.current.isEmpty)
+        backend.setLiveActivities(true)
+
+        // Widgets, notifications and Live Activities read the same "Hide while locked".
+        var options = backend.widgetSettings()!.options
+        options.hideWhileLocked = false
+        backend.setWidgetOptions(options)
+        XCTAssertFalse(model.shared.hideWhileLocked)
+        model.shared.hideWhileLocked = true
+        XCTAssertEqual(backend.widgetSettings()?.options.hideWhileLocked, true)
+    }
+
     func testAButtonReplacesTheRequestWithHowItWentAndTakesADoneOneAway() async {
         _ = await connect("A")
         model.resultLifetime = .milliseconds(20)

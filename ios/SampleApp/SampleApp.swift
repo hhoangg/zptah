@@ -24,6 +24,10 @@ struct SampleApp: App {
                     page
                 } else if let screen = defaults.string(forKey: "screen"), let standalone = SampleStandalone(screen: screen) {
                     standalone
+                } else if let screen = defaults.string(forKey: "screen"), let share = SampleShareScreen(screen: screen) {
+                    share
+                } else if let screen = defaults.string(forKey: "screen"), let widgets = SampleWidgetScreen(screen: screen) {
+                    widgets
                 } else {
                     RootView(store: backend.store)
                 }

@@ -130,17 +130,24 @@ public struct TurnActivityParts {
     public let stale: Bool
     /// "Hide while locked": the system covers these words when the phone is locked.
     public let hide: Bool
+    /// "Names and text" is off: no title, project or question, locked or not.
+    public let namesOff: Bool
 
-    public init(turn: TurnActivity, state: TurnActivity.State, stale: Bool = false, hide: Bool) {
+    public init(turn: TurnActivity, state: TurnActivity.State, stale: Bool = false, hide: Bool, namesOff: Bool = false) {
         self.turn = turn
         self.state = state
         self.stale = stale
         self.hide = hide
+        self.namesOff = namesOff
     }
 
-    private var line: String {
+    var names: (title: String, place: String) {
+        namesOff ? ("A session", "zptah") : (HiddenText.line(turn.title), turn.place)
+    }
+
+    var line: String {
         if stale { return "Not updated. Open zptah to see where it is." }
-        if let line = state.line { return HiddenText.plain(HiddenText.segments(line, max: 200)) }
+        if !namesOff, let line = state.line { return HiddenText.plain(HiddenText.segments(line, max: 200)) }
         return switch state.phase {
         case .running: "Working"
         case .waiting: "Waits for you"
@@ -172,8 +179,8 @@ public struct TurnActivityParts {
 
     public var heading: some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(HiddenText.line(turn.title)).type(.row).lineLimit(1)
-            Text(turn.place).type(.meta, Tone.muted).lineLimit(1)
+            Text(names.title).type(.row).lineLimit(1)
+            Text(names.place).type(.meta, Tone.muted).lineLimit(1)
         }
         .privacySensitive(hide)
     }
