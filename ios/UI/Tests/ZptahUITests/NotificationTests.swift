@@ -353,12 +353,29 @@ final class NotificationTests: XCTestCase {
         XCTAssertEqual(computer.sent, ["conversation.send"])
     }
 
-    func testABrowserCardCanOnlyBeDenied() async {
+    /// What a desktop answers `mono.browserApprovals` with (`cards_json`), kept with the other samples.
+    private func cardReply() throws -> [String: Any] {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../Tests/WireFixtures/samples/browserApprovalsCard.json").standardized
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+    }
+
+    func testABrowserCardCanOnlyBeDenied() async throws {
         let computer = FakeComputer()
-        computer.replies["mono.browserApprovals"] = ["remoteApprovals": true, "approvals": [["id": "r1"]]]
-        let result = await runner(computer).run("DENY", approval(.payment, kind: .browser), typed: nil) { true }
+        computer.replies["mono.browserApprovals"] = try cardReply()
+        var payload = approval(.payment, kind: .browser)
+        payload.requestId = "card-1"
+        let result = await runner(computer).run("DENY", payload, typed: nil) { true }
         XCTAssertEqual(result?.state, .paymentDenied)
+        XCTAssertEqual(computer.sent, ["mono.answerBrowserApproval"])
+        XCTAssertEqual(computer.calls.last?.params["approvalId"] as? String, "card-1")
         XCTAssertEqual(computer.calls.last?.params["decision"] as? String, "deny")
+
+        let other = FakeComputer()
+        other.replies["mono.browserApprovals"] = try cardReply()
+        payload.requestId = "card-2"
+        let gone = await runner(other).run("DENY", payload, typed: nil) { true }
+        XCTAssertEqual(gone?.state, .alreadyAnswered)
+        XCTAssertEqual(other.sent, [])
     }
 
     // MARK: Where a tap goes

@@ -163,7 +163,7 @@ public final class NotificationActionRunner {
                 guard payload.chat.kind == .mono, let cardId = payload.requestId else { return .alreadyAnswered }
                 let read = try await computer.request("mono.browserApprovals", ["monoId": payload.chat.id])
                 guard read["remoteApprovals"] as? Bool == true else { return .remoteOff }
-                guard (read["approvals"] as? [[String: Any]] ?? []).contains(where: { $0["id"] as? String == cardId }) else { return .alreadyAnswered }
+                guard (read["cards"] as? [[String: Any]] ?? []).contains(where: { $0["id"] as? String == cardId }) else { return .alreadyAnswered }
                 guard signedIn() else { return .signedOut }
                 sending = true
                 _ = try await computer.request("mono.answerBrowserApproval", ["monoId": payload.chat.id, "approvalId": cardId, "decision": "deny"])

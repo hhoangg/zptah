@@ -94,6 +94,8 @@ let commands = Wire.commands(object("commands"))
 check(commands.contains { $0.id == "plan" && $0.isMode && $0.available } && commands.contains { $0.id == "btw" && !$0.isMode }, "commands: \(commands.map(\.id))")
 let cards = Wire.browserApprovals(object("browserApprovals"), chat: ChatRef(.mono, id: "m", title: "M"), asker: "M")
 check(cards.cards.isEmpty && cards.remoteApprovals, "no browser card, answers allowed")
+let oneCard = Wire.browserApprovals(object("browserApprovalsCard"), chat: ChatRef(.mono, id: "m", title: "M"), asker: "M")
+check(oneCard.cards.map(\.id) == ["card-1"] && oneCard.cards.first?.answerable == false, "one money card, Deny only")
 
 // mono.profile
 let profile = Wire.monoDetails(object("monoProfile"), now: Date(timeIntervalSince1970: 1_800_000_000))
