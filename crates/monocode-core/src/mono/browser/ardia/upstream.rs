@@ -59,7 +59,7 @@ pub use uploads::private_staging_dir;
 
 /// Tabs one conversation keeps open at most.
 pub const MAX_TABS: usize = 8;
-const BIND_TRIES: usize = 5;
+pub(super) const BIND_TRIES: usize = 5;
 /// How many times `get url` is asked while a new address has not committed (500 ms apart in
 /// production: about 12 seconds).
 const LOAD_TRIES: usize = 24;
