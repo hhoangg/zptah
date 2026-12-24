@@ -413,6 +413,8 @@ pub(crate) fn git(root: &Path) -> Result<Value, Failure> {
         // With a detached HEAD this is the commit, and there is no branch to publish or push.
         "branch": index.branch.unwrap_or_default(),
         "detached": scm::head_detached(root),
+        // The commit a client sends back as `expectedHead`; null before the first one.
+        "head": index.head,
         "files": index.files.len(),
         "remote": index.remote.is_some(),
         // The name of the remote (`origin`), empty when the repository has none.
@@ -547,6 +549,7 @@ fn git_action_inner(
         .unwrap_or_default();
     // The React app recorded pushes and pull requests as inbox self-activity;
     // the native inbox has no such record yet, so that is skipped here.
+    refuse_if_moved(root, params, progress.commit.is_some())?;
     match params["action"].as_str().unwrap_or_default() {
         "stage" => {
             for path in paths {
@@ -606,6 +609,24 @@ fn git_action_inner(
         }
         _ => Err("Unsupported git action".into()),
     }
+}
+
+/// A client that confirmed an action against a branch or commit (`expectedBranch`, `expectedHead`,
+/// as `project.git` reported them) is refused when either differs now, before anything runs. Once
+/// this command has made its commit, HEAD is that commit, which [`still_at_commit`] checks.
+fn refuse_if_moved(root: &Path, params: &Value, committed: bool) -> Result<(), String> {
+    let branch = params["expectedBranch"].as_str();
+    let head = params["expectedHead"].as_str().filter(|_| !committed);
+    if branch.is_none() && head.is_none() {
+        return Ok(());
+    }
+    let index = scm::diff_files(root)?;
+    if branch.is_some_and(|branch| index.branch.as_deref() != Some(branch))
+        || head.is_some_and(|head| index.head.as_deref() != Some(head))
+    {
+        return Err("The repository changed: it is on another branch or commit now. Check the Git status and confirm again.".into());
+    }
+    Ok(())
 }
 
 /// Before resuming a commit's later steps: the branch still ends at that commit and nothing new is
@@ -1094,7 +1115,14 @@ mod tests {
             root,
             &["remote", "add", "origin", &missing.to_string_lossy()],
         );
-        let params = json!({ "action": "commit", "message": "change", "push": true });
+        let status = git(root).unwrap();
+        let params = json!({
+            "action": "commit",
+            "message": "change",
+            "push": true,
+            "expectedBranch": status["branch"],
+            "expectedHead": status["head"],
+        });
         let mut progress = GitProgress::default();
         let run = |progress: &mut GitProgress| {
             git_action(root, &params, None, &DenyList::default(), progress)
@@ -1102,6 +1130,14 @@ mod tests {
         run(&mut progress).unwrap_err();
         let head = || scm::diff_files(root).unwrap().head.unwrap();
         let made = head();
+        // Asked again, HEAD is this command's own commit: the push is tried, not refused.
+        let failed = run(&mut progress).unwrap_err();
+        assert!(
+            !failed.error.contains("repository changed"),
+            "{}",
+            failed.error
+        );
+        assert_eq!(head(), made);
 
         std::fs::write(root.join("b.txt"), "new\n").unwrap();
         run_git(root, &["add", "b.txt"]);
@@ -1113,6 +1149,59 @@ mod tests {
         run_git(root, &["commit", "-qm", "elsewhere", "--allow-empty"]);
         let refused = run(&mut progress).unwrap_err();
         assert!(refused.error.contains("already made"), "{}", refused.error);
+    }
+
+    #[test]
+    fn an_action_confirmed_against_another_branch_or_head_does_nothing() {
+        let dir = staged_repo("expected");
+        let root = &dir.0;
+        let status = git(root).unwrap();
+        let (branch, head) = (status["branch"].clone(), status["head"].clone());
+        assert_eq!(head, scm::diff_files(root).unwrap().head.unwrap());
+        let run = |params: Value| {
+            git_action(
+                root,
+                &params,
+                None,
+                &DenyList::default(),
+                &mut GitProgress::default(),
+            )
+        };
+        let commit = |expected: Value| {
+            let mut params = json!({ "action": "commit", "message": "change" });
+            for (key, value) in expected.as_object().unwrap() {
+                params[key] = value.clone();
+            }
+            run(params)
+        };
+
+        // Another branch at the same commit.
+        run_git(root, &["checkout", "-q", "-b", "other"]);
+        let refused =
+            commit(json!({ "expectedBranch": branch, "expectedHead": head })).unwrap_err();
+        assert!(
+            refused.error.contains("repository changed"),
+            "{}",
+            refused.error
+        );
+        // The same branch, amended.
+        run_git(root, &["checkout", "-q", "main"]);
+        run_git(root, &["commit", "-q", "--amend", "-m", "amended"]);
+        std::fs::write(root.join("a.txt"), "three\n").unwrap();
+        run_git(root, &["add", "a.txt"]);
+        let amended = git(root).unwrap()["head"].clone();
+        let refused =
+            commit(json!({ "expectedBranch": branch, "expectedHead": head })).unwrap_err();
+        assert!(
+            refused.error.contains("repository changed"),
+            "{}",
+            refused.error
+        );
+        assert_eq!(git(root).unwrap()["head"], amended, "nothing was committed");
+
+        // An old client sends neither.
+        commit(json!({})).unwrap();
+        assert_ne!(git(root).unwrap()["head"], amended);
     }
 
     fn reconstructs(runs: &Runs, line: &str) -> bool {
