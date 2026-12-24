@@ -2,15 +2,19 @@
 // Publish Branch / Sync / PR #n / Create PR. Anything that leaves the machine (publish, sync, PR, a pushing
 // commit) is offered only when `canPush` (capability gitPush, control device) and always goes through a
 // confirm dialog naming the remote and branch, plus a second one for the default branch (F-66).
+// A confirm screen keeps the status it opened with and sends its branch and commit; when the desktop says they
+// moved, the status is read again and the user confirms again.
 import { useState } from "react";
 import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/ConfirmDialog";
 import { Icon, type IconName } from "@/ui/Icon";
 import { Notice } from "@/ui/Notice";
 import { CommitDialog } from "./CommitDialog";
-import { barAction, canGenerate, nextSteps, errorText, safePrUrl, sections, type BarAction, type BarKind, type ChangedFile, type GitStatus } from "./gitModel";
-import { useRunGitAction } from "./useGit";
+import { barAction, canGenerate, expectation, nextSteps, errorText, safePrUrl, sections, type BarAction, type BarKind, type ChangedFile, type GitStatus } from "./gitModel";
+import { isRepositoryChanged, useGitQuery, useRunGitAction, type GitActionInput, type GitActionOptions } from "./useGit";
 import { usePullRequestOpener } from "./usePullRequestOpener";
+
+const MOVED = "The repository changed on the computer, so the action did not run. Check the branch and confirm again.";
 
 const ICONS: Record<BarKind, IconName> = { commit: "check", stageAll: "add", publish: "send", sync: "send", viewPr: "branch", createPr: "branch" };
 
@@ -46,6 +50,10 @@ function pushVerb(push: Push): string {
 
 export function GitActionBar({ projectId, files, status, canPush, onStageAll, stagingAll = false, onChanged }: GitActionBarProps) {
   const run = useRunGitAction(projectId);
+  const git = useGitQuery(projectId);
+  // The status each confirm screen opened with.
+  const [commitSeen, setCommitSeen] = useState<GitStatus | undefined>(undefined);
+  const [pushSeen, setPushSeen] = useState<GitStatus | undefined>(undefined);
   const [commitOpen, setCommitOpen] = useState(false);
   const [push, setPush] = useState<Push | null>(null);
   const [step, setStep] = useState<"push" | "default">("push");
@@ -62,13 +70,32 @@ export function GitActionBar({ projectId, files, status, canPush, onStageAll, st
   const secondary = nextSteps({ changed: files.length, status, canPush: pushable }).filter((step) => step.kind !== bar?.kind);
   const additions = staged.reduce((sum, file) => sum + file.additions, 0);
   const deletions = staged.reduce((sum, file) => sum + file.deletions, 0);
-  const branch = status?.branch ?? "this branch";
-  const onDefault = !!status?.branch && status.branch === status.defaultBranch;
+  const commitShown = commitSeen ?? status;
+  const pushShown = pushSeen ?? status;
+  const branch = pushShown?.branch ?? "this branch";
+  const onDefault = !!pushShown?.branch && pushShown.branch === pushShown.defaultBranch;
 
   const ask = (next: Push) => {
     setError(null);
     setStep("push");
+    setPushSeen(status);
     setPush(next);
+  };
+
+  const reload = async (): Promise<GitStatus | undefined> => {
+    onChanged();
+    return (await git.refetch({ cancelRefetch: false })).data;
+  };
+
+  const runCommitDialog = async (input: GitActionInput, options?: GitActionOptions) => {
+    if (input.action !== "commit") return run(input, options);
+    try {
+      return await run({ ...input, ...expectation(commitShown) }, options);
+    } catch (reason) {
+      if (!isRepositoryChanged(reason)) throw reason;
+      setCommitSeen(await reload());
+      throw new Error(MOVED, { cause: reason });
+    }
   };
 
   const press = (action: BarAction | null = bar) => {
@@ -78,7 +105,10 @@ export function GitActionBar({ projectId, files, status, canPush, onStageAll, st
       if (onStageAll) onStageAll();
       else void stageEverything();
     }
-    else if (action.kind === "commit") setCommitOpen(true);
+    else if (action.kind === "commit") {
+      setCommitSeen(status);
+      setCommitOpen(true);
+    }
     else if (action.kind === "viewPr") {
       if (!pullRequest.open(status?.pr?.url)) setError("This pull request link is not a safe https address.");
     } else ask({ kind: action.kind });
@@ -105,19 +135,28 @@ export function GitActionBar({ projectId, files, status, canPush, onStageAll, st
     }
     setBusy(true);
     setError(null);
+    const expected = expectation(pushShown);
     try {
-      if (push.kind === "commit") await run({ action: "commit", message: push.message, push: true });
+      if (push.kind === "commit") await run({ action: "commit", message: push.message, push: true, ...expected });
       else if (push.kind === "createPr") {
-        const result = await run({ action: "pr" });
+        const result = await run({ action: "pr", ...expected });
         const url = safePrUrl(result.url);
         if (url) setPrUrl(url);
         else setError("The pull request was created, but the desktop sent a link that is not a safe https address.");
-      } else await run({ action: "sync" });
+      } else await run({ action: "sync", ...expected });
       setPush(null);
       setCommitOpen(false);
       onChanged();
     } catch (reason) {
-      setError(errorText(reason));
+      if (!isRepositoryChanged(reason)) setError(errorText(reason));
+      else {
+        const fresh = await reload();
+        setPushSeen(fresh);
+        setStep("push");
+        setError(MOVED);
+        // Nothing to push from a detached HEAD: the message stays on the screen behind.
+        if (fresh?.detached) setPush(null);
+      }
     } finally {
       setBusy(false);
     }
@@ -155,12 +194,12 @@ export function GitActionBar({ projectId, files, status, canPush, onStageAll, st
         staged={staged.length}
         additions={additions}
         deletions={deletions}
-        status={status}
+        status={commitShown}
         canGenerate={canGenerate(status)}
         canPush={pushable}
         secondary={secondary}
         onSecondary={(step) => press(step)}
-        run={run}
+        run={runCommitDialog}
         onCommitted={onChanged}
         onCommitAndPush={(message) => ask({ kind: "commit", message })}
       />
@@ -171,7 +210,7 @@ export function GitActionBar({ projectId, files, status, canPush, onStageAll, st
         description={
           step === "default"
             ? `"${branch}" is the default branch of this repository. Pushing to it publishes your commits to everyone who uses it.`
-            : `This sends your work on branch "${branch}" to the remote repository${status?.upstream ? " it tracks" : " as a new upstream branch"}. Other people can see it.`
+            : `This sends your work on branch "${branch}" to the remote repository${pushShown?.upstream ? " it tracks" : " as a new upstream branch"}. Other people can see it.`
         }
         confirmLabel={step === "default" ? "Push to default branch" : push?.kind === "createPr" ? "Create PR" : "Push"}
         destructive={step === "default"}

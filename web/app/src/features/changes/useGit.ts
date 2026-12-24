@@ -24,19 +24,31 @@ export function useCanPush(): boolean {
   return advertised && !readOnly;
 }
 
+/** The branch and commit the user confirmed: the desktop refuses the action when either differs now. */
+export interface Expected {
+  expectedBranch?: string;
+  expectedHead?: string;
+}
+
 export type GitActionInput =
   | { action: "stage" | "unstage"; paths: string[] }
   | { action: "stageAll" | "unstageAll" }
   | { action: "generate" }
-  | { action: "commit"; message: string; push?: boolean; createPr?: boolean }
-  | { action: "sync" }
-  | { action: "pr" };
+  | ({ action: "commit"; message: string; push?: boolean; createPr?: boolean } & Expected)
+  | ({ action: "sync" } & Expected)
+  | ({ action: "pr" } & Expected);
 
 const PENDING_DELAY_MS = 500;
 const MAX_PENDING_ROUNDS = 240;
 const MAX_HELD_IDS = 32;
 /** How the desktop's refusal to resume an old commit starts (`still_at_commit` in `mobile/project.rs`). */
 const COMMIT_ALREADY_MADE = "The commit was already made";
+/** How its refusal of a moved branch or commit starts (`refuse_if_moved` there). */
+const REPOSITORY_CHANGED = "The repository changed";
+
+export function isRepositoryChanged(reason: unknown): boolean {
+  return reason instanceof Error && reason.message.startsWith(REPOSITORY_CHANGED);
+}
 
 function abortedError(): Error {
   return new Error("The request was cancelled");
@@ -62,8 +74,8 @@ export interface GitActionOptions {
 }
 
 interface ProjectGitState {
-  /** Command ids held per call signature until the call succeeds. */
-  ids: Map<string, string>;
+  /** Command ids, with what was sent under each, held per call signature until the call succeeds. */
+  ids: Map<string, { id: string; params: object }>;
   /** The end of the calls queued for this project: the next call waits for it. */
   tail: Promise<unknown>;
 }
@@ -106,7 +118,10 @@ export function useRunGitAction(projectId: string) {
     (input: GitActionInput, options: GitActionOptions = {}): Promise<{ message?: string; url?: string }> => {
       const state = projectState(client, projectId);
       const params = { projectId, ...input };
-      const signature = JSON.stringify(params);
+      // A commit that pushes may have to resume after its own commit moved HEAD, so a retry on the same branch is
+      // the same command, sent as first confirmed.
+      const resumes = input.action === "commit" && (input.push || input.createPr);
+      const signature = JSON.stringify(resumes ? { ...params, expectedHead: undefined } : params);
       // One signal for the caller's and the component's lifetime; its listeners go when the call settles.
       const controller = new AbortController();
       const abort = () => controller.abort();
@@ -117,10 +132,10 @@ export function useRunGitAction(projectId: string) {
       }
       const { signal } = controller;
       const execute = async (): Promise<{ message?: string; url?: string }> => {
-        let id = state.ids.get(signature);
-        if (!id) {
-          id = makeCommandId();
-          state.ids.set(signature, id);
+        let held = state.ids.get(signature);
+        if (!held) {
+          held = { id: makeCommandId(), params };
+          state.ids.set(signature, held);
           if (state.ids.size > MAX_HELD_IDS) {
             const oldest = state.ids.keys().next().value;
             if (oldest !== undefined) state.ids.delete(oldest);
@@ -128,9 +143,11 @@ export function useRunGitAction(projectId: string) {
         }
         for (let round = 0; round < MAX_PENDING_ROUNDS; round += 1) {
           if (signal.aborted) throw abortedError();
-          const request = client.request("project.gitAction", params, { id, signal }).catch((reason: unknown) => {
-            // The desktop will not resume that commit: pressing Commit again is a new command.
-            if (reason instanceof Error && reason.message.startsWith(COMMIT_ALREADY_MADE)) state.ids.delete(signature);
+          const request = client.request("project.gitAction", held.params, { id: held.id, signal }).catch((reason: unknown) => {
+            // The desktop will not resume that commit, or the user has to confirm what is there now: pressing again
+            // is a new command.
+            const refused = reason instanceof Error && reason.message.startsWith(COMMIT_ALREADY_MADE);
+            if (refused || isRepositoryChanged(reason)) state.ids.delete(signature);
             throw reason;
           });
           const result = (await request) as { pending?: boolean; message?: string; url?: string };

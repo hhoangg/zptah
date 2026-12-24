@@ -25,6 +25,11 @@ export function canGenerate(status: GitStatus | undefined): boolean {
   return (status as { canGenerate?: unknown } | undefined)?.canGenerate !== false;
 }
 
+/** What a confirm screen showed, sent with the action. A desktop without `head` gets nothing extra. */
+export function expectation(status: GitStatus | undefined): { expectedBranch?: string; expectedHead?: string } {
+  return status?.head ? { expectedBranch: status.branch, expectedHead: status.head } : {};
+}
+
 export function isStaged(file: ChangedFile): boolean {
   return file.staged === true && file.unstaged !== true;
 }
