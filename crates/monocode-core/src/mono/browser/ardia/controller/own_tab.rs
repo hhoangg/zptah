@@ -5,6 +5,19 @@ use crate::mono::browser::ardia::upstream::BIND_TRIES;
 
 /// How often a bind that timed out is tried: each try waits the whole step.
 const TIMEOUT_TRIES: usize = 2;
+/// A tab is opened only with this long left: an open that is cut off leaves a tab whose id zptah
+/// never learns.
+const OPEN_NEEDS: Duration = Duration::from_secs(5);
+const NO_TIME: &str = "The time for this send ran out before the tab was ready.";
+
+/// What [`Controller::bind_single_tab`] bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bound {
+    /// A tab of an earlier call: it shows what that call left.
+    Reused,
+    /// A new tab, already opening [`SingleTab::url`].
+    Opened,
+}
 
 /// Why [`Controller::bind_own`] did not bind.
 enum Unbound {
@@ -27,13 +40,26 @@ pub struct SingleTab<'a> {
     pub step: Duration,
     /// The pause before a bind is tried again.
     pub delay: Duration,
+    /// Nothing starts from this time on (the controller's clock, [`Controller::deadline_in`]).
+    pub until: u64,
 }
 
 impl Controller {
+    /// The time `left` from now on the controller's clock.
+    pub fn deadline_in(&self, left: Duration) -> u64 {
+        self.now()
+            .saturating_add(u64::try_from(left.as_millis()).unwrap_or(u64::MAX))
+    }
+
+    /// How long is left until `until` on the controller's clock.
+    pub fn left_until(&self, until: u64) -> Duration {
+        Duration::from_millis(until.saturating_sub(self.now()))
+    }
+
     /// Binds the session to its one tab in the profile, opening it when there is none. Only tabs
     /// zptah opened for the session are bound or closed. A second tab is opened only after the
     /// first is gone or closed; a tab that can not be closed stays tracked for the sweep.
-    pub fn bind_single_tab(&self, want: &SingleTab) -> Result<(), String> {
+    pub fn bind_single_tab(&self, want: &SingleTab) -> Result<Bound, String> {
         let session = want.session;
         let usable = self.session_tabs_in(session, want.profile);
         // The user picked another profile: the old one's tab is not used again.
@@ -60,13 +86,17 @@ impl Controller {
             }
         }
         if bound {
-            return Ok(());
+            return Ok(Bound::Reused);
+        }
+        if self.left_until(want.until) < OPEN_NEEDS {
+            return Err(NO_TIME.into());
         }
         let tab = self
             .keep_focus(|| self.cli.tabs_open(want.url, want.profile))
             .map_err(|f| format!("Ardia could not open a tab: {}", f.text()))?;
         self.add_tab(session, want.owner, want.profile, &tab);
-        self.bind_own(want, &tab).map_err(|why| match why {
+        let bound = self.bind_own(want, &tab);
+        bound.map(|()| Bound::Opened).map_err(|why| match why {
             Unbound::Gone => "Ardia closed the new tab right away.".to_owned(),
             Unbound::NoArdia(why) => why,
             Unbound::Unusable(why) => {
@@ -81,6 +111,9 @@ impl Controller {
         let mut timeouts = 0;
         let mut attempt = 1;
         loop {
+            if self.left_until(want.until).is_zero() {
+                return Err(Unbound::NoArdia(NO_TIME.into()));
+            }
             // The hold names a tab that is gone, and keeps a live one awake.
             let params = session_params(session, json!({"tabs": [tab], "seconds": HOLD_SECONDS}));
             if let Ok(reply) = self.cli.call("tabs.hold", &params) {
@@ -89,10 +122,11 @@ impl Controller {
                     return Err(Unbound::Gone);
                 }
             }
-            let failed = match self
-                .cli
-                .browse_timeout(session, &["tab", tab], &[], want.step)
-            {
+            let step = want.step.min(self.left_until(want.until));
+            if step.is_zero() {
+                return Err(Unbound::NoArdia(NO_TIME.into()));
+            }
+            let failed = match self.cli.browse_timeout(session, &["tab", tab], &[], step) {
                 // Never act in another tab than the one asked for.
                 Ok(data) if data["appTabId"].as_str() == Some(tab) => return Ok(()),
                 Ok(_) => Unbound::Unusable(
@@ -118,6 +152,10 @@ impl Controller {
                     }
                 }
             };
+            // A try cut short by the deadline says nothing about the tab: it is not closed.
+            if self.left_until(want.until).is_zero() {
+                return Err(Unbound::NoArdia(NO_TIME.into()));
+            }
             if attempt >= BIND_TRIES || timeouts >= TIMEOUT_TRIES {
                 return Err(failed);
             }

@@ -44,7 +44,7 @@ pub use health::{
     CONFIRM_TIMEOUT, DOWN_TITLE, HEALTH_TIMEOUT, PING_AFTER, READ_CALL_TIMEOUT,
     STALE_SESSION_MINUTES,
 };
-pub use own_tab::SingleTab;
+pub use own_tab::{Bound, SingleTab};
 
 // ---- readiness ----
 
@@ -1212,7 +1212,13 @@ impl Controller {
                 self.remove_tab(session, id);
                 Ok(())
             }
-            Err(other) => Err(other),
+            Err(other) => {
+                // Ardia was closed: the sweep waits until it answers again.
+                if matches!(other, Failure::Unreachable(_)) {
+                    self.lock().up = false;
+                }
+                Err(other)
+            }
         }
     }
 

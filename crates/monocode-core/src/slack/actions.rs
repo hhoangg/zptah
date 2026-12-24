@@ -41,6 +41,12 @@ const POLL: Duration = Duration::from_secs(5);
 const MAX_CHANNELS: usize = 500;
 /// How long the message the browser sent is looked for with the API.
 const FIND_POSTED: Duration = Duration::from_secs(15);
+/// No key of a send to Dot is typed this long after it started: the app gives up on the call at
+/// [`APP_CALL_SECS`], and nothing may be typed after the caller was told it failed.
+const TYPE_END: Duration = Duration::from_secs(APP_CALL_SECS - 10);
+/// Typing starts by then ([`browser_send::TYPING_MIN`] before [`TYPE_END`]), or not at all, which
+/// leaves the bot time to post the message instead.
+const TYPE_START: Duration = TYPE_END.saturating_sub(browser_send::TYPING_MIN);
 
 pub fn is_action(action: &str) -> bool {
     ACTIONS.contains(&action)
@@ -385,6 +391,21 @@ enum Typed {
 /// One browser send at a time: two would type into the same composer of the one Slack tab.
 static BROWSER_SEND: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// The send's turn at the browser, waited for until `by`. `None`: another send still has it.
+fn turn_by(lock: &std::sync::Mutex<()>, by: Instant) -> Option<std::sync::MutexGuard<'_, ()>> {
+    loop {
+        match lock.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(std::sync::TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {}
+        }
+        if Instant::now() >= by {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// Types the message as the owner. `Err` means nothing was sent.
 fn by_browser(
     ctx: &Context,
@@ -394,6 +415,7 @@ fn by_browser(
     body: &str,
     dot: &DotConfig,
 ) -> Result<Typed, String> {
+    let started = Instant::now();
     let state = ctx.shared.snapshot();
     let team_id = match state.identity.filter(|i| !i.team_id.is_empty()) {
         Some(me) => me.team_id,
@@ -432,14 +454,18 @@ fn by_browser(
     };
     // A little before now, for clock skew between this machine and Slack.
     let since = format!("{}.000000", now() - 30);
-    let driver = browser_send::Ardia::resolve(&dot.browser_profile)?;
+    // Every `ardia` command of this send ends by `TYPE_END`.
+    let _budget = ardia::budget::enter(
+        TYPE_END.saturating_sub(started.elapsed()) + ardia::budget::CLEANUP_RESERVE,
+    );
+    let mut driver = browser_send::Ardia::resolve(&dot.browser_profile)?;
     driver.keep_tabs_in(ctx.tabs_file.as_deref());
     let url = browser_send::client_url(&team_id, channel, thread_ts);
-    let _one = BROWSER_SEND
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let one = turn_by(&BROWSER_SEND, started + TYPE_START)
+        .ok_or("Another message was still being typed in Slack.")?;
     // Counted as a browser call, so Ardia is not quit or restarted for idleness mid-message.
-    let controller = crate::mono::browser::ardia::controller();
+    let controller = ardia::controller();
+    driver.until = controller.deadline_in(TYPE_END.saturating_sub(started.elapsed()));
     let call = controller.begin_call(browser_send::TURN);
     let mut typing = false;
     browser_send::expect_own(channel, thread_ts, &owner_id, body);
@@ -454,13 +480,14 @@ fn by_browser(
     drop(call);
     controller.turn_ended(browser_send::TURN);
     // The tab's idle time counts from the end of the send.
-    controller.touch_tabs(browser_send::SESSION, browser_send::TURN);
+    controller.touch_tabs(&driver.session(), browser_send::TURN);
+    drop(one);
     match typed {
         Ok(()) => {}
         Err(error) if typing => return Ok(Typed::MaybeSent(error)),
         Err(error) => return Err(error),
     }
-    let deadline = Instant::now() + FIND_POSTED;
+    let deadline = (Instant::now() + FIND_POSTED).min(started + TYPE_END);
     loop {
         // It was sent: an API error while looking for it is not a reason to post again.
         let messages = match thread_ts {
@@ -683,11 +710,23 @@ mod tests {
     }
 
     #[test]
+    fn a_send_waits_for_its_turn_only_until_its_deadline() {
+        let lock = std::sync::Mutex::new(());
+        let other = lock.lock().unwrap();
+        assert!(turn_by(&lock, Instant::now()).is_none());
+        drop(other);
+        assert!(turn_by(&lock, Instant::now()).is_some());
+    }
+
+    #[test]
     fn the_longest_wait_ends_before_the_bridge_gives_up() {
         // The wait, plus one slow Slack request that starts just before its deadline.
         const {
             assert!(MAX_WAIT_SECS + SLACK_REQUEST_SECS < APP_CALL_SECS);
             assert!(DEFAULT_WAIT_SECS <= MAX_WAIT_SECS);
+            // A send to Dot that does not start typing still has time to go by the bot.
+            assert!(TYPE_START.as_secs() + SLACK_REQUEST_SECS < APP_CALL_SECS);
+            assert!(TYPE_END.as_secs() < APP_CALL_SECS);
         }
         assert_eq!(
             super::super::api::request_timeout().as_secs(),

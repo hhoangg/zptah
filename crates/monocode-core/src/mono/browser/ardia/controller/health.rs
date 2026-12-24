@@ -202,7 +202,9 @@ impl Controller {
     /// A browser command answered.
     pub fn note_ok(&self) {
         let now = self.now();
-        self.lock().last_ok_ms = now;
+        let mut inner = self.lock();
+        inner.last_ok_ms = now;
+        inner.up = true;
     }
 
     /// Whether Ardia was not seen answering for [`PING_AFTER`].
@@ -533,8 +535,12 @@ impl Controller {
         };
         for session in &stale {
             let _sweep = self.sweep_lock.lock().unwrap_or_else(|e| e.into_inner());
-            // Used again while an earlier session was closed.
-            if !is_stale(&self.lock(), session) {
+            // Used again while an earlier session was closed, or Ardia is gone.
+            let skip = {
+                let inner = self.lock();
+                !inner.up || !is_stale(&inner, session)
+            };
+            if skip {
                 continue;
             }
             eprintln!("[ardia] closing the tabs of an ended or unused browser session");

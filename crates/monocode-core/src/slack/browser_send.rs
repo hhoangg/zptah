@@ -6,7 +6,10 @@
 //!
 //! The browser part sits behind [`Driver`], so the sequence is tested without a browser.
 use crate::mono::browser::ardia::{
-    self, controller::SingleTab, runner::Failure, ArdiaProfile, Controller,
+    self,
+    controller::{Bound, SingleTab},
+    runner::Failure,
+    ArdiaProfile, Controller,
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -16,7 +19,17 @@ use std::time::{Duration, Instant};
 /// send. Only tabs zptah opened for this session are bound, typed in or closed: never one of the
 /// user's ([`Controller::bind_single_tab`]). The tab closes when nothing was sent for
 /// [`ardia::controller::STALE_SESSION_MINUTES`].
-pub const SESSION: &str = "zptah-slack";
+///
+/// [`session_name`] adds the zptah instance, so two installs never share a session.
+const SESSION: &str = "zptah-slack";
+/// The sender's session name for one zptah instance ([`Controller::instance`]).
+pub fn session_name(instance: &str) -> String {
+    if instance.is_empty() {
+        SESSION.to_owned()
+    } else {
+        format!("{SESSION}-{instance}")
+    }
+}
 /// The owner of the sender's tabs in the Ardia controller's table.
 const TAB_OWNER: &str = "slack";
 /// The key the sender's sends run under (they are serialised).
@@ -30,6 +43,12 @@ const COMPOSER_WAIT: Duration = Duration::from_secs(20);
 /// How long Slack's member list may take to offer the mention.
 const MENTION_WAIT: Duration = Duration::from_millis(1500);
 
+/// The least time left with which typing starts: a message half typed stays as a draft.
+pub const TYPING_MIN: Duration = Duration::from_secs(15);
+/// What typing needs besides one second for each line.
+const TYPING_BASE: Duration = Duration::from_secs(5);
+const NO_TIME: &str = "There was not enough time left to type the message in Slack.";
+
 /// The browser steps the sender needs.
 pub trait Driver {
     /// Ardia is up and the profile usable; never launches it.
@@ -42,6 +61,10 @@ pub trait Driver {
     fn press(&self, target: &str, key: &str) -> Result<(), String>;
     fn click(&self, target: &str) -> Result<(), String>;
     fn pause(&self, how_long: Duration);
+    /// How long keys may still be typed.
+    fn left(&self) -> Duration {
+        Duration::MAX
+    }
 }
 
 /// The Slack web client address of a channel, or of a thread in it.
@@ -199,12 +222,20 @@ pub fn type_message_tracked(
         if let Some(found) = find_composer(&driver.refs()?, thread) {
             break found;
         }
+        if driver.left() < TYPING_MIN {
+            return Err(NO_TIME.into());
+        }
         if started.elapsed() >= COMPOSER_WAIT {
             return Err("The Slack message box did not appear. Sign in to Slack (app.slack.com) in Ardia and try again.".into());
         }
         driver.pause(Duration::from_secs(1));
     };
     let target = format!("@{composer}");
+    // Checked before the first key, so a message that can not be finished is not started.
+    let lines = u64::try_from(text.split('\n').count()).unwrap_or(u64::MAX);
+    if driver.left() < TYPING_MIN.max(TYPING_BASE.saturating_add(Duration::from_secs(lines))) {
+        return Err(NO_TIME.into());
+    }
     *typing = true;
     let mut lines = text.split('\n').map(|l| l.trim_end_matches('\r'));
     let first = lines.next().unwrap_or("");
@@ -355,6 +386,8 @@ pub struct Ardia {
     pub profile: String,
     pub(crate) controller: Arc<Controller>,
     pub(crate) bind_delay: Duration,
+    /// No key is typed from this time on (the controller's clock).
+    pub(crate) until: u64,
 }
 
 fn failure(what: &str, failure: Failure) -> String {
@@ -419,6 +452,7 @@ impl Ardia {
             profile: pick_profile(configured, &profiles)?,
             controller: ardia::controller().clone(),
             bind_delay: BIND_DELAY,
+            until: u64::MAX,
         })
     }
 
@@ -429,10 +463,20 @@ impl Ardia {
         }
     }
 
+    /// The browse session of this zptah instance.
+    pub(crate) fn session(&self) -> String {
+        session_name(&self.controller.instance())
+    }
+
+    /// One command in the sender's session. None starts once the time is up.
     fn browse(&self, cmd: &[&str], values: &[&str]) -> Result<Value, Failure> {
+        let step = STEP.min(self.left());
+        if step.is_zero() {
+            return Err(Failure::BudgetSpent);
+        }
         self.controller
             .cli()
-            .browse_timeout(SESSION, cmd, values, STEP)
+            .browse_timeout(&self.session(), cmd, values, step)
     }
 }
 
@@ -445,18 +489,25 @@ impl Driver for Ardia {
     }
 
     fn show(&self, url: &str) -> Result<(), String> {
-        self.controller.touch_tabs(SESSION, TURN);
-        self.controller.bind_single_tab(&SingleTab {
-            session: SESSION,
+        let session = self.session();
+        self.controller.touch_tabs(&session, TURN);
+        let bound = self.controller.bind_single_tab(&SingleTab {
+            session: &session,
             owner: TAB_OWNER,
             profile: &self.profile,
             url,
             step: STEP,
             delay: self.bind_delay,
+            until: self.until,
         })?;
-        self.browse(&["open"], &[url])
-            .map(drop)
-            .map_err(|f| failure("open Slack", f))
+        // A new tab is already loading the address.
+        match bound {
+            Bound::Opened => Ok(()),
+            Bound::Reused => self
+                .browse(&["open"], &[url])
+                .map(drop)
+                .map_err(|f| failure("open Slack", f)),
+        }
     }
 
     fn refs(&self) -> Result<Value, String> {
@@ -485,6 +536,10 @@ impl Driver for Ardia {
 
     fn pause(&self, how_long: Duration) {
         std::thread::sleep(how_long);
+    }
+
+    fn left(&self) -> Duration {
+        self.controller.left_until(self.until)
     }
 }
 
