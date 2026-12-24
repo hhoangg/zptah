@@ -12,6 +12,8 @@ struct NewSessionScreen: View {
     @State private var box = ChatStore(ChatRef(.session, id: "new", title: "New session"))
     @State private var dictation = Dictation()
     @State private var adding = false
+    /// The request that waits for the answer to "it may start a second one".
+    @State private var second: NewSessionDraft?
     @State private var source: AttachmentSource?
     @FocusState private var typing: Bool
     @Environment(\.dismiss) private var dismiss
@@ -38,6 +40,7 @@ struct NewSessionScreen: View {
                 }
                 .background(Tone.surface, in: RoundedRectangle(cornerRadius: Metric.groupRadius, style: .continuous))
                 .padding(.top, 18)
+                if store.unconfirmedStart != nil, !starting { unconfirmed.padding(.top, 14) }
                 if let failure {
                     Banner(icon: .warning, title: "Could not start", subtitle: failure, style: .danger).padding(.top, 14)
                 }
@@ -52,13 +55,44 @@ struct NewSessionScreen: View {
             Button("Choose a file") { source = .files }
         }
         .attachmentPicker($source, chat: box)
+        .confirmationDialog("This may start a second session", isPresented: Binding(get: { second != nil }, set: { if !$0 { second = nil } }),
+                            titleVisibility: .visible, presenting: second) { changed in
+            Button("See sessions", action: seeSessions)
+            Button("Start anyway") { run(changed) }
+        } message: { _ in
+            Text("You changed something, and the first one may have started. Check the sessions first.")
+        }
         .onAppear(perform: begin)
         .task(id: draft.projectId) { await load() }
         .onDisappear { if box.dictation != nil { dictation.stop(box) } }
     }
 
+    private var unconfirmed: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Banner(icon: .warning, title: "Not known whether it started", subtitle: "Check the sessions first. Try again repeats exactly that request.", style: .warning)
+            WideButton(label: "See sessions", variant: .secondary, action: seeSessions)
+            WideButton(label: "Try again", icon: .refresh, variant: .secondary) { if let kept = store.unconfirmedStart { run(kept) } }
+            Button("Forget that request") { store.unconfirmedStart = nil }
+                .font(.footnote)
+                .foregroundStyle(Tone.muted)
+                .frame(maxWidth: .infinity, minHeight: 32)
+        }
+    }
+
+    private func seeSessions() {
+        store.path = []
+        store.tab = .sessions
+    }
+
     private func begin() {
         guard draft.projectId.isEmpty else { return }
+        // Back on the page: what may have started is shown as it was asked.
+        if let kept = store.unconfirmedStart {
+            draft = kept
+            box.draft = kept.text
+            box.attachments = kept.attachments
+            return
+        }
         let name = store.sessionFilter.project ?? store.sessions.max(by: { $0.at < $1.at })?.project
         draft.projectId = (store.projectList.first { $0.name == name } ?? store.projectList.first)?.id ?? ""
         box.draft = store.drafts[box.ref] ?? ""
@@ -74,7 +108,9 @@ struct NewSessionScreen: View {
             guard !Task.isCancelled else { return }
             options = loaded
             box.catalog = loaded.catalog
-            if let catalog = loaded.catalog {
+            // The picks of a request that may have run stay as they were sent.
+            let kept = draft == store.unconfirmedStart
+            if let catalog = loaded.catalog, !kept {
                 draft.harness = catalog.harness
                 draft.model = catalog.model
                 draft.settings = catalog.settings
@@ -82,8 +118,8 @@ struct NewSessionScreen: View {
                 draft.account = catalog.account
                 if let computer = store.computerSettingsBackend?.computerKey { SessionDefault.read(computer).apply(to: &draft, catalog: catalog) }
             }
-            if draft.cloud == nil, let preset = loaded.presetCloud { draft.cloud = preset }
-            if loaded.presetNewWorktree { draft.workspace = .newWorktree }
+            if !kept, draft.cloud == nil, let preset = loaded.presetCloud { draft.cloud = preset }
+            if !kept, loaded.presetNewWorktree { draft.workspace = .newWorktree }
             if loaded.presetPlaceSheet { box.wantsKeyboard = false; sheet = .place }
         } catch {
             guard !Task.isCancelled else { return }
@@ -165,16 +201,21 @@ struct NewSessionScreen: View {
     }
 
     private func start() {
-        guard canStart, let backend = store.sessionsBackend else { return }
+        guard canStart else { return }
         var draft = draft
         draft.text = box.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         draft.attachments = box.attachments
+        if store.mayStartAnother(draft) { second = draft } else { run(draft) }
+    }
+
+    private func run(_ draft: NewSessionDraft) {
+        guard !starting, store.canAnswerNow else { return }
         starting = true
         failure = nil
         Task {
             defer { starting = false }
             do {
-                let chat = try await backend.start(draft)
+                let chat = try await store.startSession(draft)
                 box.draft = ""
                 box.attachments = []
                 store.drafts[box.ref] = nil
@@ -187,7 +228,8 @@ struct NewSessionScreen: View {
                     dismiss()
                 }
             } catch let refused as SendRefused where refused.code == "timeout" {
-                failure = "The session may have been started. Trying again with the same text does not start a second one."
+                // The page says it, with what can be done.
+                failure = nil
             } catch {
                 failure = error.localizedDescription
             }

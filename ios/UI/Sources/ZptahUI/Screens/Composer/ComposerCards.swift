@@ -40,6 +40,8 @@ struct QueueList: View {
 struct UnsentView: View {
     let message: UnsentMessage
     let retry: () -> Void
+    /// Offered for a message that would otherwise stay until the chat shows it.
+    var discard: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -51,6 +53,10 @@ struct UnsentView: View {
                     Text("\(message.mayHaveArrived ? "May have been sent" : "Not sent")\(kept). Tap to try again").type(.meta, message.mayHaveArrived ? Tone.warning : Tone.danger).touchTarget(height: 18)
                 }
                 .buttonStyle(PressableStyle())
+                if message.mayStillShow, let discard {
+                    Button(action: discard) { Text("Discard").type(.meta, Tone.muted).touchTarget(height: 18) }
+                        .buttonStyle(PressableStyle())
+                }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
             if message.problems.count > 1 { Text("Why a message can fail").type(.metaMedium, Tone.muted).padding(.horizontal, 4).padding(.top, 2).padding(.bottom, -4) }

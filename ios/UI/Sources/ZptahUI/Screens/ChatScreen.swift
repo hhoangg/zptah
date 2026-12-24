@@ -14,7 +14,7 @@ struct ChatScreen: View {
 
     init(store: AppStore, ref: ChatRef) {
         self.store = store
-        _chat = State(initialValue: ChatStore(ref))
+        _chat = State(initialValue: ChatStore(ref, outbox: store.outbox(for: ref)))
     }
 
     private var backgroundImage: UIImage? {
@@ -70,7 +70,7 @@ struct ChatScreen: View {
                     if let info = chat.info { InfoChip(text: info).padding(.top, 12) }
                     if let limit = chat.usageLimit { usageLimit(limit).padding(.top, 10) }
                     if let unsent = chat.unsent {
-                        UnsentView(message: unsent) { retry(unsent) }.padding(.top, 12)
+                        UnsentView(message: unsent, retry: { retry(unsent) }, discard: { chat.unsent = nil }).padding(.top, 12)
                     }
                     if !chat.notices.isEmpty {
                         NoticeList(notices: chat.notices) {
@@ -147,6 +147,15 @@ struct ChatScreen: View {
             try? await Task.sleep(for: .milliseconds(450))
             if !Task.isCancelled { typing = true; chat.wantsKeyboard = false }
         }
+        .onChange(of: chat.items) { chat.checkOutbox(computer: store.computer.name) }
+        .onChange(of: chat.cloud) { chat.checkOutbox(computer: store.computer.name) }
+        // The time limits of a message that waits for a start pass without the computer saying anything.
+        .task(id: chat.outbox.waking != nil) {
+            while !Task.isCancelled, chat.outbox.waking != nil {
+                chat.checkOutbox(computer: store.computer.name)
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
         .onChange(of: chat.draft) { _, text in
             // "/" in an empty box opens the commands, as on the computer.
             if text == "/", store.composer != nil { chat.draft = ""; chat.sheet = .commands }
@@ -160,7 +169,7 @@ struct ChatScreen: View {
         .attachmentPicker($source, chat: chat)
         // A page opened over the chat leaves it connected; `AppStore` closes it when it leaves the path.
         .onDisappear { if chat.dictation != nil { dictation.stop(chat) } }
-        .onChange(of: store.drafts[chat.ref]) { takeDraft() }
+        .onChange(of: store.drafts) { takeDraft() }
         .bottomSheet(item: Binding(get: { acted == nil ? chat.sheet : nil }, set: { if acted == nil { chat.sheet = $0 } }), height: ChatSheetView.height) { sheet in
             ChatSheetView(store: store, chat: chat, sheet: sheet) { chat.sheet = nil }
         }
@@ -208,8 +217,9 @@ struct ChatScreen: View {
     }
 
     private func takeDraft() {
-        if let text = store.drafts.removeValue(forKey: chat.ref) {
-            chat.draft = text
+        if let text = store.takeDraft(for: chat.ref) {
+            // What is already typed stays.
+            chat.draft = chat.draft.isEmpty || chat.draft == text ? text : chat.draft + "\n" + text
             typing = true
         }
     }
@@ -336,7 +346,10 @@ struct ChatScreen: View {
 
     private func retry(_ message: UnsentMessage) {
         guard let backend = store.backend, store.computer.status == .online, store.computer.canControl else { return }
-        Task { await chat.deliver(message.text, message.attachments, wake: false, with: backend, computer: store.computer.name) { chat.unsent = nil } }
+        Task {
+            let sent = await chat.retry(with: backend, computer: store.computer.name)
+            if message.lost, message.wake, sent != false { store.cloudRequested(.resume, in: chat) }
+        }
     }
 
     private func takePhoto() {

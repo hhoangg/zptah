@@ -419,7 +419,7 @@ public struct ShareSheetView: View {
         return ScrollView {
             VStack(spacing: 10) {
                 hero(.success, color: Tone.success, fill: Tone.successFill, title: model.target == .newSession ? "Session started" : "Sent to \(target)",
-                     message: "\(model.computer?.name ?? "The computer") has it." + (model.wake ? " The instance is waking." : ""))
+                     message: "\(model.computer?.name ?? "The computer") has it." + (model.wake ? " It goes to the chat when the instance is ready. Check there that it did." : ""))
                     .padding(.bottom, 12)
                 Button("Done") { model.cancel(); actions.close() }.buttonStyle(PillButtonStyle(height: 50))
                 if let open = actions.openApp, let link = openLink {

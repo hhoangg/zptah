@@ -121,12 +121,49 @@ public final class AppStore {
     @ObservationIgnored public var marks = LocalMarks()
     /// What the vault pages hold, and the rules for clearing it.
     @ObservationIgnored public let vault = VaultState()
+    /// A "New session" whose answer was lost, kept whole: trying again repeats exactly it.
+    public var unconfirmedStart: NewSessionDraft?
+
+    /// Whether starting `draft` could make a second session beside one that may exist.
+    public func mayStartAnother(_ draft: NewSessionDraft) -> Bool { unconfirmedStart != nil && unconfirmedStart != draft }
+
+    /// One start. Until the computer answers it may have happened, also for a page opened meanwhile.
+    public func startSession(_ draft: NewSessionDraft) async throws -> ChatRef? {
+        guard let backend = sessionsBackend else { throw BackendError("Sessions cannot be started now") }
+        let earlier = unconfirmedStart
+        unconfirmedStart = draft
+        do {
+            let chat = try await backend.start(draft)
+            unconfirmedStart = nil
+            return chat
+        } catch let lost as SendRefused where lost.code == "timeout" {
+            throw lost
+        } catch {
+            unconfirmedStart = earlier
+            throw error
+        }
+    }
+
+    /// Messages that are not in their chat yet, by chat.
+    @ObservationIgnored private var outboxes: [String: Outbox] = [:]
+    public func outbox(for chat: ChatRef) -> Outbox {
+        let key = "\(chat.kind == .mono ? "mono" : "session"):\(chat.id)"
+        if let held = outboxes[key] { return held }
+        let made = Outbox()
+        outboxes[key] = made
+        return made
+    }
     /// What the account and phone pages hold.
     @ObservationIgnored public let account = AccountState()
     /// What the project pages (files, changes, git) hold.
     @ObservationIgnored public let project = ProjectState()
     /// Words a page put into a chat's message box ("Ask Pixel to fix it").
     public var drafts: [ChatRef: String] = [:]
+    /// The words waiting for this chat. The title may differ between the page that left them and this one.
+    public func takeDraft(for chat: ChatRef) -> String? {
+        guard let key = drafts.keys.first(where: { $0.kind == chat.kind && $0.id == chat.id }) else { return nil }
+        return drafts.removeValue(forKey: key)
+    }
     public let computerSettings = ComputerSettingsState()
     public let terminal = TerminalState()
     public let cloud = CloudPageState()
@@ -435,7 +472,11 @@ public final class ChatStore: Identifiable {
     public var info: String?
     /// Held until the turn ends. No computer sends this yet.
     public var queued: [QueuedMessage] = []
-    public var unsent: UnsentMessage?
+    @ObservationIgnored public private(set) var outbox = Outbox()
+    public var unsent: UnsentMessage? {
+        get { outbox.unsent }
+        set { outbox.unsent = newValue }
+    }
     public var usageLimit: UsageLimit?
     /// The models, accounts and access modes of this chat; `nil` until the computer told.
     public var catalog: ModelCatalog?
@@ -460,7 +501,11 @@ public final class ChatStore: Identifiable {
     /// Opens the keyboard when the chat appears.
     public var wantsKeyboard = false
 
-    public init(_ ref: ChatRef) { self.ref = ref }
+    public init(_ ref: ChatRef, outbox: Outbox? = nil) {
+        self.ref = ref
+        if let outbox { self.outbox = outbox }
+        wakeSent = self.outbox.waking != nil
+    }
 
     public func add(_ files: [ComposerAttachment]) {
         let result = AttachmentRules.add(files, to: attachments)
@@ -487,23 +532,26 @@ public final class ChatStore: Identifiable {
             if self.replyTo == quoted { self.replyTo = nil }
             self.attachments.removeAll { file in files.contains { $0.id == file.id } }
         }
-        await deliver(Self.message(sent, replyingTo: quoted), files, wake: false, with: backend, computer: computer, taken: taken)
+        await deliver(Self.message(sent, replyingTo: quoted), files, wake: false, command: armed, with: backend, computer: computer, taken: taken)
     }
 
     /// One try. `taken` runs when the message has left the box: delivered, or kept as unsent.
     /// `true` when it arrived, `false` when it did not, `nil` when that is not known.
     @discardableResult
-    func deliver(_ text: String, _ files: [ComposerAttachment], wake: Bool, with backend: any Backend, computer: String, taken: () -> Void = {}) async -> Bool? {
+    func deliver(_ text: String, _ files: [ComposerAttachment], wake: Bool, command: String? = nil, with backend: any Backend, computer: String, taken: () -> Void = {}) async -> Bool? {
         guard !sending else { return false }
+        // An earlier try of this same message, and what the chat held when it was first sent.
+        let earlier = unsent.flatMap { $0.text == text && $0.attachments == files && $0.command == command ? $0 : nil }
+        let before = earlier.map(\.before) ?? sentBefore
         sending = true
         defer { sending = false }
         notices = []
         info = nil
         do {
-            if let command = armed, let composer = backend as? any ComposerBackend {
+            if let command, let composer = backend as? any ComposerBackend {
                 guard files.isEmpty else { throw BackendError("Remove the files to save a draft or ask a side question") }
                 info = try await composer.run(command, enabled: nil, text: text, in: self) ?? (command == "draft" ? "Draft saved" : "The answer opens on the computer")
-                armed = nil
+                if armed == command { armed = nil }
             } else if files.isEmpty, !wake {
                 try await backend.send(text, to: self)
             } else if let composer = backend as? any ComposerBackend {
@@ -512,7 +560,12 @@ public final class ChatStore: Identifiable {
                 throw BackendError("This computer cannot take attachments")
             }
             taken()
-            unsent = nil
+            // A message still owed to the user is not dropped because another one went.
+            if let unsent, earlier != nil || !unsent.mayStillShow { self.unsent = nil }
+            if wake, command == nil {
+                outbox.waking = WakingMessage(text: text, attachments: files, since: Date(), before: before)
+                wakeSent = true
+            }
             error = nil
             return true
         } catch let refused as SendRefused {
@@ -521,7 +574,14 @@ public final class ChatStore: Identifiable {
                 sheet = .wake(WakeRequest(action: .send(text: text, attachments: files), instance: cloudInstance ?? "Cloud instance", price: cloudPrice))
             } else {
                 taken()
-                unsent = UnsentMessage(text: text, attachments: files, problems: [.of(refused.code, computer: computer, message: refused.message)])
+                var kept = UnsentMessage(text: text, attachments: files, problems: [.of(refused.code, computer: computer, message: refused.message)])
+                kept.wake = wake
+                kept.command = command
+                kept.lost = refused.code == "timeout" || earlier?.lost == true
+                kept.kept = earlier?.kept == true
+                kept.doubt = earlier?.doubt == true
+                kept.before = before
+                unsent = kept
             }
             return refused.code == "timeout" ? nil : false
         } catch {

@@ -154,8 +154,20 @@ public struct UnsentMessage: Hashable, Sendable {
     public var attachments: [ComposerAttachment]
     /// Normally one. Only the sample lists several.
     public var problems: [SendProblem]
+    /// What the last try asked for besides the words, so that "Try again" after a lost answer repeats it.
+    public var wake = false
+    public var command: String?
+    /// A try lost its answer: the computer may have the message, under the id of that very request.
+    public var lost = false
+    /// It may be in the chat although no answer was lost.
+    var doubt = false
+    /// Not to be dropped because another message went.
+    var kept = false
+    /// The user's items the chat had at the first try, to see it arrive later.
+    var before: Set<String>?
     /// The answer was lost, not the message: the computer may have it.
-    public var mayHaveArrived: Bool { problems.contains { $0.cause == .unconfirmed } }
+    public var mayHaveArrived: Bool { lost || doubt || problems.contains { $0.cause == .unconfirmed } }
+    var mayStillShow: Bool { kept || mayHaveArrived }
 
     public init(text: String, attachments: [ComposerAttachment] = [], problems: [SendProblem]) {
         self.text = text

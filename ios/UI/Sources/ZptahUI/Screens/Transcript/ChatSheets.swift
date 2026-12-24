@@ -144,14 +144,13 @@ struct ChatSheetView: View {
         case .send(let text, let attachments):
             guard let backend = store.backend else { return }
             Task {
-                let sent = await chat.deliver(text, attachments, wake: true, with: backend, computer: store.computer.name) {
+                let sent = await chat.deliver(text, attachments, wake: true, command: chat.armed, with: backend, computer: store.computer.name) {
                     if ChatStore.message(chat.draft, replyingTo: chat.replyTo) == text { chat.draft = "" }
                     chat.replyTo = nil
                     chat.attachments.removeAll { file in attachments.contains { $0.id == file.id } }
                 }
                 // The instance was asked to start: its old state is not repeated until the computer reports again.
                 if sent != false {
-                    chat.wakeSent = sent == true
                     store.cloudRequested(.resume, in: chat)
                 }
             }
