@@ -61,6 +61,9 @@ final class FakeLink: LinkClient, @unchecked Sendable {
     private static var nextRid: UInt32 = 1
     private var _requests: [Request] = [], _watches: [[String: Any]] = [], _rids: [UInt32] = [], _stopped: [UInt32] = [], _closed = false
     private var answers: [String: Result<String, Error>] = [:]
+    private var scripted: [String: [Result<String, Error>]] = [:]
+    private var held: Set<String> = []
+    private var waiting: [String: [CheckedContinuation<Void, Never>]] = [:]
 
     init(_ config: LinkConfig, _ listener: LinkListener) {
         self.config = config
@@ -76,10 +79,27 @@ final class FakeLink: LinkClient, @unchecked Sendable {
     var isClosed: Bool { lock.withLock { _closed } }
     func requests(_ method: String) -> [Request] { lock.withLock { _requests.filter { $0.method == method } } }
     func answer(_ method: String, _ result: Result<String, Error>) { lock.withLock { answers[method] = result } }
+    /// One answer for each of the next calls, then whatever `answer` set.
+    func script(_ method: String, _ results: [Result<String, Error>]) { lock.withLock { scripted[method] = results } }
+    /// Calls of `method` get no answer until it is released.
+    func hold(_ method: String) { lock.withLock { _ = held.insert(method) } }
+    func release(_ method: String) {
+        let go = lock.withLock { held.remove(method); return waiting.removeValue(forKey: method) ?? [] }
+        go.forEach { $0.resume() }
+    }
 
     override func request(method: String, paramsJson: String, commandId: String?) async throws -> String {
-        try lock.withLock {
-            _requests.append(Request(method: method, params: JSON.object(paramsJson), commandId: commandId))
+        lock.withLock { _requests.append(Request(method: method, params: JSON.object(paramsJson), commandId: commandId)) }
+        await withCheckedContinuation { go in
+            let now = lock.withLock {
+                guard held.contains(method) else { return true }
+                waiting[method, default: []].append(go)
+                return false
+            }
+            if now { go.resume() }
+        }
+        return try lock.withLock {
+            if scripted[method]?.isEmpty == false { return scripted[method]!.removeFirst() }
             return answers[method] ?? .success("{}")
         }.get()
     }

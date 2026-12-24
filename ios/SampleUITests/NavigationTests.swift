@@ -154,4 +154,59 @@ final class NavigationTests: XCTestCase {
         app.buttons["Cancel"].firstMatch.tap()
         XCTAssertTrue(commit.waitForExistence(timeout: 5))
     }
+
+    /// A password changed on the computer may be typed into the note, so editing warns too.
+    func testTheEditFormWarnsThatEveryMonoReadsTheNote() {
+        launch("-screen", "settings")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Vault'")).firstMatch.tap()
+        let entry = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Staging admin'")).firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        entry.tap()
+        app.buttons["Edit"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Every Mono can read the note: never put a secret or a recovery code in it."].waitForExistence(timeout: 5))
+    }
+
+    /// The box draws dots, so what was stored is read back through Reveal.
+    func testACorrectionInTheMiddleOfASecretStaysThere() {
+        launch("-screen", "settings")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Vault'")).firstMatch.tap()
+        let add = app.buttons["Add an entry"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        add.tap()
+        let name = app.textFields.firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText("Caret")
+        let value = app.secureTextFields["Value"]
+        value.tap()
+        value.typeText("abef")
+        for _ in 0..<2 { value.typeKey(.leftArrow, modifierFlags: []) }
+        value.typeText("cd")
+        app.buttons["Add"].firstMatch.tap()
+        let entry = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Caret'")).firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        entry.tap()
+        app.buttons["Reveal"].tap()
+        tapAtRest(app.buttons["Continue with passkey"])
+        XCTAssertTrue(title("abcdef").waitForExistence(timeout: 5), app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " | "))
+    }
+
+    /// A file of a cloned repository can hold any link: it shows where it goes first, and only web addresses open.
+    func testLinksInAPreviewAreAskedAbout() {
+        launch("-screen", "s66")
+        let readme = app.buttons.matching(NSPredicate(format: "label CONTAINS 'README.md'")).firstMatch
+        XCTAssertTrue(readme.waitForExistence(timeout: 5))
+        readme.tap()
+        let preview = app.buttons["Preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        preview.tap()
+        let foreign = app.staticTexts["Run the setup"].firstMatch
+        XCTAssertTrue(foreign.waitForExistence(timeout: 5))
+        foreign.tap()
+        XCTAssertFalse(title("Open this link?").waitForExistence(timeout: 2))
+        XCTAssertEqual(app.state, .runningForeground)
+        app.staticTexts["github.com"].firstMatch.tap()
+        XCTAssertTrue(title("Open this link?").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'elsewhere.example'")).firstMatch.exists)
+    }
 }
