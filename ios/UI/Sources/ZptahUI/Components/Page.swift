@@ -36,7 +36,9 @@ struct Page<Content: View, Footer: View>: View {
             // A page that does not scroll has nothing to fade out under the header.
             PageHeader(title: title, subtitle: subtitle, action: action, back: back).background { if scrolls { HeaderFade() } }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+        // Behind the bar too, or the words that scroll under it show between and through its buttons. In a stack, which has
+        // no size when there is no bar: a background on the bare footer covers a page without one.
+        .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 0) { footer }.background(Tone.background) }
         .background(Tone.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .swipeToGoBack(back == nil)

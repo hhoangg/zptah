@@ -33,8 +33,9 @@ struct QuestionScreen: View {
     }
 
     var body: some View {
-        // Your own answer keeps the page still: the field and its buttons fit above the keyboard.
-        Page(title: "Question", subtitle: chat.subtitle ?? chatRef.title, scrolls: !(ownShown && typeSize <= .xLarge)) {
+        // Your own answer keeps the page still: the field and its buttons fit above the keyboard. Not on a short
+        // screen, where a page that cannot scroll is pushed up and its header ends up under the status bar.
+        Page(title: "Question", subtitle: chat.subtitle ?? chatRef.title, scrolls: !(ownShown && typeSize <= .xLarge && UIScreen.main.bounds.height >= 750)) {
             // Once a second, for the countdown only.
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 VStack(alignment: .leading, spacing: 0) {

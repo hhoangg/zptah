@@ -30,6 +30,7 @@ struct AuthPage<Content: View, Buttons: View>: View {
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, Metric.margin)
                 .padding(.bottom, lift)
+                .background(Tone.background)
         }
         .background(Tone.background.ignoresSafeArea())
         .preferredColorScheme(.dark)

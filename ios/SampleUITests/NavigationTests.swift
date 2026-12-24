@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// Taps through the sample app: tabs, a chat, the keyboard, sending, going back.
@@ -146,6 +147,39 @@ final class NavigationTests: XCTestCase {
         app.typeText(" two")
         tapAtRest(app.buttons["Save"].firstMatch)
         XCTAssertTrue(app.staticTexts["Checkout copy two"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    func testAPageWithoutABottomBarIsNotDrawnOver() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-screen", "s98", "-hideSampleTag", "YES"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Back"].firstMatch.waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertGreaterThan(shades(of: XCUIScreen.main.screenshot().image, from: 0.15, to: 0.5), 3)
+    }
+
+    /// How many grey levels a band of the screen has: a page that is covered has one.
+    private func shades(of image: UIImage, from: CGFloat, to: CGFloat) -> Int {
+        guard let whole = image.cgImage else { return 0 }
+        let band = CGRect(x: 0, y: CGFloat(whole.height) * from, width: CGFloat(whole.width), height: CGFloat(whole.height) * (to - from))
+        let width = 100, height = 100
+        var pixels = [UInt8](repeating: 0, count: width * height)
+        guard let part = whole.cropping(to: band),
+              let context = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return 0 }
+        context.draw(part, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return Set(pixels).count
+    }
+
+    /// On a short screen (iPhone SE) the page was pushed up by the keyboard and its header left the screen.
+    func testTheHeaderStaysOnScreenWhileAnOwnAnswerIsTyped() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-screen", "s56", "-hideSampleTag", "YES"]
+        app.launch()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        let back = app.buttons["Back"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(back.frame.minY, 20)
+        XCTAssertGreaterThan(shades(of: XCUIScreen.main.screenshot().image, from: 0.15, to: 0.5), 3, "the page is drawn over")
     }
 
     func testOnesOwnAnswerCanBeTypedOnTheQuestionPage() {
