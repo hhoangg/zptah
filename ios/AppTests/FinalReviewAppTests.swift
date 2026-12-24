@@ -111,8 +111,10 @@ final class FinalReviewAppTests: XCTestCase {
         defer { backend.close() }
         link.answer("conversation.send", .failure(stillWorking))
         let chat = ChatStore(ChatRef(.session, id: "s1", title: "One"))
+        backend.open(chat)
         chat.draft = "Ship it"
         await chat.send(with: backend, computer: "Mac A")
+        XCTAssertEqual(link.requests("conversation.send").count, 1)
         XCTAssertEqual(chat.unsent?.problems.map(\.cause), [.unconfirmed])
     }
 
