@@ -13,10 +13,17 @@ public protocol ShareLedger: Sendable {
 public struct FileShareLedger: ShareLedger {
     static let file = "share-ids.json"
     static let limit = 32
-    struct Entry: Codable { var key: String; var id: String }
+    /// A retry comes soon. Later the same words are a new send, which an old receipt must not answer.
+    static let lifetime: TimeInterval = 60 * 60
+    struct Entry: Codable { var key: String; var id: String; var at: Date? }
     let folder: SharedFolder?
 
-    public init(folder: SharedFolder? = .app) { self.folder = folder }
+    let now: @Sendable () -> Date
+
+    public init(folder: SharedFolder? = .app, now: @escaping @Sendable () -> Date = { Date() }) {
+        self.folder = folder
+        self.now = now
+    }
 
     /// Over the computer, the method and every parameter, attachments included.
     public static func fingerprint(_ parts: [Data]) -> String {
@@ -32,9 +39,11 @@ public struct FileShareLedger: ShareLedger {
 
     public func commandId(for fingerprint: String) -> String {
         var entries = folder?.read([Entry].self, from: Self.file) ?? []
-        if let held = entries.first(where: { $0.key == fingerprint }) { return held.id }
-        let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        entries.append(Entry(key: fingerprint, id: id))
+        let time = now()
+        entries.removeAll { $0.at.map { time.timeIntervalSince($0) >= Self.lifetime } ?? true }
+        let id = entries.first { $0.key == fingerprint }?.id ?? UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        entries.removeAll { $0.key == fingerprint }
+        entries.append(Entry(key: fingerprint, id: id, at: time))
         try? folder?.write(Array(entries.suffix(Self.limit)), to: Self.file)
         return id
     }

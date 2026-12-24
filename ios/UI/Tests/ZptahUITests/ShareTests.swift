@@ -114,6 +114,46 @@ final class ShareTests: XCTestCase {
         XCTAssertNotEqual(backend.sent[1].commandId, backend.sent[2].commandId)
     }
 
+    /// An old receipt must not answer the same link shared days later.
+    func testAnUnconfirmedIdRunsOut() {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let at = { (seconds: TimeInterval) in FileShareLedger(folder: self.folder, now: { start.addingTimeInterval(seconds) }) }
+        let id = at(0).commandId(for: "x")
+        XCTAssertEqual(at(FileShareLedger.lifetime - 1).commandId(for: "x"), id)
+        XCTAssertNotEqual(at(3 * FileShareLedger.lifetime).commandId(for: "x"), id)
+    }
+
+    func testARetryKeepsItsIdWhenTheLedgerCannotBeWritten() async throws {
+        // A file where the folder should be: nothing can be written.
+        let blocked = temp.appendingPathComponent("blocked")
+        try Data().write(to: blocked)
+        let backend = SampleShareBackend()
+        backend.outcome = .unknown
+        let model = ShareModel(backend: backend, ledger: FileShareLedger(folder: SharedFolder(url: blocked)), scratch: scratch)
+        await model.start { _ in SharedContent(text: "hello") }
+        await model.send()
+        backend.outcome = .sent
+        await model.send()
+        XCTAssertEqual(backend.sent.count, 2)
+        XCTAssertEqual(backend.sent[0].commandId, backend.sent[1].commandId)
+    }
+
+    /// Agreeing to start a billed instance is for that send, not for the next one.
+    func testTheWakeChoiceDoesNotStick() async {
+        let backend = SampleShareBackend()
+        backend.outcome = .needsWake
+        let model = await model(backend)
+        await model.send()
+        backend.outcome = .gone
+        await model.wakeAndSend()
+        XCTAssertEqual(backend.sent.last?.request.params["wake"] as? Bool, true)
+        model.note = "another message"
+        await model.send()
+        XCTAssertEqual(backend.sent.count, 3)
+        XCTAssertNil(backend.sent.last?.request.params["wake"])
+        XCTAssertFalse(model.wake)
+    }
+
     func testAnotherMessageHasAnotherId() {
         let base = ShareRequest(computerId: "a", target: .conversation("s", wake: false), text: "x", attachments: [ComposerAttachment(name: "a", mimeType: "b", data: Data([1]))])
         var other = base

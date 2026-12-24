@@ -191,6 +191,8 @@ public final class ShareModel {
     private var attempt = 0
     /// Held while the answer is not known: only this very request is sent again.
     private var unconfirmed: ShareRequest?
+    /// Its command id, held here too: the ledger may not be writable.
+    private var unconfirmedCommand: String?
     private var closed = false
 
     public init(backend: any ShareBackend, ledger: any ShareLedger, scratch: ShareScratch = ShareScratch()) {
@@ -382,12 +384,15 @@ public final class ShareModel {
         failure = nil
         unconfirmed = request
         let fingerprint = request.fingerprint
-        let outcome = await backend.send(request, commandId: ledger.commandId(for: fingerprint))
+        let commandId = (again ? unconfirmedCommand : nil) ?? ledger.commandId(for: fingerprint)
+        unconfirmedCommand = commandId
+        let outcome = await backend.send(request, commandId: commandId)
         if outcome == .sent {
             ledger.confirmed(fingerprint)
             // True even if the person gave up waiting meanwhile.
             phase = .sent
             unconfirmed = nil
+            wake = false
             if let id = computerId { backend.remember(computerId: id, target: target?.key) }
             return
         }
@@ -407,6 +412,8 @@ public final class ShareModel {
             unconfirmed = nil
             failure = outcome
         }
+        // Starting a billed instance was agreed to for that send only.
+        if phase != .unknown { wake = false }
     }
 
     /// The person agreed to start the stopped cloud instance, which bills.
