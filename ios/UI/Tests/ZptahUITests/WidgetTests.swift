@@ -53,6 +53,10 @@ final class WidgetTests: XCTestCase {
         XCTAssertTrue(counts.locked)
     }
 
+    func testTheSettingsSayWhatNotificationsFollow() {
+        XCTAssertTrue(WidgetSettingsScreen.privacyNote.contains("Notifications follow Show Previews in iOS Settings."))
+    }
+
     func testWithNamesOffNoNameIsKeptAtAll() throws {
         let options = WidgetOptions(namesAndText: false)
         let computer = SampleWidgets.computer()

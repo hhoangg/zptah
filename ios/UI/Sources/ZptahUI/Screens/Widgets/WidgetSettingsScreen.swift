@@ -42,6 +42,9 @@ public struct WidgetSettings: Equatable, Sendable {
 
 /// S288 what widgets show and where it comes from.
 struct WidgetSettingsScreen: View {
+    /// The switches above are for widgets and Live Activity; no notification code reads them.
+    static let privacyNote = "Widgets never show message text or what an approval says. Notifications follow Show Previews in iOS Settings."
+
     let store: AppStore
     @State private var settings: WidgetSettings?
     @State private var loaded = false
@@ -96,7 +99,7 @@ struct WidgetSettingsScreen: View {
                           isOn: Binding(get: { settings.options.hideWhileLocked }, set: { on in change { $0.hideWhileLocked = on } }))
             }
             .modifier(Grouped())
-            Text("Widgets never show message text or what an approval says. Notifications follow Show Previews in iOS Settings.").type(.meta, Tone.muted).padding(.top, 8)
+            Text(Self.privacyNote).type(.meta, Tone.muted).padding(.top, 8)
             SectionLabel(title: "Where the data comes from").padding(.top, 14)
             VStack(spacing: 0) {
                 ForEach(settings.computers) { computer in
