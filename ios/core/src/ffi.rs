@@ -160,7 +160,7 @@ impl LinkClient {
         Self::connect_on(config, listener, APP_CHANNEL)
     }
 
-    /// The link of the share extension. It runs next to the app's link of the same device, so it takes a channel of
+    /// A link beside the app's: the share extension, and each notification button. It takes a channel of
     /// its own, as each browser tab of the web app does.
     #[uniffi::constructor]
     pub fn connect_beside(

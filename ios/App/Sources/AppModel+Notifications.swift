@@ -43,18 +43,18 @@ final class ActionEvents: LinkListener, @unchecked Sendable {
 final class LinkActionComputer: ActionComputer {
     let canControl: Bool
     let remoteApprovals: Bool
-    private let send: (String, [String: Any]) async throws -> [String: Any]
+    private let send: (String, [String: Any], String) async throws -> [String: Any]
     private let done: () -> Void
 
-    init(canControl: Bool, remoteApprovals: Bool, send: @escaping (String, [String: Any]) async throws -> [String: Any], done: @escaping () -> Void) {
+    init(canControl: Bool, remoteApprovals: Bool, send: @escaping (String, [String: Any], String) async throws -> [String: Any], done: @escaping () -> Void) {
         self.canControl = canControl
         self.remoteApprovals = remoteApprovals
         self.send = send
         self.done = done
     }
 
-    func request(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
-        do { return try await send(method, params) } catch { throw Self.failure(error) }
+    func request(_ method: String, _ params: [String: Any], command: String) async throws -> [String: Any] {
+        do { return try await send(method, params, command) } catch { throw Self.failure(error) }
     }
 
     func mayAllow(_ approval: [String: Any]) -> Bool { approvalCanAllow(approvalJson: JSON.text(approval)) }
@@ -73,6 +73,9 @@ final class LinkActionComputer: ActionComputer {
 }
 
 extension AppModel {
+    /// Of the computer's four per phone, beside the app's link and the share sheet's.
+    static var maxActionLinks: Int { 2 }
+
     // MARK: Actions
 
     /// One button of a notification: sent to the computer of the payload, once. `nil` when there is nothing to say.
@@ -90,17 +93,19 @@ extension AppModel {
             try await wait { self.confirmed }
             guard turn == accountTurn, currentDesktop?.id == desktopId else { throw ActionFailure.notSent }
             guard desktopOnline else { throw ActionFailure.offline }
-            return LinkActionComputer(canControl: canControl, remoteApprovals: remoteApprovals, send: { [weak self] method, params in
+            return LinkActionComputer(canControl: canControl, remoteApprovals: remoteApprovals, send: { [weak self] method, params, command in
                 guard let self, self.accountTurn == turn, self.currentDesktop?.id == desktopId, let link = self.link else { throw ActionFailure.notSent }
-                return try await self.request(method, params, over: link, desktopId: desktopId)
+                return try await self.request(method, params, over: link, desktopId: desktopId, commandId: command)
             }, done: {})
         }
         // A button never pins a key: only a computer this phone has connected to before is answered.
         guard (try? secrets.pin(desktopId)) != nil else { throw ActionFailure.noAccess }
         // Before the link is noted down: learning whose phone this is clears what was kept for nobody known.
         do { try await ensureDevice() } catch { throw ActionFailure.offline }
+        // The computer keeps few sessions per phone and drops the quietest one for a new one.
+        try await wait { self.actionLinks.count < Self.maxActionLinks }
         let events = ActionEvents()
-        let connection = makeConnection { _ in events }
+        let connection = makeConnection(beside: true) { _ in events }
         let id = UUID()
         actionLinks[id] = connection
         let close = { [weak self] in
@@ -133,9 +138,9 @@ extension AppModel {
             try? await wait(upTo: .seconds(1)) { events.state != nil }
             let capabilities = events.state?["capabilities"] as? [String]
             guard turn == accountTurn else { throw ActionFailure.signedOut }
-            return LinkActionComputer(canControl: permission == "control", remoteApprovals: capabilities.map { $0.contains("approvals") } ?? true, send: { [weak self] method, params in
+            return LinkActionComputer(canControl: permission == "control", remoteApprovals: capabilities.map { $0.contains("approvals") } ?? true, send: { [weak self] method, params, command in
                 guard let self, self.accountTurn == turn else { throw ActionFailure.notSent }
-                return try await self.request(method, params, over: link, desktopId: desktopId)
+                return try await self.request(method, params, over: link, desktopId: desktopId, commandId: command)
             }, done: close)
         } catch {
             close()

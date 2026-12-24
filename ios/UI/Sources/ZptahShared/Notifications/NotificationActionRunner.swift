@@ -52,7 +52,8 @@ public protocol ActionComputer: AnyObject {
     var canControl: Bool { get }
     var remoteApprovals: Bool { get }
     /// Throws `ActionFailure`. A call that changes something keeps its command id while its answer is missing.
-    func request(_ method: String, _ params: [String: Any]) async throws -> [String: Any]
+    /// `command` names the decision: a change sent twice under it runs once.
+    func request(_ method: String, _ params: [String: Any], command: String) async throws -> [String: Any]
     /// The core's second guard on a request of the computer's list (payment card, cut text, `answerable`).
     func mayAllow(_ approval: [String: Any]) -> Bool
     func close()
@@ -76,24 +77,27 @@ public final class NotificationActionRunner {
     /// `typed` is the text of a text button. `signedIn` says whether the account that was there at the tap still is.
     public func run(_ button: String, _ payload: NotificationPayload, typed: String?, signedIn: () -> Bool) async -> NotificationPayload.Result? {
         var button = button, typed = typed
+        // A new decision is a new command; only "Try again" of the same notification repeats one.
+        var command = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         if button == NotificationButton.retry {
             guard let result = payload.result, result.state == .notSent, let again = result.retry, again != NotificationButton.retry else { return nil }
             button = again
             typed = result.text
+            command = result.command ?? command
         }
         // The notification is gone once a button was used, so a sending button never ends in silence.
         guard let decision = Decision(button, payload, typed: typed) else { return button == NotificationButton.open ? nil : .init(state: .openToAnswer) }
         guard signedIn() else { return .init(state: .signedOut) }
         let key = [payload.desktopId, payload.conversationId, payload.requestId ?? "at:\(payload.at ?? 0)", decision.isReply ? "reply:\(typed ?? "")" : "answer"].joined(separator: "\u{0}")
         guard taken.insert(key).inserted else { return nil }
-        let state = await send(decision, payload, signedIn)
+        let state = await send(decision, payload, command, signedIn)
         // Signed out while it ran: nothing about the old account is posted.
         guard signedIn() else { return nil }
         // Where nothing left the phone, the same button may be used again.
         if [.notSent, .noAccess, .readOnly, .remoteOff, .needsComputer, .signedOut].contains(state) { taken.remove(key) }
         let sent = decision.isReply ? nil : decision.words(payload)
         switch state {
-        case .notSent: return .init(state: state, retry: button, text: typed)
+        case .notSent: return .init(state: state, retry: button, text: typed, command: command)
         case .answered: return .init(state: state, text: sent)
         default: return .init(state: state)
         }
@@ -132,7 +136,7 @@ public final class NotificationActionRunner {
         }
     }
 
-    private func send(_ decision: Decision, _ payload: NotificationPayload, _ signedIn: () -> Bool) async -> NotificationOutcome {
+    private func send(_ decision: Decision, _ payload: NotificationPayload, _ command: String, _ signedIn: () -> Bool) async -> NotificationOutcome {
         // A forged or old button cannot allow what the rules would not offer: refused before anything is asked.
         if case .approval(allow: true) = decision, !NotificationRules.offersAllow(payload, canControl: true) { return .needsComputer }
         let computer: any ActionComputer
@@ -146,7 +150,7 @@ public final class NotificationActionRunner {
             case .approval(let allow):
                 guard computer.remoteApprovals else { return .remoteOff }
                 guard let requestId = payload.requestId else { return .alreadyAnswered }
-                let read = try await computer.request("conversation.read", ["conversationId": payload.conversationId])
+                let read = try await computer.request("conversation.read", ["conversationId": payload.conversationId], command: command)
                 let waiting = (read["approvals"] as? [[String: Any]] ?? []).first { $0["requestId"] as? String == requestId }
                 guard let waiting else { return .alreadyAnswered }
                 // The computer reuses request ids: the words have to be the ones shown, for a Deny too.
@@ -162,20 +166,20 @@ public final class NotificationActionRunner {
                 }
                 guard signedIn() else { return .signedOut }
                 sending = true
-                _ = try await computer.request("session.answerApproval", ["conversationId": payload.conversationId, "requestId": requestId, "decision": allow ? "allow" : "deny"])
+                _ = try await computer.request("session.answerApproval", ["conversationId": payload.conversationId, "requestId": requestId, "decision": allow ? "allow" : "deny"], command: command)
                 return allow ? .allowed : payload.isAboutMoney ? .paymentDenied : .denied
             case .browserDeny:
                 guard payload.chat.kind == .mono, let cardId = payload.requestId else { return .alreadyAnswered }
-                let read = try await computer.request("mono.browserApprovals", ["monoId": payload.chat.id])
+                let read = try await computer.request("mono.browserApprovals", ["monoId": payload.chat.id], command: command)
                 guard read["remoteApprovals"] as? Bool == true else { return .remoteOff }
                 guard (read["cards"] as? [[String: Any]] ?? []).contains(where: { $0["id"] as? String == cardId }) else { return .alreadyAnswered }
                 guard signedIn() else { return .signedOut }
                 sending = true
-                _ = try await computer.request("mono.answerBrowserApproval", ["monoId": payload.chat.id, "approvalId": cardId, "decision": "deny"])
+                _ = try await computer.request("mono.answerBrowserApproval", ["monoId": payload.chat.id, "approvalId": cardId, "decision": "deny"], command: command)
                 return payload.isAboutMoney ? .paymentDenied : .denied
             case .choice, .own:
                 guard let asked = payload.question, asked.answerable, let requestId = payload.requestId.flatMap({ Int($0) }) else { return .alreadyAnswered }
-                let read = try await computer.request("conversation.read", ["conversationId": payload.conversationId])
+                let read = try await computer.request("conversation.read", ["conversationId": payload.conversationId], command: command)
                 guard let question = read["question"] as? [String: Any], question["requestId"] as? Int == requestId,
                       let all = question["questions"] as? [[String: Any]], all.count == 1, let first = all.first,
                       first["id"] as? String == asked.id, first["prompt"] as? String == asked.prompt, first["multiSelect"] as? Bool != true
@@ -192,11 +196,11 @@ public final class NotificationActionRunner {
                 }
                 guard signedIn() else { return .signedOut }
                 sending = true
-                _ = try await computer.request("session.answerQuestion", ["conversationId": payload.conversationId, "requestId": requestId, "reply": reply])
+                _ = try await computer.request("session.answerQuestion", ["conversationId": payload.conversationId, "requestId": requestId, "reply": reply], command: command)
                 return .answered
             case .reply(let text):
                 sending = true
-                _ = try await computer.request("conversation.send", ["conversationId": payload.conversationId, "text": text])
+                _ = try await computer.request("conversation.send", ["conversationId": payload.conversationId, "text": text], command: command)
                 return .replied
             }
         } catch {

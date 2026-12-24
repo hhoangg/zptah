@@ -28,6 +28,7 @@ private final class FakeActivities: ActivityHost {
 final class NotificationAppTests: XCTestCase {
     private var model: AppModel!
     private var links: [FakeLink] = []
+    private var appChannel: [FakeLink] = []
     private let server = "https://zptah.test"
     private let key = Data(repeating: 7, count: 32)
     private let activities = FakeActivities()
@@ -53,10 +54,18 @@ final class NotificationAppTests: XCTestCase {
         model.activities.host = activities
         model.notifications.shelf = shelf
         model.actionTimeout = .seconds(1)
-        model.makeLink = { [unowned self] config, listener in
+        appChannel = []
+        model.makeActionLink = { [unowned self] config, listener in
             let link = FakeLink(config, listener)
             link.answer("conversation.read", .success(Self.waiting))
             self.links.append(link)
+            return link
+        }
+        // The computer keeps one session per device and channel: a new link on the app's channel ends the one before.
+        model.makeLink = { [unowned self] config, listener in
+            for old in appChannel { old.answer("session.answerApproval", .failure(LinkError.SessionEnded)) }
+            let link = try model.makeActionLink(config, listener) as! FakeLink
+            appChannel.append(link)
             return link
         }
         model.shared.clear()
@@ -122,6 +131,47 @@ final class NotificationAppTests: XCTestCase {
         XCTAssertEqual(result?.state, .denied)
         XCTAssertEqual(links.count, 1)
         XCTAssertEqual(link.requests("session.answerApproval").first?.params["decision"] as? String, "deny")
+    }
+
+    func testTwoActionsAtOnceBothArrive() async throws {
+        try model.secrets.savePin("B", key)
+        var running: [Task<NotificationPayload.Result?, Never>] = []
+        for chat in ["s1", "s2"] {
+            var request = payload("B")
+            request.chat.id = chat
+            let before = links.count
+            running.append(Task { await model.performAction("DENY", request, typed: nil) })
+            await until("the link of the action") { links.count > before }
+            links.last!.hold("session.answerApproval")
+            links.last!.listener.onStatus(status: .confirmed(permission: "control"))
+            links.last!.listener.onState(stateJson: #"{"capabilities":["approvals"]}"#)
+            await until("sent") { !links.last!.requests("session.answerApproval").isEmpty }
+        }
+        // A third waits for one of them: the computer keeps only a few sessions per phone.
+        var third = payload("B")
+        third.chat.id = "s3"
+        model.actionTimeout = .milliseconds(200)
+        let waited = await model.performAction("DENY", third, typed: nil)
+        XCTAssertEqual(waited?.state, .notSent)
+        XCTAssertEqual(links.count, 2)
+        links.forEach { $0.release("session.answerApproval") }
+        for task in running {
+            let result = await task.value
+            XCTAssertEqual(result?.state, .denied)
+        }
+    }
+
+    func testASecondContinueIsNotAnsweredByTheReceiptOfTheFirst() async {
+        let link = await connect("A")
+        link.script("conversation.send", [.failure(LinkError.Desktop(message: CommandIds.notAnsweredYet, code: nil, retryAfterMs: nil))])
+        var finished = NotificationPayload(kind: .finished, desktopId: "A", desktopName: "Mac A", chat: ChatRef(.session, id: "s1", title: "One"))
+        finished.at = 1
+        let first = await model.performAction("REPLY", finished, typed: "continue")
+        finished.at = 2
+        let second = await model.performAction("REPLY", finished, typed: "continue")
+        XCTAssertEqual(first?.state, .unknown)
+        XCTAssertEqual(second?.state, .replied)
+        XCTAssertEqual(Set(link.requests("conversation.send").compactMap(\.commandId)).count, 2)
     }
 
     func testAButtonNeverPinsAComputerAndAReadOnlyPhoneSendsNothing() async throws {

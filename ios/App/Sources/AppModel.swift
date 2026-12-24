@@ -159,6 +159,9 @@ final class AppModel: ObservableObject {
 
     /// The tests put a link here that they control.
     var makeLink: (LinkConfig, LinkListener) throws -> LinkClient = { try LinkClient.connect(config: $0, listener: $1) }
+    /// The link of a notification button. The computer keeps one session per device and channel, so it takes a channel
+    /// of its own: on the app's channel it would end the app's link or that of another button in mid-answer.
+    var makeActionLink: (LinkConfig, LinkListener) throws -> LinkClient = { try LinkClient.connectBeside(config: $0, listener: $1) }
     private(set) lazy var connection = makeConnection { [unowned self] in LinkEvents(model: self, ticket: $0) }
     var link: LinkClient? { connection.link }
     let secrets = PhoneSecrets(store: Keychain())
@@ -422,7 +425,7 @@ final class AppModel: ObservableObject {
     // MARK: Link
 
     /// `listener` hears the link; the app's own link reports to the model.
-    func makeConnection(listener: @escaping (LinkConnection<LinkClient>.Ticket) -> LinkListener) -> LinkConnection<LinkClient> {
+    func makeConnection(beside: Bool = false, listener: @escaping (LinkConnection<LinkClient>.Ticket) -> LinkListener) -> LinkConnection<LinkClient> {
         LinkConnection(.init(
             device: { [weak self] in
                 guard let self else { return nil }
@@ -444,7 +447,7 @@ final class AppModel: ObservableObject {
             },
             connect: { [weak self] desktopId, device, key, ticket in
                 guard let self else { throw CancellationError() }
-                return try self.makeLink(LinkConfig(
+                return try (beside ? self.makeActionLink : self.makeLink)(LinkConfig(
                     baseUrl: self.prefs.baseURL,
                     desktopId: desktopId,
                     deviceId: device.id,
@@ -588,8 +591,15 @@ final class AppModel: ObservableObject {
         return try await request(method, params, over: link, desktopId: desktop.id)
     }
 
-    func request(_ method: String, _ params: [String: Any], over link: LinkClient, desktopId: String) async throws -> [String: Any] {
+    /// `commandId` is the caller's own for a change it names itself (a notification decision); none is held for it.
+    func request(_ method: String, _ params: [String: Any], over link: LinkClient, desktopId: String, commandId: String? = nil) async throws -> [String: Any] {
         let text = JSON.text(params)
+        if let commandId, keepsCommandId(method: method) {
+            do { return JSON.object(try await link.request(method: method, paramsJson: text, commandId: commandId)) } catch {
+                noteFailure(method, error)
+                throw error
+            }
+        }
         guard keepsCommandId(method: method) else {
             do { return JSON.object(try await link.request(method: method, paramsJson: text, commandId: nil)) } catch {
                 noteFailure(method, error)

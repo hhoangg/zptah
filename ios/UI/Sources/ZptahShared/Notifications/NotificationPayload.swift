@@ -55,7 +55,11 @@ public struct NotificationPayload: Equatable, Sendable {
         /// The button to offer again; only after an answer that certainly did not leave the phone.
         public var retry: String?
         public var text: String?
-        public init(state: NotificationOutcome, retry: String? = nil, text: String? = nil) { self.state = state; self.retry = retry; self.text = text }
+        /// The command id "Try again" sends under.
+        public var command: String?
+        public init(state: NotificationOutcome, retry: String? = nil, text: String? = nil, command: String? = nil) {
+            self.state = state; self.retry = retry; self.text = text; self.command = command
+        }
     }
 
     public var kind: Kind
@@ -166,7 +170,7 @@ public struct NotificationPayload: Equatable, Sendable {
 
     private static func parseResult(_ value: Any?) -> Result? {
         guard let json = value as? [String: Any], let state = (json["state"] as? String).flatMap(NotificationOutcome.init) else { return nil }
-        return Result(state: state, retry: safeId(json["retry"]), text: text(json["text"], 1000))
+        return Result(state: state, retry: safeId(json["retry"]), text: text(json["text"], 1000), command: safeId(json["command"]))
     }
 
     /// The same shape back, for the app's own notifications.
@@ -199,6 +203,7 @@ public struct NotificationPayload: Equatable, Sendable {
             var r: [String: Any] = ["state": result.state.rawValue]
             r["retry"] = result.retry
             r["text"] = result.text
+            r["command"] = result.command
             json["result"] = r
         }
         return [Self.key: json]

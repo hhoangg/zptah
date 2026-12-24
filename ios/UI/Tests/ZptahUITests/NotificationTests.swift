@@ -13,8 +13,11 @@ final class FakeComputer: ActionComputer {
     private(set) var calls: [(method: String, params: [String: Any])] = []
     private(set) var closed = 0
 
-    func request(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
+    private(set) var commands: [String] = []
+
+    func request(_ method: String, _ params: [String: Any], command: String) async throws -> [String: Any] {
         calls.append((method, params))
+        if !["conversation.read", "mono.browserApprovals"].contains(method) { commands.append(command) }
         if let failure = failures[method] { throw failure }
         return replies[method] ?? [:]
     }
@@ -302,6 +305,31 @@ final class NotificationTests: XCTestCase {
         let result = await runner.run("RETRY", replaced, typed: nil) { true }
         XCTAssertEqual(result?.state, .allowed)
         XCTAssertEqual(computer.sent, ["session.answerApproval"])
+    }
+
+    /// Each decision is its own command: an old receipt must not answer a new one. "Try again" is the same decision.
+    func testEveryDecisionHasItsOwnCommandId() async {
+        let computer = FakeComputer()
+        computer.failures["conversation.send"] = .unknown
+        let runner = runner(computer)
+        var first = finished()
+        first.at = 1
+        var next = finished()
+        next.at = 2
+        _ = await runner.run("REPLY", first, typed: "continue") { true }
+        _ = await runner.run("REPLY", next, typed: "continue") { true }
+        XCTAssertEqual(Set(computer.commands).count, 2)
+
+        computer.failures["conversation.send"] = .notSent
+        var third = finished()
+        third.at = 3
+        var replaced = third
+        replaced.result = await runner.run("REPLY", third, typed: "continue") { true }
+        computer.failures = [:]
+        let result = await runner.run("RETRY", NotificationPayload.parse(replaced.userInfo)!, typed: nil) { true }
+        XCTAssertEqual(result?.state, .replied)
+        XCTAssertEqual(computer.commands.count, 4)
+        XCTAssertEqual(computer.commands[2], computer.commands[3])
     }
 
     func testARefusalIsNotCalledDone() async {
