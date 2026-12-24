@@ -461,6 +461,19 @@ describe("git status (F-67)", () => {
     expect(within(view).getByRole("button", { name: "PR #12" })).toBeInTheDocument();
   });
 
+  it("offers no Publish or Push on a detached HEAD", async () => {
+    status = { ...status, branch: "abc1234", detached: true, upstream: false, remoteName: "origin" };
+    mount("git");
+    const view = await screen.findByTestId("git-status");
+    expect(view).toHaveTextContent("Detached HEAD at abc1234");
+    expect(view).toHaveTextContent("No branch checked out");
+    // Staged files are there to commit, so the commit button is; nothing beside it leaves the machine.
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Commit 1 file" }));
+    const dialog = await screen.findByRole("dialog", { name: "Commit" });
+    expect(within(dialog).queryByRole("button", { name: "Commit and push" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Publish/ })).not.toBeInTheDocument();
+  });
+
   it("names the git remote", async () => {
     status = { ...status, remoteName: "origin" };
     mount("git");
@@ -578,6 +591,47 @@ describe("one queue per project", () => {
     await waitFor(() => expect(added.length).toBeGreaterThan(0));
     await waitFor(() => expect(removed).toEqual(added));
   });
+});
+
+describe("ids of a failed commit", () => {
+  it("retries under the same id, and under a new one after the staging changed", async () => {
+    const user = userEvent.setup();
+    let refusal = "push failed";
+    actionImpl = (params) => {
+      if (params.action === "commit") throw new FixtureError(refusal);
+      return { message: "ok" };
+    };
+    const sent = recordGitIds();
+    mount("changes/", { capabilities: NO_PUSH });
+    const commits = () => sent.filter((call) => call.params["action"] === "commit");
+    const commit = async (times: number) => {
+      await user.click(await screen.findByRole("button", { name: /^Commit \d+ files?$/ }));
+      const dialog = await screen.findByRole("dialog", { name: "Commit" });
+      const message = within(dialog).getByRole("textbox", { name: "Commit message" });
+      await user.clear(message);
+      await user.type(message, "wip");
+      for (let i = 0; i < times; i += 1) {
+        const before = commits().length;
+        const button = within(dialog).getByRole("button", { name: "Commit" });
+        await waitFor(() => expect(button).toBeEnabled());
+        await user.click(button);
+        await waitFor(() => expect(commits()).toHaveLength(before + 1));
+      }
+      await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    };
+    await commit(2);
+    expect(commits()[1]?.id).toBe(commits()[0]?.id);
+    await user.click(screen.getByRole("checkbox", { name: "Stage b.ts" }));
+    await waitFor(() => expect(sent.some((call) => call.params["action"] === "stage")).toBe(true));
+    await commit(1);
+    expect(commits()[2]?.id).not.toBe(commits()[0]?.id);
+    // The desktop refuses to resume it (the files changed on the computer): the next press is a new command.
+    refusal = "The commit was already made, and the branch or the staged changes are different now.";
+    await commit(2);
+    expect(commits()[3]?.id).toBe(commits()[2]?.id);
+    expect(commits()[4]?.id).not.toBe(commits()[3]?.id);
+  }, 15_000);
 });
 
 describe("generate ids and polling", () => {

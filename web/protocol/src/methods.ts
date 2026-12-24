@@ -1094,6 +1094,8 @@ export const METHODS = {
     params: z.object(ProjectScope),
     result: z.looseObject({
       branch: z.string(),
+      /** No branch is checked out (`branch` is then the commit). Older desktops leave it out. */
+      detached: z.boolean().optional(),
       files: z.number(),
       remote: z.boolean(),
       /** Name of the git remote the desktop uses (for example `origin`); an empty string when there is no remote. */

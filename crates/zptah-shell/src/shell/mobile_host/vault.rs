@@ -8,6 +8,10 @@
 //!
 //! A value goes in with `vault.add` and `vault.update` and comes out only through
 //! `vault.reveal`; it is never put in an error, a log line, a notice or any other reply.
+//! `vault.add` sent again under its command ID (the reply was lost) gets the first answer; the
+//! receipt keeps a keyed digest of the value, never the value.
+use std::hash::BuildHasher;
+
 use super::*;
 use monocode_core::mono::browser::web_setup::TICKET_VERIFIED;
 use monocode_core::mono::vault::{self, Vault};
@@ -58,6 +62,22 @@ impl Shell {
         if needs_ticket && let Err(failure) = ticket_allowed(&request.device, &request.params) {
             return request.reply(Err(failure));
         }
+        let receipt = (method == "vault.add").then(|| self.vault_signature(&request));
+        if let Some(signature) = &receipt {
+            match self.mobile.receipts.get(&request.command_id) {
+                Some(Receipt::Pending(seen) | Receipt::Done(seen, _)) if seen != signature => {
+                    return request.reply(Err(
+                        "Command ID was already used with different input".into()
+                    ));
+                }
+                Some(Receipt::Done(_, result)) => return request.reply(result.clone()),
+                Some(Receipt::Pending(_)) => {
+                    return request
+                        .reply(Err("Desktop is still working on this; try again".into()));
+                }
+                None => self.keep_pending_receipt(&request.command_id, signature.clone()),
+            }
+        }
         let store = self.store.clone();
         let params = request.params.clone();
         let call = method.clone();
@@ -97,8 +117,32 @@ impl Shell {
                     );
                 });
             }
-            request.reply(result.map(|(_, answer)| answer).map_err(vault_failure));
+            let result = result.map(|(_, answer)| answer).map_err(vault_failure);
+            if let Some(signature) = receipt {
+                // A failed add may be sent again under the same ID.
+                let _ = this.update(cx, |this, _| match &result {
+                    Ok(_) => {
+                        this.mobile.receipts.insert(
+                            request.command_id.clone(),
+                            Receipt::Done(signature, result.clone()),
+                        );
+                    }
+                    Err(_) => {
+                        this.mobile.receipts.remove(&request.command_id);
+                    }
+                });
+            }
+            request.reply(result);
         })
         .detach();
+    }
+
+    /// What a `vault.add` receipt compares: the call, with a digest in place of the value.
+    fn vault_signature(&self, request: &Request) -> String {
+        let mut params = request.params.clone();
+        if let Some(value) = params.get_mut("value") {
+            *value = json!(self.mobile.secret_digest.hash_one(value.to_string()));
+        }
+        json!([request.method, params]).to_string()
     }
 }

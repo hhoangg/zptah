@@ -410,7 +410,9 @@ pub(crate) fn git(root: &Path) -> Result<Value, Failure> {
         |pr| json!({ "number": pr.number, "url": pr.url }),
     );
     Ok(json!({
+        // With a detached HEAD this is the commit, and there is no branch to publish or push.
         "branch": index.branch.unwrap_or_default(),
+        "detached": scm::head_detached(root),
         "files": index.files.len(),
         "remote": index.remote.is_some(),
         // The name of the remote (`origin`), empty when the repository has none.
@@ -426,6 +428,14 @@ pub(crate) fn git(root: &Path) -> Result<Value, Failure> {
     }))
 }
 
+/// What a commit action has already done under its command ID, so asking again after a later step
+/// failed resumes there.
+#[derive(Default)]
+pub(crate) struct GitProgress {
+    commit: Option<String>,
+    pushed: bool,
+}
+
 /// A Changes page action from the phone, as the desktop's Changes panel runs
 /// it: staging, then committing what is staged, pushing and pull requests.
 /// Replies `{}`, `{ message }` or `{ url }`.
@@ -435,8 +445,9 @@ pub(crate) fn git_action(
     params: &Value,
     chosen: Option<(Kind, Option<String>)>,
     deny: &DenyList,
+    progress: &mut GitProgress,
 ) -> Result<Value, Failure> {
-    git_action_inner(root, params, chosen, deny).map_err(|error| {
+    git_action_inner(root, params, chosen, deny, progress).map_err(|error| {
         // The one refusal this module words itself keeps its code.
         match monocode_core::mobile::policy::code_of_error(&error) {
             Some(code) => code.failure(),
@@ -521,6 +532,7 @@ fn git_action_inner(
     params: &Value,
     chosen: Option<(Kind, Option<String>)>,
     deny: &DenyList,
+    progress: &mut GitProgress,
 ) -> Result<Value, String> {
     // The harness picked in the phone's composer writes the commit message and
     // pull request, as the desktop's panel uses its session's.
@@ -563,12 +575,22 @@ fn git_action_inner(
         }
         "commit" => {
             let message = params["message"].as_str().unwrap_or_default();
-            scm::commit(root, message, false)?;
+            match &progress.commit {
+                None => {
+                    scm::commit(root, message, false)?;
+                    let head = scm::diff_files(root).ok().and_then(|index| index.head);
+                    progress.commit = Some(head.unwrap_or_default());
+                }
+                Some(made) => still_at_commit(root, made)?,
+            }
             let create_pr = params["createPr"] == true;
             if params["push"] != true && !create_pr {
                 return Ok(json!({}));
             }
-            scm::push(root)?;
+            if !progress.pushed {
+                scm::push(root)?;
+                progress.pushed = true;
+            }
             if create_pr {
                 Ok(json!({ "url": create_pr_url(root, harness())? }))
             } else {
@@ -584,6 +606,18 @@ fn git_action_inner(
         }
         _ => Err("Unsupported git action".into()),
     }
+}
+
+/// Before resuming a commit's later steps: the branch still ends at that commit and nothing new is
+/// staged, else the push would carry something else, or the new changes would look committed.
+fn still_at_commit(root: &Path, made: &str) -> Result<(), String> {
+    // The index reaches a remote project's host too.
+    let index = scm::diff_files(root)?;
+    let staged = index.files.iter().any(|file| file.staged);
+    if staged || index.head.as_deref() != Some(made) {
+        return Err("The commit was already made, and the branch or the staged changes are different now. Sync to push it, then commit the new changes.".into());
+    }
+    Ok(())
 }
 
 /// createMobilePr: the Changes panel's generated title and body (or the
@@ -1018,6 +1052,69 @@ mod tests {
         );
     }
 
+    /// A repository on `main` with one commit, and a staged change.
+    fn staged_repo(label: &str) -> Temp {
+        let dir = Temp::new(label);
+        let root = &dir.0;
+        run_git(root, &["init", "-q"]);
+        run_git(root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        for (key, value) in [
+            ("user.name", "Test"),
+            ("user.email", "t@example.com"),
+            ("commit.gpgsign", "false"),
+        ] {
+            run_git(root, &["config", key, value]);
+        }
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        run_git(root, &["add", "a.txt"]);
+        run_git(root, &["commit", "-qm", "init"]);
+        std::fs::write(root.join("a.txt"), "two\n").unwrap();
+        run_git(root, &["add", "a.txt"]);
+        dir
+    }
+
+    #[test]
+    fn a_detached_head_is_reported() {
+        let dir = staged_repo("detached");
+        let on_branch = git(&dir.0).unwrap();
+        assert_eq!(on_branch["detached"], false);
+        assert_eq!(on_branch["branch"], "main");
+        run_git(&dir.0, &["checkout", "-q", "--detach"]);
+        assert_eq!(git(&dir.0).unwrap()["detached"], true);
+    }
+
+    /// The commit was made and the push failed: asking again never commits again, and refuses
+    /// when the retry would push or leave out something else.
+    #[test]
+    fn a_retry_after_a_failed_push_does_not_commit_again() {
+        let dir = staged_repo("resume");
+        let root = &dir.0;
+        let missing = root.join("missing.git");
+        run_git(
+            root,
+            &["remote", "add", "origin", &missing.to_string_lossy()],
+        );
+        let params = json!({ "action": "commit", "message": "change", "push": true });
+        let mut progress = GitProgress::default();
+        let run = |progress: &mut GitProgress| {
+            git_action(root, &params, None, &DenyList::default(), progress)
+        };
+        run(&mut progress).unwrap_err();
+        let head = || scm::diff_files(root).unwrap().head.unwrap();
+        let made = head();
+
+        std::fs::write(root.join("b.txt"), "new\n").unwrap();
+        run_git(root, &["add", "b.txt"]);
+        let refused = run(&mut progress).unwrap_err();
+        assert!(refused.error.contains("already made"), "{}", refused.error);
+        assert_eq!(head(), made);
+
+        run_git(root, &["reset", "-q", "b.txt"]);
+        run_git(root, &["commit", "-qm", "elsewhere", "--allow-empty"]);
+        let refused = run(&mut progress).unwrap_err();
+        assert!(refused.error.contains("already made"), "{}", refused.error);
+    }
+
     fn reconstructs(runs: &Runs, line: &str) -> bool {
         runs.iter()
             .map(|(text, _)| text.as_str())
@@ -1182,6 +1279,7 @@ mod tests {
             &json!({ "action": "stageAll" }),
             None,
             &DenyList::default(),
+            &mut GitProgress::default(),
         )
         .unwrap();
         assert_eq!(
@@ -1193,7 +1291,8 @@ mod tests {
                 root,
                 &json!({ "action": "nope" }),
                 None,
-                &DenyList::default()
+                &DenyList::default(),
+                &mut GitProgress::default()
             )
             .is_err()
         );

@@ -55,9 +55,11 @@ export function GitActionBar({ projectId, files, status, canPush, onStageAll, st
   const pullRequest = usePullRequestOpener();
 
   const { staged } = sections(files);
-  const bar = barAction({ changed: files.length, staged: staged.length, status, canPush });
+  // A detached HEAD has no branch to publish or push.
+  const pushable = canPush && !status?.detached;
+  const bar = barAction({ changed: files.length, staged: staged.length, status, canPush: pushable });
   // Publish, Sync and the pull request stay reachable with a dirty tree (F-66); the main button may already be one of them.
-  const secondary = nextSteps({ changed: files.length, status, canPush }).filter((step) => step.kind !== bar?.kind);
+  const secondary = nextSteps({ changed: files.length, status, canPush: pushable }).filter((step) => step.kind !== bar?.kind);
   const additions = staged.reduce((sum, file) => sum + file.additions, 0);
   const deletions = staged.reduce((sum, file) => sum + file.deletions, 0);
   const branch = status?.branch ?? "this branch";
@@ -155,7 +157,7 @@ export function GitActionBar({ projectId, files, status, canPush, onStageAll, st
         deletions={deletions}
         status={status}
         canGenerate={canGenerate(status)}
-        canPush={canPush}
+        canPush={pushable}
         secondary={secondary}
         onSecondary={(step) => press(step)}
         run={run}

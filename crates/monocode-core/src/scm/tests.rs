@@ -210,6 +210,24 @@ fn diff_index_reports_added_and_deleted() {
     assert_eq!(file(dir, "b.txt").status, "deleted");
 }
 
+/// A rename is listed as both paths, so each carries its own line counts.
+#[test]
+fn diff_index_counts_both_sides_of_a_rename() {
+    let dir = tmp();
+    if !init_git_commit(dir.path(), &[("old.txt", "one\ntwo\nthree\n")]) {
+        return;
+    }
+    assert!(git(dir.path(), &["mv", "old.txt", "new.txt"]));
+    let index = index(dir.path());
+    let counts = |name: &str| {
+        let file = file(dir.path(), name);
+        (file.status, file.additions, file.deletions)
+    };
+    assert_eq!(counts("old.txt"), ("deleted".to_string(), 0, 3));
+    assert_eq!(counts("new.txt"), ("added".to_string(), 3, 0));
+    assert_eq!((index.additions, index.deletions), (3, 3));
+}
+
 #[test]
 fn diff_index_keeps_literal_non_ascii_paths() {
     let dir = tmp();
