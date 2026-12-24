@@ -195,6 +195,28 @@ final class NotificationTests: XCTestCase {
         }
     }
 
+    /// A money step marked low risk still has no Allow, also for a button the phone did not draw.
+    func testAForgedAllowOfAMoneyStepSendsNothing() async {
+        var money = approval(.low)
+        money.money = true
+        let computer = FakeComputer()
+        computer.replies["conversation.read"] = waiting()
+        let result = await runner(computer).run("ALLOW", money, typed: nil) { true }
+        XCTAssertNotEqual(result?.state, .allowed)
+        XCTAssertEqual(computer.sent, [])
+    }
+
+    /// The computer reuses request ids: a Deny of one request must not land on another.
+    func testADenyOfARequestThatChangedSendsNothing() async {
+        for read in [waiting(detail: "rm -rf /"), waiting(label: "Push")] {
+            let computer = FakeComputer()
+            computer.replies["conversation.read"] = read
+            let result = await runner(computer).run("DENY", approval(), typed: nil) { true }
+            XCTAssertEqual(result?.state, .alreadyAnswered)
+            XCTAssertEqual(computer.sent, [], "\(read)")
+        }
+    }
+
     func testTheComputersRequestDecidesNotOnlyThePayload() async {
         let changed: [[String: Any]] = [waiting("high"), waiting(nil), waiting("payment"), waiting(truncated: true), waiting(detail: "rm -rf /"), waiting(label: "Push")]
         for read in changed {
