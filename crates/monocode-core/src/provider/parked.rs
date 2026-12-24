@@ -13,19 +13,6 @@ fn write_wait() -> Duration {
     Duration::from_secs(15)
 }
 
-/// Lets a test make the wait so long that a slow machine cannot fail a write.
-#[cfg(test)]
-pub(crate) mod tests_write_wait {
-    use std::{cell::Cell, time::Duration};
-    thread_local!(static WAIT: Cell<Option<Duration>> = const { Cell::new(None) });
-    pub fn get() -> Option<Duration> {
-        WAIT.with(Cell::get)
-    }
-    #[cfg(unix)]
-    pub fn set(wait: Duration) {
-        WAIT.with(|cell| cell.set(Some(wait)));
-    }
-}
 pub(super) struct Input {
     sender: Option<mpsc::Sender<WriteRequest>>,
     /// Set when a write failed or timed out. The writer thread may still be stuck
@@ -1232,5 +1219,19 @@ for line in sys.stdin:
         );
         configure(0);
         idle_pool().lock().unwrap().clear();
+    }
+}
+
+/// Lets a test make the wait so long that a slow machine cannot fail a write.
+#[cfg(test)]
+pub(crate) mod tests_write_wait {
+    use std::{cell::Cell, time::Duration};
+    thread_local!(static WAIT: Cell<Option<Duration>> = const { Cell::new(None) });
+    pub fn get() -> Option<Duration> {
+        WAIT.with(Cell::get)
+    }
+    #[cfg(unix)]
+    pub fn set(wait: Duration) {
+        WAIT.with(|cell| cell.set(Some(wait)));
     }
 }
