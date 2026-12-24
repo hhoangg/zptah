@@ -41,13 +41,21 @@ export type GitActionInput =
 const PENDING_DELAY_MS = 500;
 const MAX_PENDING_ROUNDS = 240;
 const MAX_HELD_IDS = 32;
-/** How the desktop's refusal to resume an old commit starts (`still_at_commit` in `mobile/project.rs`). */
-const COMMIT_ALREADY_MADE = "The commit was already made";
-/** How its refusal of a moved branch or commit starts (`refuse_if_moved` there). */
-const REPOSITORY_CHANGED = "The repository changed";
+/** The desktop's refusal with this code; one that sends no code is told apart by how its text starts. */
+function refusal(reason: unknown, code: string, start: string): boolean {
+  if (!(reason instanceof Error)) return false;
+  const sent = (reason as { code?: unknown }).code;
+  return sent === code || (sent === undefined && reason.message.startsWith(start));
+}
 
+/** Another branch or commit than the one confirmed (`refuse_if_moved` in `mobile/project.rs`). */
 export function isRepositoryChanged(reason: unknown): boolean {
-  return reason instanceof Error && reason.message.startsWith(REPOSITORY_CHANGED);
+  return refusal(reason, "repository_changed", "The repository changed");
+}
+
+/** The desktop will not resume the commit of an earlier try (`still_at_commit` there). */
+function isCommitAlreadyMade(reason: unknown): boolean {
+  return refusal(reason, "commit_already_made", "The commit was already made");
 }
 
 function abortedError(): Error {
@@ -71,6 +79,8 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 export interface GitActionOptions {
   /** Ends the call, and the polling of a `{pending: true}` job, when it aborts. */
   signal?: AbortSignal;
+  /** Files are staged: a commit and push confirmed at another HEAD than its first try is then a new command. */
+  staged?: boolean;
 }
 
 interface ProjectGitState {
@@ -133,6 +143,9 @@ export function useRunGitAction(projectId: string) {
       const { signal } = controller;
       const execute = async (): Promise<{ message?: string; url?: string }> => {
         let held = state.ids.get(signature);
+        // HEAD moved and there is something new to commit: the held id would answer for the old commit.
+        const head = (sent: object) => (sent as Expected).expectedHead;
+        if (held && resumes && options.staged && head(held.params) !== head(params)) held = undefined;
         if (!held) {
           held = { id: makeCommandId(), params };
           state.ids.set(signature, held);
@@ -141,13 +154,13 @@ export function useRunGitAction(projectId: string) {
             if (oldest !== undefined) state.ids.delete(oldest);
           }
         }
+        const command = held;
         for (let round = 0; round < MAX_PENDING_ROUNDS; round += 1) {
           if (signal.aborted) throw abortedError();
-          const request = client.request("project.gitAction", held.params, { id: held.id, signal }).catch((reason: unknown) => {
+          const request = client.request("project.gitAction", command.params, { id: command.id, signal }).catch((reason: unknown) => {
             // The desktop will not resume that commit, or the user has to confirm what is there now: pressing again
             // is a new command.
-            const refused = reason instanceof Error && reason.message.startsWith(COMMIT_ALREADY_MADE);
-            if (refused || isRepositoryChanged(reason)) state.ids.delete(signature);
+            if (isCommitAlreadyMade(reason) || isRepositoryChanged(reason)) state.ids.delete(signature);
             throw reason;
           });
           const result = (await request) as { pending?: boolean; message?: string; url?: string };

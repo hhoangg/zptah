@@ -226,6 +226,15 @@ fn diff_index_counts_both_sides_of_a_rename() {
     assert_eq!(counts("old.txt"), ("deleted".to_string(), 0, 3));
     assert_eq!(counts("new.txt"), ("added".to_string(), 3, 0));
     assert_eq!((index.additions, index.deletions), (3, 3));
+    // The project rail counts it the same way.
+    assert_eq!(
+        diff_stats(dir.path()).unwrap(),
+        DiffStats {
+            files: 2,
+            additions: 3,
+            deletions: 3
+        }
+    );
 }
 
 #[test]

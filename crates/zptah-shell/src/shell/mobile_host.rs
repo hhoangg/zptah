@@ -2761,6 +2761,34 @@ impl Shell {
             .insert(command_id.to_owned(), Receipt::Pending(signature));
     }
 
+    /// How a started command ended. A success is kept; a failure may be retried under the same ID,
+    /// so nothing of it stays.
+    fn settle_receipt(
+        &mut self,
+        command_id: &str,
+        signature: String,
+        result: &Result<Value, Failure>,
+    ) {
+        match result {
+            Ok(_) => {
+                let done = Receipt::Done(signature, result.clone());
+                // Dropped as the oldest while it ran: it takes a place again.
+                if self
+                    .mobile
+                    .receipts
+                    .insert(command_id.to_owned(), done)
+                    .is_none()
+                {
+                    self.mobile.receipt_order.push_back(command_id.to_owned());
+                }
+            }
+            Err(_) => {
+                self.mobile.receipts.remove(command_id);
+                self.mobile.receipt_order.retain(|held| held != command_id);
+            }
+        }
+    }
+
     fn mobile_command(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
         let signature = json!([request.method, request.params]).to_string();
         match self.mobile.receipts.get(&request.command_id) {
@@ -2787,18 +2815,7 @@ impl Shell {
         self.keep_pending_receipt(&request.command_id, signature.clone());
         let command = request.command_id.clone();
         let finish = move |this: &mut Shell, request: Request, result: Result<Value, Failure>| {
-            // A failed command may be retried with the same ID.
-            match &result {
-                Ok(_) => {
-                    this.mobile.receipts.insert(
-                        command.clone(),
-                        Receipt::Done(signature.clone(), result.clone()),
-                    );
-                }
-                Err(_) => {
-                    this.mobile.receipts.remove(&command);
-                }
-            }
+            this.settle_receipt(&command, signature.clone(), &result);
             for repeat in this.mobile.joined.remove(&command).unwrap_or_default() {
                 repeat.reply(result.clone());
             }
@@ -6896,6 +6913,10 @@ mod tests {
             })
             .unwrap();
 
+        // A failed command leaves no place behind, a vault add or any other.
+        let failed =
+            send_command(&window, cx, "s1", "session.rename", json!({}))(cx).expect("an answer");
+        assert!(failed.is_err());
         // A failed add is not kept: the same ID may try again.
         let empty = json!({"name": "", "value": FAKE});
         for _ in 0..2 {
@@ -6904,6 +6925,68 @@ mod tests {
                 .unwrap_err();
             assert!(!failed.error.contains("still working"), "{}", failed.error);
         }
+        window
+            .update(cx, |shell, _, _| {
+                assert_eq!(shell.mobile.receipt_order, ["v1"]);
+                assert_eq!(shell.mobile.receipts.len(), 1);
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_pending_git_action_that_fails_is_answered_with_its_error(cx: &mut gpui::TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        let params = json!({"projectId": "p", "action": "sync"});
+        let slot: Arc<Mutex<Option<Result<Value, Failure>>>> = Default::default();
+        window
+            .update(cx, |shell, _, _| {
+                shell.mobile.git_jobs.insert(
+                    "slow".into(),
+                    GitJob {
+                        signature: params.to_string(),
+                        result: slot.clone(),
+                        progress: Default::default(),
+                        failure_heard: false,
+                    },
+                );
+            })
+            .unwrap();
+        let mut first = send_command(&window, cx, "slow", "project.gitAction", params.clone());
+        cx.run_until_parked();
+        cx.executor().advance_clock(GIT_ACTION_WAIT);
+        assert_eq!(first(cx), Some(Ok(json!({"pending": true}))));
+        *slot.lock().unwrap() = Some(Err("the hook failed".into()));
+        let mut again = send_command(&window, cx, "slow", "project.gitAction", params);
+        assert_eq!(again(cx), Some(Err("the hook failed".into())));
+        window
+            .update(cx, |shell, _, _| {
+                assert!(shell.mobile.git_jobs["slow"].failure_heard)
+            })
+            .unwrap();
+    }
+
+    /// The host puts the device in front of each command ID, so two devices that pick the same ID
+    /// never share a receipt.
+    #[gpui::test]
+    fn a_vault_add_from_two_devices_keeps_two_receipts(cx: &mut gpui::TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        let dir = vault_store(&window, cx);
+        let add = |name: &str| json!({"name": name, "value": "fake-vault-value-123"});
+        let first = send_command(&window, cx, "phone:v1", "vault.add", add("Shop"))(cx)
+            .expect("an answer")
+            .expect("added");
+        let other = send_command(&window, cx, "web:v1", "vault.add", add("Bank"))(cx)
+            .expect("an answer")
+            .expect("added");
+        assert_ne!(first, other);
+        // The same name from the second device is taken, not the first device's answer.
+        let taken =
+            send_command(&window, cx, "web:v2", "vault.add", add("Shop"))(cx).expect("an answer");
+        assert!(taken.is_err());
+        let again =
+            send_command(&window, cx, "phone:v1", "vault.add", add("Shop"))(cx).expect("an answer");
+        assert_eq!(again, Ok(first));
         let _ = std::fs::remove_dir_all(dir);
     }
 

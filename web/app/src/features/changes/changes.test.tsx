@@ -637,7 +637,7 @@ describe("the branch and commit a confirm screen showed", () => {
     // Another branch is checked out on the computer while the screen is open.
     status = { ...status, branch: "feature/y", head: "b2" };
     await confirmPush(user);
-    await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent("the action did not run"));
+    await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent("this attempt did not run"));
     expect(screen.getByRole("dialog")).toHaveTextContent('"feature/y"');
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(sent).toHaveLength(1);
@@ -658,7 +658,7 @@ describe("the branch and commit a confirm screen showed", () => {
     const dialog = await openCommit(user);
     status = { ...status, head: "b2" };
     await user.click(within(dialog).getByRole("button", { name: "Commit" }));
-    await waitFor(() => expect(dialog).toHaveTextContent("the action did not run"));
+    await waitFor(() => expect(dialog).toHaveTextContent("this attempt did not run"));
     expect(actions).toHaveLength(1);
     const button = within(dialog).getByRole("button", { name: "Commit" });
     await waitFor(() => expect(button).toBeEnabled());
@@ -671,6 +671,9 @@ describe("the branch and commit a confirm screen showed", () => {
     const user = userEvent.setup();
     status = { ...status, head: "a1" };
     actionImpl = () => {
+      // The commit was made, so the next status names it and nothing is staged.
+      status = { ...status, head: "b2" };
+      files = files.filter((file) => file.staged !== true);
       throw new FixtureError("push failed");
     };
     const sent = recordGitIds();
@@ -679,8 +682,6 @@ describe("the branch and commit a confirm screen showed", () => {
     await user.click(within(dialog).getByRole("button", { name: "Commit and push" }));
     await confirmPush(user);
     await waitFor(() => expect(sent).toHaveLength(1));
-    // The commit was made, so the next status names it.
-    status = { ...status, head: "b2" };
     await confirmPush(user);
     await waitFor(() => expect(sent).toHaveLength(2));
     await user.click(screen.getAllByRole("button", { name: "Cancel" }).at(-1) as HTMLElement);
@@ -690,6 +691,55 @@ describe("the branch and commit a confirm screen showed", () => {
     expect(new Set(sent.map((call) => call.id)).size).toBe(1);
     expect(sent[2]?.params).toEqual(sent[0]?.params);
   }, 15_000);
+
+  it("reads the status again after a failed sync, so the next tap is not refused", async () => {
+    const user = userEvent.setup();
+    status = { ...status, ahead: 1, head: "a1" };
+    actionImpl = () => {
+      // The pull ran and moved HEAD, the push did not.
+      status = { ...status, head: "b2" };
+      throw new FixtureError("push failed");
+    };
+    mount("changes/");
+    await user.click(await screen.findByRole("button", { name: "Sync" }));
+    await confirmPush(user);
+    await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent("push failed"));
+    await confirmPush(user);
+    await waitFor(() => expect(actions).toHaveLength(2));
+    expect(actions[1]).toMatchObject({ expectedHead: "b2" });
+  });
+
+  it("starts a new command when HEAD moved and something new is staged", async () => {
+    const user = userEvent.setup();
+    status = { ...status, head: "a1" };
+    actionImpl = () => {
+      // The commit was made; files are staged again on the computer.
+      status = { ...status, head: "b2" };
+      throw new FixtureError("push failed");
+    };
+    const sent = recordGitIds();
+    mount("changes/");
+    const dialog = await openCommit(user);
+    await user.click(within(dialog).getByRole("button", { name: "Commit and push" }));
+    await confirmPush(user);
+    await waitFor(() => expect(screen.getAllByRole("dialog").at(-1)).toHaveTextContent("push failed"));
+    await confirmPush(user);
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]?.id).not.toBe(sent[0]?.id);
+    expect(sent[1]?.params).toMatchObject({ expectedHead: "b2" });
+  }, 15_000);
+
+  it("knows a refusal by its code, whatever the wording", async () => {
+    const user = userEvent.setup();
+    status = { ...status, ahead: 1, head: "a1" };
+    actionImpl = () => {
+      throw new FixtureError("Another wording", "repository_changed");
+    };
+    mount("changes/");
+    await user.click(await screen.findByRole("button", { name: "Sync" }));
+    await confirmPush(user);
+    await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent("this attempt did not run"));
+  });
 
   it("sends nothing extra to a desktop that reports no head", async () => {
     const user = userEvent.setup();

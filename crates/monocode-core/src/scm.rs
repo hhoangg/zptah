@@ -489,6 +489,7 @@ fn diff_stats_for(root: &Path) -> DiffStats {
             "-z",
             "--no-ext-diff",
             "--numstat",
+            "--no-renames",
             "HEAD",
             "--",
             ".",
@@ -498,7 +499,15 @@ fn diff_stats_for(root: &Path) -> DiffStats {
     } else {
         if let Some(text) = git_run(
             root,
-            &["diff", "-z", "--no-ext-diff", "--numstat", "--", "."],
+            &[
+                "diff",
+                "-z",
+                "--no-ext-diff",
+                "--numstat",
+                "--no-renames",
+                "--",
+                ".",
+            ],
         ) {
             add_numstat_map(&text, &mut files);
         }
@@ -510,6 +519,7 @@ fn diff_stats_for(root: &Path) -> DiffStats {
                 "--no-ext-diff",
                 "--cached",
                 "--numstat",
+                "--no-renames",
                 "--",
                 ".",
             ],

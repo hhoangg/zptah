@@ -2,8 +2,8 @@
 // Publish Branch / Sync / PR #n / Create PR. Anything that leaves the machine (publish, sync, PR, a pushing
 // commit) is offered only when `canPush` (capability gitPush, control device) and always goes through a
 // confirm dialog naming the remote and branch, plus a second one for the default branch (F-66).
-// A confirm screen keeps the status it opened with and sends its branch and commit; when the desktop says they
-// moved, the status is read again and the user confirms again.
+// A confirm screen keeps the status it opened with and sends its branch and commit. After a push or sync that
+// failed or was refused, the status is read again and the user confirms what is there then.
 import { useState } from "react";
 import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/ConfirmDialog";
@@ -14,7 +14,7 @@ import { barAction, canGenerate, expectation, nextSteps, errorText, safePrUrl, s
 import { isRepositoryChanged, useGitQuery, useRunGitAction, type GitActionInput, type GitActionOptions } from "./useGit";
 import { usePullRequestOpener } from "./usePullRequestOpener";
 
-const MOVED = "The repository changed on the computer, so the action did not run. Check the branch and confirm again.";
+const MOVED = "The repository changed on the computer, so this attempt did not run. Check the Git status and confirm again.";
 
 const ICONS: Record<BarKind, IconName> = { commit: "check", stageAll: "add", publish: "send", sync: "send", viewPr: "branch", createPr: "branch" };
 
@@ -137,7 +137,7 @@ export function GitActionBar({ projectId, files, status, canPush, onStageAll, st
     setError(null);
     const expected = expectation(pushShown);
     try {
-      if (push.kind === "commit") await run({ action: "commit", message: push.message, push: true, ...expected });
+      if (push.kind === "commit") await run({ action: "commit", message: push.message, push: true, ...expected }, { staged: staged.length > 0 });
       else if (push.kind === "createPr") {
         const result = await run({ action: "pr", ...expected });
         const url = safePrUrl(result.url);
@@ -148,15 +148,13 @@ export function GitActionBar({ projectId, files, status, canPush, onStageAll, st
       setCommitOpen(false);
       onChanged();
     } catch (reason) {
-      if (!isRepositoryChanged(reason)) setError(errorText(reason));
-      else {
-        const fresh = await reload();
-        setPushSeen(fresh);
-        setStep("push");
-        setError(MOVED);
-        // Nothing to push from a detached HEAD: the message stays on the screen behind.
-        if (fresh?.detached) setPush(null);
-      }
+      setError(isRepositoryChanged(reason) ? MOVED : errorText(reason));
+      // It may have got part of the way (a commit, or the pull of a sync), so HEAD may have moved.
+      const fresh = await reload();
+      setPushSeen(fresh);
+      setStep("push");
+      // Nothing to push from a detached HEAD: the message stays on the screen behind.
+      if (fresh?.detached) setPush(null);
     } finally {
       setBusy(false);
     }

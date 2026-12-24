@@ -33,6 +33,10 @@ export const DESKTOP_ERROR_CODES = [
   "reauth_required",
   /** Terminal: the code is wrong but the challenge is still valid; type it again. */
   "reauth_failed",
+  /** `project.gitAction`: another branch or commit than the one confirmed; nothing ran. */
+  "repository_changed",
+  /** `project.gitAction`: the commit was made by an earlier try and cannot be resumed from here. */
+  "commit_already_made",
 ] as const;
 export type DesktopErrorCode = (typeof DESKTOP_ERROR_CODES)[number];
 export const DesktopErrorCodeSchema = z.enum(DESKTOP_ERROR_CODES);

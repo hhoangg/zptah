@@ -282,6 +282,8 @@ codes! {
     FreshRequired => "fresh_required",
     ReauthRequired => "reauth_required",
     ReauthFailed => "reauth_failed",
+    RepositoryChanged => "repository_changed",
+    CommitAlreadyMade => "commit_already_made",
 }
 
 impl Code {
@@ -314,6 +316,9 @@ impl Code {
             Code::FreshRequired => "Confirm with your passkey again",
             Code::ReauthRequired => "Ask for a new code on the desktop",
             Code::ReauthFailed => "That code is not right",
+            // Clients without the code read how these two begin: keep the first words.
+            Code::RepositoryChanged => "The repository changed: it is on another branch or commit now. Check the Git status and confirm again.",
+            Code::CommitAlreadyMade => "The commit was already made, and the branch or the staged changes are different now. Check the Git status before you push it or commit again.",
         }
     }
 }

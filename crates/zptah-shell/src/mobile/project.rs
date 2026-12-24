@@ -434,6 +434,8 @@ pub(crate) fn git(root: &Path) -> Result<Value, Failure> {
 /// failed resumes there.
 #[derive(Default)]
 pub(crate) struct GitProgress {
+    /// The branch the first try ran on (the short commit when detached): a retry stays on it.
+    branch: Option<String>,
     commit: Option<String>,
     pushed: bool,
 }
@@ -449,8 +451,22 @@ pub(crate) fn git_action(
     deny: &DenyList,
     progress: &mut GitProgress,
 ) -> Result<Value, Failure> {
-    git_action_inner(root, params, chosen, deny, progress).map_err(|error| {
-        // The one refusal this module words itself keeps its code.
+    git_action_with(root, params, chosen, deny, progress, &create_pr_url)
+}
+
+/// How a pull request is opened; tests stand in for `gh`.
+type OpenPr = dyn Fn(&Path, Option<crate::changes::TextHarness>) -> Result<String, String>;
+
+fn git_action_with(
+    root: &Path,
+    params: &Value,
+    chosen: Option<(Kind, Option<String>)>,
+    deny: &DenyList,
+    progress: &mut GitProgress,
+    open_pr: &OpenPr,
+) -> Result<Value, Failure> {
+    git_action_inner(root, params, chosen, deny, progress, open_pr).map_err(|error| {
+        // A refusal this module words as a code's text keeps its code.
         match monocode_core::mobile::policy::code_of_error(&error) {
             Some(code) => code.failure(),
             None => phone_error(error).into(),
@@ -535,6 +551,7 @@ fn git_action_inner(
     chosen: Option<(Kind, Option<String>)>,
     deny: &DenyList,
     progress: &mut GitProgress,
+    open_pr: &OpenPr,
 ) -> Result<Value, String> {
     // The harness picked in the phone's composer writes the commit message and
     // pull request, as the desktop's panel uses its session's.
@@ -549,7 +566,10 @@ fn git_action_inner(
         .unwrap_or_default();
     // The React app recorded pushes and pull requests as inbox self-activity;
     // the native inbox has no such record yet, so that is skipped here.
-    refuse_if_moved(root, params, progress.commit.is_some())?;
+    // Once the commit is made, HEAD is that commit: `still_at_commit` checks it instead.
+    if progress.commit.is_none() {
+        refuse_if_moved(root, params, progress)?;
+    }
     match params["action"].as_str().unwrap_or_default() {
         "stage" => {
             for path in paths {
@@ -581,10 +601,11 @@ fn git_action_inner(
             match &progress.commit {
                 None => {
                     scm::commit(root, message, false)?;
-                    let head = scm::diff_files(root).ok().and_then(|index| index.head);
-                    progress.commit = Some(head.unwrap_or_default());
+                    let index = scm::diff_files(root).ok();
+                    progress.branch = index.as_ref().and_then(|index| index.branch.clone());
+                    progress.commit = Some(index.and_then(|index| index.head).unwrap_or_default());
                 }
-                Some(made) => still_at_commit(root, made)?,
+                Some(made) => still_at_commit(root, progress.branch.as_deref(), made)?,
             }
             let create_pr = params["createPr"] == true;
             if params["push"] != true && !create_pr {
@@ -595,7 +616,7 @@ fn git_action_inner(
                 progress.pushed = true;
             }
             if create_pr {
-                Ok(json!({ "url": create_pr_url(root, harness())? }))
+                Ok(json!({ "url": open_pr(root, harness())? }))
             } else {
                 Ok(json!({}))
             }
@@ -605,38 +626,49 @@ fn git_action_inner(
             if scm::diff_index(root)?.ahead > 0 {
                 scm::push(root)?;
             }
-            Ok(json!({ "url": create_pr_url(root, harness())? }))
+            Ok(json!({ "url": open_pr(root, harness())? }))
         }
         _ => Err("Unsupported git action".into()),
     }
 }
 
-/// A client that confirmed an action against a branch or commit (`expectedBranch`, `expectedHead`,
-/// as `project.git` reported them) is refused when either differs now, before anything runs. Once
-/// this command has made its commit, HEAD is that commit, which [`still_at_commit`] checks.
-fn refuse_if_moved(root: &Path, params: &Value, committed: bool) -> Result<(), String> {
+/// Before anything runs. A client that confirmed an action against a branch or commit
+/// (`expectedBranch`, `expectedHead`, as `project.git` reported them) is refused when either differs
+/// now, and a retry of an action that commits or pushes is refused on another branch than its first
+/// try, whether or not the client sends them.
+fn refuse_if_moved(root: &Path, params: &Value, progress: &mut GitProgress) -> Result<(), String> {
+    let leaves = matches!(params["action"].as_str(), Some("commit" | "sync" | "pr"));
     let branch = params["expectedBranch"].as_str();
-    let head = params["expectedHead"].as_str().filter(|_| !committed);
-    if branch.is_none() && head.is_none() {
+    let head = params["expectedHead"].as_str();
+    if !leaves && branch.is_none() && head.is_none() {
         return Ok(());
     }
     let index = scm::diff_files(root)?;
-    if branch.is_some_and(|branch| index.branch.as_deref() != Some(branch))
+    let now = index.branch.as_deref();
+    if branch.is_some_and(|branch| now != Some(branch))
         || head.is_some_and(|head| index.head.as_deref() != Some(head))
+        || progress
+            .branch
+            .as_deref()
+            .is_some_and(|first| now != Some(first))
     {
-        return Err("The repository changed: it is on another branch or commit now. Check the Git status and confirm again.".into());
+        return Err(Code::RepositoryChanged.message().into());
+    }
+    if leaves {
+        progress.branch = index.branch;
     }
     Ok(())
 }
 
-/// Before resuming a commit's later steps: the branch still ends at that commit and nothing new is
-/// staged, else the push would carry something else, or the new changes would look committed.
-fn still_at_commit(root: &Path, made: &str) -> Result<(), String> {
+/// Before resuming a commit's later steps (push, publish, pull request): the same branch is checked
+/// out, it still ends at that commit and nothing new is staged. Else the push would carry something
+/// else, or the new changes would look committed.
+fn still_at_commit(root: &Path, branch: Option<&str>, made: &str) -> Result<(), String> {
     // The index reaches a remote project's host too.
     let index = scm::diff_files(root)?;
     let staged = index.files.iter().any(|file| file.staged);
-    if staged || index.head.as_deref() != Some(made) {
-        return Err("The commit was already made, and the branch or the staged changes are different now. Sync to push it, then commit the new changes.".into());
+    if staged || index.branch.as_deref() != branch || index.head.as_deref() != Some(made) {
+        return Err(Code::CommitAlreadyMade.message().into());
     }
     Ok(())
 }
@@ -1202,6 +1234,183 @@ mod tests {
         // An old client sends neither.
         commit(json!({})).unwrap();
         assert_ne!(git(root).unwrap()["head"], amended);
+    }
+
+    /// `staged_repo` with a bare `origin` next to it that does not exist yet.
+    fn without_remote(label: &str) -> (Temp, PathBuf) {
+        let dir = staged_repo(label);
+        let remote = dir.0.join(".git").join("test-remote.git");
+        run_git(
+            &dir.0,
+            &["remote", "add", "origin", &remote.to_string_lossy()],
+        );
+        (dir, remote)
+    }
+
+    fn make_remote(remote: &Path) {
+        std::fs::create_dir_all(remote).unwrap();
+        run_git(remote, &["init", "-q", "--bare"]);
+        run_git(remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    }
+
+    fn run(root: &Path, params: &Value, progress: &mut GitProgress) -> Result<Value, Failure> {
+        git_action(root, params, None, &DenyList::default(), progress)
+    }
+
+    fn code(result: Result<Value, Failure>) -> Option<String> {
+        result.unwrap_err().code
+    }
+
+    /// The same commit on another branch, or on none, is not where the commit was made.
+    #[test]
+    fn a_retry_does_not_push_another_branch_at_the_same_commit() {
+        let (dir, remote) = without_remote("same-sha");
+        let root = &dir.0;
+        let params = json!({ "action": "commit", "message": "change", "push": true });
+        let mut progress = GitProgress::default();
+        run(root, &params, &mut progress).unwrap_err();
+        make_remote(&remote);
+        for checkout in [["-b", "other"].as_slice(), &["--detach"]] {
+            run_git(root, &[&["checkout", "-q"], checkout].concat());
+            let refused = run(root, &params, &mut progress);
+            assert_eq!(code(refused).as_deref(), Some("commit_already_made"));
+        }
+        assert!(
+            scm::head_detached(root),
+            "nothing checked out another branch for us"
+        );
+        let refs = Command::new("git")
+            .current_dir(&remote)
+            .args(["for-each-ref"])
+            .output()
+            .unwrap();
+        assert!(refs.stdout.is_empty(), "nothing was pushed");
+        run_git(root, &["checkout", "-q", "main"]);
+        assert_eq!(run(root, &params, &mut progress).unwrap(), json!({}));
+    }
+
+    #[test]
+    fn a_retried_sync_or_pr_stays_on_its_first_branch() {
+        for action in ["sync", "pr"] {
+            let (dir, remote) = without_remote(&format!("first-branch-{action}"));
+            let root = &dir.0;
+            run_git(root, &["commit", "-qm", "change"]);
+            let params = json!({ "action": action });
+            let mut progress = GitProgress::default();
+            let open = |_: &Path, _| Err("no pull request".to_string());
+            let mut act = || {
+                git_action_with(
+                    root,
+                    &params,
+                    None,
+                    &DenyList::default(),
+                    &mut progress,
+                    &open,
+                )
+            };
+            act().unwrap_err();
+            make_remote(&remote);
+            run_git(root, &["checkout", "-q", "-b", "other"]);
+            assert_eq!(
+                code(act()).as_deref(),
+                Some("repository_changed"),
+                "{action}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_retry_resumes_at_the_pull_request_without_committing_or_pushing_again() {
+        let (dir, remote) = without_remote("resume-pr");
+        let root = &dir.0;
+        make_remote(&remote);
+        let params = json!({ "action": "commit", "message": "change", "createPr": true });
+        let mut progress = GitProgress::default();
+        let fails = |_: &Path, _| Err("no pull request".to_string());
+        git_action_with(
+            root,
+            &params,
+            None,
+            &DenyList::default(),
+            &mut progress,
+            &fails,
+        )
+        .unwrap_err();
+        let made = scm::diff_files(root).unwrap().head;
+        // A second push would fail now.
+        std::fs::remove_dir_all(&remote).unwrap();
+        let opens = |_: &Path, _| Ok("https://example.test/pr/1".to_string());
+        let done = git_action_with(
+            root,
+            &params,
+            None,
+            &DenyList::default(),
+            &mut progress,
+            &opens,
+        );
+        assert_eq!(done.unwrap()["url"], "https://example.test/pr/1");
+        assert_eq!(scm::diff_files(root).unwrap().head, made);
+    }
+
+    /// The pull moved HEAD and the push failed: a client that confirmed the old commit is asked
+    /// again, one that confirmed nothing finishes the push.
+    #[test]
+    fn a_sync_that_fails_halfway() {
+        let (dir, remote) = without_remote("half-sync");
+        let root = &dir.0;
+        make_remote(&remote);
+        run_git(root, &["commit", "-qm", "change"]);
+        run_git(root, &["push", "-qu", "origin", "main"]);
+        let other = Temp::new("half-sync-other");
+        run_git(&other.0, &["clone", "-q", &remote.to_string_lossy(), "."]);
+        run_git(&other.0, &["commit", "-qm", "theirs", "--allow-empty"]);
+        run_git(&other.0, &["push", "-q"]);
+        let missing = root.join(".git").join("no-such-remote.git");
+        run_git(
+            root,
+            &[
+                "config",
+                "remote.origin.pushurl",
+                &missing.to_string_lossy(),
+            ],
+        );
+        let before = scm::diff_files(root).unwrap().head;
+        let confirmed =
+            json!({ "action": "sync", "expectedBranch": "main", "expectedHead": before });
+        let (mut checked, mut unchecked) = (GitProgress::default(), GitProgress::default());
+        run(root, &confirmed, &mut checked).unwrap_err();
+        assert_ne!(scm::diff_files(root).unwrap().head, before, "the pull ran");
+        let refused = run(root, &confirmed, &mut checked);
+        assert_eq!(code(refused).as_deref(), Some("repository_changed"));
+
+        let params = json!({ "action": "sync" });
+        run(root, &params, &mut unchecked).unwrap_err();
+        run_git(root, &["config", "--unset", "remote.origin.pushurl"]);
+        assert_eq!(run(root, &params, &mut unchecked).unwrap(), json!({}));
+    }
+
+    /// Clients without the code read how these begin, and the PWA falls back to it.
+    #[test]
+    fn the_refusals_keep_their_codes_and_first_words() {
+        for (refusal, key, start) in [
+            (
+                Code::RepositoryChanged,
+                "repository_changed",
+                "The repository changed",
+            ),
+            (
+                Code::CommitAlreadyMade,
+                "commit_already_made",
+                "The commit was already made",
+            ),
+        ] {
+            assert_eq!(refusal.as_str(), key);
+            assert!(
+                refusal.message().starts_with(start),
+                "{}",
+                refusal.message()
+            );
+        }
     }
 
     fn reconstructs(runs: &Runs, line: &str) -> bool {

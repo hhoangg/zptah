@@ -119,17 +119,8 @@ impl Shell {
             }
             let result = result.map(|(_, answer)| answer).map_err(vault_failure);
             if let Some(signature) = receipt {
-                // A failed add may be sent again under the same ID.
-                let _ = this.update(cx, |this, _| match &result {
-                    Ok(_) => {
-                        this.mobile.receipts.insert(
-                            request.command_id.clone(),
-                            Receipt::Done(signature, result.clone()),
-                        );
-                    }
-                    Err(_) => {
-                        this.mobile.receipts.remove(&request.command_id);
-                    }
+                let _ = this.update(cx, |this, _| {
+                    this.settle_receipt(&request.command_id, signature, &result)
                 });
             }
             request.reply(result);

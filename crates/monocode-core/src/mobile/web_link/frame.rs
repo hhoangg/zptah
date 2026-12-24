@@ -483,9 +483,10 @@ impl CloseCode {
 }
 
 /// The desktop `code` values (the same names as `mobile::policy::Code`).
-pub const DESKTOP_ERROR_CODES: [&str; 20] = [
+pub const DESKTOP_ERROR_CODES: [&str; 22] = [
     "auto_stopping",
     "busy",
+    "commit_already_made",
     "disabled",
     "forbidden",
     "fresh_required",
@@ -498,6 +499,7 @@ pub const DESKTOP_ERROR_CODES: [&str; 20] = [
     "read_only",
     "reauth_failed",
     "reauth_required",
+    "repository_changed",
     "revoked",
     "starting",
     "too_large",
