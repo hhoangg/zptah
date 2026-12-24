@@ -25,6 +25,11 @@ targets:
       - sdk: AuthenticationServices.framework
       - sdk: CoreLocation.framework
       - sdk: UserNotifications.framework
+      - package: ZptahUI
+        product: ZptahShared
+      # The extensions are inside the app. On a phone they need the paid Apple program (app group).
+      - target: ZptahShare
+      - target: ZptahWidgets
     entitlements:
       path: App/Zptah.entitlements
       properties:
@@ -32,10 +37,17 @@ targets:
         # <TeamID>.app.zptah.ios. A free Apple ID cannot use Associated Domains; see README.md.
         com.apple.developer.associated-domains:
           - webcredentials:zptah.app
+        com.apple.security.application-groups: [group.app.zptah.ios]
+        # The first group stays the app's own, so what is in the Keychain already is found. The second is shared
+        # with the extensions.
+        keychain-access-groups:
+          - "$(AppIdentifierPrefix)app.zptah.ios"
+          - "$(AppIdentifierPrefix)app.zptah.ios.shared"
     info:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: zptah
+        ZptahKeychainGroup: "$(AppIdentifierPrefix)app.zptah.ios.shared"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen: {}
@@ -63,6 +75,82 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_STRICT_CONCURRENCY: minimal
         ENABLE_BITCODE: NO
+  # Share into zptah (5.3). An app extension: it sends over its own link.
+  ZptahShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Share
+    dependencies:
+      - package: ZptahUI
+        product: ZptahUI
+      - package: ZptahUI
+        product: ZptahShared
+    entitlements:
+      path: Share/Share.entitlements
+      properties:
+        com.apple.security.application-groups: [group.app.zptah.ios]
+        keychain-access-groups:
+          - "$(AppIdentifierPrefix)app.zptah.ios.shared"
+    info:
+      path: Share/Info.plist
+      properties:
+        CFBundleDisplayName: zptah
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        ZptahKeychainGroup: "$(AppIdentifierPrefix)app.zptah.ios.shared"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).ShareViewController"
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsWebPageWithMaxCount: 1
+              # More than one message carries (10), so that the screen can say how many are too many.
+              NSExtensionActivationSupportsImageWithMaxCount: 30
+              NSExtensionActivationSupportsFileWithMaxCount: 30
+              NSExtensionActivationSupportsMovieWithMaxCount: 30
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.zptah.ios.share
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+  # Home and lock screen widgets (5.4). The Live Activity (5.5) lives in this target too.
+  ZptahWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Widgets
+    dependencies:
+      - package: ZptahUI
+        product: ZptahUI
+      - package: ZptahUI
+        product: ZptahShared
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    entitlements:
+      path: Widgets/Widgets.entitlements
+      properties:
+        # No keychain group: a widget reads only the saved state in the app group.
+        com.apple.security.application-groups: [group.app.zptah.ios]
+    info:
+      path: Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: zptah
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.zptah.ios.widgets
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
   # The real app's models with a link and a server the tests control (scripts/test-app.sh).
   ZptahTests:
     type: bundle.unit-test
@@ -88,6 +176,8 @@ targets:
         product: ZptahUI
       - package: ZptahUI
         product: ZptahSampleData
+      - package: ZptahUI
+        product: ZptahShared
     info:
       path: build/ZptahSample-Info.plist
       properties:

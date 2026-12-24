@@ -6,6 +6,8 @@ import PackageDescription
 //   ZptahWire        the computer's JSON turned into what the screens show. Pure; the app's LinkBackend uses it.
 //   ZptahSampleData  a `Backend` with invented data, for previews, screenshots and tests. Only the ZptahSample
 //                    app links it, and it does not compile in a release build.
+//   ZptahShared      what the app and its extensions share: the app group, the shared Keychain item, the share
+//                    sheet and the widgets. No Rust and no network.
 let package = Package(
     name: "ZptahUI",
     platforms: [.iOS(.v17)],
@@ -13,11 +15,13 @@ let package = Package(
         .library(name: "ZptahUI", targets: ["ZptahUI"]),
         .library(name: "ZptahWire", targets: ["ZptahWire"]),
         .library(name: "ZptahSampleData", targets: ["ZptahSampleData"]),
+        .library(name: "ZptahShared", targets: ["ZptahShared"]),
     ],
     targets: [
         .target(name: "ZptahUI", resources: [.process("Resources")]),
         .target(name: "ZptahWire", dependencies: ["ZptahUI"]),
         .target(name: "ZptahSampleData", dependencies: ["ZptahUI"]),
-        .testTarget(name: "ZptahUITests", dependencies: ["ZptahUI", "ZptahWire", "ZptahSampleData"]),
+        .target(name: "ZptahShared", dependencies: ["ZptahUI"]),
+        .testTarget(name: "ZptahUITests", dependencies: ["ZptahUI", "ZptahWire", "ZptahSampleData", "ZptahShared"]),
     ]
 )

@@ -7,3 +7,7 @@
 /core/target/
 /App/Info.plist
 /App/Zptah.entitlements
+/Share/Info.plist
+/Share/Share.entitlements
+/Widgets/Info.plist
+/Widgets/Widgets.entitlements
