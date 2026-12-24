@@ -1093,6 +1093,17 @@ mod usage_tests {
             v.install_transfer(v.settings.clone(), Some("from slack".into()), cx)
         });
         assert_eq!(handed, [false]);
+        // A new session's first prompt is a person's only when their click says so.
+        let quick = ran(cx, &|v, cx| {
+            v.quick_submit("from a button".into(), v.settings.clone(), cx)
+        });
+        assert_eq!(quick, [false]);
+        let clicked_quick = ran(cx, &|v, cx| {
+            v.as_person(cx, |v, cx| {
+                v.quick_submit("from a button".into(), v.settings.clone(), cx)
+            })
+        });
+        assert_eq!(clicked_quick, [true]);
         let phone = ran(cx, &|v, cx| {
             v.mobile_submit("from my phone".into(), Vec::new(), cx)
         });

@@ -212,7 +212,9 @@ impl Shell {
                     let id = summary.id;
                     this.add(summary, cx);
                     this.sessions[&id].update(cx, |view, cx| {
-                        view.quick_submit_with(prompt, settings, attachments, cx)
+                        view.as_person(cx, |view, cx| {
+                            view.quick_submit_with(prompt, settings, attachments, cx)
+                        })
                     });
                     this.activate_session(id, window, cx);
                     this.persist(cx);

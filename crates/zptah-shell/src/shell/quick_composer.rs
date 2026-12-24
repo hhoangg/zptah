@@ -189,7 +189,8 @@ impl Shell {
                     this.add(summary, cx);
                     this.sessions[&id].update(cx, |v, cx| {
                         v.quick_attach(attachments, cx);
-                        v.quick_submit(launch.prompt, settings, cx)
+                        // The person pressed Send in the quick composer.
+                        v.as_person(cx, |v, cx| v.quick_submit(launch.prompt, settings, cx))
                     });
                     this.order.retain(|i| *i != id);
                     this.order.insert(0, id);

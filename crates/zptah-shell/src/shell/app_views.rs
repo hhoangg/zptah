@@ -742,8 +742,11 @@ impl Shell {
                     this.add(summary, cx);
                     let activate = match start {
                         Start::Send(prompt) => {
-                            this.sessions[&id]
-                                .update(cx, |view, cx| view.quick_submit(prompt, settings, cx));
+                            this.sessions[&id].update(cx, |view, cx| {
+                                view.as_person(cx, |view, cx| {
+                                    view.quick_submit(prompt, settings, cx)
+                                })
+                            });
                             // The chat runs in the background if the user has moved on.
                             this.navigation_revision == revision
                         }

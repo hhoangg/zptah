@@ -328,7 +328,7 @@ pub struct Conversation {
     /// For each run that started: whether its settings said `automated` and `automatic_resume`.
     #[cfg(any(test, feature = "test-support"))]
     pub(super) launched_marks: Vec<(bool, bool)>,
-    /// For each run that started: whether its settings said `attended`.
+    /// For each prompt in `launched`: whether it was a person's (`Settings::attended`).
     #[cfg(any(test, feature = "test-support"))]
     pub(super) launched_attended: Vec<bool>,
     notification_cancelled: bool,
@@ -1206,7 +1206,7 @@ impl Conversation {
         self.settings = settings;
         self.input
             .update(cx, |input, cx| input.set_text(prompt, cx));
-        self.attending(false, cx, |this, cx| this.send(cx));
+        self.send(cx);
         // What `send` did not hand to a run or to a queued message is dropped: the marks are for
         // this prompt only, and must not wait for the next message the user types.
         self.settings.automated = false;
@@ -1453,6 +1453,8 @@ impl Conversation {
         #[cfg(any(test, feature = "test-support"))]
         self.launched.push(prompt.clone());
         #[cfg(any(test, feature = "test-support"))]
+        self.launched_attended.push(self.attended);
+        #[cfg(any(test, feature = "test-support"))]
         if self.hold_launches {
             return;
         }
@@ -1677,7 +1679,6 @@ impl Conversation {
             self.launched_no_wake.push(no_wake);
             self.launched_marks
                 .push((settings.automated, settings.automatic_resume));
-            self.launched_attended.push(settings.attended);
         }
         cx.background_executor()
             .spawn(async move {
@@ -2006,6 +2007,16 @@ impl Conversation {
         prompt: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        // Text handed in by Slack, a schedule, a workflow, an agent or the app itself.
+        self.transfer(settings, prompt, false, cx);
+    }
+    pub(super) fn transfer(
+        &mut self,
+        settings: Settings,
+        prompt: Option<String>,
+        attended: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.editing_last_turn.pending() {
             self.defer_edit_transfer(settings, prompt, cx);
             return;
@@ -2027,7 +2038,7 @@ impl Conversation {
                             this.install_transfer(settings, None, cx);
                             this.enqueue_restored_prompt(prompt, cx);
                         }
-                        prompt => this.install_transfer(settings, prompt, cx),
+                        prompt => this.transfer(settings, prompt, attended, cx),
                     }
                 },
                 cx,
@@ -2044,8 +2055,7 @@ impl Conversation {
         self.refresh_git(cx);
         if let Some(prompt) = prompt {
             self.input.update(cx, |i, cx| i.set_text(prompt, cx));
-            // Text handed in by Slack, a schedule, a workflow, an agent or the app itself.
-            self.attending(false, cx, |this, cx| this.send(cx));
+            self.attending(attended, cx, |this, cx| this.send(cx));
         } else {
             cx.notify();
         }
