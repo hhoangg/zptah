@@ -31,10 +31,12 @@ final class CommandIds {
     /// The oldest go first; a retry comes soon or not at all.
     static let limit = 64
     private var ids: [(key: String, id: String)] = []
+    private var cloud: Set<String> = []
 
     /// The held id of this very call, or a new one. `params` must be written with sorted keys.
     func command(desktopId: String, method: String, params: String) -> Command {
         let key = SHA256.hash(data: Data([desktopId, method, params].joined(separator: "\u{0}").utf8)).map { String(format: "%02x", $0) }.joined()
+        if method.hasPrefix("cloud.") { cloud.insert(key) }
         if let held = ids.first(where: { $0.key == key }) { return Command(id: held.id, key: key) }
         let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         ids.append((key, id))
@@ -42,8 +44,12 @@ final class CommandIds {
         return Command(id: id, key: key)
     }
 
-    func succeeded(_ command: Command) { ids.removeAll { $0.key == command.key } }
-    func clear() { ids = [] }
+    /// A cloud call that got through changes what the instance does, so an older one whose answer was lost is not the
+    /// same decision any more: repeating its id would return the old answer and, for a stop, leave the instance billing.
+    func succeeded(_ command: Command) {
+        ids.removeAll { $0.key == command.key || (cloud.contains(command.key) && cloud.contains($0.key)) }
+    }
+    func clear() { ids = []; cloud = [] }
 
     /// The computer's sentence for a call it has not answered in time. The call goes on there.
     nonisolated static let notAnsweredYet = "Desktop did not answer"

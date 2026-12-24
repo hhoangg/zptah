@@ -9,6 +9,8 @@ struct Banner: View {
     let subtitle: String
     let style: Style
     var action: String?
+    /// Makes `action` a button: only it acts, not the rest of the banner.
+    var run: (() -> Void)?
     /// In place of the style's colour.
     var iconColor: Color?
 
@@ -20,14 +22,21 @@ struct Banner: View {
                 Text(subtitle).type(.meta, Tone.soft)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let action { Text(action).type(.label, color) }
+            if let action {
+                if let run {
+                    Button(action: run) { Text(action).type(.label, color).frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                } else {
+                    Text(action).type(.label, color)
+                }
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .frame(minHeight: 62)
         .background(fill, in: RoundedRectangle(cornerRadius: Metric.bannerRadius, style: .continuous))
         .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: run == nil ? .combine : .contain)
     }
 
     private var color: Color {

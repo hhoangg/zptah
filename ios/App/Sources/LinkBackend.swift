@@ -23,6 +23,10 @@ final class LinkBackend: Backend {
 
         init(_ link: ChatModel) { self.link = link }
     }
+    /// Sessions asked to come back from the cloud, until they are off it.
+    var returning: Set<String> = []
+    /// Sessions asked to move to the cloud, until they are on it.
+    var leaving: Set<String> = []
     /// The computer this one shows; events of another one are not for it.
     let desktopId: String?
     let id = UUID()
@@ -45,6 +49,7 @@ final class LinkBackend: Backend {
             SessionDefault.clear()
             store?.computerSettings.wipe()
             store?.terminal.wipe()
+            store?.cloud.wipe()
         }
         sync()
         offerNotifications()
@@ -209,6 +214,14 @@ final class LinkBackend: Backend {
         if chat.usageLimit != limit { chat.usageLimit = limit }
         let instance = link.cloud.flatMap(Wire.cloudInstance)
         if chat.cloudInstance != instance { chat.cloudInstance = instance }
+        let cloud = link.cloud.flatMap(Wire.sessionCloud)
+        if chat.cloud != cloud { chat.cloud = cloud }
+        if link.loaded, link.cloud == nil { returning.remove(chat.ref.id) }
+        let back = returning.contains(chat.ref.id) ? Self.waitingToReturn(on: store.computer.name) : nil
+        if chat.moveBack != back { chat.moveBack = back }
+        if link.cloud != nil { leaving.remove(chat.ref.id) }
+        let asked = leaving.contains(chat.ref.id)
+        if chat.moveAsked != asked { chat.moveAsked = asked }
         if chat.ref.kind == .session {
             let context = store.sessions.first { $0.id == chat.ref.id }?.context
             if chat.context != context { chat.context = context }
@@ -220,6 +233,19 @@ final class LinkBackend: Backend {
         if chat.subtitle != subtitle { chat.subtitle = subtitle }
         if chat.error != link.error { chat.error = link.error }
         if chat.unavailable != link.unavailable { chat.unavailable = link.unavailable }
+    }
+
+    func showAll(session: String) {
+        for open in chats.values { if let chat = open.store, chat.ref.id == session { show(chat) } }
+    }
+
+    private static func waitingToReturn(on computer: String) -> MoveBack {
+        MoveBack(phase: .waiting, steps: [
+            CloudStep("asked", "Asked from this phone", .done),
+            CloudStep("confirm", "Confirm on \(computer)", .attention, note: "Nothing is copied before that"),
+            CloudStep("bring", "Bring the work back", .waiting),
+            CloudStep("continue", "Continue on \(computer)", .waiting),
+        ])
     }
 
     private func subtitle(_ chat: ChatStore, busy: Bool) -> String? {

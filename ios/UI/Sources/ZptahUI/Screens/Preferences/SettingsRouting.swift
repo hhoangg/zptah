@@ -4,6 +4,7 @@ extension AppStore {
     /// Where a settings row leads: its page once it is built, otherwise the note that it comes later.
     func settingsRoute(_ title: String) -> Route {
         if title == SettingsPage.vault.title, vaultBackend != nil { return .vault(.list) }
+        if title == SettingsPage.cloud.title, cloudBackend?.offersCloud == true { return .cloud(.instances) }
         if title == SettingsPage.appearance.title { return .preferences(.appearance) }
         if computerSettingsBackend != nil {
             switch title {

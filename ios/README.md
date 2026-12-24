@@ -211,5 +211,9 @@ Extension; the action handling stays as it is.
   desktop has to confirm again.
 - A Keychain read that fails is an error, never "no pin" or "no key", and a pin that cannot be saved is not trusted
   (`App/Sources/PhoneSecrets.swift`).
+- Cloud calls that can bill (start, resume, retry, keep running, move) come from one tap that says so, and nothing
+  repeats them. A cloud call that got through drops the ids held for earlier cloud calls, so a stop made after a resume
+  is never answered from an old receipt. The desktop reports no progress while a session moves to the cloud.
+- The terminal (part 4.5) is in the sample app only: opening one needs a passkey ticket, which the app cannot get.
 - The app only sends the methods in `core/src/methods.rs`; the desktop still enforces grants (read vs control),
   so a read-only device sees the composer and the answer buttons disabled and gets `read_only` if it tries.

@@ -43,6 +43,16 @@ do {
     check(send("\(CommandIds.limit)").id == send("\(CommandIds.limit)").id && send("0").id != oldest.id, "the oldest goes first")
 }
 
+// A stop whose answer was lost is not repeated once the instance was resumed: that would get the old answer.
+do {
+    let ids = CommandIds()
+    let send = { (method: String) in ids.command(desktopId: "A", method: method, params: "{\"sessionId\":\"s\"}") }
+    let lost = send("cloud.stop")
+    check(send("cloud.stop") == lost, "a retry of the stop")
+    ids.succeeded(send("cloud.resume"))
+    check(send("cloud.stop").id != lost.id, "a stop after a resume is a new decision")
+}
+
 func page(_ range: ClosedRange<Int>) -> [[String: Any]] { range.map { ["id": "t\($0)"] } }
 func ids(_ range: ClosedRange<Int>) -> [String] { range.map { "t\($0)" } }
 func held(_ turns: EarlierTurns) -> [String] { turns.turns.compactMap { $0["id"] as? String } }
