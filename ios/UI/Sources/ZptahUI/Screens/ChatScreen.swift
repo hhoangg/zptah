@@ -17,6 +17,11 @@ struct ChatScreen: View {
         _chat = State(initialValue: ChatStore(ref))
     }
 
+    private var backgroundImage: UIImage? {
+        guard acted == nil, chat.unavailable == nil, let session = store.sessions.first(where: { $0.chat == chat.ref }) else { return nil }
+        return ChatBackgrounds.shared.image(session.project)
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -107,6 +112,17 @@ struct ChatScreen: View {
             }
             .onChange(of: typing) { if typing, atBottom, !chat.opensAtTop { scrollToEnd(proxy) } }
             .onChange(of: acted) { _, id in if let id { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo(id) } } }
+        }
+        .background {
+            // The project's photo, on this phone only (S218).
+            if let image = backgroundImage {
+                GeometryReader { space in
+                    Image(uiImage: image).resizable().scaledToFill().frame(width: space.size.width, height: space.size.height).clipped()
+                        .opacity(ChatBackgrounds.shared.opacity)
+                }
+                .ignoresSafeArea()
+                .accessibilityHidden(true)
+            }
         }
         .background((acted == nil ? Tone.background : Color(hex: 0x0B0B0B)).ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)

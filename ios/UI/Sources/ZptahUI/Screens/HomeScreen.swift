@@ -66,7 +66,7 @@ struct HomeScreen: View {
                 Button { store.open(mono.chat) } label: { MonoRow(mono: mono, now: now, stale: stale) }.buttonStyle(RowButtonStyle()).modifier(MonoHold(store: store, mono: mono))
             }
         }
-        if !store.sessions.isEmpty {
+        if !store.sessions.isEmpty, !Look.shared.monosOnly {
             SectionLabel(title: title("Recent sessions", stale: stale), link: stale || readOnly ? nil : "See all") { store.tab = .sessions }.padding(.top, readOnly ? 14 : 29)
             RowGroup(store.sessions.sorted { $0.at > $1.at }.prefix(Self.shown)) { session in
                 Button { store.open(session.chat) } label: { SessionRow(session: session, now: now, stale: stale) }.buttonStyle(RowButtonStyle())

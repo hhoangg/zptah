@@ -40,7 +40,6 @@ final class LinkBackend: Backend {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.sync() } }
             .store(in: &updates)
-        store.openPhoneSettings = { [weak model] in model?.showsSettings = true }
         model.accountData.onClear("vault") { [weak store] in store?.vault.wipe() }
         sync()
         offerNotifications()
@@ -76,7 +75,8 @@ final class LinkBackend: Backend {
         if store.computer != computer { store.computer = computer }
         if store.savedAt != model.workspaceAt { store.savedAt = model.workspaceAt }
         if store.loadFailed != model.workspaceFailed { store.loadFailed = model.workspaceFailed }
-        let settings = SettingsSummary(computers: model.desktops.count, staysConnected: model.prefs.keepAlive)
+        let settings = SettingsSummary(computers: model.desktops.count, notificationsOn: model.prefs.alertsOn && !model.prefs.alertsPaused,
+                                       invitesLeft: model.invitesLeft, staysConnected: model.prefs.keepAlive)
         if store.settings != settings { store.settings = settings }
         syncRemoteApprovals()
         if let text = model.lastWorkspaceJson, text != shownWorkspace {
@@ -312,7 +312,6 @@ struct LinkedRoot<Chooser: View>: View {
         .onChange(of: model.currentDesktop?.id, initial: true) { follow() }
         .onChange(of: blocked) { follow() }
         .onDisappear { shown.follow(nil, model) }
-        .sheet(isPresented: $model.showsSettings) { SettingsView() }
     }
 
     /// The screens of a computer show from the moment it is picked (loading, then live), and go when the link stops.

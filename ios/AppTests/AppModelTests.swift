@@ -307,11 +307,23 @@ final class AppModelTests: XCTestCase {
 
     // MARK: Settings (I7)
 
-    func testTheSettingsRowsOpenTheAppsOwnSettings() async {
+    func testTheAlertChoicesAreKeptAndAPauseKeepsTheKinds() async {
         await connect("A")
         let backend = LinkBackend(model: model)
         defer { backend.close() }
-        backend.store.openPhoneSettings?()
-        XCTAssertTrue(model.showsSettings)
+        var settings = await backend.alertSettings()
+        settings.paused = true
+        settings.on = false
+        settings.groups[0].finished = false
+        _ = await backend.setAlerts(settings)
+        XCTAssertTrue(model.prefs.alertsPaused)
+        XCTAssertFalse(model.prefs.alertsOn)
+        XCTAssertFalse(model.prefs.notifyFinished)
+        XCTAssertTrue(model.prefs.notifyAsks)
+        XCTAssertFalse(backend.canUsePasskeyForAccount, "no control that needs a passkey")
+        XCTAssertFalse(backend.canDeleteAccount, "the server cannot do it")
+        model.prefs.alertsPaused = false
+        model.prefs.alertsOn = true
+        model.prefs.notifyFinished = true
     }
 }

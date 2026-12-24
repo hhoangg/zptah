@@ -119,8 +119,8 @@ final class AppModel: ObservableObject {
     @Published var pendingRoute: ChatTarget?
     @Published var deviceFingerprint: String?
 
-    /// The app's own settings are open.
-    @Published var showsSettings = false
+    /// As the account says it, for the Settings row.
+    @Published var invitesLeft: Int?
 
     /// What other parts keep for the account; see `clearAccount()`.
     let accountData = AccountData()
@@ -160,6 +160,7 @@ final class AppModel: ObservableObject {
         accountData.onClear("marks") { LocalMarks().clear() }
         accountData.onClear("shared files") { ShareFile.clear() }
         accountData.onClear("notifications") { NotificationCenterBridge.removeAll() }
+        accountData.onClear("chat backgrounds") { ChatBackgrounds.shared.clear() }
     }
 
     // MARK: The account
@@ -175,7 +176,7 @@ final class AppModel: ObservableObject {
         pendingRoute = nil
         visibleChat = nil
         needsCodes = false
-        showsSettings = false
+        invitesLeft = nil
         error = nil
         prefs.lastDesktopId = nil
         clearKept()
@@ -327,6 +328,7 @@ final class AppModel: ObservableObject {
                 try adopt(me)
                 turn = accountTurn
                 checkRecoveryCodes(me)
+                invitesLeft = me["invitesLeft"] as? Int
             }
             desktops = listed
             error = nil
@@ -556,6 +558,7 @@ final class AppModel: ObservableObject {
                 workspaceAt = Date()
                 if workspaceFailed { workspaceFailed = false }
                 guard let previous else { return [] }
+                guard prefs.alertsOn, !prefs.alertsPaused else { return [] }
                 return workspaceAlerts(previousJson: previous, nextJson: text).filter { alert in
                     (alert.id != visibleChat?.id || UIApplication.shared.applicationState != .active) && (alert.kind == .finished ? prefs.notifyFinished : prefs.notifyAsks)
                 }

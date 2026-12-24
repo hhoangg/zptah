@@ -37,6 +37,12 @@ public final class SampleBackend: Backend {
     var delayForVault: Duration { delay }
     var sampleChanges = Samples.changes
     var sampleGit = Samples.git
+    var sampleProfile = Samples.profile
+    var samplePasskeys = Samples.passkeys
+    var sampleClients = Samples.clients
+    var sampleInvites = Samples.invites
+    var sampleAlerts = Samples.alerts
+    var sampleStays = true
     public private(set) var sent: [String] = []
     /// What was taken back from the list of allowed actions.
     var revoked: Set<String> = []
@@ -51,6 +57,11 @@ public final class SampleBackend: Backend {
         store.clock = { Self.now }
         store.marks = LocalMarks(defaults: nil)
         store.supportsAlwaysAllow = true
+        // Photos of the samples are never written.
+        ChatBackgrounds.shared.folder = nil
+        Look.shared.theme = .classic
+        Look.shared.accent = nil
+        Look.shared.monosOnly = false
         store.backend = self
         if scenario != .loading { load() }
     }

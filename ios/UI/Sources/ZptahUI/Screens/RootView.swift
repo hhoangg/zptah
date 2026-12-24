@@ -26,7 +26,11 @@ public struct RootView: View {
                 if !keyboardShown {
                     ZStack(alignment: .bottom) {
                         BottomFade(height: Metric.tabBarHeight + Metric.tabBarBottom)
-                        FloatingTabBar(selection: $store.tab, badge: store.badge) { topRequests[$0, default: 0] += 1 }
+                        FloatingTabBar(selection: $store.tab, badge: store.badge) {
+                            topRequests[$0, default: 0] += 1
+                            // A second tap on Settings searches it (S213).
+                            if $0 == .settings { store.path.append(.preferences(.search)) }
+                        }
                     }
                     .ignoresSafeArea(edges: .bottom)
                 }
@@ -58,6 +62,7 @@ public struct RootView: View {
         .bottomSheet(item: $store.monoSheet, height: \.height) { sheet in MonoSheetView(store: store, sheet: sheet) }
         .bottomSheet(isPresented: $store.showsControlRequest, height: 560) { ControlRequestSheet(store: store) }
         .bottomSheet(item: Binding(get: { store.vault.sheet }, set: { store.vault.sheet = $0 }), height: { store.vaultSheetHeight($0) }) { sheet in VaultSheetView(store: store, sheet: sheet) }
+        .bottomSheet(item: Binding(get: { store.account.sheet }, set: { store.account.sheet = $0 }), height: AccountSheetView.height) { sheet in AccountSheetView(store: store, sheet: sheet) }
         .toast($store.toast, bottom: store.toastInset, succeeded: store.succeeded, mark: store.toastMark)
         .coversWhenInactive { store.showsVault }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in store.vault.resignedActive() }

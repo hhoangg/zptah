@@ -4,10 +4,14 @@ import SwiftUI
 public enum PreferencesRoute: Hashable, Sendable {
     case notifications
     case appearance
+    /// The photo behind the chats of one project (S218).
+    case chatBackground(project: String)
+    case connected
     case security
+    case passkey(id: String)
     case profile
     case invites
-    case deleteAccount
+    case search
     /// An unknown link or a screen that failed (S228).
     case notFound
 }
@@ -17,6 +21,17 @@ struct PreferencesDestination: View {
     let route: PreferencesRoute
 
     var body: some View {
-        UpcomingScreen(title: "Settings")
+        switch route {
+        case .notifications: NotificationSettingsScreen(store: store)
+        case .appearance: AppearanceScreen(store: store)
+        case .chatBackground(let project): ChatBackgroundScreen(store: store, project: project)
+        case .connected: StayConnectedPage(store: store)
+        case .security: SecurityScreen(store: store)
+        case .passkey(let id): PasskeyScreen(store: store, id: id)
+        case .profile: ProfileScreen(store: store)
+        case .invites: InvitesScreen(store: store)
+        case .search: SettingsSearchScreen(store: store)
+        case .notFound: UpcomingScreen(title: "Settings")
+        }
     }
 }
