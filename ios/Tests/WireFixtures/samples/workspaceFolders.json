@@ -1,0 +1,147 @@
+{
+ "chief": {
+  "enabled": false,
+  "openCount": 0
+ },
+ "folders": [
+  {
+   "collapsed": false,
+   "id": "00000000000000000000000000000011",
+   "name": "Phone work",
+   "projectId": "%2Fhome%2Fexample%2Fexample-site",
+   "sessionIds": [
+    "00000000-0000-4000-8000-000000000006"
+   ]
+  }
+ ],
+ "monoFiles": true,
+ "monoTools": true,
+ "monos": [
+  {
+   "busy": false,
+   "color": "#459cf7",
+   "harness": "claude",
+   "id": "00000000000000000000000000000003",
+   "lastActiveAt": 1799999960000,
+   "lastMessage": "App habits.add: {\"ok\":true,\"result\":{\"id\":\"00000000000000000000000000000008\",\"name\":\"Morning check\",\"instructions\":\"Look at the made-up list.\",\"schedule\":{\"scheduleKind\":\"daily\",\"minute\":0,\"time\":\"09:00\",\"dayOfWeek\":1},\"enabled\":true,\"createdAt\":1798080475377,\"nextRunAt\":1798102800000,\"lastRunAt\":null,\"lastOutcome\":null,\"lastError\":null,\"runs\":[],\"runRequested\":false,\"runningSince\":null},\"requestId\":\"00000000000000000000000000000012\"}",
+   "live": true,
+   "mascot": "invader",
+   "model": "claude:test",
+   "name": "MonoInvader",
+   "projectIds": [],
+   "sessionId": "00000000-0000-4000-8000-000000000002",
+   "status": "idle",
+   "unread": 0
+  },
+  {
+   "busy": false,
+   "color": "#336699",
+   "harness": "codex",
+   "id": "00000000000000000000000000000006",
+   "lastActiveAt": 1799999959000,
+   "lastMessage": "",
+   "live": true,
+   "mascot": "cat",
+   "model": "codex:default",
+   "name": "Test Mono",
+   "projectIds": [],
+   "sessionId": "00000000-0000-4000-8000-000000000007",
+   "status": "idle",
+   "unread": 0
+  },
+  {
+   "busy": false,
+   "color": "#ea603e",
+   "harness": "codex",
+   "id": "00000000000000000000000000000013",
+   "lastActiveAt": 1799999960000,
+   "lastMessage": "",
+   "live": true,
+   "mascot": "ghost",
+   "model": "codex:default",
+   "name": "MonoGhost",
+   "projectIds": [],
+   "sessionId": "00000000-0000-4000-8000-000000000008",
+   "status": "idle",
+   "unread": 0
+  },
+  {
+   "busy": false,
+   "color": "#f4bf25",
+   "harness": "codex",
+   "id": "00000000000000000000000000000014",
+   "lastActiveAt": 1799999960000,
+   "lastMessage": "",
+   "live": true,
+   "mascot": "robot",
+   "model": "codex:default",
+   "name": "MonoRobot",
+   "projectIds": [],
+   "sessionId": "00000000-0000-4000-8000-000000000009",
+   "status": "idle",
+   "unread": 0
+  }
+ ],
+ "projects": [
+  {
+   "additions": 0,
+   "branch": "main",
+   "color": "#ea603e",
+   "defaultHarness": "claude",
+   "defaultModel": "claude:test",
+   "defaultModelName": "test",
+   "defaultRuntimeMode": "supervised",
+   "deletions": 0,
+   "id": "%2Fhome%2Fexample%2Fexample-site",
+   "machine": "Desktop",
+   "name": "example-site",
+   "path": "/home/example/example-site"
+  }
+ ],
+ "push": true,
+ "sessions": [
+  {
+   "branch": "mc/native-0000000000000015-1798080475615",
+   "busy": false,
+   "compactWindow": "standard",
+   "compactWindowOverride": null,
+   "contextThreshold": 200000,
+   "contextUsed": 1280,
+   "contextWindow": 200000,
+   "harness": "claude",
+   "id": "00000000-0000-4000-8000-000000000006",
+   "live": true,
+   "model": "claude:test",
+   "modelName": "claude-test",
+   "projectId": "%2Fhome%2Fexample%2Fexample-site",
+   "runtimeMode": "supervised",
+   "target": {
+    "kind": "local"
+   },
+   "title": "Renamed on the phone",
+   "updatedAt": 1799999960000,
+   "worktreePath": "/home/example/example-site-worktrees/mc-native-0000000000000015-1798080475615"
+  },
+  {
+   "branch": "main",
+   "busy": false,
+   "compactWindow": "standard",
+   "compactWindowOverride": null,
+   "contextThreshold": 200000,
+   "contextUsed": 1280,
+   "contextWindow": 200000,
+   "harness": "claude",
+   "id": "00000000-0000-4000-8000-000000000001",
+   "live": true,
+   "model": "claude:test",
+   "modelName": "claude-test",
+   "projectId": "%2Fhome%2Fexample%2Fexample-site",
+   "runtimeMode": "supervised",
+   "target": {
+    "kind": "local"
+   },
+   "title": "Say hello",
+   "updatedAt": 1799999919000
+  }
+ ]
+}

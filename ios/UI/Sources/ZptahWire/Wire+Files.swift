@@ -26,8 +26,25 @@ extension Wire {
     public static func projectFileContent(_ json: Object) -> ProjectFile? {
         guard let path = string(json["path"]), let text = string(json["text"]) else { return nil }
         let highlighted = json["highlighted"] as? Object
-        let runs = (highlighted?["lines"] as? [Any]).map { codeRuns($0, palette: highlighted?["palette"]) }
+        let runs = (highlighted?["lines"] as? [Any]).map { fileLines(codeRuns($0, palette: highlighted?["palette"]), of: text) }
         return ProjectFile(path: path, text: text, truncated: json["truncated"] as? Bool ?? false, runs: runs)
+    }
+
+    /// The computer splits a file at `\n` alone: a CRLF leaves its `\r` on the line, and a new line at the end makes an
+    /// empty last one. The plain view has neither.
+    static func fileLines(_ lines: [[CodeRun]], of text: String) -> [[CodeRun]] {
+        var lines = lines.map(withoutReturn)
+        if lines.count > 1, text.last?.isNewline == true, lines.last?.allSatisfy(\.text.isEmpty) == true { lines.removeLast() }
+        return lines
+    }
+
+    static func withoutReturn(_ line: [CodeRun]) -> [CodeRun] {
+        var line = line
+        if let last = line.last, last.text.unicodeScalars.last == "\r" {
+            line[line.count - 1].text = String(String.UnicodeScalarView(last.text.unicodeScalars.dropLast()))
+            if line[line.count - 1].text.isEmpty { line.removeLast() }
+        }
+        return line
     }
 
     /// Lines of `[text, palette index]` pairs.

@@ -1,0 +1,69 @@
+{
+ "entries": [
+  {
+   "ignored": false,
+   "isDir": true,
+   "name": "docs"
+  },
+  {
+   "ignored": false,
+   "isDir": true,
+   "name": "src"
+  },
+  {
+   "ignored": false,
+   "isDir": false,
+   "name": "-dash.txt"
+  },
+  {
+   "ignored": false,
+   "isDir": false,
+   "name": ".gitignore"
+  },
+  {
+   "ignored": false,
+   "isDir": false,
+   "name": "gone.txt"
+  },
+  {
+   "ignored": true,
+   "isDir": false,
+   "name": "huge.txt"
+  },
+  {
+   "ignored": true,
+   "isDir": false,
+   "name": "ignored.log"
+  },
+  {
+   "ignored": false,
+   "isDir": false,
+   "name": "large.txt"
+  },
+  {
+   "ignored": false,
+   "isDir": false,
+   "name": "logo.bin"
+  },
+  {
+   "ignored": false,
+   "isDir": false,
+   "name": "notes.txt"
+  },
+  {
+   "ignored": false,
+   "isDir": false,
+   "name": "old-name.txt"
+  },
+  {
+   "ignored": false,
+   "isDir": false,
+   "name": "README.md"
+  },
+  {
+   "ignored": false,
+   "isDir": false,
+   "name": "way-out.txt"
+  }
+ ]
+}

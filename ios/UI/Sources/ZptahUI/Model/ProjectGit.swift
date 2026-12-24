@@ -226,8 +226,9 @@ public enum GitFailure: Error, Equatable, Sendable {
         let text = message.lowercased()
         if code == "forbidden" || code == "denied" { return .pushOff }
         if text.contains("not a git repository") { return .notRepository }
-        if text.contains("github cli") || text.contains("gh: command not found") { return .noGitHubCLI }
-        if text.contains("no remote") || text.contains("no configured push destination") { return .noRemote }
+        // Only a missing `gh`: a signed out one says how to sign in, and that is shown as it is.
+        if text.contains("github cli (`gh`) is not installed") || text.contains("gh: command not found") { return .noGitHubCLI }
+        if text.contains("no git remote") || text.contains("no configured push destination") { return .noRemote }
         return .other(message)
     }
 }

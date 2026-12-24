@@ -47,7 +47,7 @@
     "prompt": "Which pages need it?"
    }
   ],
-  "requestId": 7771547090886855,
+  "requestId": 5858274321045744,
   "title": "The agent has a question"
  },
  "turns": [
@@ -55,7 +55,7 @@
    "id": "t24",
    "items": [
     {
-     "at": 1799999968000,
+     "at": 1799999918000,
      "id": "r24",
      "text": "Ask me [question]",
      "type": "user"
@@ -66,7 +66,7 @@
      "id": "t24:header",
      "live": true,
      "model": "claude-test",
-     "startedAt": 1799999968000,
+     "startedAt": 1799999918000,
      "type": "header",
      "waiting": "Waiting for answers"
     }

@@ -34,20 +34,20 @@
  "question": null,
  "turns": [
   {
-   "completedAt": 1799999959000,
+   "completedAt": 1799999908000,
    "copyText": "Echo: Say hello",
-   "durationMs": 75,
+   "durationMs": 70,
    "footer": true,
    "id": "t0",
    "items": [
     {
-     "at": 1799999958000,
+     "at": 1799999908000,
      "id": "r0",
      "text": "Say hello",
      "type": "user"
     },
     {
-     "durationMs": 75,
+     "durationMs": 70,
      "entries": [
       {
        "id": "p2",
@@ -61,7 +61,7 @@
      "id": "t0:header",
      "live": false,
      "model": "claude-test",
-     "startedAt": 1799999958000,
+     "startedAt": 1799999908000,
      "type": "header"
     },
     {
@@ -78,26 +78,26 @@
    }
   },
   {
-   "completedAt": 1799999963000,
+   "completedAt": 1799999913000,
    "copyText": "Line 1: đang viết 🙂 a bit more text.\nLine 2: đang viết 🙂 a bit more text.\nLine 3: đang viết 🙂 a bit more text.\nLine 4: đang viết 🙂 a bit more text.\nLine 5: đang viết 🙂 a bit more text.\nLine 6: đang viết 🙂 a bit more text.\nLine 7: đang viết 🙂 a bit more text.\nLine 8: đang viết 🙂 a bit more text.\nLine 9: đang viết 🙂 a bit more text.\nLine 10: đang viết 🙂 a bit more text.\nLine 11: đang viết 🙂 a bit more text.\nLine 12: đang viết 🙂 a bit more text.\nLine 13: đang viết 🙂 a bit more text.\nLine 14: đang viết 🙂 a bit more text.\nLine 15: đang viết 🙂 a bit more text.\nLine 16: đang viết 🙂 a bit more text.\nLine 17: đang viết 🙂 a bit more text.\nLine 18: đang viết 🙂 a bit more text.\nLine 19: đang viết 🙂 a bit more text.\nLine 20: đang viết 🙂 a bit more text.\nLine 21: đang viết 🙂 a bit more text.\nLine 22: đang viết 🙂 a bit more text.\nLine 23: đang viết 🙂 a bit more text.\nLine 24: đang viết 🙂 a bit more text.\nLine 25: đang viết 🙂 a bit more text.\nLine 26: đang viết 🙂 a bit more text.\nLine 27: đang viết 🙂 a bit more text.\nLine 28: đang viết 🙂 a bit more text.\nLine 29: đang viết 🙂 a bit more text.\nLine 30: đang viết 🙂 a bit more text.\nLine 31: đang viết 🙂 a bit more text.\nLine 32: đang viết 🙂 a bit more text.\nLine 33: đang viết 🙂 a bit more text.\nLine 34: đang viết 🙂 a bit more text.\nLine 35: đang viết 🙂 a bit more text.\nLine 36: đang viết 🙂 a bit more text.\nLine 37: đang viết 🙂 a bit more text.\nLine 38: đang viết 🙂 a bit more text.\nLine 39: đang viết 🙂 a bit more text.\nLine 40: đang viết 🙂 a bit more text.\nLine 41: đang viết 🙂 a bit more text.\nLine 42: đang viết 🙂 a bit more text.\nLine 43: đang viết 🙂 a bit more text.\nLine 44: đang viết 🙂 a bit more text.\nLine 45: đang viết 🙂 a bit more text.\nLine 46: đang viết 🙂 a bit more text.\nLine 47: đang viết 🙂 a bit more text.\nLine 48: đang viết 🙂 a bit more text.\nLine 49: đang viết 🙂 a bit more text.\nLine 50: đang viết 🙂 a bit more text.\nLine 51: đang viết 🙂 a bit more text.\nLine 52: đang viết 🙂 a bit more text.\nLine 53: đang viết 🙂 a bit more text.\nLine 54: đang viết 🙂 a bit more text.\nLine 55: đang viết 🙂 a bit more text.\nLine 56: đang viết 🙂 a bit more text.\nLine 57: đang viết 🙂 a bit more text.\nLine 58: đang viết 🙂 a bit more text.\nLine 59: đang viết 🙂 a bit more text.\nLine 60: đang viết 🙂 a bit more text.",
-   "durationMs": 4030,
+   "durationMs": 4128,
    "footer": true,
    "id": "t4",
    "items": [
     {
-     "at": 1799999959000,
+     "at": 1799999909000,
      "id": "r4",
      "text": "Write a lot [stream]",
      "type": "user"
     },
     {
-     "durationMs": 4030,
+     "durationMs": 4128,
      "entries": [],
      "harness": "claude",
      "id": "t4:header",
      "live": false,
      "model": "claude-test",
-     "startedAt": 1799999959000,
+     "startedAt": 1799999909000,
      "type": "header"
     },
     {

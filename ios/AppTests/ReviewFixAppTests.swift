@@ -75,6 +75,18 @@ final class ReviewFixAppTests: XCTestCase {
         XCTAssertEqual(Set(ids).count, 1)
     }
 
+    func testAComputerThatHasNotAnsweredIsAskedAgainWithTheSameId() async throws {
+        let link = await connect()
+        let backend = LinkBackend(model: model)
+        defer { backend.close() }
+        link.script("project.gitAction", [refused("", "Desktop did not answer"), .success(#"{"message":"Done it"}"#)])
+        let reply = try await backend.gitAction(project, .sync)
+        XCTAssertEqual(reply, GitReply(message: "Done it"))
+        let ids = link.requests("project.gitAction").map(\.commandId)
+        XCTAssertEqual(ids.count, 2)
+        XCTAssertEqual(Set(ids).count, 1)
+    }
+
     func testAFailureAfterPendingIsShown() async {
         let link = await connect()
         let backend = LinkBackend(model: model)

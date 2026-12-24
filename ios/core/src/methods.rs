@@ -152,7 +152,7 @@ pub fn is_allowed(method: &str) -> bool {
 /// phone would hold a hash of a typed secret under it.
 pub fn keeps_command_id(method: &str) -> bool {
     !method.starts_with("vault.")
-        && (method_class(method) == Some("control") || method == "session.start")
+        && (method_class(method) == Some("control") || matches!(method, "session.start" | "project.gitAction"))
 }
 
 /// Methods answered as a stream (`watch: true` in the envelope).

@@ -10,13 +10,16 @@
   {
    "busy": false,
    "color": "#459cf7",
+   "harness": "codex",
    "id": "00000000000000000000000000000003",
-   "lastActiveAt": 0,
+   "lastActiveAt": 1799999925000,
    "lastMessage": "",
-   "live": false,
+   "live": true,
    "mascot": "invader",
+   "model": "codex:default",
    "name": "MonoInvader",
    "projectIds": [],
+   "sessionId": "00000000-0000-4000-8000-000000000002",
    "status": "idle",
    "unread": 0
   }
@@ -57,7 +60,7 @@
     "kind": "local"
    },
    "title": "Say hello",
-   "updatedAt": 1799999969000
+   "updatedAt": 1799999919000
   }
  ]
 }

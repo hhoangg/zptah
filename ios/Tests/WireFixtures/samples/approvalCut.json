@@ -22,7 +22,7 @@
    "id": "t20",
    "items": [
     {
-     "at": 1799999967000,
+     "at": 1799999917000,
      "id": "r20",
      "text": "Deploy [long-approval]",
      "type": "user"
@@ -33,7 +33,7 @@
      "id": "t20:header",
      "live": true,
      "model": "claude-test",
-     "startedAt": 1799999967000,
+     "startedAt": 1799999917000,
      "type": "header",
      "waiting": "Waiting for approval"
     },
@@ -51,7 +51,7 @@
      "type": "work"
     },
     {
-     "id": "input:\"ask-1-9\"",
+     "id": "input:\"ask-1-12\"",
      "text": "Waiting for approval on desktop: Allow Bash?",
      "type": "notice"
     }

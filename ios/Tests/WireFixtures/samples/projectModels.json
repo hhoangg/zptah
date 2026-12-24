@@ -1,0 +1,50 @@
+{
+ "accounts": [
+  {
+   "id": "default",
+   "isDefault": true,
+   "label": "CLI login",
+   "provider": "claude"
+  },
+  {
+   "id": "default",
+   "isDefault": true,
+   "label": "CLI login",
+   "provider": "codex"
+  }
+ ],
+ "current": {
+  "harness": "claude",
+  "model": "claude:test",
+  "modelSettings": {},
+  "runtimeMode": "supervised"
+ },
+ "harnesses": [
+  {
+   "id": "claude",
+   "label": "Claude Code"
+  }
+ ],
+ "models": [],
+ "runtimeModes": [
+  {
+   "hint": "Ask before commands and file changes.",
+   "id": "supervised",
+   "label": "Supervised"
+  },
+  {
+   "hint": "Auto-approve edits, ask before other actions.",
+   "id": "auto-accept-edits",
+   "label": "Auto-accept edits"
+  },
+  {
+   "hint": "An AI reviewer can approve or deny actions.",
+   "id": "auto",
+   "label": "Auto"
+  }
+ ],
+ "selectedAccounts": {
+  "claude": "default",
+  "codex": "default"
+ }
+}

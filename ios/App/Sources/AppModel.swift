@@ -519,53 +519,60 @@ final class AppModel: ObservableObject {
             }
         }
         let command = commandIds.command(desktopId: desktop.id, method: method, params: text)
-        let answer: String
-        do { answer = try await link.request(method: method, paramsJson: text, commandId: command.id) } catch {
+        do {
+            let answer = JSON.object(try await link.request(method: method, paramsJson: text, commandId: command.id))
+            commandIds.answered(command, reply: answer)
+            return answer
+        } catch {
             noteFailure(method, error)
+            if case LinkError.Desktop(let message, _, _) = error { commandIds.refused(command, method: method, message: message) }
             throw error
         }
-        commandIds.succeeded(command)
-        return JSON.object(answer)
     }
 
-    /// How long to wait before asking a slow Git action again, and how often; the web app's numbers.
-    var gitPollDelay: Duration = .milliseconds(500)
-    var gitRounds = 240
+    /// The pause before a slow Git action is asked about again, and how often it is.
+    var gitPollDelay: Duration = .seconds(1)
+    var gitRounds = LongCommand.rounds
 
-    /// `project.gitAction`. The computer answers `pending` while the action runs, and hands over the result only to the
-    /// same command id, so it is asked again with that id until there is one. The id of a commit or push also stays
-    /// while its answer is missing: the same tap again reads the first run's result and starts nothing new.
+    /// `project.gitAction`. The computer answers `pending`, or that it has not answered, while the action runs, and hands
+    /// over the result only to the same command id, so it is asked again with that id until there is one. The id of a
+    /// commit or push also stays while its answer is missing: the same tap again reads the first run's result and
+    /// starts nothing new.
     func gitAction(_ params: [String: Any]) async throws -> [String: Any] {
         guard let desktop = currentDesktop else { throw LinkError.NotReady }
         let text = JSON.text(params)
         let command = commandIds.command(desktopId: desktop.id, method: "project.gitAction", params: text)
         // Running these twice does no harm, and an old answer to them would be wrong on a later tap.
         let repeatable = !["commit", "sync", "pr"].contains(params["action"] as? String)
-        for _ in 0..<gitRounds {
-            let answer: [String: Any]
-            do {
-                guard currentDesktop?.id == desktop.id, let link else { throw LinkError.SessionEnded }
-                answer = JSON.object(try await link.request(method: "project.gitAction", paramsJson: text, commandId: command.id))
-                guard currentDesktop?.id == desktop.id else { throw LinkError.SessionEnded }
-                if answer["pending"] as? Bool == true {
-                    try await Task.sleep(for: gitPollDelay)
-                    continue
-                }
-            } catch {
-                noteFailure("project.gitAction", error)
-                if repeatable || Self.isFinal(error) { commandIds.succeeded(command) }
-                throw error
+        do {
+            let answer = try await LongCommand.finish(
+                rounds: gitRounds,
+                pause: { try await Task.sleep(for: self.gitPollDelay) },
+                stillRunning: Self.isNotAnsweredYet
+            ) {
+                // Another computer must never get the same action.
+                guard self.currentDesktop?.id == desktop.id, let link = self.link else { throw LinkError.SessionEnded }
+                let answer = JSON.object(try await link.request(method: "project.gitAction", paramsJson: text, commandId: command.id))
+                guard self.currentDesktop?.id == desktop.id else { throw LinkError.SessionEnded }
+                return answer
             }
-            commandIds.succeeded(command)
+            if repeatable || answer["pending"] as? Bool != true { commandIds.succeeded(command) }
             return answer
+        } catch {
+            noteFailure("project.gitAction", error)
+            if repeatable || Self.isFinal(error) { commandIds.succeeded(command) }
+            throw error
         }
-        if repeatable { commandIds.succeeded(command) }
-        return ["pending": true]
+    }
+
+    private static func isNotAnsweredYet(_ error: Error) -> Bool {
+        guard case LinkError.Desktop(let message, _, _) = error else { return false }
+        return message == CommandIds.notAnsweredYet
     }
 
     /// The computer's own refusal or failure, as opposed to an answer that did not arrive.
     private static func isFinal(_ error: Error) -> Bool {
-        guard case LinkError.Desktop(_, let code, _) = error else { return false }
+        guard case LinkError.Desktop(_, let code, _) = error, !isNotAnsweredYet(error) else { return false }
         return !["timeout", "rate_limited", "busy"].contains(code)
     }
 
