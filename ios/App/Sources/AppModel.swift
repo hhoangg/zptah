@@ -156,6 +156,19 @@ final class AppModel: ObservableObject {
     /// The request last announced or answered of each "ask" notification. The list only says that a chat waits, so
     /// this is how its next request is noticed.
     var announced: [String: String] = [:]
+    /// Replies typed in a notification that no stopped instance took, until their chat has them in its box.
+    @Published private(set) var keptReplies: [KeptReply] = []
+
+    func keep(reply text: String, desktopId: String, chat: ChatRef) {
+        guard !keptReplies.contains(where: { $0.desktopId == desktopId && $0.chat.id == chat.id }) else { return }
+        keptReplies.append(KeptReply(desktopId: desktopId, chat: chat, text: text))
+    }
+
+    func takeKeptReplies(_ desktopId: String) -> [KeptReply] {
+        let taken = keptReplies.filter { $0.desktopId == desktopId }
+        if !taken.isEmpty { keptReplies.removeAll { $0.desktopId == desktopId } }
+        return taken
+    }
     var actionTimeout: Duration = .seconds(12)
     /// How long "Allowed once" and the like stay.
     var resultLifetime: Duration = .seconds(4)
@@ -168,7 +181,7 @@ final class AppModel: ObservableObject {
     var makeActionLink: (LinkConfig, LinkListener) throws -> LinkClient = { try LinkClient.connectBeside(config: $0, listener: $1) }
     private(set) lazy var connection = makeConnection { [unowned self] in LinkEvents(model: self, ticket: $0) }
     var link: LinkClient? { connection.link }
-    let secrets = PhoneSecrets(store: Keychain())
+    var secrets = PhoneSecrets(store: Keychain())
     private var watches = WatchRouter()
     @Published private(set) var lastWorkspaceJson: String?
     /// When that was read.
@@ -194,6 +207,7 @@ final class AppModel: ObservableObject {
         // What an earlier run left in the share folder.
         ShareFile.clear()
         accountData.onClear("marks") { LocalMarks().clear() }
+        accountData.onClear("kept replies") { [weak self] in self?.keptReplies = [] }
         accountData.onClear("shared files") { ShareFile.clear() }
         accountData.onClear("notifications") { [notifications] in notifications.removeAll() }
         accountData.onClear("chat backgrounds") { ChatBackgrounds.shared.clear() }
@@ -347,6 +361,8 @@ final class AppModel: ObservableObject {
         let old = api
         let id = prefs.deviceId
         disconnect()
+        // The share sheet's copy of the key and the session goes first: what follows can fail halfway.
+        mirror.dropTicket()
         do { try secrets.forgetPhone() } catch { self.error = error.localizedDescription; return }
         prefs.deviceId = nil
         deviceFingerprint = nil
@@ -653,14 +669,30 @@ final class AppModel: ObservableObject {
             }
         }
         let command = commandIds.command(desktopId: desktopId, method: method, params: text)
+        let answer: [String: Any]
         do {
-            let answer = JSON.object(try await link.request(method: method, paramsJson: text, commandId: command.id))
+            answer = JSON.object(try await link.request(method: method, paramsJson: text, commandId: command.id))
             commandIds.answered(command, method: method, reply: answer)
-            return answer
         } catch {
             noteFailure(method, error)
+            if Self.isLost(error) { commandIds.unanswered(command) }
             if case LinkError.Desktop(let message, _, _) = error { commandIds.refused(command, method: method, message: message) }
             throw error
+        }
+        // A move answered under the id of a lost one can be the computer repeating what it said then, of a move that
+        // has failed or been cancelled since: that is no word that one runs now.
+        if command.lost, ["cloud.moveToCloud", "cloud.moveToLocal"].contains(method) {
+            throw SendRefused(code: "timeout", message: "Could not confirm the move. Check it on the computer.")
+        }
+        return answer
+    }
+
+    /// The call may have reached the computer and its answer not the phone.
+    private static func isLost(_ error: Error) -> Bool {
+        switch error {
+        case LinkError.NotReady: false
+        case LinkError.Desktop(let message, let code, _): code == "timeout" || CommandIds.isNotAnswered(message)
+        default: true
         }
     }
 
@@ -726,7 +758,7 @@ final class AppModel: ObservableObject {
 
     private static func isNotAnsweredYet(_ error: Error) -> Bool {
         guard case LinkError.Desktop(let message, _, _) = error else { return false }
-        return message == CommandIds.notAnsweredYet
+        return CommandIds.isNotAnswered(message)
     }
 
     /// The computer's own refusal or failure, as opposed to an answer that did not arrive.

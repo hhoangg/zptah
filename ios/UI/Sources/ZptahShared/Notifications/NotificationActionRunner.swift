@@ -11,6 +11,8 @@ public enum NotificationOutcome: String, Sendable {
     /// A button that does not fit what the notification carries: nothing was sent.
     case openToAnswer
     case alreadyAnswered, tooLate, readOnly, remoteOff, needsComputer, signedOut, noAccess, failed
+    /// A reply to a session whose cloud instance is stopped: nothing was woken, and the words are kept.
+    case stopped
 
     public var title: String {
         switch self {
@@ -19,7 +21,7 @@ public enum NotificationOutcome: String, Sendable {
         case .paymentDenied: "Payment denied"
         case .answered: "Answer sent"
         case .replied: "Reply sent"
-        case .notSent, .openToAnswer: "Not sent"
+        case .notSent, .openToAnswer, .stopped: "Not sent"
         case .unknown: "Not known if it arrived"
         case .alreadyAnswered: "Already answered"
         case .tooLate: "Too late"
@@ -94,11 +96,12 @@ public final class NotificationActionRunner {
         // Signed out while it ran: nothing about the old account is posted.
         guard signedIn() else { return nil }
         // Where nothing left the phone, the same button may be used again.
-        if [.notSent, .noAccess, .readOnly, .remoteOff, .needsComputer, .signedOut].contains(state) { taken.remove(key) }
+        if [.notSent, .noAccess, .readOnly, .remoteOff, .needsComputer, .signedOut, .stopped].contains(state) { taken.remove(key) }
         let sent = decision.isReply ? nil : decision.words(payload)
         switch state {
         case .notSent: return .init(state: state, retry: button, text: typed, command: command)
         case .answered: return .init(state: state, text: sent)
+        case .stopped: return .init(state: state, text: typed)
         default: return .init(state: state)
         }
     }
@@ -220,6 +223,7 @@ public final class NotificationActionRunner {
             case "needs_desktop": .needsComputer
             case "not_pending", "not_found": .tooLate
             case "read_only": .readOnly
+            case "wake_required": .stopped
             case "timeout": sending ? .unknown : .notSent
             default: sending ? .failed : .notSent
             }

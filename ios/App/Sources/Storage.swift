@@ -48,26 +48,47 @@ struct Keychain: SecretStore {
         guard status == errSecSuccess else { throw SecretError(status: status) }
         return (items as? [[String: Any]] ?? []).compactMap { $0[kSecAttrAccount as String] as? String }
     }
-
-    /// For the session cookie: one that cannot be read or kept only means signing in again.
-    static func string(_ account: String) -> String? { (try? Keychain().read(account)).flatMap { String(data: $0, encoding: .utf8) } }
-    static func set(_ string: String?, for account: String) {
-        if let string { try? Keychain().write(Data(string.utf8), for: account) } else { try? Keychain().remove(account) }
-    }
 }
 
 /// The session cookie, bound to the origin that set it. A cookie saved without an origin (older builds) or for
 /// another origin is never returned, so it cannot be sent to a different server.
 enum SessionCookie {
+    /// Replaced by a test that fails.
+    static var secrets: any SecretStore = Keychain()
+    private static let removalFailed = "cookieRemovalFailed"
+
     static func value(for origin: String) -> String? {
-        CookieScope.value(stored: Keychain.string(KeychainKey.sessionCookie),
-                          storedOrigin: Keychain.string(KeychainKey.sessionCookieOrigin), for: origin)
+        // One that could not be removed is signed out all the same, and is tried again until it is gone.
+        if UserDefaults.standard.bool(forKey: removalFailed) {
+            remove()
+            return nil
+        }
+        return CookieScope.value(stored: string(KeychainKey.sessionCookie),
+                          storedOrigin: string(KeychainKey.sessionCookieOrigin), for: origin)
     }
 
     static func store(_ value: String?, from origin: String) {
-        Keychain.set(value, for: KeychainKey.sessionCookie)
-        Keychain.set(value == nil ? nil : origin, for: KeychainKey.sessionCookieOrigin)
+        guard let value else { return remove() }
+        do {
+            try secrets.write(Data(value.utf8), for: KeychainKey.sessionCookie)
+            try secrets.write(Data(origin.utf8), for: KeychainKey.sessionCookieOrigin)
+            UserDefaults.standard.removeObject(forKey: removalFailed)
+        } catch {
+            // It only means signing in again.
+        }
     }
+
+    private static func remove() {
+        do {
+            try secrets.remove(KeychainKey.sessionCookie)
+            try secrets.remove(KeychainKey.sessionCookieOrigin)
+            UserDefaults.standard.removeObject(forKey: removalFailed)
+        } catch {
+            UserDefaults.standard.set(true, forKey: removalFailed)
+        }
+    }
+
+    private static func string(_ account: String) -> String? { (try? secrets.read(account)).flatMap { String(data: $0, encoding: .utf8) } }
 
     /// Clears the cookie only when it belongs to `origin`, so another server's 401 cannot sign the user out.
     static func clear(for origin: String) {

@@ -117,6 +117,9 @@ final class LinkBackend: Backend {
             model.pendingRoute = nil
             store.open(ChatRef(route.kind == "mono" ? .mono : .session, id: route.id, title: route.title))
         }
+        if let id = desktopId {
+            for kept in model.takeKeptReplies(id) { store.drafts[kept.chat] = kept.text }
+        }
         openPending()
     }
 
@@ -349,7 +352,7 @@ final class LinkBackend: Backend {
     /// What the computer refused, with its code. A lost answer is `timeout` whether the wait or the connection ended.
     static func refusal(_ error: Error) -> Error {
         switch error {
-        case LinkError.Desktop(let message, let code, _) where code == "timeout" || message == CommandIds.notAnsweredYet:
+        case LinkError.Desktop(let message, let code, _) where code == "timeout" || CommandIds.isNotAnswered(message):
             SendRefused(code: "timeout", message: "The computer did not answer. It may have done this.")
         case LinkError.SessionEnded: SendRefused(code: "timeout", message: "The connection was lost before the computer answered. It may have done this.")
         case LinkError.Desktop(let message, let code, _): SendRefused(code: code ?? "", message: message)

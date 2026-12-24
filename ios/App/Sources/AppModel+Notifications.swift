@@ -5,6 +5,13 @@ import ZptahShared
 import ZptahUI
 import ZptahWire
 
+/// A reply typed in a notification that did not go.
+struct KeptReply: Equatable {
+    let desktopId: String
+    let chat: ChatRef
+    let text: String
+}
+
 /// Where a notification or a Live Activity button wants to go, until a screen can take it there.
 enum PendingOpen: Equatable {
     case notification(NotificationPayload)
@@ -65,7 +72,7 @@ final class LinkActionComputer: ActionComputer {
         switch error {
         case let failure as ActionFailure: failure
         case LinkError.NotReady, LinkError.TooLarge, LinkError.MethodNotAllowed, LinkError.Invalid: .notSent
-        case LinkError.Desktop(let message, _, _) where message == CommandIds.notAnsweredYet: .unknown
+        case LinkError.Desktop(let message, _, _) where CommandIds.isNotAnswered(message): .unknown
         case LinkError.Desktop(_, let code?, _) where code == "timeout": .unknown
         case LinkError.Desktop(let message, let code, _): .refused(code: code ?? "", message: message)
         default: .unknown
@@ -83,6 +90,7 @@ extension AppModel {
     func performAction(_ button: String, _ payload: NotificationPayload, typed: String?) async -> NotificationPayload.Result? {
         let turn = accountTurn
         let result = await actionRunner.run(button, payload, typed: typed) { turn == accountTurn && signedIn }
+        if let result, result.state == .stopped, let text = result.text, turn == accountTurn { keep(reply: text, desktopId: payload.desktopId, chat: payload.chat) }
         // That request is over: the next one of the chat is news, even if the list never showed it as not waiting.
         if let result, turn == accountTurn, payload.kind != .finished, [.allowed, .denied, .paymentDenied, .answered, .alreadyAnswered, .tooLate].contains(result.state) {
             announced[NotificationCenterBridge.identifier(payload.desktopId, payload.conversationId, asks: true)] = payload.requestId
@@ -304,6 +312,8 @@ extension AppModel {
 
     /// A tap on a notification (S225). `nil` is one this app cannot read.
     func openNotification(_ payload: NotificationPayload?) async {
+        // The reply it could not send, also after the app was closed meanwhile.
+        if signedIn, let payload, payload.result?.state == .stopped, let text = payload.result?.text { keep(reply: text, desktopId: payload.desktopId, chat: payload.chat) }
         await open(pending: payload.map(PendingOpen.notification) ?? .settings)
     }
 

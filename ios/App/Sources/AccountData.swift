@@ -30,11 +30,13 @@ final class CommandIds {
         fileprivate let key: String
         /// The parameters to send: the ones first sent under this id, where a later try may differ.
         var sent = ""
+        /// An earlier send under this id never got its answer.
+        var lost = false
     }
 
     /// The oldest go first; a retry comes soon or not at all.
     static let limit = 64
-    private var ids: [(key: String, id: String, method: String, sent: String)] = []
+    private var ids: [(key: String, id: String, method: String, sent: String, lost: Bool)] = []
     /// A call's parameters can carry a typed secret (`vault.add`): only a digest under a key of this run is held.
     private let salt = SymmetricKey(size: .bits256)
 
@@ -51,9 +53,9 @@ final class CommandIds {
             ids.removeAll { Self.wakes.contains($0.method) }
             return Command(id: fresh(), key: key, sent: sending ?? params)
         }
-        if let held = ids.first(where: { $0.key == key }) { return Command(id: held.id, key: key, sent: held.sent) }
+        if let held = ids.first(where: { $0.key == key }) { return Command(id: held.id, key: key, sent: held.sent, lost: held.lost) }
         let id = fresh()
-        ids.append((key, id, tag.map { "\(method)#\($0)" } ?? method, sending ?? params))
+        ids.append((key, id, tag.map { "\(method)#\($0)" } ?? method, sending ?? params, false))
         if ids.count > Self.limit { ids.removeFirst(ids.count - Self.limit) }
         return Command(id: id, key: key, sent: sending ?? params)
     }
@@ -71,8 +73,18 @@ final class CommandIds {
     func forgetCommits() { ids.removeAll { $0.method == "project.gitAction#commit" } }
     func clear() { ids = [] }
 
+    /// The answer to `command` did not arrive: the computer may have run it.
+    func unanswered(_ command: Command) {
+        if let at = ids.firstIndex(where: { $0.id == command.id }) { ids[at].lost = true }
+    }
+
     /// The computer's sentence for a call it has not answered in time. The call goes on there.
     nonisolated static let notAnsweredYet = "Desktop did not answer"
+    /// Whether the sentence, which comes without a code, says the call still runs there: also the one for a second
+    /// send under the id of a call that has not ended.
+    nonisolated static func isNotAnswered(_ message: String) -> Bool {
+        message == notAnsweredYet || message.hasPrefix("Desktop is still working on this")
+    }
 
     /// A reply arrived. With `pending` the computer is still at it, and the id is what asks it again.
     func answered(_ command: Command, method: String = "", reply: [String: Any]) {
@@ -82,7 +94,7 @@ final class CommandIds {
     /// The computer refused. It keeps how a `project.gitAction` ended under its id, a failure too, so trying again has
     /// to be a new command. Without an answer the id stays.
     func refused(_ command: Command, method: String, message: String) {
-        if method == "project.gitAction", message != Self.notAnsweredYet { succeeded(command) }
+        if method == "project.gitAction", !Self.isNotAnswered(message) { succeeded(command) }
     }
 }
 

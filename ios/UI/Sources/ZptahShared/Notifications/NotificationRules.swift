@@ -147,6 +147,7 @@ public enum NotificationText {
         case .tooLate: "The step ended before your answer."
         case .readOnly: "Ask \(computer) for Control to answer."
         case .remoteOff: "Turn on Remote approvals on \(computer)."
+        case .stopped: "The instance is stopped, so your reply did not go. It is kept in the chat's message box."
         case .needsComputer: "Read it in zptah or allow it on \(computer). Nothing was sent."
         case .openToAnswer: "This one cannot be answered from here. Open zptah to answer it."
         case .signedOut: "Sign in to answer from this phone."
