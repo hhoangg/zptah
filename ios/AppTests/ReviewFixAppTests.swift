@@ -243,6 +243,20 @@ final class ReviewFixAppTests: XCTestCase {
         }
     }
 
+    func testAListThatArrivesAfterTheLinkWentIsDropped() async {
+        let link = await connect()
+        let backend = LinkBackend(model: model)
+        defer { backend.close() }
+        let store = backend.store
+        link.hold("vault.list")
+        let asked = Task { await store.loadVault() }
+        await until("asked") { link.requests("vault.list").count == 1 }
+        store.computer.status = .offline
+        link.release("vault.list")
+        await asked.value
+        XCTAssertEqual(store.vault.list, .loading)
+    }
+
     func testTheAppSwitcherHidesAShownValueAndLeavingOrSavingClearsTheRest() async {
         await connect()
         let backend = LinkBackend(model: model)

@@ -48,16 +48,6 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertTrue(store.vault.draft.value.isEmpty)
     }
 
-    func testAListThatArrivesAfterTheLinkWentIsDropped() async {
-        let backend = SampleBackend(delay: .milliseconds(100))
-        let store = backend.store
-        let asked = Task { await store.loadVault() }
-        try? await Task.sleep(for: .milliseconds(20))
-        store.computer.status = .offline
-        await asked.value
-        XCTAssertEqual(store.vault.list, .loading)
-    }
-
     func testTheAppGoingAwayClearsOnTheStoreWithoutAnyView() {
         let store = sample().store
         typedForm(store)
