@@ -196,7 +196,11 @@ final class NotificationScreenTests: XCTestCase {
         shot("extra-signed-out-held")
         XCTAssertFalse(button("Allow once"))
         XCTAssertFalse(button("Deny"))
-        XCTAssertFalse(element("src/auth/session.ts").exists)
+        // Only the held view is ours. The alert under it is what was sent, drawn by iOS; the server must stop
+        // sending to a signed-out phone.
+        let held = springboard.otherElements["notification-expanded-view"]
+        XCTAssertTrue(held.staticTexts["Signed out"].exists)
+        XCTAssertFalse(held.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "src/auth/session.ts")).firstMatch.exists)
     }
 
     /// The button goes through the content extension to the app, which answers and says so.
@@ -219,7 +223,7 @@ final class NotificationScreenTests: XCTestCase {
     }
 
     func testLiveActivitiesOnTheLockScreen() {
-        for screen in ["s273", "s274", "s275", "s276"] {
+        for screen in ["s273", "s274", "s275", "s276", "s273hidden"] {
             launch(screen)
             pause(3)
             lock()

@@ -9,7 +9,7 @@ import ZptahUI
 @MainActor
 final class SampleNotifications: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
     static let shared = SampleNotifications()
-    static let screens = ["s223", "s224", "s232", "s233", "s235", "s236", "s237", "s238", "s239", "s240", "s241", "s242", "s243", "s244", "s245", "s246", "s247", "s248", "s249", "s250", "s273", "s274", "s275", "s276", "s278", "s279", "s280", "s281", "signedOut"]
+    static let screens = ["s223", "s224", "s232", "s233", "s235", "s236", "s237", "s238", "s239", "s240", "s241", "s242", "s243", "s244", "s245", "s246", "s247", "s248", "s249", "s250", "s273", "s274", "s275", "s276", "s278", "s279", "s280", "s281", "s273hidden", "signedOut"]
 
     /// Stands in for the computer: it has whatever the notification shows.
     private final class Computer: ActionComputer {
@@ -50,6 +50,8 @@ final class SampleNotifications: NSObject, ObservableObject, UNUserNotificationC
         center.removeAllPendingNotificationRequests()
         let state = SharedState()
         state.signedIn = screen != "signedOut"
+        // The design shows names on the card (S273 to S276), so the setting is off except for the covered variant.
+        state.hideWhileLocked = screen == "s273hidden"
         for desktop in ["studio", "build"] { state.setControl(true, desktop) }
         for activity in Activity<TurnActivityAttributes>.activities { await activity.end(nil, dismissalPolicy: .immediate) }
         if let (turn, activity) = SampleNotes.activity(screen) {
@@ -261,7 +263,7 @@ enum SampleNotes {
 
     static func activity(_ screen: String) -> (TurnActivity, TurnActivity.State)? {
         switch screen {
-        case "s273", "s278": turn("running")
+        case "s273", "s273hidden", "s278": turn("running")
         case "s274", "s279":
             turn("waiting").map { turn, state in
                 var state = state
