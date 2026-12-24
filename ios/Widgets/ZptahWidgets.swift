@@ -5,6 +5,7 @@ import WidgetKit
 struct ZptahWidgets: WidgetBundle {
     var body: some Widget {
         OpenAppWidget()
+        TurnLiveActivity()
     }
 }
 

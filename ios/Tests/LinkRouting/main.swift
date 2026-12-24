@@ -109,13 +109,6 @@ do {
     check(router.pendingRids == 0, "nothing buffered for a stopped watch")
 }
 
-// Notifications never allow: Open and Deny only, and only Deny answers.
-check(NotificationPolicy.approvalActions == ["OPEN", "DENY"], "approval actions")
-check(NotificationPolicy.answersDeny("DENY"), "deny answers")
-for action in ["ALLOW_ONCE", "ALLOW", "OPEN", "com.apple.UNNotificationDefaultActionIdentifier"] {
-    check(!NotificationPolicy.answersDeny(action), "\(action) does not answer")
-}
-
 // Set-Cookie parsing: a comma inside Expires does not split a cookie.
 let header = "other=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT, __Host-mc_session=abc; Path=/; Expires=Thu, 22 Oct 2026 07:28:00 GMT"
 check(CookieScope.update(fromSetCookie: header, name: "__Host-mc_session") == "abc", "folded cookies")

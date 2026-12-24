@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import ZptahShared
 import ZptahUI
 
 /// JSON helpers: the Rust core passes JSON text across the boundary.
@@ -79,6 +80,7 @@ final class LinkEvents: LinkListener, @unchecked Sendable {
         deliver {
             $0.linkStatus = status
             if case .needsLogin = status { $0.sessionLost() }
+            if case .confirmed(let permission) = status, let id = $0.currentDesktop?.id { $0.shared.setControl(permission == "control", id) }
         }
     }
     func onState(stateJson: String) { deliver { $0.desktopState = JSON.object(stateJson) } }
@@ -115,8 +117,10 @@ final class AppModel: ObservableObject {
     @Published var desktopOnline = true
     @Published var monos: [MonoCard] = []
     @Published var sessions: [SessionCard] = []
-    /// A chat to open from a deep link or a notification tap.
+    /// A chat to open from a deep link.
     @Published var pendingRoute: ChatTarget?
+    /// A notification tap or a Live Activity button, until a screen takes it.
+    @Published var pendingOpen: PendingOpen?
     @Published var deviceFingerprint: String?
 
     /// As the account says it, for the Settings row.
@@ -126,13 +130,22 @@ final class AppModel: ObservableObject {
     let accountData = AccountData()
     private let commandIds = CommandIds()
     /// Changes when the account is cleared: an answer to a question asked before is dropped.
-    private var accountTurn = 0
+    private(set) var accountTurn = 0
     /// The computer shown last was opened by itself once, or the user picked one.
-    private var openedLast = false
+    var openedLast = false
+    /// What the app and its extensions share.
+    let shared = SharedState()
+    let activities = LiveActivities()
+    /// Links opened for a button of a notification, until it is answered.
+    var actionLinks: [UUID: LinkConnection<LinkClient>] = [:]
+    var actionTimeout: Duration = .seconds(12)
+    /// How long "Allowed once" and the like stay.
+    var resultLifetime: Duration = .seconds(4)
+    private(set) lazy var actionRunner = NotificationActionRunner { [unowned self] in try await self.actionComputer($0) }
 
     /// The tests put a link here that they control.
     var makeLink: (LinkConfig, LinkListener) throws -> LinkClient = { try LinkClient.connect(config: $0, listener: $1) }
-    private(set) lazy var connection = makeConnection()
+    private(set) lazy var connection = makeConnection { [unowned self] in LinkEvents(model: self, ticket: $0) }
     var link: LinkClient? { connection.link }
     let secrets = PhoneSecrets(store: Keychain())
     private var watches = WatchRouter()
@@ -161,8 +174,16 @@ final class AppModel: ObservableObject {
         ShareFile.clear()
         accountData.onClear("marks") { LocalMarks().clear() }
         accountData.onClear("shared files") { ShareFile.clear() }
-        accountData.onClear("notifications") { NotificationCenterBridge.removeAll() }
+        accountData.onClear("notifications") { [notifications] in notifications.removeAll() }
         accountData.onClear("chat backgrounds") { ChatBackgrounds.shared.clear() }
+        accountData.onClear("shared flags") { [shared] in shared.clear() }
+        accountData.onClear("live activities") { [activities] in activities.endAll() }
+        accountData.onClear("action links") { [weak self] in
+            self?.actionLinks.values.forEach { $0.close() }
+            self?.actionLinks = [:]
+            self?.actionRunner.reset()
+        }
+        if signedIn { shared.signedIn = true }
     }
 
     // MARK: The account
@@ -176,6 +197,7 @@ final class AppModel: ObservableObject {
         currentDesktop = nil
         desktops = []
         pendingRoute = nil
+        pendingOpen = nil
         visibleChat = nil
         needsCodes = false
         invitesLeft = nil
@@ -194,9 +216,10 @@ final class AppModel: ObservableObject {
 
     /// Everything kept belongs to `user` from here on. What another user, or nobody known, left behind goes first.
     func adopt(user: String) {
-        guard prefs.owner != user else { return }
+        guard prefs.owner != user else { shared.signedIn = true; return }
         if prefs.owner != nil { clearAccount() } else { clearKept() }
         prefs.owner = user
+        shared.signedIn = true
     }
 
     /// The signed-in user, asked from the server unless it is known.
@@ -227,6 +250,7 @@ final class AppModel: ObservableObject {
             signedOut = false
             try await ensureDevice()
             await loadDesktops()
+            await resumePending()
         } catch {
             // Past the passkey the user is signed in, and the failure is about this device.
             if signedIn { self.error = error.localizedDescription } else { signInProblem = Self.problem(error) }
@@ -352,7 +376,8 @@ final class AppModel: ObservableObject {
 
     // MARK: Link
 
-    private func makeConnection() -> LinkConnection<LinkClient> {
+    /// `listener` hears the link; the app's own link reports to the model.
+    func makeConnection(listener: @escaping (LinkConnection<LinkClient>.Ticket) -> LinkListener) -> LinkConnection<LinkClient> {
         LinkConnection(.init(
             device: { [weak self] in
                 guard let self else { return nil }
@@ -383,7 +408,7 @@ final class AppModel: ObservableObject {
                     deviceName: "zptah on \(UIDevice.current.model)",
                     userAgent: "zptah-ios/\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0") (iOS \(UIDevice.current.systemVersion))",
                     sessionCookie: device.cookie
-                ), LinkEvents(model: self, ticket: ticket))
+                ), listener(ticket))
             },
             close: { $0.close() }
         ))
@@ -511,6 +536,10 @@ final class AppModel: ObservableObject {
 
     func request(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
         guard let link, let desktop = currentDesktop else { throw LinkError.NotReady }
+        return try await request(method, params, over: link, desktopId: desktop.id)
+    }
+
+    func request(_ method: String, _ params: [String: Any], over link: LinkClient, desktopId: String) async throws -> [String: Any] {
         let text = JSON.text(params)
         guard keepsCommandId(method: method) else {
             do { return JSON.object(try await link.request(method: method, paramsJson: text, commandId: nil)) } catch {
@@ -518,7 +547,7 @@ final class AppModel: ObservableObject {
                 throw error
             }
         }
-        let command = commandIds.command(desktopId: desktop.id, method: method, params: text)
+        let command = commandIds.command(desktopId: desktopId, method: method, params: text)
         do {
             let answer = JSON.object(try await link.request(method: method, paramsJson: text, commandId: command.id))
             commandIds.answered(command, reply: answer)
@@ -612,6 +641,12 @@ final class AppModel: ObservableObject {
 
     fileprivate func watchClosed(rid: UInt32, error: String?) { watches.closed(rid, error) }
 
+    /// The computer lists "approvals" among what it can do only while its "Remote approvals" toggle is on.
+    var remoteApprovals: Bool {
+        let capabilities = desktopState["capabilities"] as? [String]
+        return !(confirmed && capabilities.map { !$0.contains("approvals") } == true)
+    }
+
     /// Tells the desktop what is on screen so it does not also push it (and remembers it to skip local alerts).
     func setVisible(_ target: ChatTarget?) {
         visibleChat = target
@@ -633,6 +668,7 @@ final class AppModel: ObservableObject {
                 workspaceAt = Date()
                 if workspaceFailed { workspaceFailed = false }
                 guard let previous else { return [] }
+                removeAnswered(previous: previous, next: text)
                 guard prefs.alertsOn, !prefs.alertsPaused else { return [] }
                 return workspaceAlerts(previousJson: previous, nextJson: text).filter { alert in
                     (alert.id != visibleChat?.id || UIApplication.shared.applicationState != .active) && (alert.kind == .finished ? prefs.notifyFinished : prefs.notifyAsks)
@@ -641,7 +677,8 @@ final class AppModel: ObservableObject {
             post: { alert, ticket in
                 await notifications.post(alert, model: self) { self.connection.isCurrent(ticket) }
             }
-        ) } catch {
+        )
+        await followActivities() } catch {
             // The next poll retries; the status line shows a dropped link.
             if lastWorkspaceJson == nil, confirmed, desktopOnline { workspaceFailed = true }
         }
@@ -671,6 +708,10 @@ final class AppModel: ObservableObject {
     // MARK: Deep links
 
     func handle(url: URL) {
+        if let link = ActivityLink(url) {
+            Task { await open(pending: .activity(link)) }
+            return
+        }
         switch parseDeepLink(url: url.absoluteString) {
         case .session(let id): pendingRoute = ChatTarget(kind: "session", id: id, title: sessions.first { $0.id == id }?.title ?? "Session")
         case .mono(let id): pendingRoute = ChatTarget(kind: "mono", id: id, title: monos.first { $0.id == id }?.name ?? "Mono")
@@ -678,19 +719,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Opens the chat of a notification, on the computer it came from.
-    func open(url: URL, from desktopId: String?) async {
-        guard case .other(let id) = NotificationRoute.of(desktopId: desktopId, current: currentDesktop?.id) else { return handle(url: url) }
-        guard signedIn else { return }
-        openedLast = true
-        let turn = accountTurn
-        if !desktops.contains(where: { $0.id == id }) { await loadDesktops() }
-        guard turn == accountTurn, let desktop = desktops.first(where: { $0.id == id }) else { return }
-        if currentDesktop?.id != id { switchTo(desktop) }
-        handle(url: url)
-    }
-
-    // MARK: Answers (also used by notification actions)
+    // MARK: Answers
 
     func answerApproval(conversationId: String, requestId: String, allow: Bool) async throws {
         _ = try await request("session.answerApproval", ["conversationId": conversationId, "requestId": requestId, "decision": allow ? "allow" : "deny"])

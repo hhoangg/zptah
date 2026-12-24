@@ -51,6 +51,11 @@ struct ChatScreen: View {
                         .id(item.id)
                         .padding(.top, Self.space(before: item.content, after: index > 0 ? chat.items[index - 1].content : nil))
                     }
+                    if waitsForTheComputer {
+                        RemoteOffCard(computer: store.computer.name) { if let backend = store.backend { Task { await chat.run { try await backend.stop(chat) } } } }
+                            .disabled(!store.canAnswerNow)
+                            .padding(.top, chat.items.isEmpty ? 0 : 14)
+                    }
                     if chat.ref.isChief, chat.unavailable == nil {
                         ChiefChatCards(store: store, name: chat.ref.title).padding(.top, chat.items.isEmpty ? 0 : 10)
                     }
@@ -134,6 +139,7 @@ struct ChatScreen: View {
             chat.reactions = store.marks.reactions(in: chat.ref)
             store.connect(chat, on: .chat(chat.ref))
             takeDraft()
+            if store.keyboardChat == chat.ref { store.keyboardChat = nil; chat.wantsKeyboard = true }
         }
         .task(id: chat.wantsKeyboard) {
             guard chat.wantsKeyboard else { return }
@@ -163,6 +169,14 @@ struct ChatScreen: View {
             return .handled
         })
         .environment(\.linkOpener, open)
+    }
+
+    /// An approval waits here and this phone cannot answer it because "Remote approvals" is off on the computer.
+    private var waitsForTheComputer: Bool {
+        !store.remoteApprovals && (chat.items.contains { if case .approval = $0.content { true } else { false } }
+            || store.inbox.contains { item in
+                if case .waiting(let waiting) = item { waiting.kind == .approval && waiting.chat.id == chat.ref.id } else { false }
+            })
     }
 
     /// The message whose actions are open.
@@ -491,14 +505,15 @@ private struct ChatItemView: View {
             Text(text).type(.meta, isError ? Tone.danger : Tone.muted).frame(maxWidth: .infinity, alignment: .leading)
         case .approval(let request):
             let request = store.resolved(request)
-            ApprovalCard(
+            // With approvals off the computer takes no answer: the card under the chat says so (S226).
+            if store.remoteApprovals { ApprovalCard(
                 request: request, now: store.clock(), answers: store.answers(for: request), canControl: store.computer.canControl,
                 state: store.state(request), computer: store.computer.name,
                 onDetails: { store.path.append(.approvals(.request(chat.ref, id: request.id))) },
                 onAlways: { chat.sheet = .alwaysAllow(request) }
             ) { answer in
                 Task { await store.answer(request, with: answer) }
-            }
+            } }
         case .browser(let card):
             BrowserCardView(store: store, card: card)
         case .editsAllowed(let time):
@@ -628,5 +643,25 @@ private struct ChatItemView: View {
         .contentShape(Rectangle())
         .onLongPressGesture { chat.sheet = .actions(item: item.id) }
         .accessibilityAction(named: "Message actions") { chat.sheet = .actions(item: item.id) }
+    }
+}
+
+/// S226.
+struct RemoteOffCard: View {
+    let computer: String
+    let stop: () -> Void
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Banner(icon: .shield, title: "Answer this on \(computer)", subtitle: "Remote approvals are off there.", style: .warning)
+            RowGroup([0, 1], id: \.self) { index in
+                if index == 0 {
+                    ListRow(icon: .computer, title: "How to turn them on", subtitle: "Settings, Web app, Remote approvals", trailing: .none)
+                } else {
+                    Button(action: stop) { ListRow(icon: .stop, title: "Stop the turn", subtitle: "The session stays", trailing: .none) }
+                        .buttonStyle(RowButtonStyle())
+                }
+            }
+        }
     }
 }

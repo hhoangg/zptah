@@ -159,7 +159,9 @@ extension LinkBackend: ComputerSettingsBackend {
         }
         _ = try await ask("device.leave", [:])
         ShareFile.clear()
-        NotificationCenterBridge.removeAll()
+        model.notifications.removeAll()
+        model.activities.endAll()
+        model.shared.setControl(false, desktop.id)
         if model.currentDesktop?.id == desktop.id { model.switchTo(nil) }
     }
 

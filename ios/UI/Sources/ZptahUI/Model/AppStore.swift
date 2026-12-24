@@ -90,7 +90,13 @@ public final class AppStore {
         }
     }
 
-    public var tab: Tab = .home
+    public var tab: Tab = .home {
+        didSet { if tab != .inbox { answeredNotice = nil } }
+    }
+    /// A notification was opened and its request is not waiting any more (S227).
+    public var answeredNotice: String?
+    /// The chat to open with the keyboard up (Reply on a Live Activity).
+    @ObservationIgnored public var keyboardChat: ChatRef?
     public var path: [Route] = [] {
         didSet {
             closeLeftChats()
@@ -237,6 +243,45 @@ public final class AppStore {
         for opened in left { backend?.close(opened.chat) }
     }
 
+    /// Where a notification or a Live Activity leads (S225). What it names comes from outside the app: it is only ever
+    /// one of these places, and a chat the computer does not have shows as not available.
+    public enum Destination: Hashable, Sendable {
+        case chat(ChatRef)
+        case reply(ChatRef)
+        case approval(ChatRef, id: String?)
+        case browser(ChatRef, id: String)
+        case question(ChatRef)
+        case notificationSettings
+    }
+
+    public func go(to destination: Destination) {
+        answeredNotice = nil
+        // The computer's list is here and current, and this session is not waiting any more.
+        let settled = { (chat: ChatRef) in
+            chat.kind == .session && self.loaded && self.computer.status == .online && !self.inbox.contains { $0.chat.id == chat.id }
+        }
+        switch destination {
+        case .chat(let chat):
+            path = [.chat(chat)]
+        case .reply(let chat):
+            keyboardChat = chat
+            path = [.chat(chat)]
+        case .approval(let chat, _) where settled(chat), .question(let chat) where settled(chat):
+            path = []
+            tab = .inbox
+            answeredNotice = "It was answered or ended on \(computer.name)."
+        case .approval(let chat, let id):
+            // With approvals off the chat says where to answer (S226).
+            path = remoteApprovals ? [.chat(chat), .approvals(.request(chat, id: id))] : [.chat(chat)]
+        case .browser(let chat, let id):
+            path = [.chat(chat), .approvals(.browser(chat, id: id))]
+        case .question(let chat):
+            path = [.chat(chat), .approvals(.question(chat))]
+        case .notificationSettings:
+            path = [.preferences(.notifications)]
+        }
+    }
+
     public func open(_ chat: ChatRef) {
         marks.setUnread(false, chat)
         path.append(.chat(chat))
@@ -254,7 +299,7 @@ public final class AppStore {
         if let at = path.lastIndex(of: .chat(chat)) { path.removeSubrange((at + 1)...) }
     }
 
-    func mono(_ id: String) -> MonoSummary? { monos.first { $0.id == id } }
+    public func mono(_ id: String) -> MonoSummary? { monos.first { $0.id == id } }
 
     var canAnswerNow: Bool { computer.canControl && computer.status == .online }
 

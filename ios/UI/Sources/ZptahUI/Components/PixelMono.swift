@@ -60,6 +60,13 @@ struct PixelMono: View {
     }
 }
 
+/// A mascot as a shape, for the places that draw it at a size of their own.
+public struct MascotShape: Shape {
+    private let grid: PixelGrid
+    public init(_ mascot: Mascot) { grid = PixelGrid(rows: mascot.rows) }
+    public func path(in rect: CGRect) -> Path { grid.path(in: rect) }
+}
+
 private struct PixelGrid: Shape {
     let rows: [String]
 

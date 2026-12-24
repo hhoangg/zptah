@@ -14,7 +14,13 @@ struct InboxScreen: View {
         let items = Self.filtered(store.inbox, filter)
         TabScreen(store: store, title: "Inbox", topRequest: topRequest) {
             ConnectionBanner(store: store)
-            if store.loaded {
+            if let notice = store.answeredNotice {
+                Banner(icon: .success, title: "This was already answered", subtitle: notice, style: .success).padding(.top, 14)
+                if !store.inbox.isEmpty {
+                    PartLabel(text: "Still waiting").padding(.top, 20)
+                    stillWaiting.padding(.top, 8)
+                }
+            } else if store.loaded {
                 ChipRow {
                     FilterChip(label: "Needs you · \(store.inbox.count)", isSelected: filter == .all) { filter = .all }
                     FilterChip(label: "Approvals", isSelected: filter == .approvals) { filter = .approvals }
@@ -23,7 +29,7 @@ struct InboxScreen: View {
                 .padding(.top, 14)
                 .padding(.bottom, 2)
             }
-            ForEach(items) { item in
+            ForEach(store.answeredNotice == nil ? items : []) { item in
                 Group {
                     switch item {
                     case .approval(let request):
@@ -48,7 +54,7 @@ struct InboxScreen: View {
                 }
                 .padding(.top, 10)
             }
-            if items.isEmpty, store.loaded {
+            if items.isEmpty, store.loaded, store.answeredNotice == nil {
                 EmptyState(icon: .success, iconColor: Tone.success, title: "You're all caught up", message: "Approvals and questions from your Monos and sessions land here.").padding(.top, 20)
                 if !store.lookBack.isEmpty {
                     PartLabel(text: "Look back").padding(.top, 30)
@@ -65,6 +71,37 @@ struct InboxScreen: View {
         .animation(.easeOut(duration: 0.2), value: store.inbox)
         .bottomSheet(item: Binding(get: { alwaysChat?.sheet }, set: { if $0 == nil { alwaysChat = nil } }), height: ChatSheetView.height) { sheet in
             if let alwaysChat { ChatSheetView(store: store, chat: alwaysChat, sheet: sheet) { self.alwaysChat = nil } }
+        }
+    }
+
+    /// What else waits, below the notice that one request is gone (S227).
+    private var stillWaiting: some View {
+        RowGroup(store.inbox, id: \.self) { item in
+            let chat = item.chat
+            let mono = chat.kind == .mono ? store.mono(chat.id) : nil
+            let words: (String, String) = switch item {
+            case .approval(let request): (request.asker, request.title)
+            case .waiting(let waiting): (waiting.title, waiting.subtitle)
+            }
+            Button {
+                let question = item.isQuestion
+                store.go(to: question ? .question(chat) : .approval(chat, id: nil))
+            } label: {
+                HStack(spacing: 14) {
+                    if let mono { PixelMono(mono.look, size: 40) } else { Icon(.shield).frame(width: 40) }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(HiddenText.line(words.0)).type(.row).lineLimit(1)
+                        Text(HiddenText.line(words.1)).type(.meta, Tone.muted).lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    StatusPill(text: "Needs you", style: .warning)
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 72)
+                .contentShape(Rectangle())
+                .accessibilityElement(children: .combine)
+            }
+            .buttonStyle(RowButtonStyle())
         }
     }
 

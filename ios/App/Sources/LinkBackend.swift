@@ -1,6 +1,7 @@
 import Combine
 import SwiftUI
 import UserNotifications
+import ZptahShared
 import ZptahUI
 import ZptahWire
 
@@ -109,12 +110,45 @@ final class LinkBackend: Backend {
             model.pendingRoute = nil
             store.open(ChatRef(route.kind == "mono" ? .mono : .session, id: route.id, title: route.title))
         }
+        openPending()
+    }
+
+    /// A notification or Live Activity of this computer, once its list is here or it cannot be reached.
+    private func openPending() {
+        guard let pending = model.pendingOpen, pending.desktopId == nil || pending.desktopId == desktopId else { return }
+        guard store.loaded || store.computer.status == .offline || store.computer.status == .noRelay || pending == .settings else { return }
+        model.pendingOpen = nil
+        switch pending {
+        case .settings: store.go(to: .notificationSettings)
+        case .notification(let payload): store.go(to: Self.destination(payload))
+        case .activity(let link):
+            let chat = ChatRef(link.target == "mono" ? .mono : .session, id: link.chatId,
+                               title: (link.target == "mono" ? store.mono(link.chatId)?.name : store.sessions.first { $0.id == link.chatId }?.title) ?? (link.target == "mono" ? "Mono" : "Session"))
+            switch link.destination {
+            case .open: store.go(to: .chat(chat))
+            case .reply: store.go(to: .reply(chat))
+            case .answer:
+                // Whatever waits there now.
+                let asks = store.inbox.contains { if case .waiting(let waiting) = $0 { waiting.chat.id == chat.id && waiting.kind == .question } else { false } }
+                store.go(to: asks ? .question(chat) : .approval(chat, id: nil))
+            }
+        }
+    }
+
+    /// The table of S225.
+    static func destination(_ payload: NotificationPayload) -> AppStore.Destination {
+        switch payload.kind {
+        case .approval, .resolved: .approval(payload.chat, id: payload.requestId)
+        case .browser: payload.requestId.map { .browser(payload.chat, id: $0) } ?? .approval(payload.chat, id: nil)
+        case .question: .question(payload.chat)
+        case .finished, .failed, .message, .delivery: .chat(payload.chat)
+        case .test: .notificationSettings
+        }
     }
 
     /// The computer lists "approvals" among what it can do only while its "Remote approvals" toggle is on.
     func syncRemoteApprovals() {
-        let capabilities = model.desktopState["capabilities"] as? [String]
-        let on = !(model.confirmed && capabilities.map { !$0.contains("approvals") } == true)
+        let on = model.remoteApprovals
         if store.remoteApprovals != on { store.remoteApprovals = on }
     }
 

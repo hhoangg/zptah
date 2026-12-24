@@ -1,15 +1,28 @@
 import SwiftUI
+import UIKit
 import ZptahUI
+
+/// Makes the model before any screen: a button of a notification starts the app in the background, where there is none.
+final class AppDelegate: NSObject, UIApplicationDelegate, ObservableObject {
+    private(set) lazy var model = MainActor.assumeIsolated { AppModel() }
+
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        _ = model
+        return true
+    }
+}
 
 @main
 struct ZptahApp: App {
-    @StateObject private var model = AppModel()
+    @UIApplicationDelegateAdaptor private var delegate: AppDelegate
+    private var model: AppModel { delegate.model }
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(model)
+                .task { await model.resumePending() }
                 .onOpenURL { model.handle(url: $0) }
                 .onChange(of: phase) { phase in
                     if phase == .active { model.foreground() }
