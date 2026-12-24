@@ -12,10 +12,12 @@ ios/
                  connects the core to the screens.
   UI/            Swift package with the interface: ZptahUI (design system, screens, the Backend protocol),
                  ZptahWire (the desktop's JSON to view models), ZptahSampleData (invented data, Debug only),
-                 ZptahShared (what the app and its extensions both use; Foundation only).
+                 ZptahGroup (the Foundation-only base the app and its extensions share), ZptahShared (notifications and Live
+                 Activities over ZptahUI).
   Share/         the share extension: share text, links, images and files into zptah
   Widgets/       the widget extension: home and lock screen widgets
   SampleApp/     ZptahSample: the same screens with sample data, for the simulator. Never part of the released app.
+  NotificationContent/  the held notification (content extension); Widgets/ also draws the Live Activity
   SampleUITests/ taps through the sample app: tabs, scrolling, keyboard, sending, back
   project.yml    XcodeGen project (the .xcodeproj is generated, not committed).
   scripts/       build-rust.sh, build-ipa.sh, test-core.sh, test-live.sh, test-swift.sh, test-app.sh, test-ui.sh,
@@ -165,7 +167,7 @@ extension opens its own link beside the app's, on another channel.
   Only `http` and `https` addresses are links, files are taken only from the share sheet, names keep no path, and
   the temporary copies are removed at once.
 
-**Widgets** (`Widgets/`, views in `ZptahUI/Screens/Widgets`, rules in `ZptahShared/WidgetFace.swift`). The app writes
+**Widgets** (`Widgets/`, views in `ZptahUI/Screens/Widgets`, rules in `ZptahGroup/WidgetFace.swift`). The app writes
 names, states and times to the app group when it reads a computer: no message text, nothing an approval or a question
 says, no secrets. A widget only reads that and opens a page; it never answers.
 
@@ -174,43 +176,58 @@ says, no secrets. A widget only reads that and opens a page; it never answers.
   "Names and text" off no name is written at all.
 - The widgets change while the app runs and reads; with no push they cannot learn anything while it is closed.
 
+"Hide while locked" is one setting for widgets, notifications and Live Activities. "Names and text" off also keeps
+names out of Live Activities. "Show running sessions" off ends the Live Activities; only turns started on this phone
+get one.
+
 Signing out and `clearAccount()` remove the ticket and everything in the app group, and redraw the widgets; the share
 sheet then says to sign in.
 
-## Notifications without APNs
+## Notifications, actions and Live Activities
 
-A free Apple ID has no Push Notifications capability, so the app posts **local** notifications while it runs:
+**There is no push.** A free Apple ID has no Push Notifications capability and nothing sends one, so the app posts
+**local** notifications and updates Live Activities only while it runs:
 
-- It polls `workspace.list` every 15 s while connected and alerts when a session or Mono starts waiting for an
-  approval or a question, or finishes a turn (`workspace_alerts` in the core).
-- Approval alerts have **Open** / **Deny**, never Allow: the desktop sends no risk level, so the phone cannot
-  know a request is low risk. Question alerts have a text **Answer** (sent as the custom answer of the first
-  question, when it allows one). Deny and Answer need the phone unlocked, and the actions only exist for a
-  device the desktop gave Control.
-- The in-app card offers **Allow once** only where the desktop leaves it: not for a request the desktop cut or marks
-  `answerable: false`. A Mono's browser steps come from `mono.browserApprovals` and are judged by its `answerable` and
-  `readOnlyReason`; payments, bank and wallet sites and vault cards are view and Deny only. The title check for the
-  desktop's payment card (`approval_can_allow` in the core) stays as a second guard for the generic request list.
-  An answer the computer says has to happen there (`needs_desktop`) keeps the card and says so.
-- The desktop sends no risk level, so the app shows none and offers no **Always allow**. If a `risk` field arrives
-  (`low`, `medium`, `high`, `payment`) it is shown, a value the app does not know counts as high, and Always allow
-  is only for low-risk file edits.
-- **Keep running in background** (Settings, off by default) asks for location access and runs low-accuracy
-  (3 km) background location with `pausesLocationUpdatesAutomatically = false`, **only** so iOS keeps the app
-  and its relay connection alive. The location is ignored: never read, stored or sent. It costs noticeable
-  battery and shows the location indicator.
-- Deep links `zptah://session/<id>` and `zptah://mono/<id>` open a chat (the PWA's Web Push click can hand off
-  to the app with them; that PWA change is planned for PR 2).
+- It reads `workspace.list` every 15 s while connected and alerts when a session or Mono starts waiting for an
+  approval or a question, or finishes a turn (`workspace_alerts` in the core). For a request it reads the
+  conversation first, so the notification says what a button would answer.
+- A push sent later uses the same `userInfo` (key `zptah`, version 1; `UI/Sources/ZptahShared/Notifications/
+  NotificationPayload.swift`) and `aps.category`, and lands in the same code. `scripts/push-samples/` has one file
+  per kind, with made-up values; a unit test keeps them in step with the app. To try one:
+  `xcrun simctl push <device> scripts/push-samples/approval-low.apns` (the sample app, after it may notify; give
+  `app.zptah.ios` before the file for the real app).
 
-Later, with the paid program: the categories (`APPROVAL`, `QUESTION`, `FINISHED`), action ids and `userInfo`
-keys in `App/Sources/Notifications.swift` are the contract a remote push would use. Adding APNs needs only the
-registration (`registerForRemoteNotifications`), a Worker sender next to Web Push, and a Notification Service
-Extension; the action handling stays as it is.
+The buttons, decided in `NotificationRules` and checked again against the computer before anything is sent:
+
+- **Allow once** only for a session request of risk `low` that is shown whole, on a computer this phone may answer.
+  No risk or an unknown one counts as high. Payments, bank, wallet and vault steps and a Mono's browser cards are
+  Deny only. Signed out or read only, there is no button that answers.
+- Every button that sends needs the phone unlocked. It answers that request id on that computer, once. "Done" is said
+  only after a definite answer; an unknown outcome is said as unknown, and nothing is retried on its own.
+- A single question offers its choices and, where it allows one, a typed answer. A finished session takes a reply.
+
+The **content extension** (`NotificationContent/`) only draws the held notification; it has no key and no link. A
+button is forwarded to the app, which answers with the core. The **widget extension** draws the Live Activity of a
+turn started from this phone; it only shows and opens the app. It goes stale when the app is suspended, and it never
+says "failed" by itself (the computer reports no such status). Sign out removes delivered and pending notifications,
+Live Activities and the shared flags.
+
+**Keep running in background** (Settings, off by default) asks for location access and runs low-accuracy (3 km)
+background location with `pausesLocationUpdatesAutomatically = false`, **only** so iOS keeps the app and its relay
+connection alive. The location is ignored: never read, stored or sent. It costs noticeable battery and shows the
+location indicator.
+
+Deep links `zptah://session/<id>`, `zptah://mono/<id>` and `zptah://open/...` (Live Activity) open a chat.
+
+The screens of iOS itself are tested by `NotificationScreenTests` in `SampleUITests/`, which is slow and skipped
+unless asked for: `TEST_RUNNER_ZPTAH_NOTIFICATIONS=1` (and `TEST_RUNNER_ZPTAH_SHOTS=<folder>` for pictures) with
+`-only-testing:ZptahSampleUITests/NotificationScreenTests`.
 
 ## What needs the paid Apple Developer Program later
 
 - Associated Domains → passkey sign-in in the app itself.
-- Push Notifications (APNs) → alerts while the app is not running, without the location keepalive.
+- Push Notifications (APNs) → alerts and Live Activity updates while the app is not running, without the location
+  keepalive. It also needs a sender on the server and events from the desktop; neither exists.
 - App groups → the share extension and the widgets on a real phone.
 - Signing that lasts a year instead of 7 days, TestFlight distribution.
 

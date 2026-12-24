@@ -1,5 +1,5 @@
 import SwiftUI
-import ZptahShared
+import ZptahGroup
 import ZptahUI
 
 /// A share sheet's computer that does not exist, for the screenshots of S252 to S267 and the tests.

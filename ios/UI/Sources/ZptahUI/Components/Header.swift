@@ -41,7 +41,7 @@ struct WorkspaceHeader: View {
 }
 
 /// The floating header of a page on top of the tabs: back, title, one action.
-struct PageHeader: View {
+public struct PageHeader: View {
     let title: String
     var subtitle: String?
     var action: (icon: IconName, label: String, run: () -> Void)?
@@ -49,7 +49,19 @@ struct PageHeader: View {
     var back: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
 
-    var body: some View {
+    public init(title: String, subtitle: String? = nil) {
+        self.title = title
+        self.subtitle = subtitle
+    }
+
+    init(title: String, subtitle: String? = nil, action: (icon: IconName, label: String, run: () -> Void)? = nil, back: (() -> Void)? = nil) {
+        self.title = title
+        self.subtitle = subtitle
+        self.action = action
+        self.back = back
+    }
+
+    public var body: some View {
         HStack(spacing: 8) {
             GlassIconButton(icon: .chevronLeft, label: "Back", iconSize: 26) { if let back { back() } else { dismiss() } }
             VStack(spacing: 0) {

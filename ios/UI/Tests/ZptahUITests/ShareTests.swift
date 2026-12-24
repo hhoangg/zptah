@@ -3,7 +3,7 @@ import ImageIO
 import UniformTypeIdentifiers
 import XCTest
 @testable import ZptahSampleData
-@testable import ZptahShared
+@testable import ZptahGroup
 @testable import ZptahUI
 
 /// The rules of the share sheet (5.3).

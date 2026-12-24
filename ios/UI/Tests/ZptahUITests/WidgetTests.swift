@@ -1,6 +1,6 @@
 import XCTest
 @testable import ZptahSampleData
-@testable import ZptahShared
+@testable import ZptahGroup
 @testable import ZptahUI
 
 /// The rules of the widgets (5.4).

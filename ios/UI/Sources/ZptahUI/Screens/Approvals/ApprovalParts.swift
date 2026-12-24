@@ -19,10 +19,11 @@ struct AnswerStatusBanner: View {
 }
 
 /// Text with its hidden characters shown as marks.
-struct MarkedText: View {
+public struct MarkedText: View {
     let segments: [HiddenText.Segment]
+    public init(segments: [HiddenText.Segment]) { self.segments = segments }
 
-    var body: some View {
+    public var body: some View {
         Text(segments.reduce(into: AttributedString()) { text, segment in
             var part = AttributedString(segment.text)
             if segment.isMark { part.foregroundColor = Tone.warning }
@@ -34,13 +35,20 @@ struct MarkedText: View {
 }
 
 /// A request's full text, wrapped so that nothing of it is off screen.
-struct RequestWell: View {
+public struct RequestWell: View {
     let text: String
-    var color: Color = Tone.soft
-    var fill: Color = Tone.surface
-    var padding: CGFloat = 14
+    let color: Color
+    let fill: Color
+    let padding: CGFloat
 
-    var body: some View {
+    public init(text: String, color: Color = Tone.soft, fill: Color = Tone.surface, padding: CGFloat = 14) {
+        self.text = text
+        self.color = color
+        self.fill = fill
+        self.padding = padding
+    }
+
+    public var body: some View {
         MarkedText(segments: HiddenText.inCodeOrder(HiddenText.segments(text)))
             .type(.code, color)
             .textSelection(.enabled)

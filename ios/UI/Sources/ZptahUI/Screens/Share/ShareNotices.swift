@@ -1,5 +1,5 @@
 import SwiftUI
-import ZptahShared
+import ZptahGroup
 
 /// What the share sheet has to say above the message (S263 to S265, S267). Each replaces nothing the person wrote.
 public enum ShareNotice: Hashable, Sendable {

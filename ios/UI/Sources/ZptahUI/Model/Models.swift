@@ -264,6 +264,16 @@ public struct QuestionAnswer: Hashable, Sendable {
 }
 
 /// One thing that waits for the user.
+public extension InboxItem {
+    /// The chat it waits in.
+    var chat: ChatRef {
+        switch self {
+        case .approval(let request): request.chat
+        case .waiting(let waiting): waiting.chat
+        }
+    }
+}
+
 public enum InboxItem: Identifiable, Hashable, Sendable {
     /// Everything needed to answer is here.
     case approval(ApprovalRequest)

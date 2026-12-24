@@ -141,6 +141,19 @@ extension SampleBackend {
                 risks: "Orders placed during the update keep the old date format until the page reloads.", fileCount: 9, access: "Supervised"
             )
             store.path = [.approvals(.plan)]
+        case "s226":
+            store.remoteApprovals = false
+            let request = command("sample-npm-226", "Run a command", "Pixel wants to run a command in storefront.", "npm install --save-dev vitest", risk: .medium)
+            openChat(login) { chat in
+                chat.subtitle = "storefront · fix/login-timeout"
+                chat.items = [ChatItem(id: "u", .user("The login test fails about one run in five.")), ChatItem(id: "a", .approval(request))]
+            }
+        case "s227":
+            store.inbox = [
+                .waiting(.init(kind: .question, chat: Samples.pixel, title: "Pixel", subtitle: "Asks about the date format")),
+                .waiting(.init(kind: .approval, chat: Samples.atlas, title: "Atlas", subtitle: "Wants to buy the Pro plan")),
+            ]
+            store.go(to: .approval(ChatRef(.session, id: "sample-gone", title: "Fix flaky login test"), id: "sample-gone"))
         case "s59":
             store.remoteApprovals = false
             store.computer.canControl = false

@@ -16,6 +16,9 @@ extension LinkBackend: ComposerBackend {
         }
         if message.wake { params["wake"] = true }
         _ = try await request("conversation.send", chat, params)
+        if chat.ref.kind == .session {
+            model.turnStarted(sessionId: chat.ref.id, title: chat.ref.title, project: store.sessions.first { $0.id == chat.ref.id }.map(\.project))
+        }
     }
 
     func loadCatalog(_ chat: ChatStore) async throws {

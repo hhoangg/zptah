@@ -8,6 +8,10 @@ public enum HiddenText {
         public var text: String
         /// A mark this app made up, such as "<U+202E>".
         public var isMark: Bool
+        public init(text: String, isMark: Bool) {
+            self.text = text
+            self.isMark = isMark
+        }
     }
 
     public static let maxDetail = 8000

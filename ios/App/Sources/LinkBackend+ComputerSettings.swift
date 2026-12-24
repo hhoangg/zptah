@@ -160,7 +160,9 @@ extension LinkBackend: ComputerSettingsBackend {
         }
         _ = try await ask("device.leave", [:])
         ShareFile.clear()
-        NotificationCenterBridge.removeAll()
+        model.notifications.removeAll()
+        model.activities.endAll()
+        model.shared.setControl(false, desktop.id)
         // Or the next launch would open it again by itself, and its chats would keep their marks.
         model.forgetLocal(desktop.id)
         store.marks.forget(store.sessions.map(\.chat) + store.monos.map(\.chat))

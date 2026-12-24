@@ -15,11 +15,14 @@ import ZptahUI
 struct SampleApp: App {
     @State private var backend = SampleApp.makeBackend()
     private let defaults = UserDefaults.standard
+    @ObservedObject private var notifications = SampleNotifications.shared
 
     var body: some Scene {
         WindowGroup {
             Group {
-                if let screen = defaults.string(forKey: "screen"), let standalone = SampleStandalone(screen: screen) {
+                if let screen = defaults.string(forKey: "screen"), let page = SampleNotes.page(screen) {
+                    page
+                } else if let screen = defaults.string(forKey: "screen"), let standalone = SampleStandalone(screen: screen) {
                     standalone
                 } else if let screen = defaults.string(forKey: "screen"), let share = SampleShareScreen(screen: screen) {
                     share
@@ -30,8 +33,15 @@ struct SampleApp: App {
                 }
             }
                 .environment(\.solidGlass, defaults.bool(forKey: "solidGlass"))
+                .task {
+                    let screen = defaults.string(forKey: "screen") ?? ""
+                    if SampleNotifications.screens.contains(screen) { await SampleNotifications.shared.start(screen) }
+                }
                 .overlay(alignment: .top) {
                     if !defaults.bool(forKey: "hideSampleTag") { SampleTag() }
+                }
+                .overlay(alignment: .bottom) {
+                    if let outcome = notifications.outcome { Text("Action: \(outcome)").font(.footnote).accessibilityIdentifier("action-outcome") }
                 }
         }
     }

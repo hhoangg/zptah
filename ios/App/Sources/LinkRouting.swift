@@ -81,15 +81,6 @@ final class WatchRouter {
     }
 }
 
-/// What a notification may do with an approval. The desktop sends no risk level, so a notification can never
-/// know a request is low risk: it offers Open and Deny, never Allow. Only Deny answers without opening the app,
-/// also for an alert an older build (or a later push sender) delivered with an Allow action.
-enum NotificationPolicy {
-    static let open = "OPEN", deny = "DENY"
-    static let approvalActions = [open, deny]
-    static func answersDeny(_ actionId: String) -> Bool { actionId == deny }
-}
-
 /// The session cookie is stored together with the origin that issued it and is only ever sent back there, so a
 /// changed server address can never receive the old server's session.
 enum CookieScope {

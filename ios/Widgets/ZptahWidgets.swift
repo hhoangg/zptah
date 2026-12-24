@@ -13,6 +13,7 @@ struct ZptahWidgets: WidgetBundle {
         NeedsYouWidget()
         MessageWidget()
         OverviewWidget()
+        TurnLiveActivity()
     }
 }
 
@@ -80,7 +81,10 @@ struct Kept {
     static func read() -> Kept {
         guard let folder = SharedFolder.app else { return Kept(readable: false, state: nil, options: WidgetOptions()) }
         let store = WidgetStore(folder: folder)
-        return Kept(readable: true, state: store.state(), options: store.options())
+        var options = store.options()
+        // One switch for widgets and Live Activities.
+        options.hideWhileLocked = SharedState().hideWhileLocked
+        return Kept(readable: true, state: store.state(), options: options)
     }
 }
 

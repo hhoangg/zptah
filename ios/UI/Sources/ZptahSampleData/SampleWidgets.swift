@@ -1,5 +1,5 @@
 import SwiftUI
-import ZptahShared
+import ZptahGroup
 import ZptahUI
 
 /// Invented state for the widgets of the design screens and the tests.
@@ -209,13 +209,14 @@ extension SampleBackend: WidgetSettingsBackend {
 
     public func setWidgetOptions(_ options: WidgetOptions) { sampleWidgets.options = options }
 
+    public func setLiveActivities(_ on: Bool) { sampleWidgets.liveActivity?.shown = on }
+
     public func refreshWidgets() async { sampleWidgets.refreshedAt = Self.now }
 
     static var designWidgets: WidgetSettings {
         WidgetSettings(
             options: WidgetOptions(hiddenComputers: ["build"]),
             computers: SampleWidgets.state(SampleWidgets.computer()).paired, monos: SampleWidgets.monos, refreshedAt: now,
-            // Drawn for S288; the app leaves these rows out until the Live Activity (5.5) is in.
             liveActivity: .init(shown: true, which: "Started here"))
     }
 }

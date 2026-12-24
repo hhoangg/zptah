@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Observation
-import ZptahShared
+import ZptahGroup
 
 /// A computer the share sheet can send to.
 public struct ShareComputer: Identifiable, Equatable, Sendable {

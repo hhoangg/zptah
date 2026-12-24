@@ -1,5 +1,5 @@
 import SwiftUI
-import ZptahShared
+import ZptahGroup
 
 /// Which widget of the gallery.
 public enum WidgetSubject: String, CaseIterable, Sendable {

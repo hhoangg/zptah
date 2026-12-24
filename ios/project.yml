@@ -30,6 +30,7 @@ targets:
       # The extensions are inside the app. On a phone they need the paid Apple program (app group).
       - target: ZptahShare
       - target: ZptahWidgets
+      - target: ZptahNotificationContent
     entitlements:
       path: App/Zptah.entitlements
       properties:
@@ -48,6 +49,7 @@ targets:
       properties:
         CFBundleDisplayName: zptah
         ZptahKeychainGroup: "$(AppIdentifierPrefix)app.zptah.ios.shared"
+        NSSupportsLiveActivities: true
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen: {}
@@ -160,6 +162,113 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
+  # The held notification (5.2). It draws; the app sends the answer.
+  ZptahNotificationContent:
+    type: app-extension
+    platform: iOS
+    sources:
+      - NotificationContent
+    dependencies:
+      # Only a protocol of it is used, so the linker would drop it and iOS could not start the extension.
+      - sdk: UserNotificationsUI.framework
+      - package: ZptahUI
+        product: ZptahUI
+      - package: ZptahUI
+        product: ZptahShared
+    entitlements:
+      path: build/ZptahNotificationContent.entitlements
+      properties:
+        com.apple.security.application-groups: [group.app.zptah.ios]
+    info:
+      path: build/ZptahNotificationContent-Info.plist
+      properties:
+        CFBundleDisplayName: zptah
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.content-extension
+          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).NotificationViewController"
+          NSExtensionAttributes:
+            UNNotificationExtensionCategory: [APPROVAL_LOW, APPROVAL, PAYMENT, QUESTION, FINISHED, OPEN, NOT_SENT, VIEW]
+            UNNotificationExtensionDefaultContentHidden: true
+            UNNotificationExtensionInitialContentSizeRatio: 0.6
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.zptah.ios.notification
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+  # The same two extensions inside the sample app, so the simulator can show them with sample notifications.
+  ZptahSampleWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      # Without what XcodeGen wrote there for the real extension.
+      - path: Widgets
+        excludes: [Info.plist, "*.entitlements"]
+    dependencies:
+      - package: ZptahUI
+        product: ZptahUI
+      - package: ZptahUI
+        product: ZptahShared
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    entitlements:
+      path: build/ZptahSampleWidgets.entitlements
+      properties:
+        com.apple.security.application-groups: [group.app.zptah.ios]
+    info:
+      path: build/ZptahSampleWidgets-Info.plist
+      properties:
+        CFBundleDisplayName: zptah
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.zptah.ios.sample.widgets
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+  ZptahSampleNotificationContent:
+    type: app-extension
+    platform: iOS
+    sources:
+      - NotificationContent
+    dependencies:
+      # Only a protocol of it is used, so the linker would drop it and iOS could not start the extension.
+      - sdk: UserNotificationsUI.framework
+      - package: ZptahUI
+        product: ZptahUI
+      - package: ZptahUI
+        product: ZptahShared
+    entitlements:
+      path: build/ZptahSampleNotificationContent.entitlements
+      properties:
+        com.apple.security.application-groups: [group.app.zptah.ios]
+    info:
+      path: build/ZptahSampleNotificationContent-Info.plist
+      properties:
+        CFBundleDisplayName: zptah
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.content-extension
+          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).NotificationViewController"
+          NSExtensionAttributes:
+            UNNotificationExtensionCategory: [APPROVAL_LOW, APPROVAL, PAYMENT, QUESTION, FINISHED, OPEN, NOT_SENT, VIEW]
+            UNNotificationExtensionDefaultContentHidden: true
+            UNNotificationExtensionInitialContentSizeRatio: 0.6
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.zptah.ios.sample.notification
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
   # The real app's models with a link and a server the tests control (scripts/test-app.sh).
   ZptahTests:
     type: bundle.unit-test
@@ -187,10 +296,19 @@ targets:
         product: ZptahSampleData
       - package: ZptahUI
         product: ZptahShared
+      - target: ZptahSampleWidgets
+      - target: ZptahSampleNotificationContent
+    entitlements:
+      path: build/ZptahSample.entitlements
+      properties:
+        com.apple.security.application-groups: [group.app.zptah.ios]
     info:
       path: build/ZptahSample-Info.plist
       properties:
         CFBundleDisplayName: zptah sample
+        NSSupportsLiveActivities: true
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSCameraUsageDescription: "Used to take a photo you attach to a message."
         NSMicrophoneUsageDescription: "Used only while you dictate a message."
         NSSpeechRecognitionUsageDescription: "Turns what you dictate into text, on this iPhone."
@@ -199,6 +317,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.zptah.ios.sample
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTED_PLATFORMS: iphonesimulator

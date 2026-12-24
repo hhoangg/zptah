@@ -1,132 +1,112 @@
 import CoreLocation
 import Foundation
+import UIKit
 import UserNotifications
+import ZptahShared
 import ZptahUI
 
-/// Local notifications posted by the app while it runs (no APNs: a free Apple ID has no Push capability).
-///
-/// The categories, action ids and `userInfo` keys are the contract a later APNs sender (Worker) and Notification
-/// Service Extension would reuse: a remote payload with `aps.category` = one of `Category` and the same `userInfo`
-/// lands in the same action handler below. Adding APNs needs registration, the Worker sender and the extension,
-/// not a new UI path.
-enum NotificationContract {
-    enum Category: String { case approval = "APPROVAL", question = "QUESTION", finished = "FINISHED" }
-    /// Approval actions are in `NotificationPolicy` (LinkRouting.swift): there is no Allow.
-    enum Action: String { case reply = "REPLY" }
-    /// `userInfo` keys: `target` (session|mono), `id`, `conversationId`, optional `requestId` (approval: string,
-    /// question: number), optional `desktopId`.
-    static let target = "target", id = "id", conversationId = "conversationId", requestId = "requestId", desktopId = "desktopId"
+/// What is on the lock screen and waiting to come, so tests can stand in for it.
+protocol NotificationShelf {
+    func add(_ request: UNNotificationRequest) async
+    func removeDelivered(_ identifiers: [String])
+    func removeAll()
 }
 
+struct SystemShelf: NotificationShelf {
+    func add(_ request: UNNotificationRequest) async { try? await UNUserNotificationCenter.current().add(request) }
+    func removeDelivered(_ identifiers: [String]) { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers) }
+    func removeAll() {
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+    }
+}
+
+/// The app's notifications: the categories, the local ones it posts while it runs (no APNs: a free Apple ID has no
+/// Push capability), and what a tap or a button does. A push of a later sender uses the same `userInfo`
+/// (`NotificationPayload`) and lands in the same place; the app does not register for push.
 final class NotificationCenterBridge: NSObject, UNUserNotificationCenterDelegate {
     weak var model: AppModel?
+    var shelf: any NotificationShelf = SystemShelf()
 
     override init() {
         super.init()
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        let approvalActions = NotificationPolicy.approvalActions.map { id in
-            id == NotificationPolicy.deny
-                ? UNNotificationAction(identifier: id, title: "Deny", options: [.destructive, .authenticationRequired])
-                : UNNotificationAction(identifier: id, title: "Open", options: [.foreground])
-        }
-        let reply = UNTextInputNotificationAction(identifier: NotificationContract.Action.reply.rawValue, title: "Answer", options: [.authenticationRequired], textInputButtonTitle: "Send", textInputPlaceholder: "Your answer")
-        center.setNotificationCategories([
-            UNNotificationCategory(identifier: NotificationContract.Category.approval.rawValue, actions: approvalActions, intentIdentifiers: []),
-            UNNotificationCategory(identifier: NotificationContract.Category.question.rawValue, actions: [reply], intentIdentifiers: []),
-            UNNotificationCategory(identifier: NotificationContract.Category.finished.rawValue, actions: [], intentIdentifiers: []),
-        ])
+        center.setNotificationCategories(NotificationRules.categories)
     }
 
     /// What was shown for an account that is gone.
-    static func removeAll() {
-        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
-        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+    func removeAll() { shelf.removeAll() }
+
+    /// One per chat and purpose, so a new one replaces the older one of the same chat (S223).
+    static func identifier(_ desktopId: String, _ conversationId: String, asks: Bool) -> String {
+        "\(desktopId):\(conversationId):\(asks ? "ask" : "done")"
     }
 
     func requestPermission() async -> Bool {
         (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
     }
 
-    /// Posts one alert. For an approval it reads the conversation first so Deny can answer the exact request.
-    /// Reading waits, so `stillOpen` is asked before it is posted: the computer may have been left meanwhile.
+    /// Posts one alert. For a request it reads the conversation first, so the notification says exactly what a button
+    /// would answer. Reading waits, so `stillOpen` is asked before it is posted: the computer may have been left.
     @MainActor
     func post(_ alert: Alert, model: AppModel, stillOpen: () -> Bool) async {
-        let content = UNMutableNotificationContent()
-        let conversationId = alert.target == "mono" ? "mono:\(alert.id)" : alert.id
-        var info: [String: Any] = [NotificationContract.target: alert.target, NotificationContract.id: alert.id, NotificationContract.conversationId: conversationId]
-        if let desktop = model.currentDesktop { info[NotificationContract.desktopId] = desktop.id }
-        content.title = alert.title
-        content.sound = .default
-        switch alert.kind {
-        case .approval:
-            content.categoryIdentifier = NotificationContract.Category.approval.rawValue
-            if let read = try? await model.request("conversation.read", ["conversationId": conversationId]),
-               let first = (read["approvals"] as? [[String: Any]])?.first, let requestId = first["requestId"] as? String {
-                info[NotificationContract.requestId] = requestId
-                content.body = "\(HiddenText.line(first["label"] as? String ?? "Approval")): \(HiddenText.plain(HiddenText.segments(first["detail"] as? String ?? "", max: 400)))"
-            } else {
-                content.body = "Waiting for your approval"
-            }
-            if !model.canControl { content.categoryIdentifier = NotificationContract.Category.finished.rawValue }
-        case .question:
-            content.categoryIdentifier = NotificationContract.Category.question.rawValue
-            content.body = "Has a question for you"
-            if let read = try? await model.request("conversation.read", ["conversationId": conversationId]),
-               let q = read["question"] as? [String: Any], let requestId = q["requestId"] as? Int {
-                info[NotificationContract.requestId] = requestId
-                if let first = (q["questions"] as? [[String: Any]])?.first, let prompt = first["prompt"] as? String { content.body = HiddenText.plain(HiddenText.segments(prompt, max: 400)) }
-            }
-            if !model.canControl { content.categoryIdentifier = NotificationContract.Category.finished.rawValue }
-        case .finished:
-            content.categoryIdentifier = NotificationContract.Category.finished.rawValue
-            content.body = "Finished"
-        }
+        guard let desktop = model.currentDesktop else { return }
+        let payload = await model.payload(for: alert, desktop: desktop)
+        let asks = alert.kind != .finished
+        let answers = model.canControl && (payload.kind != .approval && payload.kind != .browser || model.remoteApprovals)
         guard stillOpen() else { return }
-        content.userInfo = info
-        let request = UNNotificationRequest(identifier: "\(alert.target)-\(alert.id)-\(content.categoryIdentifier)", content: content, trigger: nil)
-        try? await UNUserNotificationCenter.current().add(request)
+        await add(payload, canControl: answers, identifier: Self.identifier(desktop.id, payload.conversationId, asks: asks))
+    }
+
+    @MainActor
+    func add(_ payload: NotificationPayload, canControl: Bool, identifier: String) async {
+        let content = UNMutableNotificationContent()
+        let words = NotificationText.alert(payload)
+        content.title = words.title
+        content.body = words.body
+        content.sound = payload.result == nil ? .default : nil
+        content.categoryIdentifier = NotificationRules.category(payload, canControl: canControl).rawValue
+        // Two stacks per computer: what waits for the user, and what is over (S243).
+        content.threadIdentifier = "\(payload.desktopId).\(payload.kind == .finished || payload.kind == .failed ? "done" : "needs")"
+        content.userInfo = payload.userInfo
+        await shelf.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
+        [.banner, .sound, .list]
     }
 
+    /// iOS keeps the app running until this returns, so the answer is sent before it does. On the main actor, because
+    /// UIKit ends the app when the call finishes anywhere else.
+    @MainActor
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        let info = response.notification.request.content.userInfo
-        guard let target = info[NotificationContract.target] as? String, let id = info[NotificationContract.id] as? String,
-              let conversationId = info[NotificationContract.conversationId] as? String else { return }
-        await MainActor.run {
-            guard let model = self.model else { return }
-            Task { @MainActor in
-                let desktopId = info[NotificationContract.desktopId] as? String
-                let open = { await model.open(url: Self.url(target, id), from: desktopId) }
-                // An answer is only for the computer that asked. From another one, its chat opens and shows the request.
-                guard NotificationRoute.of(desktopId: desktopId, current: model.currentDesktop?.id) == .here else { return await open() }
-                switch response.actionIdentifier {
-                case let action where NotificationPolicy.answersDeny(action):
-                    guard let requestId = info[NotificationContract.requestId] as? String else { return await open() }
-                    do { try await model.answerApproval(conversationId: conversationId, requestId: requestId, allow: false) } catch { await open() }
-                case NotificationContract.Action.reply.rawValue:
-                    let text = (response as? UNTextInputNotificationResponse)?.userText ?? ""
-                    guard let requestId = info[NotificationContract.requestId] as? Int, !text.isEmpty else { return await open() }
-                    // A typed reply answers the first question as its custom answer (when allowed; else open the app).
-                    do {
-                        let read = try await model.request("conversation.read", ["conversationId": conversationId])
-                        guard let q = read["question"] as? [String: Any], (q["requestId"] as? Int) == requestId,
-                              let first = (q["questions"] as? [[String: Any]])?.first, let qid = first["id"] as? String,
-                              first["allowCustom"] as? Bool == true else { return await open() }
-                        try await model.answerQuestion(conversationId: conversationId, requestId: requestId, reply: ["kind": "answered", "answers": [qid: [String]()], "custom": [qid: text]])
-                    } catch { await open() }
-                default:
-                    await open()
-                }
-            }
-        }
+        await handle(
+            action: response.actionIdentifier, typed: (response as? UNTextInputNotificationResponse)?.userText,
+            userInfo: response.notification.request.content.userInfo, identifier: response.notification.request.identifier
+        )
     }
 
-    static func url(_ target: String, _ id: String) -> URL {
-        URL(string: "zptah://\(target)/\(id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? id)")!
+    @MainActor
+    func handle(action: String, typed: String?, userInfo: [AnyHashable: Any], identifier: String) async {
+        guard let model, action != UNNotificationDismissActionIdentifier else { return }
+        let payload = NotificationPayload.parse(userInfo)
+        guard action != UNNotificationDefaultActionIdentifier, action != NotificationButton.open, let payload else {
+            return await model.openNotification(payload)
+        }
+        let task = UIApplication.shared.beginBackgroundTask()
+        defer { UIApplication.shared.endBackgroundTask(task) }
+        let turn = model.accountTurn
+        guard let result = await model.performAction(action, payload, typed: typed), turn == model.accountTurn else { return }
+        var replaced = payload
+        replaced.result = result
+        shelf.removeDelivered([identifier])
+        await add(replaced, canControl: true, identifier: identifier)
+        // Signed out while it was posted.
+        guard turn == model.accountTurn else { return shelf.removeDelivered([identifier]) }
+        guard result.state.isDone else { return }
+        try? await Task.sleep(for: model.resultLifetime)
+        shelf.removeDelivered([identifier])
     }
 }
 

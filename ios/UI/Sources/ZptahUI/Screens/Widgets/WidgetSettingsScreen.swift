@@ -1,9 +1,9 @@
 import SwiftUI
-import ZptahShared
+import ZptahGroup
 
 /// What S288 shows of this phone.
 public struct WidgetSettings: Equatable, Sendable {
-    /// The rows of the Live Activity (5.5); left out until it is there.
+    /// The rows of the Live Activity (5.5).
     public struct LiveActivity: Equatable, Sendable {
         public var shown: Bool
         public var which: String
@@ -35,6 +35,8 @@ public struct WidgetSettings: Equatable, Sendable {
     func widgetSettings() -> WidgetSettings?
     /// Keeps the choice, takes what was turned off out of the kept state and redraws the widgets.
     func setWidgetOptions(_ options: WidgetOptions)
+    /// Off ends the running ones.
+    func setLiveActivities(_ on: Bool)
     func refreshWidgets() async
 }
 
@@ -75,9 +77,13 @@ struct WidgetSettingsScreen: View {
             if let activity = settings.liveActivity {
                 SectionLabel(title: "Live Activity")
                 VStack(spacing: 0) {
-                    SwitchRow(icon: .bolt, title: "Show running sessions", subtitle: "Lock screen and Dynamic Island", isOn: .constant(activity.shown))
+                    SwitchRow(icon: .bolt, title: "Show running sessions", subtitle: "Lock screen and Dynamic Island", isOn: Binding(get: { activity.shown }, set: { on in
+                        backend?.setLiveActivities(on)
+                        load()
+                    }))
                     RowDivider()
-                    ListRow(icon: .terminal, title: "Which sessions", value: activity.which)
+                    // Only turns started here get one; there is nothing to pick.
+                    ListRow(icon: .terminal, title: "Which sessions", value: activity.which, trailing: .none)
                 }
                 .modifier(Grouped())
             }

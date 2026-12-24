@@ -27,7 +27,11 @@ extension LinkBackend: SessionsBackend {
     func start(_ draft: NewSessionDraft) async throws -> ChatRef? {
         let reply = try await ask("session.start", Wire.startParams(draft))
         await refresh()
-        return (reply["sessionId"] as? String).map { ChatRef(.session, id: $0, title: store.sessions.first { s in s.id == reply["sessionId"] as? String }?.title ?? "Session") }
+        return (reply["sessionId"] as? String).map { id in
+            let session = store.sessions.first { $0.id == id }
+            model.turnStarted(sessionId: id, title: session?.title ?? "Session", project: session.map(\.project))
+            return ChatRef(.session, id: id, title: session?.title ?? "Session")
+        }
     }
 
     func rename(_ session: SessionSummary, to title: String) async throws {

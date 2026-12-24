@@ -371,9 +371,11 @@ final class AppModelTests: XCTestCase {
 
     func testANotificationOpensItsOwnComputerFirst() async {
         await connect("B")
-        await model.open(url: NotificationCenterBridge.url("session", "s1"), from: "A")
+        var payload = NotificationPayload(kind: .finished, desktopId: "A", desktopName: "Mac A", chat: ChatRef(.session, id: "s1", title: "One"))
+        payload.at = 1
+        await model.openNotification(payload)
         XCTAssertEqual(model.currentDesktop?.id, "A")
-        XCTAssertEqual(model.pendingRoute?.id, "s1")
+        XCTAssertEqual(model.pendingOpen, .notification(payload))
     }
 
     func testTheLastComputerOpensOnceAfterTheStart() async {

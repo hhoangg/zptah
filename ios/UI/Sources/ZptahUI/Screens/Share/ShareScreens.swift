@@ -1,5 +1,5 @@
 import SwiftUI
-import ZptahShared
+import ZptahGroup
 
 /// What the share sheet can ask its host to do.
 public struct ShareActions {

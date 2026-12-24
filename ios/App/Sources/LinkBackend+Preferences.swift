@@ -155,19 +155,29 @@ extension LinkBackend: WidgetSettingsBackend {
         let store = WidgetStore(folder: folder)
         let state = store.state() ?? WidgetState()
         let shown = state.computers.max { $0.savedAt < $1.savedAt }
-        return WidgetSettings(options: store.options(), computers: state.paired, monos: shown?.monos ?? [], refreshedAt: shown?.savedAt)
+        var options = store.options()
+        options.hideWhileLocked = model.shared.hideWhileLocked
+        return WidgetSettings(options: options, computers: state.paired, monos: shown?.monos ?? [], refreshedAt: shown?.savedAt,
+                              liveActivity: .init(shown: model.shared.showActivities, which: "Started here"))
     }
 
     func setWidgetOptions(_ options: WidgetOptions) {
         guard model.signedIn, let folder = model.mirror.folder else { return }
         let store = WidgetStore(folder: folder)
         try? store.save(options)
+        model.shared.hideWhileLocked = options.hideWhileLocked
         // What was just turned off leaves the kept state at once, also with no computer reachable.
         if let state = store.state() {
             try? store.save(WidgetStore.merged(state, paired: state.paired, reading: nil, offline: nil, options: options))
         }
         model.publishWidgets()
         model.mirror.redraw()
+    }
+
+    func setLiveActivities(_ on: Bool) {
+        model.shared.showActivities = on
+        if !on { model.activities.endAll() }
+        model.objectWillChange.send()
     }
 
     func refreshWidgets() async {

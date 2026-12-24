@@ -1,0 +1,45 @@
+{
+  "Simulator Target Bundle": "app.zptah.ios.sample",
+  "aps": {
+    "alert": {
+      "title": "Add sign in",
+      "body": "Which login flow should I build?"
+    },
+    "category": "QUESTION",
+    "thread-id": "sample-desktop.needs",
+    "sound": "default"
+  },
+  "zptah": {
+    "v": 1,
+    "kind": "question",
+    "desktop": {
+      "id": "sample-desktop",
+      "name": "Sample Mac"
+    },
+    "chat": {
+      "target": "session",
+      "id": "sample-session-4",
+      "title": "Add sign in"
+    },
+    "at": 1798108860000,
+    "requestId": 7,
+    "asker": "Pixel",
+    "question": {
+      "id": "flow",
+      "prompt": "Which login flow should I build?",
+      "options": [
+        {
+          "id": "passkey",
+          "label": "Passkey"
+        },
+        {
+          "id": "email",
+          "label": "Email link"
+        }
+      ],
+      "allowCustom": true,
+      "multiSelect": false,
+      "count": 1
+    }
+  }
+}
