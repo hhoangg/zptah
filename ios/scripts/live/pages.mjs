@@ -442,8 +442,14 @@ export async function pageCases(ctx) {
     const monos = (await count()) - before;
     const add = { name: "Once", value };
     await request("vault.add", add, "livetest-vault-once");
-    const again = await failure(request("vault.add", add, "livetest-vault-once"));
-    return `mono.create made ${monos}; vault.add again: ${again.message}`;
+    // hhoangg/zptah#347 keeps a receipt: the same id gets the first answer. An older desktop says the name is taken.
+    const again = await request("vault.add", add, "livetest-vault-once").then(
+      () => "the first answer",
+      (error) => error.message,
+    );
+    const entries = (await request("vault.list")).entries.filter((e) => e.name === "Once").length;
+    check(entries === 1, `${entries} entries named Once`);
+    return `mono.create made ${monos}; vault.add again: ${again}`;
   });
 
   // --- Sessions ---
