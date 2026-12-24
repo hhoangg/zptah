@@ -129,6 +129,18 @@ do {
     check(send() != done, "an answer ends the command")
 }
 
+// "Still working on this" is not how a command ended, and only a send without an answer marks its id.
+do {
+    let ids = CommandIds()
+    let send = { ids.command(desktopId: "A", method: "project.gitAction", params: "{\"action\":\"sync\"}") }
+    let first = send()
+    ids.refused(first, method: "project.gitAction", message: "Desktop is still working on this; try again")
+    check(send().id == first.id, "a second send of a running action keeps its id")
+    check(send().lost == false, "nothing was lost yet")
+    ids.unanswered(first)
+    check(send().lost, "the next send knows the answer was lost")
+}
+
 struct Slow: Error {}
 struct Broken: Error {}
 func finish(_ answers: [Result<[String: Any], Error>]) async -> (reply: [String: Any]?, sent: Int) {

@@ -37,6 +37,10 @@ struct SampleApp: App {
                     let screen = defaults.string(forKey: "screen") ?? ""
                     if SampleNotifications.screens.contains(screen) { await SampleNotifications.shared.start(screen) }
                 }
+                // For the UI tests: something stops the instances while the app is away.
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                    if defaults.bool(forKey: "cloudStopsElsewhere") { backend.sampleCloudStoppedElsewhere = true }
+                }
                 .overlay(alignment: .top) {
                     if !defaults.bool(forKey: "hideSampleTag") { SampleTag() }
                 }
@@ -53,6 +57,9 @@ struct SampleApp: App {
             SampleBackend.Scenario(rawValue: arguments.string(forKey: "scenario") ?? "") ?? .full,
             chatsOpenAtTop: screen == "chat"
         )
+        let loading = arguments.double(forKey: "cloudLoadingSeconds")
+        if loading > 0 { backend.sampleCloudLoadingUntil = Date().addingTimeInterval(loading) }
+        backend.sampleStartLost = arguments.bool(forKey: "startLost")
         if let tab = AppStore.Tab(rawValue: screen) { backend.store.tab = tab }
         if screen == "chat", let mono = backend.store.monos.first { backend.store.open(mono.chat) }
         backend.show(screen)

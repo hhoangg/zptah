@@ -129,6 +129,8 @@ extension SampleBackend: SessionsBackend {
     }
 
     public func start(_ draft: NewSessionDraft) async throws -> ChatRef? {
+        if sampleStartLost { throw SendRefused(code: "timeout") }
+        if let sampleStartRefused { throw SendRefused(code: sampleStartRefused, message: "Not now") }
         let project = store.projectList.first { $0.id == draft.projectId }?.name ?? ""
         var session = SessionSummary(id: "sample-new-\(store.sessions.count)", title: String(draft.text.prefix(60)), project: project, place: draft.cloud == nil ? "main" : "cloud", status: .working, at: Self.now)
         session.projectId = draft.projectId

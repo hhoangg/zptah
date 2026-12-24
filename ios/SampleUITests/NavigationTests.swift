@@ -233,3 +233,69 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 }
+
+/// The findings of the final review that only show in the pages themselves.
+final class FinalReviewUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() {
+        continueAfterFailure = false
+        app = XCUIApplication()
+    }
+
+    private func launch(_ arguments: String...) {
+        app.launchArguments = ["-hideSampleTag", "YES"] + arguments
+        app.launch()
+    }
+
+    private func shot(_ name: String) {
+        guard let folder = ProcessInfo.processInfo.environment["ZPTAH_SHOTS"] else { return }
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).png"))
+    }
+
+    func testStopStaysOffUntilTheComputerHasReadItsInstances() {
+        launch("-screen", "s207", "-cloudLoadingSeconds", "10")
+        let stop = app.buttons["Stop instance"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        XCTAssertFalse(stop.isEnabled, "not before the computer has read them")
+        XCTAssertTrue(app.staticTexts["Checking who shares it"].exists)
+        shot("final-stop-checking")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: stop)], timeout: 25), .completed)
+        XCTAssertFalse(app.staticTexts["Checking who shares it"].exists)
+        shot("s207")
+    }
+
+    func testTheCloudPageIsReadAgainOnReturn() {
+        launch("-screen", "s73", "-cloudStopsElsewhere", "YES")
+        XCTAssertTrue(app.staticTexts["Available"].firstMatch.waitForExistence(timeout: 5))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(app.staticTexts["Available"].firstMatch.waitForNonExistence(timeout: 10))
+    }
+
+    func testAStartWithALostAnswerIsStillThereAfterLeavingThePage() {
+        launch("-screen", "s60", "-startLost", "YES")
+        let box = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
+        XCTAssertTrue(box.waitForExistence(timeout: 5))
+        box.tap()
+        box.typeText(" test")
+        let typed = box.value as? String
+        XCTAssertNotNil(typed)
+        app.buttons["Send"].tap()
+        let banner = app.staticTexts["Not known whether it started"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 5))
+        shot("final-start-lost")
+        app.buttons["Back"].firstMatch.tap()
+        XCTAssertTrue(banner.waitForNonExistence(timeout: 5))
+        app.buttons["New session"].firstMatch.tap()
+        XCTAssertTrue(banner.waitForExistence(timeout: 5))
+        let again = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
+        XCTAssertEqual(again.value as? String, typed)
+        again.tap()
+        again.typeText(" now")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.buttons["Start anyway"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["See sessions"].firstMatch.exists)
+        shot("final-start-second")
+    }
+}

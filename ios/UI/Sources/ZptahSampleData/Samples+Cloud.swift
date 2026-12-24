@@ -9,7 +9,15 @@ extension SampleBackend: CloudBackend {
 
     public func cloudInstances() async throws -> CloudList {
         cloudReads += 1
-        return sampleCloud
+        if sampleCloudTakes != .zero { try await Task.sleep(for: sampleCloudTakes) }
+        if let sampleCloudFailure { throw BackendError(sampleCloudFailure) }
+        if !sampleCloudAnswers.isEmpty { return sampleCloudAnswers.removeFirst() }
+        var list = sampleCloud
+        if let until = sampleCloudLoadingUntil, Date() < until { list.loading = true }
+        if sampleCloudStoppedElsewhere {
+            list.instances = list.instances.map { var instance = $0; instance.state = .stopped; return instance }
+        }
+        return list
     }
 
     public func stop(instance: CloudInstance) async throws -> String? {

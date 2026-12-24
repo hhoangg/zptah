@@ -53,6 +53,17 @@ public final class SampleBackend: Backend {
     /// Sign-ins the server does not end.
     var sampleStuckClients: Set<String> = []
     var cloudReads = 0
+    /// Lists answered first, in order; `sampleCloud` after them.
+    var sampleCloudAnswers: [CloudList] = []
+    var sampleCloudFailure: String?
+    /// The computer takes this long over its list.
+    var sampleCloudTakes = Duration.zero
+    /// For the UI tests: until when the computer is still loading, and whether the instances are found stopped.
+    public var sampleCloudLoadingUntil: Date?
+    public var sampleCloudStoppedElsewhere = false
+    /// The answers to "New session" are lost, or refused.
+    public var sampleStartLost = false
+    var sampleStartRefused: String?
     var sampleSelection = PhoneSelection.sample
     var sampleCloud = CloudList(instances: [
         CloudInstance(kind: "sandbox", instance: "notes", name: "sandbox-notes", state: .available, lastUsedAt: Samples.ago(minutes: 5),
