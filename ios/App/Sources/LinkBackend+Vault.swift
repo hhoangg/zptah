@@ -29,12 +29,17 @@ extension LinkBackend: VaultBackend {
         throw VaultError(.passkeyCancelled)
     }
 
-    /// A refusal becomes one of the app's own words; a lost link reads as offline. The computer's text is only matched.
+    /// A refusal becomes one of the app's own words. A call that was never sent reads as offline; a change whose answer
+    /// was lost may have arrived. The computer's text is only matched.
     private func vaultCall(_ method: String, _ params: [String: Any], fallback: VaultFailure) async throws -> [String: Any] {
         do {
             return try await model.request(method, params)
+        } catch LinkError.Desktop(_, let code, _) where code == "timeout" {
+            throw VaultError(method == "vault.list" ? .offline : .maybeSaved)
         } catch LinkError.Desktop(let message, let code, _) {
             throw VaultError(.from(code: code ?? "", message: message, fallback: fallback))
+        } catch LinkError.SessionEnded {
+            throw VaultError(method == "vault.list" ? .offline : .maybeSaved)
         } catch {
             throw VaultError(.offline)
         }

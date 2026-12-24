@@ -22,7 +22,7 @@ struct VaultSheetView: View {
         if let entry = vault.entry(id) {
             ConfirmSheet(
                 icon: .fingerprint, color: Tone.accent, fill: Tone.accentFill, title: "Confirm it is you",
-                message: "Use your passkey to reveal the value\nof \(entry.name). It asks every time."
+                message: "Use your passkey to reveal the value\nof \(HiddenText.name(entry.name)). It asks every time."
             ) {
                 EmptyView()
             } buttons: {
@@ -38,7 +38,7 @@ struct VaultSheetView: View {
     @ViewBuilder private func delete(_ id: String) -> some View {
         if let entry = vault.entry(id) {
             ConfirmSheet(
-                icon: .trash, color: Tone.danger, fill: Tone.dangerFill, title: "Delete \(entry.name)?",
+                icon: .trash, color: Tone.danger, fill: Tone.dangerFill, title: "Delete \(HiddenText.name(entry.name))?",
                 message: "Monos can no longer use it.\nThis cannot be undone."
             ) {
                 if let problem = vault.problem {
@@ -61,9 +61,13 @@ struct VaultSheetView: View {
     @ViewBuilder private func confirmChange(_ id: String) -> some View {
         if let entry = vault.entry(id) {
             let value = !vault.draft.value.isEmpty
+            let origin = vault.draft.origin.trimmingCharacters(in: .whitespacesAndNewlines)
+            let site = origin != entry.origin
+            let what = value && site ? "value and site" : value ? "value" : "site"
+            let shownSite = origin.isEmpty ? "No site" : HiddenText.name(origin)
             ConfirmSheet(
-                icon: .fingerprint, color: Tone.accent, fill: Tone.accentFill, title: value ? "Save the new value?" : "Save the new site?",
-                message: "Use your passkey. The old \(value ? "value" : "site") is replaced\nand \(computer) shows a notice."
+                icon: .fingerprint, color: Tone.accent, fill: Tone.accentFill, title: "Save the new \(what)?",
+                message: (site ? "New site: \(shownSite)\n" : "") + "Use your passkey. The old \(what) \(value && site ? "are" : "is") replaced\nand \(computer) shows a notice."
             ) {
                 EmptyView()
             } buttons: {

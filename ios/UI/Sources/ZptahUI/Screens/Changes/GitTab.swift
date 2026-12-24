@@ -60,20 +60,20 @@ struct GitTab: View {
 /// The buttons at the bottom of the Git tab.
 struct GitFooter: View {
     let store: AppStore
+    let ref: ProjectRef
     let git: GitStatus
-    @Environment(\.openURL) private var openURL
 
     var body: some View {
         VStack(spacing: 10) {
             if let url = git.pullRequest?.url {
-                Button("Open pull request on the web") { openURL(url) }.buttonStyle(PillButtonStyle(height: 50))
+                Button("Open pull request on the web") { store.project.sheet = .link(url) }.buttonStyle(PillButtonStyle(height: 50))
             } else if store.canPushGit, git.canCreatePullRequest {
-                Button("Create pull request") { store.project.sheet = .confirm(.pullRequest) }
+                Button("Create pull request") { Task { await store.askPush(ref, .pullRequest) } }
                     .buttonStyle(PillButtonStyle(height: 50))
                     .disabled(store.project.working)
             }
             if store.canPushGit, let step = git.syncStep {
-                Button { store.project.sheet = .confirm(step) } label: {
+                Button { Task { await store.askPush(ref, step) } } label: {
                     Label { Text(store.project.working ? "Working…" : step == .publish ? "Publish branch" : "Sync") } icon: { Icon(.refresh, size: 18) }
                 }
                 .buttonStyle(PillButtonStyle(variant: .secondary, height: 50))

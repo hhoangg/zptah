@@ -48,14 +48,14 @@ struct ProjectScreen: View {
                 Button { Task { await store.loadChanges(ref) } } label: { Label { Text("Refresh") } icon: { Icon(.refresh, size: 18) } }
                     .buttonStyle(PillButtonStyle(variant: .secondary, height: 50))
                     .padding(.horizontal, Metric.margin)
-            } else if tab == .changes, store.canWriteGit, let staged = project.changes.value?.staged.count, staged > 0 {
+            } else if tab == .changes, store.canWriteGit, let staged = project.changes.value?.committed.count, staged > 0 {
                 Button { project.problem = nil; project.sheet = .commit } label: {
                     Label { Text(staged == 1 ? "Commit 1 file" : "Commit \(staged) files") } icon: { Icon(.check, size: 18) }
                 }
                 .buttonStyle(PillButtonStyle(height: 50))
                 .padding(.horizontal, Metric.margin)
             } else if tab == .git, let git = project.git.value {
-                GitFooter(store: store, git: git)
+                GitFooter(store: store, ref: ref, git: git)
             }
         }
     }
@@ -63,7 +63,10 @@ struct ProjectScreen: View {
     private func sheetHeight(_ sheet: WorkSheet) -> CGFloat {
         switch sheet {
         case .commit: 640
-        case .confirm(let step): step != .pullRequest && project.git.value?.onDefaultBranch == true ? 470 : step == .pullRequest ? 430 : 500
+        case .confirm(let step):
+            (step == .pullRequest ? 430 : (project.asked ?? project.git.value).map { PushQuestion(step, $0, computer: store.computer.name).toDefault } == true ? 470 : 500)
+                + (project.askedAgain || project.problem != nil ? 90 : 0)
+        case .link: 500
         }
     }
 

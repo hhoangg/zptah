@@ -199,6 +199,11 @@ Extension; the action handling stays as it is.
   listed) can ask again: it gets a new device key and registers anew. Its pins stay.
 - A command that changes something keeps its id while its answer is missing (`CommandIds`), so the user's retry of the
   same call is answered from the desktop's receipts and does not run twice. The app calls it "may have been sent" then.
+  No `vault.*` call keeps one: the desktop has no receipts for the vault, and the phone holds no hash of a secret.
+- A Git action that the desktop answers with `pending` is asked again under the same command id until there is a result.
+  Before a push is asked about and again before it is sent, the branch is read; a changed branch, remote or commit count
+  is asked about again. A short gap stays: closing it needs the desktop to take the expected branch and refuse another.
+- The vault's clearing rules live in `AppStore` and `VaultState`, not in views.
 - What is allowed was on screen: a browser card shows its purpose, lines and site next to the buttons, right-to-left text
   cannot reorder a command, and a text longer than the phone shows can only be denied.
 - The desktop key is pinned on first use, and a changed key stops the connection. No setting drops a pin: the only way

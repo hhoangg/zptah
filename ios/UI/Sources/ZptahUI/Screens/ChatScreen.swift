@@ -162,6 +162,7 @@ struct ChatScreen: View {
             open(url)
             return .handled
         })
+        .environment(\.linkOpener, open)
     }
 
     /// The message whose actions are open.
@@ -197,7 +198,7 @@ struct ChatScreen: View {
     /// A web address asks first. A path opens the file the computer has; anything else does nothing.
     private func open(_ url: URL) {
         let scheme = url.scheme?.lowercased()
-        if scheme == "http" || scheme == "https" {
+        if MarkdownLink.isWeb(url) {
             chat.sheet = .link(url)
         } else if scheme == nil || scheme == "file", !url.path().isEmpty {
             let path = url.path(percentEncoded: false)

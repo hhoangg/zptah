@@ -17,6 +17,8 @@ extension AppStore {
 
     /// Reads a folder. What is on screen stays through a failed read.
     func loadFolder(_ ref: ProjectRef, _ path: String) async {
+        // Asked for by a walk over folders of a project that is not open any more.
+        guard project.ref == ref else { return }
         guard let backend = filesBackend, computer.status == .online else {
             if project.folders[path]?.value == nil { project.folders[path] = .failed(.offline) }
             return

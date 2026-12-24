@@ -18,9 +18,13 @@ extension AppStore {
     /// Reads the list again. A device that may only read asks for nothing.
     func loadVault() async {
         guard computer.status == .online, computer.canControl, let backend = vaultBackend else { return }
+        let generation = vault.listGeneration
         do {
-            vault.list = .loaded(try await backend.vaultEntries())
+            let entries = try await backend.vaultEntries()
+            guard generation == vault.listGeneration else { return }
+            vault.list = .loaded(entries)
         } catch {
+            guard generation == vault.listGeneration else { return }
             // A list that is on screen stays through a failed read.
             if case .loaded = vault.list { return }
             vault.list = .failed((error as? VaultError)?.failure ?? .unreadable)

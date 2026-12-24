@@ -7,7 +7,6 @@ struct HtmlScreen: View {
     let ref: FileRef
     @State private var page: FileContent?
     @State private var pictures: [String: Picture] = [:]
-    @State private var shared: URL?
     @State private var problem: String?
     @State private var showsImages = false
     @State private var fullScreen = false
@@ -17,7 +16,7 @@ struct HtmlScreen: View {
     private struct Viewed: Identifiable, Equatable { let id: String; let data: Data }
 
     var body: some View {
-        Page(title: ref.name, subtitle: subtitle, action: shared.map { url in (.download, "Download the page", { ImageScreen.share(url) }) }, scrolls: false) {
+        Page(title: HiddenText.name(ref.name), subtitle: subtitle, action: page.map { _ in (.download, "Download the page", { share() }) }, scrolls: false) {
             Group {
                 if let page {
                     SafeWebView(html: html(page), top: 0)
@@ -49,6 +48,10 @@ struct HtmlScreen: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+    private func share() {
+        if let page, let url = ShareFile.url(name: ref.name, data: page.data) { ImageScreen.share(url) }
+    }
+
     private func load() async {
         guard page == nil else { return }
         do {
@@ -56,7 +59,6 @@ struct HtmlScreen: View {
             let content = try await backend.file(ref, asset: nil)
             guard content.kind == .html else { throw BackendError("This file is not a web page.") }
             page = content
-            shared = ShareFile.url(name: ref.name, data: content.data)
             showsImages = ref.showsImages
             for asset in content.assets { await fetch(asset) }
         } catch { problem = error.localizedDescription }
@@ -113,7 +115,7 @@ struct HtmlScreen: View {
                     Button {
                         switch action {
                         case "copy": UIPasteboard.general.string = ref.path; store.toast = "Path copied"; showsImages = false
-                        case "download": if let shared { ImageScreen.share(shared) }
+                        case "download": share()
                         default:
                             showsImages = false
                             Task { try? await Task.sleep(for: .milliseconds(350)); fullScreen = true }

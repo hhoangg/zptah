@@ -6,6 +6,11 @@ struct MarkdownView: View {
     /// The reader sets the body softer than a chat does.
     var color: Color = Tone.text
     var onDiagram: ((String) -> Void)?
+    /// A chat opens files and asks about addresses its own way. Without one, this view asks about web addresses itself,
+    /// and nothing else opens: no caller can hand a link to iOS unasked.
+    @Environment(\.linkOpener) private var opener
+    @Environment(\.linkCopied) private var copied
+    @State private var link: MarkdownLink?
 
     var body: some View {
         let blocks = MarkdownBlock.parse(text)
@@ -15,6 +20,13 @@ struct MarkdownView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .environment(\.openURL, OpenURLAction { url in
+            if let opener { opener(url) } else if MarkdownLink.isWeb(url) { link = MarkdownLink(id: url) }
+            return .handled
+        })
+        .bottomSheet(item: $link, height: { ChatSheetView.height(.link($0.id)) }) { shown in
+            LinkSheet(url: shown.id, onDone: { link = nil }, onCopied: copied)
+        }
     }
 
     @ViewBuilder private func view(_ block: MarkdownBlock) -> some View {
@@ -90,4 +102,17 @@ struct MarkdownView: View {
         }
         return result
     }
+}
+
+/// An address a Markdown text asks to open.
+struct MarkdownLink: Identifiable, Equatable {
+    let id: URL
+
+    /// The schemes that may be opened at all, in chats and everywhere else.
+    static func isWeb(_ url: URL) -> Bool { ["http", "https"].contains(url.scheme?.lowercased()) }
+}
+
+extension EnvironmentValues {
+    @Entry var linkOpener: ((URL) -> Void)?
+    @Entry var linkCopied: () -> Void = {}
 }

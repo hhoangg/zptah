@@ -157,6 +157,8 @@ final class AppModel: ObservableObject {
         if let key = try? secrets.store.read(KeychainKey.devicePrivateKey), let pub = try? devicePublicKey(privateKey: key) {
             deviceFingerprint = keyFingerprint(publicKey: pub)
         }
+        // What an earlier run left in the share folder.
+        ShareFile.clear()
         accountData.onClear("marks") { LocalMarks().clear() }
         accountData.onClear("shared files") { ShareFile.clear() }
         accountData.onClear("notifications") { NotificationCenterBridge.removeAll() }
@@ -526,6 +528,52 @@ final class AppModel: ObservableObject {
             if case LinkError.Desktop(let message, _, _) = error { commandIds.refused(command, method: method, message: message) }
             throw error
         }
+    }
+
+    /// The pause before a slow Git action is asked about again, and how often it is.
+    var gitPollDelay: Duration = .seconds(1)
+    var gitRounds = LongCommand.rounds
+
+    /// `project.gitAction`. The computer answers `pending`, or that it has not answered, while the action runs, and hands
+    /// over the result only to the same command id, so it is asked again with that id until there is one. The id of a
+    /// commit or push also stays while its answer is missing: the same tap again reads the first run's result and
+    /// starts nothing new.
+    func gitAction(_ params: [String: Any]) async throws -> [String: Any] {
+        guard let desktop = currentDesktop else { throw LinkError.NotReady }
+        let text = JSON.text(params)
+        let command = commandIds.command(desktopId: desktop.id, method: "project.gitAction", params: text)
+        // Running these twice does no harm, and an old answer to them would be wrong on a later tap.
+        let repeatable = !["commit", "sync", "pr"].contains(params["action"] as? String)
+        do {
+            let answer = try await LongCommand.finish(
+                rounds: gitRounds,
+                pause: { try await Task.sleep(for: self.gitPollDelay) },
+                stillRunning: Self.isNotAnsweredYet
+            ) {
+                // Another computer must never get the same action.
+                guard self.currentDesktop?.id == desktop.id, let link = self.link else { throw LinkError.SessionEnded }
+                let answer = JSON.object(try await link.request(method: "project.gitAction", paramsJson: text, commandId: command.id))
+                guard self.currentDesktop?.id == desktop.id else { throw LinkError.SessionEnded }
+                return answer
+            }
+            if repeatable || answer["pending"] as? Bool != true { commandIds.succeeded(command) }
+            return answer
+        } catch {
+            noteFailure("project.gitAction", error)
+            if repeatable || Self.isFinal(error) { commandIds.succeeded(command) }
+            throw error
+        }
+    }
+
+    private static func isNotAnsweredYet(_ error: Error) -> Bool {
+        guard case LinkError.Desktop(let message, _, _) = error else { return false }
+        return message == CommandIds.notAnsweredYet
+    }
+
+    /// The computer's own refusal or failure, as opposed to an answer that did not arrive.
+    private static func isFinal(_ error: Error) -> Bool {
+        guard case LinkError.Desktop(_, let code, _) = error, !isNotAnsweredYet(error) else { return false }
+        return !["timeout", "rate_limited", "busy"].contains(code)
     }
 
     /// The last calls that failed, for a bug report: the time, the method and the computer's error code. No message

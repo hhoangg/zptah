@@ -66,8 +66,7 @@ public struct RootView: View {
         .bottomSheet(item: Binding(get: { store.account.sheet }, set: { store.account.sheet = $0 }), height: AccountSheetView.height) { sheet in AccountSheetView(store: store, sheet: sheet) }
         .toast($store.toast, bottom: store.toastInset, succeeded: store.succeeded, mark: store.toastMark)
         .coversWhenInactive { store.showsVault }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in store.vault.resignedActive() }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in store.vault.enteredBackground() }
+        .environment(\.linkCopied) { store.toast = "Link copied" }
         .preferredColorScheme(.dark)
         .tint(Tone.accent)
         .task { await store.backend?.refresh() }

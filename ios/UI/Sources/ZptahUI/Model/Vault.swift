@@ -15,11 +15,13 @@ public struct VaultEntry: Identifiable, Hashable, Sendable {
         self.note = note
     }
 
-    /// The site without its scheme, as a row shows it.
+    /// The site as a row shows it: without `https://`, and with `http://`, which is not encrypted.
     public var site: String {
-        guard let range = origin.range(of: "://") else { return origin }
+        guard let range = origin.range(of: "://"), !isUnencrypted else { return origin }
         return String(origin[range.upperBound...])
     }
+
+    public var isUnencrypted: Bool { origin.lowercased().hasPrefix("http://") }
 
     public var subtitle: String {
         if origin.isEmpty { return "No site, Monos cannot type it" }
@@ -138,6 +140,8 @@ public struct VaultFieldErrors: Equatable, Sendable {
 /// nothing it might quote can reach the screen.
 public enum VaultFailure: Equatable, Sendable {
     case passkeyCancelled, rateLimited, gone, updateNeeded, unreadable, offline, lostControl, full, notSaved
+    /// The save was sent and no answer came back.
+    case maybeSaved
     case field(VaultFieldErrors)
 
     /// `code` is the computer's stable key; `message` is only matched against the texts of `mono::vault`.

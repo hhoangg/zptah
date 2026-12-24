@@ -151,7 +151,8 @@ check(Wire.changeMarks(object("changes"))["untracked.txt"] == "U", "marks of the
 // Git
 let noRemote = Wire.gitStatus(object("gitNoRemote"))
 check(noRemote.remote.isEmpty && noRemote.syncStep == nil && noRemote.branch == "main", "no remote: \(noRemote)")
-check(Wire.gitStatus(object("gitUnpublished")).syncStep == .publish && Wire.gitStatus(object("gitPublished")).syncStep == .sync, "publish, then sync")
+// A published branch with nothing to send or fetch has nothing to sync.
+check(Wire.gitStatus(object("gitUnpublished")).syncStep == .publish && Wire.gitStatus(object("gitPublished")).syncStep == nil, "publish, then nothing to sync")
 check(Wire.gitStatus(object("gitBehind")).behind == 1, "commits to pull")
 let feature = Wire.gitStatus(object("gitFeature"))
 check(feature.branch == "feature/phone" && !feature.onDefaultBranch && feature.aheadOfDefault == 1 && feature.pullRequest == nil, "a feature branch: \(feature)")

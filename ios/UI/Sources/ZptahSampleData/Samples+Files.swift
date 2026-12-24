@@ -31,7 +31,7 @@ extension Samples {
         return ProjectFile(path: "src/auth/session.ts", text: source.map(\.0).joined(separator: "\n"), runs: source.map { [CodeRun($0.0, $0.1)] })
     }()
 
-    static let readme = "# Storefront\n\nThe shop's web app.\n\n- `npm run dev` starts it\n- `npm test` runs the tests"
+    static let readme = "# Storefront\n\nThe shop's web app.\n\n- `npm run dev` starts it\n- `npm test` runs the tests\n\n[github.com](https://elsewhere.example/docs)\n\n[Run the setup](shortcuts://run-shortcut?name=setup)"
 }
 
 extension SampleBackend: FilesBackend {

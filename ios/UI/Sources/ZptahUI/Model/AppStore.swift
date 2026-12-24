@@ -1,5 +1,7 @@
+import Combine
 import Foundation
 import Observation
+import UIKit
 
 /// Everything the tab screens show.
 @MainActor
@@ -7,7 +9,12 @@ import Observation
 public final class AppStore {
     public enum Tab: String, CaseIterable, Sendable { case home, sessions, inbox, settings }
 
-    public var computer: Computer
+    public var computer: Computer {
+        // Control or the link is gone: nothing of the vault stays, whatever page is open.
+        didSet {
+            if oldValue.status == .online, oldValue.canControl, !canAnswerNow { vault.lost(control: computer.status == .online) }
+        }
+    }
     public var monos: [MonoSummary] = []
     public var sessions: [SessionSummary] = []
     /// The Chief's row on the Monos page; `nil` when it is off or the computer did not say.
@@ -84,7 +91,12 @@ public final class AppStore {
     }
 
     public var tab: Tab = .home
-    public var path: [Route] = [] { didSet { closeLeftChats() } }
+    public var path: [Route] = [] {
+        didSet {
+            closeLeftChats()
+            vaultPathChanged(from: oldValue)
+        }
+    }
     public var toast: String?
     /// The mark of a toast that has its own, by its words.
     var toastMark: (text: String, icon: IconName)?
@@ -116,6 +128,27 @@ public final class AppStore {
     public init(computer: Computer) {
         self.computer = computer
         hiddenMonos = marks.hiddenMonos
+        // Here and not in a view, so it holds whatever is on screen.
+        lifecycle = [
+            NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
+                .sink { [weak self] _ in MainActor.assumeIsolated { self?.vault.resignedActive() } },
+            NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+                .sink { [weak self] _ in MainActor.assumeIsolated { self?.vault.enteredBackground() } },
+        ]
+    }
+
+    @ObservationIgnored private var lifecycle: [AnyCancellable] = []
+
+    /// A value is shown only while its page is on top; a form keeps what was typed only while its page is in the path,
+    /// and keeps the value only while nothing covers it.
+    private func vaultPathChanged(from old: [Route]) {
+        if case .vault(.entry)? = old.last, path.last != old.last { vault.leftEntry() }
+        guard old.contains(where: \.isVaultForm) else { return }
+        if !path.contains(where: \.isVaultForm) {
+            vault.endForm()
+        } else if path.last?.isVaultForm != true {
+            vault.coverForm()
+        }
     }
 
     var shownMonos: [MonoSummary] { monos.filter { !hiddenMonos.contains($0.id) } }

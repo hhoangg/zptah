@@ -26,6 +26,7 @@ extension SampleBackend: VaultBackend {
     public func addVaultEntry(_ draft: VaultDraft) async throws {
         try await Task.sleep(for: delayForVault)
         guard !vaultStored.contains(where: { $0.name == draft.name }) else { throw VaultError(.field(VaultFieldErrors(name: "taken"))) }
+        vaultValues["vault-\(vaultStored.count + 1)"] = draft.value
         vaultStored.append(VaultEntry(id: "vault-\(vaultStored.count + 1)", name: draft.name, origin: draft.origin, username: draft.username, note: draft.note))
     }
 
@@ -37,7 +38,7 @@ extension SampleBackend: VaultBackend {
 
     public func revealVaultEntry(_ entry: VaultEntry) async throws -> VaultSecret {
         try await Task.sleep(for: delayForVault)
-        return VaultSecret(Samples.vaultValue)
+        return vaultValues[entry.id] ?? VaultSecret(Samples.vaultValue)
     }
 
     public func removeVaultEntry(_ entry: VaultEntry) async throws {

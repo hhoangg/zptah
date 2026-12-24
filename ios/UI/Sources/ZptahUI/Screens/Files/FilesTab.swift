@@ -47,7 +47,7 @@ struct FilesTab: View {
                 }
                 .background(Tone.surface)
                 .clipShape(RoundedRectangle(cornerRadius: Metric.groupRadius, style: .continuous))
-                Text("Hidden files such as .env never leave your computer.").type(.meta, Tone.muted).padding(.top, 10)
+                Text("Hidden files such as .env are not shown on the phone.").type(.meta, Tone.muted).padding(.top, 10)
             }
         }
     }

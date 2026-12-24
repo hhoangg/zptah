@@ -5,8 +5,10 @@ import Observation
 /// clearing them are all here:
 ///
 /// - a revealed value goes when its page goes, when the app stops being in front, and with everything else;
-/// - a typed value goes after saving, when the form is left, when the app goes to the background (which is what
-///   locking the phone does), and when the computer is switched or the account signed out (`wipe`).
+/// - a typed value goes after saving, when the form is left or covered by another page, when the app goes to the
+///   background (which is what locking the phone does), and when the computer is switched or the account signed out
+///   (`wipe`);
+/// - when the link or Control is lost, the list, a shown value and a typed value go (`lost`).
 @MainActor @Observable
 public final class VaultState {
     public enum List: Equatable, Sendable {
@@ -21,6 +23,10 @@ public final class VaultState {
     public private(set) var revealed: (id: String, value: VaultSecret)?
     /// The form that is open.
     public var draft = VaultDraft()
+    /// The entry the form edits, as it was: the form stays readable while the list is gone.
+    public private(set) var editing: VaultEntry?
+    /// The app took the typed value away, so it has to be typed again before anything is saved.
+    public private(set) var valueCleared = false
     public var errors = VaultFieldErrors()
     public var saving = false
     /// What went wrong with the last thing done, shown where it was done.
@@ -30,6 +36,8 @@ public final class VaultState {
     public var scrollTo: String?
     /// Grows whenever what was asked for before may no longer be shown: a slow reply is then dropped.
     public private(set) var generation = 0
+    /// Grows when the list was thrown away: a list asked for before is dropped.
+    public private(set) var listGeneration = 0
 
     public init() {}
 
@@ -41,6 +49,8 @@ public final class VaultState {
 
     public func begin(_ entry: VaultEntry?) {
         draft = entry.map { VaultDraft($0) } ?? VaultDraft()
+        editing = entry
+        valueCleared = false
         errors = VaultFieldErrors()
         saving = false
         problem = nil
@@ -62,12 +72,32 @@ public final class VaultState {
     public func enteredBackground() {
         generation += 1
         hide()
+        coverForm()
+    }
+
+    /// Another page is on top of the form, or the app is out of sight.
+    public func coverForm() {
+        if !draft.value.isEmpty { valueCleared = true }
         draft.value = VaultSecret("")
+    }
+
+    /// The link went, or with `control` the computer took Control away: what came from the computer is not kept. The
+    /// words typed in a form stay through a lost link, never the value.
+    public func lost(control: Bool) {
+        generation += 1
+        listGeneration += 1
+        list = .loading
+        query = ""
+        sheet = nil
+        problem = nil
+        hide()
+        if control { endForm() } else { coverForm() }
     }
 
     /// Another computer, a sign-out: nothing of this vault stays at all.
     public func wipe() {
         generation += 1
+        listGeneration += 1
         sheet = nil
         scrollTo = nil
         hide()

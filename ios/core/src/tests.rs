@@ -948,6 +948,10 @@ fn only_a_call_that_changes_something_keeps_its_command_id() {
         "conversation.read",
         "device.selection",
         "vault.list",
+        "vault.add",
+        "vault.update",
+        "vault.reveal",
+        "vault.remove",
     ] {
         assert!(!methods::keeps_command_id(method), "{method}");
     }

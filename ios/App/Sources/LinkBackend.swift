@@ -61,6 +61,7 @@ final class LinkBackend: Backend {
         for id in Array(chats.keys) { close(id) }
         // Another computer, a sign-out or a stopped link: nothing of the old vault stays.
         store.vault.wipe()
+        ShareFile.clear()
         store.backend = nil
     }
 
@@ -193,7 +194,11 @@ final class LinkBackend: Backend {
             // The computer sends a title and a text, no kind: shown as they are, never guessed. `risk` is optional.
             var request = ApprovalRequest(
                 id: approval.id, chat: chat.ref, asker: chat.ref.title, kind: .unknown, risk: ApprovalRequest.Risk.wire(approval.risk),
-                title: approval.label, summary: "", detail: approval.detail, desktopOnly: !approval.canAllow && !approval.truncated, at: nil
+                // The computer sends no such list for a Mono's chat and takes no such answer there: a Mono's steps,
+                // passwords included, come as browser cards, which say who may allow them. So no Allow here, whether
+                // or not that list has arrived.
+                title: approval.label, summary: "", detail: approval.detail,
+                desktopOnly: chat.ref.kind == .mono || (!approval.canAllow && !approval.truncated), at: nil
             )
             request.truncated = approval.truncated
             request.project = chat.ref.kind == .session ? project : nil

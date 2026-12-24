@@ -2,6 +2,15 @@ import SwiftUI
 
 /// What the vault pages do, and where the result goes. A value is only ever passed from the computer to the screen or
 /// the clipboard here.
+extension AppStore.Route {
+    var isVaultForm: Bool {
+        switch self {
+        case .vault(.add), .vault(.edit): true
+        default: false
+        }
+    }
+}
+
 extension AppStore {
     /// Whether a vault page is on screen, so the app switcher's picture has to be covered.
     var showsVault: Bool {
@@ -66,6 +75,7 @@ extension AppStore {
     func submitVaultForm(editing entry: VaultEntry?) {
         guard !vault.saving, canWriteVault else { return }
         vault.errors = VaultFieldErrors.check(vault.draft, adding: entry == nil)
+        if vault.valueCleared, vault.draft.value.isEmpty { vault.errors.value = "The value was cleared. Type it again." }
         guard vault.errors.isEmpty else { return }
         if let entry {
             guard vault.draft.differs(from: entry) else { closeVaultForm(); return }
@@ -93,16 +103,21 @@ extension AppStore {
             vault.saving = false
             // The form is kept, so nothing has to be typed again.
             let failure = (error as? VaultError)?.failure ?? .notSaved
-            guard case .field(var errors) = failure else { vault.problem = failure; return }
+            guard case .field(var errors) = failure else {
+                vault.problem = failure
+                // The list says whether it arrived.
+                if failure == .maybeSaved { await loadVault() }
+                return
+            }
             if errors.name != nil { errors.name = "A vault entry named \(draft.name.trimmed) already exists." }
             vault.errors = errors
         }
     }
 
-    /// Leaves the form; what was typed goes with it.
+    /// Leaves the form, wherever it is in the path; what was typed goes with it.
     func closeVaultForm() {
         vault.sheet = nil
-        if case .vault(let page) = path.last, page != .list { path.removeLast() }
+        if path.contains(where: \.isVaultForm) { path.removeAll(where: \.isVaultForm) }
         vault.endForm()
     }
 
