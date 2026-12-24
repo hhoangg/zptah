@@ -5,6 +5,7 @@
 //   [hold]            works until it is stopped
 //   [stream]          a long answer in many small pieces
 //   [approval]        asks to run a command, then says what was decided
+//   [edit-approval]   asks to change a file inside the project
 //   [long-approval]   the same with a command too long for a phone (the desktop cuts it)
 //   [question]        asks a question with options, then repeats the answer
 //   [app:NAME {...}]  runs the app action NAME with that input, as a Mono or the Chief does, and says what it got
@@ -68,6 +69,12 @@ async function turn(text) {
       await stop;
     } else if (text.includes("[stream]")) {
       await say(Array.from({ length: 60 }, (_, i) => `Line ${i + 1}: đang viết 🙂 a bit more text.`).join("\n"), 24, 40);
+    } else if (text.includes("[edit-approval]")) {
+      const input = { file_path: `${process.cwd()}/notes.txt`, old_string: "one", new_string: "two" };
+      const finish = useTool("Edit", input);
+      const reply = await ask("Edit", input);
+      finish(reply?.behavior === "allow" ? "Changed" : "Denied by the user", reply?.behavior !== "allow");
+      await say("The note was handled.");
     } else if (text.includes("approval]")) {
       const long = text.includes("[long-approval]");
       const command = long ? `echo ${"example ".repeat(400)}` : "npm run deploy -- --dry-run";
