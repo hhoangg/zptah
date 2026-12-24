@@ -23,6 +23,8 @@ LIBRARY=(-parse-as-library -emit-module -emit-library -static)
 cd "$OUT"
 # What the package manager would generate for the resources; the tests load none.
 printf 'import Foundation\nextension Bundle { static let module = Bundle.main }\n' > Module.swift
+# The Foundation-only base that ZptahUI imports.
+xcrun swiftc "${FLAGS[@]}" "${LIBRARY[@]}" -module-name ZptahGroup -o libZptahGroup.a "$IOS"/UI/Sources/ZptahGroup/*.swift
 SOURCES=()
 while IFS= read -r file; do SOURCES+=("$file"); done < <(find "$IOS/UI/Sources/ZptahUI" -name '*.swift')
 if [ ! -f libZptahUI.a ] || [ -n "$(find "$IOS/UI/Sources/ZptahUI" -newer libZptahUI.a)" ]; then
@@ -31,5 +33,5 @@ fi
 xcrun swiftc "${FLAGS[@]}" "${LIBRARY[@]}" -module-name ZptahWire -o libZptahWire.a "$IOS"/UI/Sources/ZptahWire/*.swift
 # The question parser sits in ChatModel.swift, next to code that needs the Rust core.
 { echo "import Foundation"; sed -n '/^struct QuestionPrompt {/,/^}/p' "$IOS/App/Sources/ChatModel.swift"; } > QuestionPrompt.swift
-xcrun swiftc "${FLAGS[@]}" -lZptahWire -lZptahUI -o wire-fixture-tests "$IOS/Tests/WireFixtures/main.swift" QuestionPrompt.swift
+xcrun swiftc "${FLAGS[@]}" -lZptahWire -lZptahUI -lZptahGroup -o wire-fixture-tests "$IOS/Tests/WireFixtures/main.swift" QuestionPrompt.swift
 ./wire-fixture-tests "$IOS/Tests/WireFixtures/samples"
