@@ -44,6 +44,12 @@ struct ComputerOverviewScreen: View {
                 }
             }
             .padding(.top, 18)
+            if store.terminalBackend?.listsTerminals == true {
+                SettingsCard {
+                    SettingsAction(icon: .terminal, title: "Terminal") { store.path.append(.terminal(.list)) }
+                }
+                .padding(.top, 18)
+            }
             SettingsCard {
                 SettingsAction(icon: .refresh, title: "Reconnect", trailing: .none) {
                     store.computerSettingsBackend?.reconnect()

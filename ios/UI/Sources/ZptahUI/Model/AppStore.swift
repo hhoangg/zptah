@@ -108,6 +108,7 @@ public final class AppStore {
     /// Words a page put into a chat's message box ("Ask Pixel to fix it").
     public var drafts: [ChatRef: String] = [:]
     public let computerSettings = ComputerSettingsState()
+    public let terminal = TerminalState()
     /// Approvals on their way to the computer, so a second tap does nothing.
     private(set) var answering: Set<String> = []
 

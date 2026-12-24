@@ -44,6 +44,7 @@ final class LinkBackend: Backend {
         model.accountData.onClear("computer settings") { [weak store] in
             SessionDefault.clear()
             store?.computerSettings.wipe()
+            store?.terminal.wipe()
         }
         sync()
         offerNotifications()
