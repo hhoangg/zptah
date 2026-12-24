@@ -90,7 +90,7 @@ struct QuestionScreen: View {
         }
         if chat.answerFailed {
             if store.showsStateGallery { PartLabel(text: "When it cannot be sent").padding(.top, 16) }
-            Banner(icon: .warning, title: "Answer not sent", subtitle: "Try again.", style: .danger).padding(.top, 8)
+            Banner(icon: .warning, title: chat.answerUnconfirmed ? "No reply from the computer" : "Answer not sent", subtitle: chat.answerUnconfirmed ? "It may have your answer. Check the chat before you send it again." : "Try again.", style: .danger).padding(.top, 8)
         }
     }
 
@@ -168,10 +168,12 @@ struct QuestionScreen: View {
         guard canAnswer, let backend = store.backend else { return }
         typing = false
         chat.answerFailed = false
+        chat.answerUnconfirmed = false
         Task {
             do {
                 try await backend.answer(request, in: chat, with: answer)
             } catch {
+                chat.answerUnconfirmed = (error as? SendRefused)?.code == "timeout"
                 chat.answerFailed = true
             }
         }

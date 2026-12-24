@@ -38,14 +38,15 @@ public struct RootView: View {
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: AppStore.Route.self) { route in
                 switch route {
-                case .chat(let ref): ChatScreen(store: store, ref: ref)
+                // A notification can put another chat in the same place: the page must not keep the one before.
+                case .chat(let ref): ChatScreen(store: store, ref: ref).id(ref)
                 case .account(let page): SignInDestination(store: store, route: page)
                 case .pairing(let page): PairingDestination(store: store, route: page)
                 case .computers(let page): ComputersDestination(store: store, route: page)
                 case .transcript(let page): TranscriptDestination(store: store, route: page)
                 case .monos(let page): MonosDestination(store: store, route: page)
                 case .chief(let page): ChiefDestination(store: store, route: page)
-                case .approvals(let page): ApprovalsDestination(store: store, route: page)
+                case .approvals(let page): ApprovalsDestination(store: store, route: page).id(page)
                 case .sessions(let page): SessionsDestination(store: store, route: page)
                 case .vault(let page): VaultDestination(store: store, route: page)
                 case .files(let page): FilesDestination(store: store, route: page)

@@ -199,8 +199,9 @@ final class ChatModel: ObservableObject {
         }
     }
 
-    func cancel() async {
-        do { _ = try await app?.request("session.cancel", ["conversationId": target.conversationId]) } catch { self.error = describe(error) }
+    /// Throws what to say when the computer did not confirm it. `error` is only about the watch: the next frame sets it.
+    func cancel() async throws {
+        do { _ = try await app?.request("session.cancel", ["conversationId": target.conversationId]) } catch { throw failure(error) }
     }
 
     /// The desktop takes this Allow only on the computer.
@@ -222,21 +223,27 @@ final class ChatModel: ObservableObject {
         }
     }
 
-    func answer(question: QuestionPrompt, choices: [String: [String]], custom: [String: String]) async {
+    func answer(question: QuestionPrompt, choices: [String: [String]], custom: [String: String]) async throws {
         var reply: [String: Any] = ["kind": "answered", "answers": choices]
         let filled = custom.filter { !$0.value.trimmingCharacters(in: .whitespaces).isEmpty }
         if !filled.isEmpty { reply["custom"] = filled }
         do {
             try await app?.answerQuestion(conversationId: target.conversationId, requestId: question.requestId, reply: reply)
             self.question = nil
-        } catch { self.error = describe(error) }
+        } catch { throw failure(error) }
     }
 
-    func skip(question: QuestionPrompt) async {
+    func skip(question: QuestionPrompt) async throws {
         do {
             try await app?.answerQuestion(conversationId: target.conversationId, requestId: question.requestId, reply: ["kind": "skipped"])
             self.question = nil
-        } catch { self.error = describe(error) }
+        } catch { throw failure(error) }
+    }
+
+    /// A lost reply keeps its code, so it is not taken for a refusal.
+    private func failure(_ error: Error) -> Error {
+        if let refused = LinkBackend.refusal(error) as? SendRefused, refused.code == "timeout" { return refused }
+        return BackendError(describe(error))
     }
 
     private func describe(_ error: Error) -> String {
