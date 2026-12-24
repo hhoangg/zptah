@@ -1,0 +1,64 @@
+{
+ "approvals": [
+  {
+   "detail": "{\n  \"file_path\": \"/home/example/example-site/notes.txt\",\n  \"old_string\": \"one\",\n  \"new_string\": \"two\"\n}",
+   "label": "Allow Edit?",
+   "requestId": "ap-00000000000000000000000000000003-4",
+   "risk": "low",
+   "truncated": false
+  }
+ ],
+ "busy": true,
+ "older": false,
+ "order": [
+  "t0",
+  "t4",
+  "t10",
+  "t12",
+  "t16",
+  "t20",
+  "t24"
+ ],
+ "turns": [
+  {
+   "id": "t24",
+   "items": [
+    {
+     "at": 1799999914000,
+     "id": "r24",
+     "text": "Change a note [edit-approval]",
+     "type": "user"
+    },
+    {
+     "entries": [],
+     "harness": "claude",
+     "id": "t24:header",
+     "live": true,
+     "model": "claude-test",
+     "startedAt": 1799999914000,
+     "type": "header",
+     "waiting": "Waiting for approval"
+    },
+    {
+     "id": "w26",
+     "live": true,
+     "phases": [
+      {
+       "id": "p26",
+       "kind": "edit",
+       "steps": [],
+       "title": "Edit notes.txt"
+      }
+     ],
+     "type": "work"
+    },
+    {
+     "id": "input:\"ask-1-15\"",
+     "text": "Waiting for approval on desktop: Allow Edit?",
+     "type": "notice"
+    }
+   ]
+  }
+ ],
+ "usageLimit": null
+}
