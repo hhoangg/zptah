@@ -190,12 +190,14 @@ extension AppModel {
                   let all = question["questions"] as? [[String: Any]], let first = all.first,
                   let questionId = first["id"] as? String, let prompt = first["prompt"] as? String else { break }
             payload.requestId = String(id)
-            let options = (first["options"] as? [[String: Any]] ?? []).compactMap { o -> NotificationPayload.Option? in
+            let offered = first["options"] as? [Any] ?? []
+            let options = offered.compactMap { value -> NotificationPayload.Option? in
+                guard let o = value as? [String: Any] else { return nil }
                 guard let oid = o["id"] as? String, let label = o["label"] as? String else { return nil }
                 return .init(id: oid, label: label)
             }
             payload.question = .init(id: questionId, prompt: prompt, options: options, allowCustom: first["allowCustom"] as? Bool == true,
-                                     multiSelect: first["multiSelect"] as? Bool == true, count: all.count)
+                                     multiSelect: first["multiSelect"] as? Bool == true, count: all.count, partial: options.count < offered.count)
         }
         return payload
     }

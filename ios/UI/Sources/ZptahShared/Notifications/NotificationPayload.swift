@@ -12,6 +12,10 @@ public struct NotificationPayload: Equatable, Sendable {
     /// More than this of a request is not shown in a held notification, so it cannot be allowed there.
     public static let maxShownDetail = 400
     public static let maxShownLines = 10
+    /// What of a question a notification carries whole. A longer one is answered in the app.
+    public static let maxPrompt = 600, maxOptionLabel = 100, maxOptions = 6
+    /// A question or option id is the computer's own text (often the whole prompt or label): only compared and sent back.
+    public static let maxOpaqueId = 4000
 
     public enum Kind: String, Sendable {
         case approval, question, finished, failed, message, delivery, browser, test
@@ -33,10 +37,16 @@ public struct NotificationPayload: Equatable, Sendable {
         public var multiSelect: Bool
         /// How many questions the request has; only a single one is answered from a notification.
         public var count: Int
-        public init(id: String, prompt: String, options: [Option], allowCustom: Bool, multiSelect: Bool = false, count: Int = 1) {
-            self.id = id; self.prompt = prompt; self.options = options; self.allowCustom = allowCustom; self.multiSelect = multiSelect; self.count = count
+        /// Some choice of the computer could not be carried.
+        public var partial: Bool
+        public init(id: String, prompt: String, options: [Option], allowCustom: Bool, multiSelect: Bool = false, count: Int = 1, partial: Bool = false) {
+            self.id = id; self.prompt = prompt; self.options = options; self.allowCustom = allowCustom; self.multiSelect = multiSelect; self.count = count; self.partial = partial
         }
-        public var answerable: Bool { count == 1 && !multiSelect && (allowCustom || !options.isEmpty) }
+        /// Only when everything asked and offered is shown whole.
+        public var answerable: Bool {
+            count == 1 && !multiSelect && !partial && (allowCustom || !options.isEmpty) && prompt.utf16.count <= NotificationPayload.maxPrompt
+                && options.count <= NotificationPayload.maxOptions && options.allSatisfy { $0.label.utf16.count <= NotificationPayload.maxOptionLabel }
+        }
     }
 
     /// What happened to an answer given from the notification, for the notification that replaces the request.
@@ -92,13 +102,25 @@ public struct NotificationPayload: Equatable, Sendable {
             && !HiddenText.isCut(label, max: HiddenText.maxLabel) && !HiddenText.isCut(summary ?? "", max: HiddenText.maxLabel)
     }
 
+    /// The whole request as the alert itself words it, for a request that may be allowed from the notification. The
+    /// held view can be missing (the IPA without extensions, a watch), so the alert has to show what Allow runs.
+    public var alertDetail: String? {
+        guard kind == .approval, content, risk == .low, !isAboutMoney, showsAllOfIt, let detail else { return nil }
+        return HiddenText.plain(HiddenText.inCodeOrder(HiddenText.segments(detail)))
+    }
+
     static func safeId(_ value: Any?) -> String? {
         guard let id = value as? String, !id.isEmpty, id.count <= 256,
               id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_:.".contains($0)) }) else { return nil }
         return id
     }
 
-    private static func text(_ value: Any?, _ max: Int = HiddenText.maxLabel) -> String? {
+    private static func opaqueId(_ value: Any?) -> String? {
+        guard let id = value as? String, !id.isEmpty, id.utf16.count <= maxOpaqueId else { return nil }
+        return id
+    }
+
+    static func text(_ value: Any?, _ max: Int = HiddenText.maxLabel) -> String? {
         guard let value = value as? String, !value.isEmpty else { return nil }
         // One more than the limit is kept, so that "was cut" can still be told.
         return value.utf16.count > max + 1 ? String(decoding: Array(value.utf16.prefix(max + 1)), as: UTF16.self) : value
@@ -127,13 +149,16 @@ public struct NotificationPayload: Equatable, Sendable {
         payload.detail = text(json["detail"], HiddenText.maxDetail)
         payload.truncated = json["truncated"] as? Bool == true
         payload.text = text(json["text"], 1000)
-        if let q = json["question"] as? [String: Any], let id = safeId(q["id"]), let prompt = text(q["prompt"], 600) {
-            let options = (q["options"] as? [[String: Any]] ?? []).prefix(6).compactMap { o -> Option? in
-                guard let oid = safeId(o["id"]), let label = text(o["label"], 100) else { return nil }
+        if let q = json["question"] as? [String: Any], let id = opaqueId(q["id"]), let prompt = text(q["prompt"], maxPrompt) {
+            let offered = q["options"] as? [Any] ?? []
+            // One more than fits is kept, so that "too many" can still be told.
+            let options = offered.prefix(maxOptions + 1).compactMap { value -> Option? in
+                guard let o = value as? [String: Any], let oid = opaqueId(o["id"]), let label = text(o["label"], maxOptionLabel) else { return nil }
                 return Option(id: oid, label: label)
             }
-            payload.question = Question(id: id, prompt: prompt, options: Array(options), allowCustom: q["allowCustom"] as? Bool == true,
-                                        multiSelect: q["multiSelect"] as? Bool == true, count: q["count"] as? Int ?? 1)
+            payload.question = Question(id: id, prompt: prompt, options: options, allowCustom: q["allowCustom"] as? Bool == true,
+                                        multiSelect: q["multiSelect"] as? Bool == true, count: q["count"] as? Int ?? 1,
+                                        partial: q["partial"] as? Bool == true || options.count < min(offered.count, maxOptions + 1))
         }
         payload.result = parseResult(json["result"])
         return payload
@@ -166,7 +191,7 @@ public struct NotificationPayload: Equatable, Sendable {
             if let question {
                 json["question"] = [
                     "id": question.id, "prompt": question.prompt, "options": question.options.map { ["id": $0.id, "label": $0.label] },
-                    "allowCustom": question.allowCustom, "multiSelect": question.multiSelect, "count": question.count,
+                    "allowCustom": question.allowCustom, "multiSelect": question.multiSelect, "count": question.count, "partial": question.partial,
                 ] as [String: Any]
             }
         }

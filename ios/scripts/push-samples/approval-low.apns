@@ -3,7 +3,7 @@
   "aps": {
     "alert": {
       "title": "Fix flaky login test",
-      "body": "Low risk: Pixel wants to change a file in storefront."
+      "body": "Low risk: Pixel wants to change a file in storefront.\nsrc/auth/session.ts\n+12 -4"
     },
     "category": "APPROVAL_LOW",
     "thread-id": "sample-desktop.needs",

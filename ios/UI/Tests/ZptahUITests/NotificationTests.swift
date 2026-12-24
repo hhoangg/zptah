@@ -336,7 +336,7 @@ final class NotificationTests: XCTestCase {
             XCTAssertEqual(computer.sent, [])
         }
         let outOfRange = await runner(computer).run("ANSWER_9", question(), typed: nil) { true }
-        XCTAssertNil(outOfRange)
+        XCTAssertEqual(outOfRange?.state, .openToAnswer)
     }
 
     func testAReplyIsSentOnceAndAButtonOfAnotherKindDoesNothing() async {
@@ -344,8 +344,9 @@ final class NotificationTests: XCTestCase {
         let runner = runner(computer)
         let empty = await runner.run("REPLY", finished(), typed: "  ") { true }
         let allow = await runner.run("ALLOW", finished(), typed: nil) { true }
-        XCTAssertNil(empty)
-        XCTAssertNil(allow)
+        XCTAssertEqual(empty?.state, .openToAnswer)
+        XCTAssertEqual(allow?.state, .openToAnswer)
+        XCTAssertEqual(computer.sent, [])
         let result = await runner.run("REPLY", finished(), typed: "Add the date picker too") { true }
         let again = await runner.run("REPLY", finished(), typed: "Add the date picker too") { true }
         XCTAssertEqual(result?.state, .replied)
@@ -376,6 +377,105 @@ final class NotificationTests: XCTestCase {
         let gone = await runner(other).run("DENY", payload, typed: nil) { true }
         XCTAssertEqual(gone?.state, .alreadyAnswered)
         XCTAssertEqual(other.sent, [])
+    }
+
+    // MARK: Ids that are the computer's own words
+
+    private let prompt = "Which login flow should we use?"
+
+    /// A question of Claude as the desktop sends it: the prompt is the question's id, a label its option's id.
+    private func claudeQuestion(_ labels: [String]) -> NotificationPayload {
+        var payload = question()
+        payload.question = .init(id: prompt, prompt: prompt, options: labels.map { .init(id: $0, label: $0) }, allowCustom: true)
+        return NotificationPayload.parse(payload.userInfo)!
+    }
+
+    private func asked(_ labels: [String]) -> [String: Any] {
+        ["question": ["requestId": 7, "questions": [["id": prompt, "prompt": prompt, "allowCustom": true, "multiSelect": false,
+                                                     "options": labels.map { ["id": $0, "label": $0, "description": ""] }]]]]]
+    }
+
+    func testAClaudeQuestionKeepsEveryChoiceAndTheTypedAnswer() async {
+        let labels = ["Yes", "No, wait"]
+        let payload = claudeQuestion(labels)
+        XCTAssertEqual(payload.question?.options.map(\.id), labels)
+        XCTAssertEqual(ids(payload), ["ANSWER_0", "ANSWER_1", "ANSWER_TEXT", "OPEN"])
+        for (button, typed, key, value) in [("ANSWER_1", nil, "answers", ["No, wait"] as Any), ("ANSWER_TEXT", "Ask me later", "custom", "Ask me later")] {
+            let computer = FakeComputer()
+            computer.replies["conversation.read"] = asked(labels)
+            let result = await runner(computer).run(button, payload, typed: typed) { true }
+            XCTAssertEqual(result?.state, .answered, button)
+            let reply = computer.calls.last?.params["reply"] as? [String: Any]
+            XCTAssertEqual((reply?[key] as? NSDictionary)?[prompt] as? NSObject, value as? NSObject, button)
+        }
+    }
+
+    /// Some of the choices alone would mislead: then only Open, and a button pressed anyway is not silent.
+    func testAQuestionThatCannotBeShownWholeOffersOnlyOpen() async {
+        var long = claudeQuestion(["Yes"])
+        long.question?.prompt = String(repeating: "p", count: NotificationPayload.maxPrompt + 1)
+        var dropped = question().userInfo[NotificationPayload.key] as! [String: Any]
+        var q = dropped["question"] as! [String: Any]
+        q["options"] = [["id": "a", "label": "Passkey"], ["id": "b"]]
+        dropped["question"] = q
+        let payloads = [claudeQuestion((1...7).map { "Choice \($0)" }), claudeQuestion(["Yes", String(repeating: "n", count: 101)]),
+                        claudeQuestion(["Yes", String(repeating: "n", count: NotificationPayload.maxOpaqueId + 1)]),
+                        NotificationPayload.parse(long.userInfo)!, NotificationPayload.parse([NotificationPayload.key: dropped])!]
+        for payload in payloads {
+            XCTAssertEqual(ids(payload), ["OPEN"])
+            XCTAssertEqual(NotificationRules.category(payload, canControl: true), .open)
+            for button in ["ANSWER_0", "ANSWER_TEXT"] {
+                let computer = FakeComputer()
+                let result = await runner(computer).run(button, payload, typed: "Yes") { true }
+                XCTAssertEqual(result?.state, .openToAnswer, button)
+                XCTAssertEqual(computer.calls.count, 0)
+            }
+        }
+        var replaced = payloads[0]
+        replaced.result = .init(state: .openToAnswer)
+        XCTAssertEqual(NotificationText.alert(replaced).title, "Not sent")
+        XCTAssertEqual(ids(replaced), ["OPEN"])
+    }
+
+    func testAQuestionThatEndedIsTooLate() async {
+        for message in ["This question was already answered", "That question is no longer waiting for an answer", "The provider is no longer waiting for this answer"] {
+            let computer = FakeComputer()
+            computer.replies["conversation.read"] = asked(["Yes"])
+            computer.failures["session.answerQuestion"] = .refused(code: "", message: message)
+            let result = await runner(computer).run("ANSWER_0", claudeQuestion(["Yes"]), typed: nil) { true }
+            XCTAssertEqual(result?.state, .tooLate, message)
+        }
+    }
+
+    /// The notification carries a long request cut; it is still the same request.
+    func testALongRequestCanStillBeDenied() async {
+        let detail = String(repeating: "d", count: HiddenText.maxDetail + 500), label = String(repeating: "l", count: 900)
+        var payload = approval()
+        payload.label = label
+        payload.detail = detail
+        let computer = FakeComputer()
+        computer.replies["conversation.read"] = waiting(label: label, detail: detail)
+        let result = await runner(computer).run("DENY", NotificationPayload.parse(payload.userInfo)!, typed: nil) { true }
+        XCTAssertEqual(result?.state, .denied)
+    }
+
+    // MARK: Allow only with the request in front
+
+    func testAllowIsOnlyOfferedWhereTheAlertItselfShowsTheWholeRequest() {
+        var command = approval()
+        command.label = "Run a command"
+        command.summary = "Claude wants to run a command."
+        command.detail = "git push --force origin main\nrm -rf build"
+        XCTAssertEqual(NotificationRules.category(command, canControl: true), .approvalLow)
+        XCTAssertTrue(NotificationText.alert(command).body.contains(command.detail!))
+        var long = command
+        long.detail = String(repeating: "a", count: NotificationPayload.maxShownDetail + 1)
+        XCTAssertEqual(NotificationRules.category(long, canControl: true), .approval)
+        XCTAssertFalse(NotificationText.alert(long).body.contains("aaaa"))
+        var hidden = command
+        hidden.detail = "rm \u{202E}txt.exe"
+        XCTAssertTrue(NotificationText.alert(hidden).body.contains("<U+202E>"))
+        XCTAssertFalse(NotificationText.alert(approval(.high)).body.contains(detail))
     }
 
     // MARK: Where a tap goes

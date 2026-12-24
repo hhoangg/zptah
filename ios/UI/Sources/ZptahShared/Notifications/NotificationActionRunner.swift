@@ -8,6 +8,8 @@ public enum NotificationOutcome: String, Sendable {
     case notSent
     /// It may have arrived.
     case unknown
+    /// A button that does not fit what the notification carries: nothing was sent.
+    case openToAnswer
     case alreadyAnswered, tooLate, readOnly, remoteOff, needsComputer, signedOut, noAccess, failed
 
     public var title: String {
@@ -17,7 +19,7 @@ public enum NotificationOutcome: String, Sendable {
         case .paymentDenied: "Payment denied"
         case .answered: "Answer sent"
         case .replied: "Reply sent"
-        case .notSent: "Not sent"
+        case .notSent, .openToAnswer: "Not sent"
         case .unknown: "Not known if it arrived"
         case .alreadyAnswered: "Already answered"
         case .tooLate: "Too late"
@@ -70,7 +72,7 @@ public final class NotificationActionRunner {
     /// Another account, or none: nothing taken before is remembered.
     public func reset() { taken = [] }
 
-    /// `nil` when there is nothing to say: the button does not fit the payload, or the decision was already taken.
+    /// `nil` when there is nothing to say: the decision was already taken, or "Try again" has nothing to try again.
     /// `typed` is the text of a text button. `signedIn` says whether the account that was there at the tap still is.
     public func run(_ button: String, _ payload: NotificationPayload, typed: String?, signedIn: () -> Bool) async -> NotificationPayload.Result? {
         var button = button, typed = typed
@@ -79,7 +81,8 @@ public final class NotificationActionRunner {
             button = again
             typed = result.text
         }
-        guard let decision = Decision(button, payload, typed: typed) else { return nil }
+        // The notification is gone once a button was used, so a sending button never ends in silence.
+        guard let decision = Decision(button, payload, typed: typed) else { return button == NotificationButton.open ? nil : .init(state: .openToAnswer) }
         guard signedIn() else { return .init(state: .signedOut) }
         let key = [payload.desktopId, payload.conversationId, payload.requestId ?? "at:\(payload.at ?? 0)", decision.isReply ? "reply:\(typed ?? "")" : "answer"].joined(separator: "\u{0}")
         guard taken.insert(key).inserted else { return nil }
@@ -106,16 +109,15 @@ public final class NotificationActionRunner {
         var isReply: Bool { if case .reply = self { true } else { false } }
 
         init?(_ button: String, _ payload: NotificationPayload, typed: String?) {
-            guard payload.result == nil || button != NotificationButton.retry else { return nil }
             let text = (typed ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             switch (button, payload.kind) {
             case (NotificationButton.allow, .approval): self = .approval(allow: true)
             case (NotificationButton.deny, .approval): self = .approval(allow: false)
             case (NotificationButton.deny, .browser): self = .browserDeny
-            case (NotificationButton.answer, .question) where !text.isEmpty && payload.question?.allowCustom == true: self = .own(text)
+            case (NotificationButton.answer, .question) where !text.isEmpty && payload.question?.answerable == true && payload.question?.allowCustom == true: self = .own(text)
             case (NotificationButton.reply, .finished) where !text.isEmpty: self = .reply(text)
             case (_, .question):
-                guard let index = NotificationButton.option(button), payload.question?.options.indices.contains(index) == true else { return nil }
+                guard let index = NotificationButton.option(button), payload.question?.answerable == true, payload.question?.options.indices.contains(index) == true else { return nil }
                 self = .choice(index)
             default: return nil
             }
@@ -148,7 +150,10 @@ public final class NotificationActionRunner {
                 let waiting = (read["approvals"] as? [[String: Any]] ?? []).first { $0["requestId"] as? String == requestId }
                 guard let waiting else { return .alreadyAnswered }
                 // The computer reuses request ids: the words have to be the ones shown, for a Deny too.
-                if payload.content, payload.label != nil, waiting["label"] as? String != payload.label || waiting["detail"] as? String != payload.detail { return .alreadyAnswered }
+                // Both sides cut as the payload is, so that a long request is not taken for another one.
+                if payload.content, payload.label != nil,
+                   NotificationPayload.text(waiting["label"]) != NotificationPayload.text(payload.label)
+                    || NotificationPayload.text(waiting["detail"], HiddenText.maxDetail) != NotificationPayload.text(payload.detail, HiddenText.maxDetail) { return .alreadyAnswered }
                 if allow {
                     // What the computer says now decides, not only what the notification said.
                     guard ApprovalRequest.Risk.wire(waiting["risk"]) == .low, waiting["truncated"] as? Bool != true,
@@ -204,7 +209,9 @@ public final class NotificationActionRunner {
         switch error as? ActionFailure {
         case .noAccess?: return .noAccess
         case .signedOut?: return .signedOut
-        case .refused(let code, _)?:
+        case .refused(let code, let message)?:
+            // An ended question has no code, only these words (`mobile_answer_question`, `answer_question`).
+            if ["This question was already answered", "That question is no longer waiting for an answer", "The provider is no longer waiting for this answer"].contains(message) { return .tooLate }
             return switch code {
             case "needs_desktop": .needsComputer
             case "not_pending", "not_found": .tooLate

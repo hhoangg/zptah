@@ -39,7 +39,7 @@ public enum NotificationRules {
     /// A request without a risk level counts as high.
     public static func offersAllow(_ payload: NotificationPayload, canControl: Bool) -> Bool {
         payload.kind == .approval && canControl && payload.content && payload.risk == .low && !payload.isAboutMoney
-            && payload.requestId != nil && payload.showsAllOfIt
+            && payload.requestId != nil && payload.alertDetail != nil
     }
 
     public static func category(_ payload: NotificationPayload, canControl: Bool) -> NotificationCategory {
@@ -117,7 +117,8 @@ public enum NotificationText {
             case .high?: "High risk"
             default: "Approve"
             }
-            return (title, "\(payload.isAboutMoney ? "Payment" : prefix): \(what)")
+            let head = "\(payload.isAboutMoney ? "Payment" : prefix): \(what)"
+            return (title, payload.alertDetail.map { "\(head)\n\($0)" } ?? head)
         case .question: return (title, line(payload.question?.prompt) ?? "Has a question for you")
         case .finished: return (title, line(payload.text).map { "Finished. \($0)" } ?? "Finished")
         case .failed: return (title, line(payload.text).map { "Failed. \($0)" } ?? "Failed")
@@ -147,6 +148,7 @@ public enum NotificationText {
         case .readOnly: "Ask \(computer) for Control to answer."
         case .remoteOff: "Turn on Remote approvals on \(computer)."
         case .needsComputer: "Read it in zptah or allow it on \(computer). Nothing was sent."
+        case .openToAnswer: "This one cannot be answered from here. Open zptah to answer it."
         case .signedOut: "Sign in to answer from this phone."
         case .noAccess: "This phone has no access to \(computer). Nothing was sent."
         case .failed: result.text.map { HiddenText.plain(HiddenText.segments($0, max: 300)) } ?? "\(computer) did not take it."
