@@ -41,6 +41,8 @@ fi
 xcrun simctl ui "$sim" appearance dark
 # A new simulator covers the keyboard with a tip the first time.
 xcrun simctl spawn "$sim" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
+# A new simulator keeps the keyboard down once it has seen the Mac's keys.
+xcrun simctl spawn "$sim" defaults write com.apple.keyboard.preferences AutomaticMinimizationEnabled -bool false
 # The design draws the keyboard without the row of suggestions.
 xcrun simctl spawn "$sim" defaults write com.apple.keyboard.preferences KeyboardPrediction -bool false
 xcrun simctl status_bar "$sim" override --time 9:41 --dataNetwork 5g --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 80
