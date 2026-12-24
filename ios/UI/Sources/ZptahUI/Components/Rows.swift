@@ -234,15 +234,15 @@ struct ListRow: View {
             }
         } trailing: {
             HStack(spacing: 6) {
-                if let value { Text(value).type(.labelRegular, valueColor).lineLimit(1) }
-                if let pill { StatusPill(text: pill.text, style: pill.style) }
+                // A long one (a name, a title) gives way to the row instead of pushing it off the screen.
+                if let value { Text(value).type(.labelRegular, valueColor).lineLimit(1).fixedSize(horizontal: value.count <= 28, vertical: false) }
+                if let pill { StatusPill(text: pill.text, style: pill.style).fixedSize() }
                 switch trailing {
                 case .none: EmptyView()
                 case .chevron: Icon(.chevronRight, size: 18).foregroundStyle(Tone.faint)
                 case .check(let on): Icon(.check, size: 20).foregroundStyle(Tone.accent).opacity(on ? 1 : 0)
                 }
             }
-            .fixedSize()
         }
         .padding(.leading, 16)
         .padding(.vertical, 10)

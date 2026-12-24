@@ -61,8 +61,8 @@ public struct ZptahWidgetView: View {
         case .shown(let shown):
             let computer = shown.computer
             switch subject {
-            case .running: return computer.running == 0 ? DeepLinks.newSession : DeepLinks.sessions
-            case .needsYou, .overview: return DeepLinks.inbox
+            case .running: return computer.running == 0 ? DeepLinks.newSession(computer: computer.id) : DeepLinks.sessions(computer: computer.id)
+            case .needsYou, .overview: return DeepLinks.inbox(computer: computer.id)
             case .message: return chosen(computer, monos).first.map { DeepLinks.mono($0.id, computer: computer.id) } ?? DeepLinks.widgetSettings
             }
         }
@@ -342,7 +342,7 @@ public struct ZptahWidgetView: View {
         case .running:
             let rows = Array(running(computer).prefix(2))
             if rows.isEmpty, live {
-                noticeBody(Notice(icon: .moon, title: "Nothing is running", line: "Start one on \(computer.name).", button: ("New session", DeepLinks.newSession)), header: title)
+                noticeBody(Notice(icon: .moon, title: "Nothing is running", line: "Start one on \(computer.name).", button: ("New session", DeepLinks.newSession(computer: computer.id))), header: title)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     header(stale?.text ?? "\(computer.running) running on \(computer.name)", color: stale == nil ? Tone.muted : Tone.warning, trailing: stale?.trailing)
