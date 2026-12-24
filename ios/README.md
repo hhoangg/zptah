@@ -23,8 +23,9 @@ ios/
   scripts/       build-rust.sh, build-ipa.sh, test-core.sh, test-live.sh, test-swift.sh, test-app.sh, test-ui.sh,
                  screenshots.sh, build-icons.mjs
   AppTests/      tests of the app target itself with a link and a server the tests control, run by test-app.sh
-  Tests/         Swift tests of the app's pure logic, run by test-swift.sh: watch routing, cookie origin, opening and
-                 leaving a computer, device key and pins, command ids, joining earlier turns, mapping of real samples
+  Tests/         Swift tests of the app's pure logic, run by test-swift.sh: watch routing, cookie origin, the order of
+                 events when a computer is opened or left, the rules for the device key and the pins, account data,
+                 command ids, joining earlier turns, mapping of real samples
 ```
 
 ## Architecture
@@ -144,7 +145,7 @@ Ways forward (each is a separate, reviewed change):
   `webcredentials:zptah.app` (the default server, `https://zptah.app`, the Worker's `RP_ID`) and serve
   `apple-app-site-association` from the Worker listing
   `<TeamID>.app.zptah.ios`. Passkey sign-in then works exactly like the PWA, same RP ID.
-- **Sign-in handoff from the PWA** (planned PR 2, no paid program): the app opens the PWA in
+- **Sign-in handoff from the PWA** (not built, no paid program): the app opens the PWA in
   `ASWebAuthenticationSession`; after a normal passkey sign-in there, the Worker issues a one-time code bound
   to a PKCE challenge, returned through the session's `zptah://` callback, and the app exchanges it for its own
   session cookie. This adds a Worker route, so it gets its own security review.
@@ -284,6 +285,6 @@ unless asked for: `TEST_RUNNER_ZPTAH_NOTIFICATIONS=1` (and `TEST_RUNNER_ZPTAH_SH
   repeats them. The desktop reports no progress while a session moves to the cloud.
 - The app never says an instance is stopped, archived or not billing unless the computer reported it after the action.
   Until then it says "requested", reads again (about every 7 s for 150 s) and then says "not known, check again".
-- The terminal (part 4.5) is in the sample app only: opening one needs a passkey ticket, which the app cannot get.
+- The terminal is in the sample app only: opening one needs a passkey ticket, which the app cannot get.
 - The app only sends the methods in `core/src/methods.rs`; the desktop still enforces grants (read vs control),
   so a read-only device sees the composer and the answer buttons disabled and gets `read_only` if it tries.
