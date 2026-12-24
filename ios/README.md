@@ -176,8 +176,11 @@ says, no secrets. A widget only reads that and opens a page; it never answers.
   "Names and text" off no name is written at all.
 - The widgets change while the app runs and reads; with no push they cannot learn anything while it is closed.
 
-"Hide while locked" is one setting for widgets, notifications and Live Activities. "Names and text" off also keeps
-names out of Live Activities. "Show running sessions" off ends the Live Activities; only turns started on this phone
+"Hide while locked" is one setting for widgets and Live Activities. With it on, the Live Activity card on the lock
+screen names nothing and shows no question, because iOS redaction does not cover a Live Activity while access when
+locked is allowed. Notifications do not read it: iOS "Show Previews" decides whether their text shows on the lock
+screen. "Names and text" off also keeps names out of Live Activities, and both switches survive a sign-out. "Show
+running sessions" off ends the Live Activities; only turns started on this phone
 get one.
 
 Signing out and `clearAccount()` remove the ticket and everything in the app group, and redraw the widgets; the share
@@ -199,12 +202,18 @@ sheet then says to sign in.
 
 The buttons, decided in `NotificationRules` and checked again against the computer before anything is sent:
 
-- **Allow once** only for a session request of risk `low` that is shown whole, on a computer this phone may answer.
+- **Allow once** only for a session request of risk `low` whose whole text is in the alert itself (the held view may
+  be missing: the default IPA has no extensions), on a computer this phone may answer.
   No risk or an unknown one counts as high. Payments, bank, wallet and vault steps and a Mono's browser cards are
   Deny only. Signed out or read only, there is no button that answers.
 - Every button that sends needs the phone unlocked. It answers that request id on that computer, once. "Done" is said
   only after a definite answer; an unknown outcome is said as unknown, and nothing is retried on its own.
-- A single question offers its choices and, where it allows one, a typed answer. A finished session takes a reply.
+- A single question offers its choices and, where it allows one, a typed answer. One that cannot be carried whole
+  (too long, more than six choices) offers only Open. A finished session takes a reply.
+- Each decision has its own command id; only "Try again" repeats one. A button opens its own link beside the app's,
+  at most two at once.
+- A computer that forgot or revoked this phone leaves the widgets, the share sheet, Live Activities and the lock
+  screen. The phone learns it when it next connects to that computer.
 
 The **content extension** (`NotificationContent/`) only draws the held notification; it has no key and no link. A
 button is forwarded to the app, which answers with the core. The **widget extension** draws the Live Activity of a
