@@ -19,7 +19,7 @@ final class SampleNotifications: NSObject, ObservableObject, UNUserNotificationC
         var remoteApprovals: Bool { true }
         func mayAllow(_ approval: [String: Any]) -> Bool { true }
         func close() {}
-        func request(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
+        func request(_ method: String, _ params: [String: Any], command: String) async throws -> [String: Any] {
             guard method == "conversation.read" else { return [:] }
             var result: [String: Any] = [:]
             if let id = payload.requestId, let label = payload.label, let detail = payload.detail {

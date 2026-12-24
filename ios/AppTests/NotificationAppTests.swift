@@ -34,7 +34,7 @@ private final class StuckTickets: TicketStore, @unchecked Sendable {
     func read() throws -> ShareTicket? { held }
     func write(_ ticket: ShareTicket) throws { held = ticket }
     func remove() throws {
-        if stuck > 0 { stuck -= 1; throw TicketError(status: -25308) }
+        if stuck > 0 { stuck -= 1; throw URLError(.cannotRemoveFile) }
         held = nil
     }
 }

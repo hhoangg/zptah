@@ -420,7 +420,7 @@ final class NotificationTests: XCTestCase {
 
     private func asked(_ labels: [String]) -> [String: Any] {
         ["question": ["requestId": 7, "questions": [["id": prompt, "prompt": prompt, "allowCustom": true, "multiSelect": false,
-                                                     "options": labels.map { ["id": $0, "label": $0, "description": ""] }]]]]]
+                                                     "options": labels.map { ["id": $0, "label": $0, "description": ""] }]]]]
     }
 
     func testAClaudeQuestionKeepsEveryChoiceAndTheTypedAnswer() async {
