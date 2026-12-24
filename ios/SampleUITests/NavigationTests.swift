@@ -131,6 +131,23 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(kept.waitForExistence(timeout: 5))
     }
 
+    func testTheHeaderTakesTheNewNameAfterARename() {
+        launch("-screen", "sessions")
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Checkout copy'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        let actions = app.buttons["Session actions"].firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 5))
+        actions.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        tapAtRest(app.buttons["Rename"].firstMatch)
+        let name = app.textFields["Name"].firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        app.typeText(" two")
+        tapAtRest(app.buttons["Save"].firstMatch)
+        XCTAssertTrue(app.staticTexts["Checkout copy two"].firstMatch.waitForExistence(timeout: 5))
+    }
+
     /// A payment can be denied here and never allowed.
     func testDenyInTheInbox() {
         launch("-screen", "inbox")

@@ -130,6 +130,12 @@ public final class AppStore {
     /// The app keeps one for each computer, so switching computers loses no words.
     @ObservationIgnored public var shelf = WritingShelf()
 
+    /// The name of the chat now: the page was opened with a name that a rename since has made old.
+    public func title(of ref: ChatRef) -> String {
+        let now = ref.kind == .session ? sessions.first { $0.id == ref.id }?.title : mono(ref.id)?.name
+        return now.flatMap { $0.isEmpty ? nil : $0 } ?? ref.title
+    }
+
     /// A page of `ref`, with what was left unsent there.
     public func page(of ref: ChatRef) -> ChatStore { ChatStore(ref, writing: shelf.writing(ref)) }
     public let computerSettings = ComputerSettingsState()

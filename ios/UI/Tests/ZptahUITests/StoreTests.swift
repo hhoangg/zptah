@@ -110,6 +110,14 @@ final class AssetTests: XCTestCase {
 final class WritingTests: XCTestCase {
     private let ref = ChatRef(.mono, id: "m1", title: "Pixel")
 
+    func testAChatIsCalledWhatItIsCalledNow() {
+        let store = AppStore(computer: Computer(name: "Mac", status: .online, canControl: true))
+        let session = ChatRef(.session, id: "s1", title: "Old name")
+        XCTAssertEqual(store.title(of: session), "Old name", "not in the list yet")
+        store.sessions = [SessionSummary(id: "s1", title: "New name", project: "shop", place: "main", status: .idle, at: .now)]
+        XCTAssertEqual(store.title(of: session), "New name")
+    }
+
     func testWhatIsNotSentStaysForTheNextPageOfTheChat() {
         let store = AppStore(computer: Computer(name: "Mac", status: .online, canControl: true))
         let first = store.page(of: ref)

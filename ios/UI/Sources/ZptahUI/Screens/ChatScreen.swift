@@ -17,6 +17,8 @@ struct ChatScreen: View {
         _chat = State(initialValue: store.page(of: ref))
     }
 
+    private var title: String { store.title(of: chat.ref) }
+
     private var backgroundImage: UIImage? {
         guard acted == nil, chat.unavailable == nil, let session = store.sessions.first(where: { $0.chat == chat.ref }) else { return nil }
         return ChatBackgrounds.shared.image(session.project)
@@ -57,7 +59,7 @@ struct ChatScreen: View {
                             .padding(.top, chat.items.isEmpty ? 0 : 14)
                     }
                     if chat.ref.isChief, chat.unavailable == nil {
-                        ChiefChatCards(store: store, name: chat.ref.title).padding(.top, chat.items.isEmpty ? 0 : 10)
+                        ChiefChatCards(store: store, name: title).padding(.top, chat.items.isEmpty ? 0 : 10)
                     }
                     if chat.cloud != nil || chat.moveBack != nil || chat.moveAsked || chat.cloudGallery != nil {
                         CloudChatCards(store: store, chat: chat).padding(.top, chat.items.isEmpty ? 0 : 14)
@@ -105,7 +107,7 @@ struct ChatScreen: View {
             .defaultScrollAnchor(chat.opensAtTop ? .top : .bottom)
             .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .top, spacing: 0) {
-                PageHeader(title: chat.unavailable == nil ? chat.ref.title : "Session", subtitle: chat.unavailable == nil ? headerSubtitle : nil, action: detailsAction)
+                PageHeader(title: chat.unavailable == nil ? title : "Session", subtitle: chat.unavailable == nil ? headerSubtitle : nil, action: detailsAction)
                     .background { if acted == nil { HeaderFade() } }
                     .opacity(acted == nil ? 1 : 0.35)
             }
@@ -405,7 +407,7 @@ struct ChatScreen: View {
         if chat.armed == "draft" { return "Write a draft" }
         if chat.isWorking { return "Send a follow-up…" }
         if chat.ref.kind == .session { return "Send a follow-up" }
-        return "Message \(chat.ref.title.count > 18 ? "this Mono" : chat.ref.title)"
+        return "Message \(title.count > 18 ? "this Mono" : title)"
     }
 
     private var blocked: String? {
