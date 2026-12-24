@@ -105,9 +105,24 @@ final class LinkBackend: Backend {
             store.inbox = workspace.inbox
             store.loaded = true
         }
+        if let screen = model.pendingScreen {
+            model.pendingScreen = nil
+            show(screen)
+        }
         if let route = model.pendingRoute {
             model.pendingRoute = nil
             store.open(ChatRef(route.kind == "mono" ? .mono : .session, id: route.id, title: route.title))
+        }
+    }
+
+    private func show(_ screen: AppScreen) {
+        switch screen {
+        case .home: store.path = []; store.tab = .home
+        case .inbox: store.path = []; store.tab = .inbox
+        case .sessions: store.path = []; store.tab = .sessions
+        case .newSession: store.path = [.sessions(.new)]
+        case .widgetSettings: store.tab = .settings; store.path = [.preferences(.widgets)]
+        case .pair: store.path = []; store.tab = .settings
         }
     }
 

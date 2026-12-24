@@ -7,7 +7,7 @@ import PackageDescription
 //   ZptahSampleData  a `Backend` with invented data, for previews, screenshots and tests. Only the ZptahSample
 //                    app links it, and it does not compile in a release build.
 //   ZptahShared      what the app and its extensions share: the app group, the shared Keychain item, the share
-//                    sheet and the widgets. No Rust and no network.
+//                    sheet sends and what the widgets read. Foundation only: no views, no Rust, no network.
 let package = Package(
     name: "ZptahUI",
     platforms: [.iOS(.v17)],
@@ -18,10 +18,10 @@ let package = Package(
         .library(name: "ZptahShared", targets: ["ZptahShared"]),
     ],
     targets: [
-        .target(name: "ZptahUI", resources: [.process("Resources")]),
+        .target(name: "ZptahUI", dependencies: ["ZptahShared"], resources: [.process("Resources")]),
         .target(name: "ZptahWire", dependencies: ["ZptahUI"]),
-        .target(name: "ZptahSampleData", dependencies: ["ZptahUI"]),
-        .target(name: "ZptahShared", dependencies: ["ZptahUI"]),
+        .target(name: "ZptahSampleData", dependencies: ["ZptahUI", "ZptahShared"]),
+        .target(name: "ZptahShared"),
         .testTarget(name: "ZptahUITests", dependencies: ["ZptahUI", "ZptahWire", "ZptahSampleData", "ZptahShared"]),
     ]
 )

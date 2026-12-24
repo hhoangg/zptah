@@ -79,7 +79,7 @@ struct NotificationSettingsScreen: View {
                     RowDivider()
                 }
                 if settings.hasWidgets {
-                    Button { store.path.append(.upcoming("Widgets and Live Activity")) } label: { ListRow(icon: .bolt, title: "Widgets and Live Activity") }
+                    Button { store.path.append(.preferences(.widgets)) } label: { ListRow(icon: .bolt, title: "Widgets and Live Activity") }
                         .buttonStyle(RowButtonStyle())
                     RowDivider()
                 }

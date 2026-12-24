@@ -69,6 +69,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.zptah.ios
         PRODUCT_NAME: Zptah
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.0"
@@ -81,11 +82,19 @@ targets:
     platform: iOS
     sources:
       - Share
+      # The bindings of the core, as in the app (scripts/build-rust.sh).
+      - App/Generated
     dependencies:
       - package: ZptahUI
         product: ZptahUI
       - package: ZptahUI
+        product: ZptahWire
+      - package: ZptahUI
         product: ZptahShared
+      - framework: build/ZptahCore.xcframework
+        embed: false
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
     entitlements:
       path: Share/Share.entitlements
       properties:
