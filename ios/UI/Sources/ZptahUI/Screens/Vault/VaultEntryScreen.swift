@@ -107,7 +107,7 @@ struct VaultEntryScreen: View {
     /// button, which limits the clipboard.
     private func value(_ shown: VaultSecret?) -> some View {
         Group {
-            if let shown, captured {
+            if shown != nil, captured {
                 Text("Hidden while the screen is recorded or mirrored").type(.meta, Tone.muted)
             } else if let shown {
                 Text(shown.reveal()).type(.code).privacySensitive()
