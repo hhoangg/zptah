@@ -219,7 +219,18 @@ final class AppModel: ObservableObject {
     /// Removes everything of the account from this phone. The one way there: signing out, a session the server ended,
     /// and another user signing in all come here. A part that keeps something registers with `accountData`.
     /// The device key and the pinned computer keys stay, or signing out would be a way around the changed-key check.
+    /// What was typed and not sent, by computer. It stays while the account does.
+    private var shelves: [String: WritingShelf] = [:]
+
+    func shelf(_ desktopId: String) -> WritingShelf {
+        if let held = shelves[desktopId] { return held }
+        let new = WritingShelf()
+        shelves[desktopId] = new
+        return new
+    }
+
     func clearAccount() {
+        shelves = [:]
         accountTurn += 1
         disconnect()
         currentDesktop = nil
@@ -754,6 +765,7 @@ final class AppModel: ObservableObject {
 
     /// What this phone kept about a computer it forgets. Its pinned key stays on purpose.
     func forgetLocal(_ desktopId: String) {
+        shelves[desktopId] = nil
         if prefs.lastDesktopId == desktopId { prefs.lastDesktopId = nil }
         SessionDefault.write(SessionDefault(), for: desktopId)
     }

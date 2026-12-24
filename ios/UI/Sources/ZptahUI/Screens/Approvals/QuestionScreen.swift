@@ -12,7 +12,7 @@ struct QuestionScreen: View {
     init(store: AppStore, chat: ChatRef) {
         self.store = store
         chatRef = chat
-        _chat = State(initialValue: ChatStore(chat))
+        _chat = State(initialValue: store.page(of: chat))
     }
 
     private var request: QuestionRequest? {

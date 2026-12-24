@@ -114,6 +114,23 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 5))
     }
 
+    func testWordsNotSentStayWhenTheChatIsLeft() {
+        launch()
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Pixel, Needs you'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        let field = app.textFields.firstMatch.exists ? app.textFields.firstMatch : app.textViews.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        app.typeText("half a thought")
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.4))
+        edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.4)))
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        let kept = app.descendants(matching: .any).matching(NSPredicate(format: "value == 'half a thought'")).firstMatch
+        XCTAssertTrue(kept.waitForExistence(timeout: 5))
+    }
+
     /// A payment can be denied here and never allowed.
     func testDenyInTheInbox() {
         launch("-screen", "inbox")

@@ -14,7 +14,7 @@ struct ChatScreen: View {
 
     init(store: AppStore, ref: ChatRef) {
         self.store = store
-        _chat = State(initialValue: ChatStore(ref))
+        _chat = State(initialValue: store.page(of: ref))
     }
 
     private var backgroundImage: UIImage? {

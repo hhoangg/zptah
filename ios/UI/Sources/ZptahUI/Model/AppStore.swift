@@ -127,6 +127,11 @@ public final class AppStore {
     @ObservationIgnored public let project = ProjectState()
     /// Words a page put into a chat's message box ("Ask Pixel to fix it").
     public var drafts: [ChatRef: String] = [:]
+    /// The app keeps one for each computer, so switching computers loses no words.
+    @ObservationIgnored public var shelf = WritingShelf()
+
+    /// A page of `ref`, with what was left unsent there.
+    public func page(of ref: ChatRef) -> ChatStore { ChatStore(ref, writing: shelf.writing(ref)) }
     public let computerSettings = ComputerSettingsState()
     public let terminal = TerminalState()
     public let cloud = CloudPageState()
@@ -385,6 +390,36 @@ public final class AppStore {
     }
 }
 
+/// What the user has typed or picked for one chat and not sent. It outlives the page, so leaving a chat loses
+/// nothing, and a message still on its way is known to the page that is opened next.
+@MainActor
+@Observable
+public final class Writing {
+    var draft = ""
+    var replyTo: String?
+    var attachments: [ComposerAttachment] = []
+    var unsent: UnsentMessage?
+    var question: QuestionDraft?
+    var sending = false
+    public init() {}
+}
+
+/// The unsent words of every chat of one computer.
+@MainActor
+public final class WritingShelf {
+    private var chats: [ChatRef: Writing] = [:]
+    public init() {}
+
+    func writing(_ ref: ChatRef) -> Writing {
+        // The title of a chat can change while its words wait.
+        let key = ChatRef(ref.kind, id: ref.id, title: "")
+        if let held = chats[key] { return held }
+        let new = Writing()
+        chats[key] = new
+        return new
+    }
+}
+
 /// One open chat.
 @MainActor
 @Observable
@@ -405,14 +440,16 @@ public final class ChatStore: Identifiable {
     public enum Unavailable: Hashable, Sendable { case notAvailable, notSelected }
     /// Opens at the first message instead of the last one.
     public var opensAtTop = false
-    public var draft = ""
-    private(set) var sending = false
+    /// What the user has not sent yet; the same for every page of this chat.
+    let writing: Writing
+    public var draft: String { get { writing.draft } set { writing.draft = newValue } }
+    private(set) var sending: Bool { get { writing.sending } set { writing.sending = newValue } }
     public var sheet: ChatSheet?
     /// There are turns before the first one shown.
     public var hasOlder = false
     public var loadingOlder = false
     /// The message being replied to.
-    public var replyTo: String?
+    public var replyTo: String? { get { writing.replyTo } set { writing.replyTo = newValue } }
     /// Too many taps reached the computer at once; goes away by itself.
     public var throttled = false
     /// The latest message is further down although the list did not scroll there yet.
@@ -423,19 +460,19 @@ public final class ChatStore: Identifiable {
     public var reactions: [String: String] = [:]
 
     /// Where the user is in the pending question.
-    public var questionDraft: QuestionDraft?
+    public var questionDraft: QuestionDraft? { get { writing.question } set { writing.question = newValue } }
     /// The last answer to a question did not reach the computer.
     public var answerFailed = false
 
     /// Files waiting to go with the next message.
-    public var attachments: [ComposerAttachment] = []
+    public var attachments: [ComposerAttachment] { get { writing.attachments } set { writing.attachments = newValue } }
     /// What could not be added, until the next try.
     public var notices: [ComposerNotice] = []
     /// A short word about the last thing added ("Photo scaled to 2048 px").
     public var info: String?
     /// Held until the turn ends. No computer sends this yet.
     public var queued: [QueuedMessage] = []
-    public var unsent: UnsentMessage?
+    public var unsent: UnsentMessage? { get { writing.unsent } set { writing.unsent = newValue } }
     public var usageLimit: UsageLimit?
     /// The models, accounts and access modes of this chat; `nil` until the computer told.
     public var catalog: ModelCatalog?
@@ -460,7 +497,10 @@ public final class ChatStore: Identifiable {
     /// Opens the keyboard when the chat appears.
     public var wantsKeyboard = false
 
-    public init(_ ref: ChatRef) { self.ref = ref }
+    public init(_ ref: ChatRef, writing: Writing? = nil) {
+        self.ref = ref
+        self.writing = writing ?? Writing()
+    }
 
     public func add(_ files: [ComposerAttachment]) {
         let result = AttachmentRules.add(files, to: attachments)

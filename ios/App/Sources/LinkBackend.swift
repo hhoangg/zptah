@@ -40,6 +40,7 @@ final class LinkBackend: Backend {
         desktopId = model.currentDesktop?.id
         store = AppStore(computer: Computer(name: model.currentDesktop?.name ?? "Computer", status: .reconnecting, canControl: false))
         store.backend = self
+        if let desktopId { store.shelf = model.shelf(desktopId) }
         // `objectWillChange` fires before the change; one hop later the values are the new ones.
         model.objectWillChange
             .receive(on: DispatchQueue.main)
