@@ -322,6 +322,16 @@ public struct RemovalPlan: Equatable, Hashable, Sendable {
     }
 }
 
+/// What a Stop question knows about who shares the instance.
+public enum StopCheck: Equatable, Sendable {
+    /// Stop is off. `failure` is why the last read did not work.
+    case checking(failure: String? = nil)
+    /// The computer has just read all its instances.
+    case fresh
+    /// No fresh answer in time: Stop is allowed, and the question says it could not be checked.
+    case unchecked(failure: String? = nil)
+}
+
 public enum CloudSheet: Identifiable, Hashable, Sendable {
     case stop(CloudInstance)
     /// Stopping the instance of one chat, with its id when the chat knows it.
@@ -366,6 +376,9 @@ public enum CloudSheet: Identifiable, Hashable, Sendable {
     /// Goes up after every read, so that a page looks at the clock again.
     public var reads = 0
     public var pollEvery = Duration.seconds(7)
+    /// Before a Stop: how long a fresh answer is waited for, and how often it is asked for meanwhile.
+    public var stopLimit = Duration.seconds(20)
+    public var stopRetry = Duration.seconds(2)
 
     public init() {}
 

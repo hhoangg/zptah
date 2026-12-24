@@ -42,6 +42,8 @@ struct CloudInstancesScreen: View {
             }
         }
         .task(id: state.revision) { await store.followCloud() }
+        // What was read before the app went to the back may be old.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in state.revision += 1 }
     }
 
     @ViewBuilder private var problems: some View {

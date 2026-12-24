@@ -57,6 +57,47 @@ extension AppStore {
         }
     }
 
+    /// Reads until the computer answers from a finished read of its instances, or the limit passes: it answers from a
+    /// cache and loads behind, so one answer can be old or empty. `update` is told what is known.
+    public func checkBeforeStop(_ update: @escaping @MainActor (StopCheck) -> Void) async {
+        update(.checking())
+        var failure: String?
+        var done = false
+        var limit: Task<Void, Never>?
+        let reader = Task {
+            while !Task.isCancelled {
+                if await readCloud() {
+                    failure = nil
+                    if cloud.list?.loading != true {
+                        done = true
+                        update(.fresh)
+                        limit?.cancel()
+                        return
+                    }
+                } else if !Task.isCancelled {
+                    failure = cloud.listFailure
+                }
+                guard !Task.isCancelled else { return }
+                update(.checking(failure: failure))
+                try? await Task.sleep(for: cloud.stopRetry)
+            }
+        }
+        // Its own clock: a read that never comes back must not keep Stop off.
+        let clock = Task {
+            try? await Task.sleep(for: cloud.stopLimit)
+            guard !Task.isCancelled, !done else { return }
+            reader.cancel()
+            update(.unchecked(failure: failure))
+        }
+        limit = clock
+        await withTaskCancellationHandler {
+            await clock.value
+        } onCancel: {
+            reader.cancel()
+            clock.cancel()
+        }
+    }
+
     /// The person asks again about something that is past its time: what the computer says now is shown, whatever it is.
     public func checkCloudAgain(_ id: String) async {
         guard await readCloud() else { return }
@@ -69,9 +110,19 @@ extension AppStore {
     func archiveCloud(_ session: SessionSummary, stop: Bool) {
         guard canAnswerNow, let backend = sessionsBackend else { toast = "\(computer.name) cannot be changed from here now"; return }
         Task {
-            // Which instance it is, read before the session can go from the list.
-            await readCloud()
-            let id = cloud.list?.instances.first { $0.sessions.contains { $0.id == session.id } }?.id
+            // Which instance it is, read before the session can go from the list. The computer can answer before it
+            // has read them all.
+            let find = { self.cloud.list?.instances.first { $0.sessions.contains { $0.id == session.id } }?.id }
+            var id: String?
+            if stop {
+                let limit = ContinuousClock.now + cloud.stopLimit
+                repeat {
+                    let read = await readCloud()
+                    id = find()
+                    if id != nil || (read && cloud.list?.loading != true) || ContinuousClock.now >= limit { break }
+                    try? await Task.sleep(for: cloud.stopRetry)
+                } while true
+            }
             do {
                 try await backend.archive(session, stopInstance: stop)
             } catch let lost as SendRefused where lost.code == "timeout" {
@@ -88,7 +139,10 @@ extension AppStore {
             repeat {
                 try? await Task.sleep(for: cloud.pollEvery)
                 if let read = try? await backend.isListed(session) { listed = read }
-                if stop, await readCloud(), cloud.list?.instances.first(where: { $0.id == id })?.state == .stopped { stopped = true }
+                if stop, await readCloud() {
+                    id = id ?? find()
+                    if cloud.list?.instances.first(where: { $0.id == id })?.state == .stopped { stopped = true }
+                }
             } while !(listed == false && stopped) && clock() < end
             switch listed {
             case false?:

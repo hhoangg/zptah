@@ -16,6 +16,10 @@ struct CloudSheetView: View {
     @State private var kind: String?
     @State private var deleteToo = false
     @State private var loaded = false
+    /// What a Stop question knows, and for which sheet: another one starts over.
+    @State private var check: (sheet: String, value: StopCheck)?
+    /// Goes up when the app comes back: what was read before may be old.
+    @State private var returns = 0
 
     private var state: CloudPageState { store.cloud }
     private var name: String { store.computer.name }
@@ -40,15 +44,13 @@ struct CloudSheetView: View {
     var body: some View {
         switch sheet {
         case .stop(let instance):
-            stopQuestion(title: "Stop \(instance.name)?", session: nil, id: instance.id, instance: instance)
+            // The row it was opened with can be old: what the computer says now is shown.
+            let found = state.list?.instances.first { $0.id == instance.id } ?? instance
+            stopQuestion(title: "Stop \(instance.name)?", session: nil, id: instance.id, instance: found)
         case .stopSession(let session, let id):
             // Who shares the instance is read before anything is asked about it.
             let found = state.list?.instances.first { $0.id == id || $0.sessions.contains { $0.id == session } }
             stopQuestion(title: "Stop the instance?", session: session, id: found?.id ?? id, instance: found)
-                .task {
-                    await store.readCloud()
-                    loaded = true
-                }
         case .retry(let session):
             confirm(.play, Tone.accent, Tone.accentFill, "Retry the start?", "It starts the instance, which bills while it runs.") {
                 EmptyView()
@@ -186,26 +188,37 @@ struct CloudSheetView: View {
 
     /// `session` is set when the chat asked; `instance` is missing when it could not be read.
     private func stopQuestion(title: String, session: String?, id: String?, instance: CloudInstance?) -> some View {
-        let sessions = instance?.sessions ?? []
+        let known = check?.sheet == sheet.id ? check?.value ?? .checking() : .checking()
+        let checking = if case .checking = known { true } else { false }
+        // Nothing read before is shown as if it were true now.
+        let sessions = checking ? [] : instance?.sessions ?? []
         let shared = sessions.count > 1 ? "\(sessions.count) sessions share this instance. " : ""
         return confirm(.stop, Tone.warning, Tone.warningFill, title, "\(shared)Billing stops once it has stopped. Files stay, and sending a message wakes it again.") {
+            switch known {
+            case .checking(let failure):
+                if let failure {
+                    Banner(icon: .warning, title: "Could not check who shares it", subtitle: failure, style: .warning).padding(.top, 20)
+                }
+                HStack(spacing: 8) { Spinner(size: 16); Text("Checking who shares it").type(.meta, Tone.muted) }.padding(.top, 20)
+            case .unchecked(let failure):
+                Banner(icon: .warning, title: "Could not check who shares it", subtitle: [failure, "Other sessions may be working on it and be interrupted."].compactMap { $0 }.joined(separator: " "), style: .warning)
+                    .padding(.top, 20)
+            case .fresh:
+                if session != nil, instance == nil {
+                    Banner(icon: .warning, title: "Could not check who shares it", subtitle: "Other sessions may be working on it and be interrupted.", style: .warning)
+                        .padding(.top, 20)
+                }
+            }
             if !sessions.isEmpty {
                 facts {
                     ForEach(sessions) { session in
                         if session.id != sessions.first?.id { RowDivider() }
-                        ListRow(icon: .terminal, title: session.title, subtitle: session.busy ? "Busy, it will be interrupted" : "Not working now", trailing: .none)
+                        ListRow(icon: .terminal, title: session.title, subtitle: session.busy ? "Busy, it will be interrupted" : known == .fresh ? "Not working now" : "Not known if it is working", trailing: .none)
                     }
-                }
-            } else if session != nil, instance == nil {
-                if loaded {
-                    Banner(icon: .warning, title: "Could not check who shares it", subtitle: "Other sessions may be working on it and be interrupted.", style: .warning)
-                        .padding(.top, 20)
-                } else {
-                    HStack(spacing: 8) { Spinner(size: 16); Text("Checking who shares it").type(.meta, Tone.muted) }.padding(.top, 20)
                 }
             }
         } buttons: {
-            button("Stop instance", .destructive, disabled: session != nil && instance == nil && !loaded) {
+            button("Stop instance", .destructive, disabled: checking) {
                 store.cloudChange { backend in
                     let warning = try await store.asked(.stop, id) {
                         if let instance { try await backend.stop(instance: instance) } else { try await backend.stop(session: session ?? "") }
@@ -216,6 +229,12 @@ struct CloudSheetView: View {
             }
             button("Keep it running", .secondary, action: close)
         }
+        .task(id: "\(sheet.id) \(returns)") {
+            let asked = sheet.id
+            check = (asked, .checking())
+            await store.checkBeforeStop { check = (asked, $0) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in returns += 1 }
     }
 
     private func facts<Rows: View>(@ViewBuilder _ rows: () -> Rows) -> some View {
