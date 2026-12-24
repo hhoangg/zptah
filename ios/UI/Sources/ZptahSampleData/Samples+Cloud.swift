@@ -7,6 +7,9 @@ extension SampleBackend: CloudBackend {
     public var canMoveSessions: Bool { true }
     public var canWithdrawMove: Bool { true }
 
+    /// For the UI tests: nothing starts or stops, so the page reads once and then only when something asks it to.
+    public func sampleCloudHoldsStill() { sampleCloud.instances.removeAll(where: \.moving) }
+
     public func cloudInstances() async throws -> CloudList {
         cloudReads += 1
         if sampleCloudTakes != .zero { try await Task.sleep(for: sampleCloudTakes) }
