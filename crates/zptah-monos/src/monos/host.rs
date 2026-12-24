@@ -1461,8 +1461,18 @@ impl Monos {
                         Ok(prompt) => {
                             let sent_text = prompt.clone();
                             let mut follow_up = None;
+                            // Checked above against the owner's confirmation.
+                            let confirmed = bound
+                                .as_deref()
+                                .is_some_and(|id| self.chief_sends_confirmed_text(id, &prompt));
                             if must_wait {
-                                match view.update(cx, |v, cx| v.chief_queue(prompt, cx)) {
+                                match view.update(cx, |v, cx| {
+                                    if confirmed {
+                                        v.as_person(cx, |v, cx| v.chief_queue(prompt, cx))
+                                    } else {
+                                        v.chief_queue(prompt, cx)
+                                    }
+                                }) {
                                     Ok(id) => follow_up = Some(id),
                                     Err(e) => {
                                         self.finish_bound(call, bound.as_deref(), &mono.id, e, cx);
@@ -1470,8 +1480,15 @@ impl Monos {
                                     }
                                 }
                             } else {
+                                let draft = action == "sessions.draft";
                                 let sent = view.update(cx, |v, cx| {
-                                    v.mono_external_send(prompt, action == "sessions.draft", cx)
+                                    if confirmed {
+                                        v.as_person(cx, |v, cx| {
+                                            v.mono_external_send(prompt, draft, cx)
+                                        })
+                                    } else {
+                                        v.mono_external_send(prompt, draft, cx)
+                                    }
                                 });
                                 if let Err(e) = sent {
                                     self.finish_bound(call, bound.as_deref(), &mono.id, e, cx);

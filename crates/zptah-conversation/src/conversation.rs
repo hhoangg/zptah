@@ -302,6 +302,11 @@ pub struct Conversation {
     /// workflow or app API send reaches the same code with this false, and may not resume a
     /// Docker sandbox.
     pub(super) user_send: bool,
+    /// True while the code running comes from a person's own action (a typed send, a click,
+    /// here or on a paired device): the turn it starts, and the message it queues, are
+    /// `attended` (see `Settings::attended`). Everything else leaves it false. Set it with
+    /// [`Self::attending`]; a deferred action keeps the value it was deferred with.
+    pub(super) attended: bool,
     /// True while a remote device's send runs without the consent to wake the instance
     /// (`mobile_submit`): the send never reconnects a cloud workspace by itself.
     pub(super) mobile_no_wake: bool,
@@ -323,6 +328,9 @@ pub struct Conversation {
     /// For each run that started: whether its settings said `automated` and `automatic_resume`.
     #[cfg(any(test, feature = "test-support"))]
     pub(super) launched_marks: Vec<(bool, bool)>,
+    /// For each prompt in `launched`: whether it was a person's (`Settings::attended`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) launched_attended: Vec<bool>,
     notification_cancelled: bool,
     /// How many turns have finished in this conversation (a workflow run tells a turn that ran
     /// from a conversation that is only idle).
@@ -697,14 +705,14 @@ impl Conversation {
         let submission = cx.subscribe(&input, |this, _, _: &input::Submitted, cx| {
             this.note_user_input();
             this.user_send = true;
-            this.send(cx);
+            this.attending(true, cx, |this, cx| this.send(cx));
             this.user_send = false;
         });
         let alternate_submission =
             cx.subscribe(&input, |this, _, _: &input::AlternateSubmitted, cx| {
                 this.note_user_input();
                 this.user_send = true;
-                this.send_follow_up(true, cx);
+                this.attending(true, cx, |this, cx| this.send_follow_up(true, cx));
                 this.user_send = false;
             });
         let review =
@@ -840,6 +848,7 @@ impl Conversation {
             stopping: false,
             cloud_locked: false,
             user_send: false,
+            attended: false,
             mobile_no_wake: false,
             wake_send: None,
             mobile_no_wake_ids: Default::default(),
@@ -852,6 +861,8 @@ impl Conversation {
             launched_no_wake: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
             launched_marks: Vec::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            launched_attended: Vec::new(),
             notification_cancelled: false,
             turns_done: 0,
             last_turn: None,
@@ -1219,6 +1230,18 @@ impl Conversation {
         }
         self.cloud_locked || self.auto_stopping
     }
+    /// Runs `action` as a person's own (`attended`) or not.
+    pub(super) fn attending<R>(
+        &mut self,
+        attended: bool,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&mut Self, &mut Context<Self>) -> R,
+    ) -> R {
+        let outer = std::mem::replace(&mut self.attended, attended);
+        let result = action(self, cx);
+        self.attended = outer;
+        result
+    }
     fn send(&mut self, cx: &mut Context<Self>) {
         self.send_follow_up(false, cx);
     }
@@ -1430,6 +1453,8 @@ impl Conversation {
         #[cfg(any(test, feature = "test-support"))]
         self.launched.push(prompt.clone());
         #[cfg(any(test, feature = "test-support"))]
+        self.launched_attended.push(self.attended);
+        #[cfg(any(test, feature = "test-support"))]
         if self.hold_launches {
             return;
         }
@@ -1541,6 +1566,7 @@ impl Conversation {
         // These two belong to this run only (taken at the top): they never stick to the
         // conversation and reach the next message the user types.
         (settings.automated, settings.automatic_resume) = marks;
+        settings.attended = self.attended;
         if let Some(model) = self.model_info() {
             for control in &model.controls {
                 settings
@@ -1981,6 +2007,16 @@ impl Conversation {
         prompt: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        // Text handed in by Slack, a schedule, a workflow, an agent or the app itself.
+        self.transfer(settings, prompt, false, cx);
+    }
+    pub(super) fn transfer(
+        &mut self,
+        settings: Settings,
+        prompt: Option<String>,
+        attended: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.editing_last_turn.pending() {
             self.defer_edit_transfer(settings, prompt, cx);
             return;
@@ -2002,7 +2038,7 @@ impl Conversation {
                             this.install_transfer(settings, None, cx);
                             this.enqueue_restored_prompt(prompt, cx);
                         }
-                        prompt => this.install_transfer(settings, prompt, cx),
+                        prompt => this.transfer(settings, prompt, attended, cx),
                     }
                 },
                 cx,
@@ -2019,7 +2055,7 @@ impl Conversation {
         self.refresh_git(cx);
         if let Some(prompt) = prompt {
             self.input.update(cx, |i, cx| i.set_text(prompt, cx));
-            self.send(cx);
+            self.attending(attended, cx, |this, cx| this.send(cx));
         } else {
             cx.notify();
         }
@@ -2045,7 +2081,10 @@ impl Conversation {
             }
             ResponseRequest::QuoteSelection { text } => self.mono_quote(text, window, cx),
             ResponseRequest::EditLastTurn { turn } => self.begin_edit_last_turn(*turn, window, cx),
-            ResponseRequest::Draft { send } => self.draft_action(*send, cx),
+            ResponseRequest::Draft { send } => {
+                let send = *send;
+                self.attending(true, cx, |this, cx| this.draft_action(send, cx))
+            }
             ResponseRequest::SaveNote {
                 turn,
                 text,
@@ -2251,6 +2290,7 @@ impl Conversation {
         let work = cx
             .background_executor()
             .spawn(async move { monocode_core::git::create_worktree(Path::new(&cwd), &base, id) });
+        let attended = self.attended;
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -2262,7 +2302,7 @@ impl Conversation {
                         this.save_settings(cx);
                         this.refresh_git(cx);
                         if this.follow_ups.state.messages.is_empty() {
-                            this.send(cx);
+                            this.attending(attended, cx, |this, cx| this.send(cx));
                         } else {
                             this.pump_follow_ups(cx);
                         }
@@ -2489,7 +2529,11 @@ impl Conversation {
             eprintln!("native settings session={} action={id}", self.summary.id);
         }
         if let Some(mode) = id.strip_prefix("access:") {
-            self.settings.access = AccessMode::from_id(mode);
+            let access = AccessMode::from_id(mode);
+            if access != self.settings.access {
+                monocode_core::provider::forget_session_grants(self.summary.id);
+            }
+            self.settings.access = access;
             remember_access(self.settings.access, cx);
         } else if let Some(effort) = id.strip_prefix("effort:") {
             self.set_effort_choice(effort, cx);
@@ -3912,7 +3956,7 @@ impl Conversation {
                     this.note_user_input();
                     this.user_send = true;
                     this.resume_click = true;
-                    this.send_follow_up(alternate, cx);
+                    this.attending(true, cx, |this, cx| this.send_follow_up(alternate, cx));
                     this.resume_click = false;
                     this.user_send = false;
                 }

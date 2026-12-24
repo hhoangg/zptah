@@ -9,7 +9,9 @@ pub(super) struct ChatState {
     pub(super) delivered: std::collections::HashSet<String>,
     pub(super) sending: Option<String>,
     pub(super) failed: Vec<(String, String)>,
-    pub(super) external: Option<(String, bool)>,
+    /// A prompt waiting for the history: its text, whether it is only a draft, and whether it
+    /// is the owner's (`attended`).
+    pub(super) external: Option<(String, bool, bool)>,
     /// ModelPicker with `hideSettings`: the model list opens on its own.
     pub(super) models: Option<(Entity<ModelList>, Vec<Subscription>)>,
     /// The setting pills' anchors, by `ComposerMenu::Setting` index.
@@ -122,7 +124,7 @@ impl Conversation {
         {
             return Err("Session is busy or has an unsent draft".into());
         }
-        self.mono_ui.external = Some((prompt, draft));
+        self.mono_ui.external = Some((prompt, draft, self.attended));
         if self.history_ready() {
             self.mono_flush_external(cx);
         } else {
@@ -211,6 +213,21 @@ impl Conversation {
     #[cfg(any(test, feature = "test-support"))]
     pub fn test_pause_queue(&mut self) {
         self.follow_ups.state.paused = true;
+    }
+    /// For each run that started, whether it counted as a person's.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_launched_attended(&self) -> Vec<bool> {
+        self.launched_attended.clone()
+    }
+    /// For each queued message, whether it counts as a person's.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_queued_attended(&self) -> Vec<bool> {
+        self.follow_ups
+            .state
+            .messages
+            .iter()
+            .map(|m| m.attended)
+            .collect()
     }
     /// The ids waiting in the follow-up queue.
     #[cfg(any(test, feature = "test-support"))]
@@ -340,6 +357,17 @@ impl Conversation {
         }
         corrected
     }
+    /// Runs `send` as a person's own action in the app: a click that sends, or the Send on a
+    /// Chief command, whose words the owner has just confirmed. Only the code that saw the
+    /// click (or checked the confirmation) may call this: what a text says about itself does
+    /// not count.
+    pub fn as_person<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        send: impl FnOnce(&mut Self, &mut Context<Self>) -> R,
+    ) -> R {
+        self.attending(true, cx, send)
+    }
     /// A command the app puts into the session on the owner's behalf (a Chief command): the
     /// message is queued behind what the session is doing, and the owner's composer text,
     /// attachments and saved draft stay as they are. Returns the queued message's id.
@@ -422,11 +450,11 @@ impl Conversation {
         if !self.history_ready() || self.stopping {
             return;
         }
-        if let Some((prompt, draft)) = self.mono_ui.external.take() {
+        if let Some((prompt, draft, attended)) = self.mono_ui.external.take() {
             if draft {
                 self.input.update(cx, |i, cx| i.set_text(prompt, cx));
             } else {
-                self.install_transfer(self.settings.clone(), Some(prompt), cx);
+                self.transfer(self.settings.clone(), Some(prompt), attended, cx);
             }
         }
     }
@@ -621,6 +649,7 @@ impl Conversation {
                 prepared_prompt: (prepared != message.text).then_some(prepared),
                 attachments: message.attachments.iter().map(PathBuf::from).collect(),
                 steer: true,
+                attended: !message.internal,
                 ..Default::default()
             };
             if self.controls.as_ref().is_some_and(|controls| {
@@ -651,7 +680,10 @@ impl Conversation {
         self.settings.mono_sent_at = message.sent_at;
         self.settings.internal_message = message.internal;
         self.settings.attachments = message.attachments.iter().map(PathBuf::from).collect();
-        self.launch_prompt(message.text.clone(), cx);
+        // The app's own messages (Slack, habits, peers, reports) are the internal ones.
+        self.attending(!message.internal, cx, |this, cx| {
+            this.launch_prompt(message.text.clone(), cx)
+        });
         true
     }
     pub fn mono_rows<'a>(&self, cx: &'a App) -> &'a [monocode_core::transcript::Row] {

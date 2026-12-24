@@ -484,6 +484,48 @@ fn a_command_the_owner_removes_from_the_queue_fails(cx: &mut TestAppContext) {
     );
 }
 
+/// The owner's confirmation makes the command the owner's: it may use what was allowed for the
+/// session. A Mono's own context around the text does not get that.
+#[gpui::test]
+fn only_the_confirmed_words_count_as_the_owners(cx: &mut TestAppContext) {
+    let w = world(cx, "claude");
+    let view = session_view(&w, w.free, cx);
+    view.update(cx, |v, cx| v.load(cx));
+    cx.run_until_parked();
+    let id = propose(&w, w.free, None, cx).unwrap()["proposalId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    confirm(&w, &id, cx).unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(view.read(cx).test_launched_attended(), [true]));
+
+    set_busy(&w, w.free, true, cx);
+    let id = propose(&w, w.free, None, cx).unwrap()["proposalId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    confirm(&w, &id, cx).unwrap();
+    cx.update(|cx| assert_eq!(view.read(cx).test_queued_attended(), [true]));
+}
+
+#[gpui::test]
+fn a_relayed_command_is_the_owners_only_word_for_word(cx: &mut TestAppContext) {
+    for (prompt, owners) in [
+        (TEXT.to_owned(), true),
+        (format!("Context from the Mono.\n{TEXT}"), false),
+    ] {
+        let w = world(cx, "claude");
+        let view = session_view(&w, w.owned, cx);
+        view.update(cx, |v, cx| v.load(cx));
+        cx.run_until_parked();
+        set_busy(&w, w.owned, true, cx);
+        let (id, _) = confirmed(&w, cx);
+        bound_send(&w, w.mono_chat, w.owned, &prompt, &id, cx).unwrap();
+        cx.update(|cx| assert_eq!(view.read(cx).test_queued_attended(), [owners]));
+    }
+}
+
 // ---- The Mono's bound send ----
 
 #[gpui::test]

@@ -291,6 +291,7 @@ impl Conversation {
                 )),
             }
         });
+        let attended = self.attended;
         cx.spawn(async move |this,cx| {
             let result: Result<(EditSnapshot,String),String> = work.await;
             let _ = this.update(cx,|this,cx| {
@@ -309,7 +310,7 @@ impl Conversation {
                             // Normal submit still owns mode commands, attachments,
                             // account checks, durable acceptance and failure recovery.
                             this.editing_last_turn.resending = true;
-                            this.send(cx);
+                            this.attending(attended, cx, |this, cx| this.send(cx));
                             this.editing_last_turn.resending = false;
                         } else {
                             // Programmatic composer updates can bypass read-only.
