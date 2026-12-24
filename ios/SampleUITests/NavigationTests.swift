@@ -209,4 +209,14 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(title("Open this link?").waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'elsewhere.example'")).firstMatch.exists)
     }
+
+    func testThePullRequestLinkShowsItsAddressFirst() {
+        launch("-screen", "s70")
+        let open = app.buttons["Open pull request on the web"]
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.tap()
+        XCTAssertTrue(title("Open this link?").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'git.example'")).firstMatch.exists)
+        XCTAssertEqual(app.state, .runningForeground)
+    }
 }

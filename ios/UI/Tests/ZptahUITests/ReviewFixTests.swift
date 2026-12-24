@@ -223,4 +223,23 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertEqual(store.project.message, "mine")
         XCTAssertNil(store.project.problem)
     }
+
+    /// M13: a walk over the folders of a project that is closed by now reads nothing into the open one.
+    func testAFolderOfAClosedProjectIsNotRead() async {
+        let store = sample().store
+        var other = Samples.storefront
+        other.projectId = "other"
+        store.project.open(other)
+        await store.loadFolder(Samples.storefront, "src")
+        XCTAssertNil(store.project.folders["src"])
+    }
+
+    // MARK: Shared copies (M12)
+
+    func testASharedCopyIsGoneOnceItIsRemoved() throws {
+        let url = try XCTUnwrap(ShareFile.url(name: "notes.txt", data: Data("words".utf8)))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        ShareFile.remove(url)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
 }
