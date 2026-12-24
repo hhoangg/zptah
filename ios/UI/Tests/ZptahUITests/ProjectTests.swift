@@ -53,6 +53,9 @@ final class ProjectTests: XCTestCase {
         XCTAssertEqual(Wire.gitActionParams(ref, .pullRequest)["action"] as? String, "pr")
         XCTAssertEqual(GitFailure.from(code: "forbidden", message: ""), .pushOff)
         XCTAssertEqual(GitFailure.from(code: "", message: "fatal: not a git repository"), .notRepository)
+        XCTAssertEqual(GitFailure.from(code: "repository_changed", message: "any words"), .moved)
+        XCTAssertEqual(GitFailure.from(code: "", message: "The repository changed: it is on another commit now."), .moved)
+        XCTAssertEqual(GitFailure.from(code: "git", message: "The repository changed, a hook said."), .other("The repository changed, a hook said."))
     }
 
     func testAnEmptyMessageIsNotSent() async {

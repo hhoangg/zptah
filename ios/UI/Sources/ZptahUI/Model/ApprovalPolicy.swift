@@ -11,8 +11,9 @@ public enum ApprovalPolicy {
         // The computer refuses Allow from a phone, for example when the whole request could not be sent.
         if request.desktopOnly || request.isCut || request.needsDesktop { return [.deny] }
         var answers: [Answer] = [.deny, .allowOnce]
-        // File edits of low risk only; a request without a risk level counts as high.
-        if supportsAlwaysAllow, request.kind == .editFiles, request.risk == .low { answers.append(.allowForSession) }
+        // File edits only, and only where the computer offers it. Never decided by the risk level: that describes this
+        // one request, and this answer covers later ones.
+        if supportsAlwaysAllow, request.canRemember, request.kind == .editFiles { answers.append(.allowForSession) }
         return answers
     }
 
@@ -21,12 +22,12 @@ public enum ApprovalPolicy {
     }
 
     /// A browser card follows the computer's `answerable`; money, bank, wallet and vault cards are Deny only whatever
-    /// it says. "Allow in this conversation" lasts, so like Always allow it needs a risk the computer called low.
+    /// it says. "Allow in this conversation" is there when the computer offers it on the card, whatever the risk level.
     public static func answers(for card: BrowserApproval, canControl: Bool, remoteApprovals: Bool) -> [BrowserAnswer] {
         guard canControl, remoteApprovals else { return [] }
         if !card.answerable || card.isCut || card.needsDesktop || card.isAboutMoney { return [.deny] }
         var answers: [BrowserAnswer] = [.deny, .allowOnce]
-        if card.allowConversation != nil, card.risk == .low { answers.append(.allowConversation) }
+        if card.allowConversation != nil { answers.append(.allowConversation) }
         return answers
     }
 

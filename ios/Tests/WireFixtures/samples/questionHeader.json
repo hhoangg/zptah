@@ -1,0 +1,80 @@
+{
+ "busy": true,
+ "older": false,
+ "order": [
+  "t0",
+  "t4",
+  "t10",
+  "t12",
+  "t16",
+  "t20",
+  "t24",
+  "t28"
+ ],
+ "question": {
+  "questions": [
+   {
+    "allowCustom": true,
+    "header": "Color",
+    "id": "Which color should the button have?",
+    "multiSelect": false,
+    "options": [
+     {
+      "description": "Like the logo",
+      "id": "Green",
+      "label": "Green"
+     },
+     {
+      "description": "Like the links",
+      "id": "Blue",
+      "label": "Blue"
+     }
+    ],
+    "prompt": "Which color should the button have?"
+   },
+   {
+    "allowCustom": true,
+    "header": "Pages",
+    "id": "Which pages need it?",
+    "multiSelect": true,
+    "options": [
+     {
+      "id": "Home",
+      "label": "Home"
+     },
+     {
+      "id": "Pricing",
+      "label": "Pricing"
+     }
+    ],
+    "prompt": "Which pages need it?"
+   }
+  ],
+  "requestId": 2594432298010891,
+  "title": "The agent has a question"
+ },
+ "turns": [
+  {
+   "id": "t28",
+   "items": [
+    {
+     "at": 1799999915000,
+     "id": "r28",
+     "text": "Ask me [question]",
+     "type": "user"
+    },
+    {
+     "entries": [],
+     "harness": "claude",
+     "id": "t28:header",
+     "live": true,
+     "model": "claude-test",
+     "startedAt": 1799999915000,
+     "type": "header",
+     "waiting": "Waiting for answers"
+    }
+   ]
+  }
+ ],
+ "usageLimit": null
+}

@@ -105,3 +105,32 @@ final class AssetTests: XCTestCase {
         for bad in ["f4bf25", "#f4bf2", "#zzzzzz", "", "#f4bf25ff"] { XCTAssertNil(Color(hexString: bad), bad) }
     }
 }
+
+@MainActor
+final class WritingTests: XCTestCase {
+    private let ref = ChatRef(.mono, id: "m1", title: "Pixel")
+
+    func testAChatIsCalledWhatItIsCalledNow() {
+        let store = AppStore(computer: Computer(name: "Mac", status: .online, canControl: true))
+        let session = ChatRef(.session, id: "s1", title: "Old name")
+        XCTAssertEqual(store.title(of: session), "Old name", "not in the list yet")
+        store.sessions = [SessionSummary(id: "s1", title: "New name", project: "shop", place: "main", status: .idle, at: .now)]
+        XCTAssertEqual(store.title(of: session), "New name")
+    }
+
+    func testWhatIsNotSentStaysForTheNextPageOfTheChat() {
+        let store = AppStore(computer: Computer(name: "Mac", status: .online, canControl: true))
+        let first = store.page(of: ref)
+        first.draft = "half a thought"
+        first.replyTo = "that"
+        first.attachments = [ComposerAttachment(id: "a", name: "note.txt", mimeType: "text/plain", data: Data("x".utf8))]
+        first.questionDraft = QuestionDraft(requestId: "q1")
+        let again = store.page(of: ChatRef(.mono, id: "m1", title: "Renamed"))
+        XCTAssertNotEqual(again.id, first.id)
+        XCTAssertEqual(again.draft, "half a thought")
+        XCTAssertEqual(again.replyTo, "that")
+        XCTAssertEqual(again.attachments.map(\.id), ["a"])
+        XCTAssertEqual(again.questionDraft?.requestId, "q1")
+        XCTAssertEqual(store.page(of: ChatRef(.session, id: "m1", title: "Pixel")).draft, "", "another chat")
+    }
+}

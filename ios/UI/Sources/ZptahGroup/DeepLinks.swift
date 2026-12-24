@@ -12,6 +12,10 @@ public enum DeepLinks {
     public static let inbox = link("inbox")
     public static let sessions = link("sessions")
     public static let newSession = link("new-session")
+    /// The same places on one computer, for a widget that shows it.
+    public static func inbox(computer: String) -> URL { link("inbox", nil, computer) }
+    public static func sessions(computer: String) -> URL { link("sessions", nil, computer) }
+    public static func newSession(computer: String) -> URL { link("new-session", nil, computer) }
     public static let widgetSettings = link("widget-settings")
     public static let pair = link("pair")
 

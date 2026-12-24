@@ -71,10 +71,19 @@ if let question = (object("question")["question"] as? [String: Any]).flatMap(Que
     check(question.questions.map(\.multiSelect) == [false, true] && question.questions.allSatisfy(\.allowCustom), "one choice, then several")
     check(question.questions.first?.options.map(\.label) == ["Green", "Blue"], "options in order")
     check(question.questions.first?.options.first?.detail == "Like the logo", "and what each one means")
-    // The desktop leaves the header out (crates/zptah-conversation/src/conversation/mobile.rs).
-    check(question.questions.allSatisfy { $0.header == nil }, "no header yet")
+    // The desktop these samples are from leaves the header out (hhoangg/zptah#348 adds it).
+    check(question.questions.allSatisfy { $0.header == nil }, "no header from this computer")
     check(question.questions.allSatisfy { !$0.id.isEmpty && !$0.prompt.isEmpty }, "ids and prompts")
 } else { check(false, "the question was not read") }
+
+// What a desktop with hhoangg/zptah#347 and #348 adds. The samples above are from one without them.
+let lowList = object("approvalLow")["approvals"] as? [[String: Any]] ?? []
+check(ApprovalRequest.Risk.wire(lowList.first?["risk"]) == .low, "an ordinary file edit is low")
+if let question = (object("questionHeader")["question"] as? [String: Any]).flatMap(QuestionPrompt.init) {
+    check(question.questions.map(\.header) == ["Color", "Pages"], "the headers of the questions")
+} else { check(false, "the question with headers was not read") }
+let headStatus = Wire.gitStatus(object("gitHead"))
+check(!headStatus.detached && headStatus.head?.count == 40 && headStatus.expectation?.branch == "main", "the commit a confirm screen names: \(headStatus)")
 
 // A Mono's chat names who speaks
 let speaker = workspace.monos.first

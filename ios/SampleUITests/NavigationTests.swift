@@ -114,6 +114,58 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 5))
     }
 
+    func testWordsNotSentStayWhenTheChatIsLeft() {
+        launch()
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Pixel, Needs you'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        let field = app.textFields.firstMatch.exists ? app.textFields.firstMatch : app.textViews.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        app.typeText("half a thought")
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.4))
+        edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.4)))
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        let kept = app.descendants(matching: .any).matching(NSPredicate(format: "value == 'half a thought'")).firstMatch
+        XCTAssertTrue(kept.waitForExistence(timeout: 5))
+    }
+
+    func testTheHeaderTakesTheNewNameAfterARename() {
+        launch("-screen", "sessions")
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Checkout copy'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        let actions = app.buttons["Session actions"].firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 5))
+        actions.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        tapAtRest(app.buttons["Rename"].firstMatch)
+        let name = app.textFields["Name"].firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        app.typeText(" two")
+        tapAtRest(app.buttons["Save"].firstMatch)
+        XCTAssertTrue(app.staticTexts["Checkout copy two"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    func testOnesOwnAnswerCanBeTypedOnTheQuestionPage() {
+        launch("-screen", "inbox")
+        let question = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Which login flow'")).firstMatch
+        XCTAssertTrue(question.waitForExistence(timeout: 5))
+        app.swipeUp()
+        question.tap()
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Your own answer'")).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1)
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "the keyboard is up")
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "and stays up")
+        app.typeText("only the passkey one")
+        let typed = app.descendants(matching: .any).matching(NSPredicate(format: "value == 'only the passkey one'")).firstMatch
+        XCTAssertTrue(typed.waitForExistence(timeout: 5))
+    }
+
     /// A payment can be denied here and never allowed.
     func testDenyInTheInbox() {
         launch("-screen", "inbox")

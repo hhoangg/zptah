@@ -165,6 +165,8 @@ public struct ApprovalRequest: Identifiable, Hashable, Sendable {
     /// The computer takes no Allow for this one from a phone (a payment, or a text too long to send whole).
     public var desktopOnly: Bool
     public var at: Date?
+    /// The computer offers to keep this answer for later requests. No computer sends this over the link yet.
+    public var canRemember = false
     /// The computer cut the text: what is shown is only its start.
     public var truncated = false
     /// Not all of the request is on screen, whoever cut it.
@@ -180,7 +182,7 @@ public struct ApprovalRequest: Identifiable, Hashable, Sendable {
     /// The project, under the title of the page.
     public var project: String?
 
-    public init(id: String, chat: ChatRef, asker: String, kind: Kind, risk: Risk?, title: String, summary: String, detail: String, desktopOnly: Bool = false, at: Date?) {
+    public init(id: String, chat: ChatRef, asker: String, kind: Kind, risk: Risk?, title: String, summary: String, detail: String, desktopOnly: Bool = false, canRemember: Bool = false, at: Date?) {
         self.id = id
         self.chat = chat
         self.asker = asker
@@ -190,6 +192,7 @@ public struct ApprovalRequest: Identifiable, Hashable, Sendable {
         self.summary = summary
         self.detail = detail
         self.desktopOnly = desktopOnly
+        self.canRemember = canRemember
         self.at = at
     }
 }

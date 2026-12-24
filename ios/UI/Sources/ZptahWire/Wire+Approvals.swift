@@ -21,7 +21,7 @@ extension Wire {
                 categories: card["categories"] as? [String] ?? [],
                 allowOnce: label(card["allowOnce"]) ?? "Allow once", allowConversation: label(card["allowConversation"]),
                 deny: label(card["deny"]) ?? "Deny", answerable: card["answerable"] as? Bool == true,
-                readOnlyReason: string(card["readOnlyReason"]), risk: ApprovalRequest.Risk.wire(card["risk"])
+                readOnlyReason: string(card["readOnlyReason"]), risk: ApprovalRequest.Risk.wire(card["risk"]) ?? .high
             )
             result.waitingBehind = 0
             return result

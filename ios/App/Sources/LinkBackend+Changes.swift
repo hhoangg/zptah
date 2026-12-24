@@ -19,7 +19,7 @@ extension LinkBackend: ChangesBackend {
     func gitAction(_ ref: ProjectRef, _ action: GitAction, expected: GitExpectation?) async throws -> GitReply {
         let params = Wire.gitActionParams(ref, action, expected: expected)
         do {
-            return Wire.gitReply(try await model.gitAction(params))
+            return Wire.gitReply(try await model.gitAction(params, staged: expected?.staged == true))
         } catch LinkError.Desktop(let message, let code, _) {
             throw GitFailure.from(code: code ?? "", message: message)
         } catch {

@@ -212,7 +212,9 @@ export async function pageCases(ctx) {
     check(onRemote() === commits() && existsSync(join(project, "from-other.txt")), "not merged and pushed");
     return "a merge commit joins them";
   });
-  await step("app: a rejected push keeps the commit; the same id again gets the same refusal", async () => {
+  // A desktop with hhoangg/zptah#347 says which commit it is on; it resumes a failed push under the same id.
+  const newer = async () => typeof (await status()).head === "string";
+  await step("app: a rejected push keeps the commit; the same id again is the old refusal, or resumes the push", async () => {
     writeFileSync(hook, "#!/bin/sh\necho 'the server said no' >&2\nexit 1\n");
     chmodSync(hook, 0o755);
     write("rejected.txt", "rejected\n");
@@ -221,8 +223,11 @@ export async function pageCases(ctx) {
     samples.gitRejected = await failure(act("commit", { message: "Will be rejected", push: true }, "livetest-rejected"));
     check(commits() === before.local + 1 && onRemote() === before.remote, `local ${commits()}, remote ${onRemote()}`);
     unlinkSync(hook);
-    const again = await failure(act("commit", { message: "Will be rejected", push: true }, "livetest-rejected"));
+    const resumes = await newer();
+    const retry = act("commit", { message: "Will be rejected", push: true }, "livetest-rejected");
+    const again = resumes ? await retry.then(() => ({ message: "pushed" })) : await failure(retry);
     check(commits() === before.local + 1, "the same id committed again");
+    check(!resumes || onRemote() === commits(), "the same id did not push");
     await act("sync");
     check(onRemote() === commits(), "a new id does not push it");
     return `refused: ${samples.gitRejected.message.slice(-100)}; same id after the remote recovered: ${again.message === samples.gitRejected.message ? "the old refusal (kept by the computer)" : again.message}`;
@@ -253,6 +258,29 @@ export async function pageCases(ctx) {
     check(!last.pending && commits() === before + 1 && onRemote() === before + 1, `${JSON.stringify(last)}; local ${commits()}, remote ${onRemote()}`);
     rmSync(hook);
     return `the first answer: ${first.pending ? "pending" : first.message}`;
+  });
+  await step("app: only on a desktop with #347: what was confirmed is checked, and a moved commit is told by its code", async () => {
+    if (!(await newer())) return "skipped: this desktop has no head in project.git";
+    const confirmed = (samples.gitHead = await status());
+    check(confirmed.detached === false, JSON.stringify(confirmed));
+    write("moved.txt", "moved\n");
+    await act("stageAll");
+    const before = commits();
+    samples.gitMoved = await failure(act("commit", { message: "Confirmed elsewhere", push: true, expectedBranch: confirmed.branch, expectedHead: "0".repeat(40) }));
+    check(samples.gitMoved.code === "repository_changed" && commits() === before, JSON.stringify(samples.gitMoved));
+    const expected = { expectedBranch: confirmed.branch, expectedHead: confirmed.head };
+    writeFileSync(hook, "#!/bin/sh\nexit 1\n");
+    chmodSync(hook, 0o755);
+    await failure(act("commit", { message: "Stops at the push", push: true, ...expected }, "livetest-moved"));
+    unlinkSync(hook);
+    write("new-since.txt", "new\n");
+    await act("stageAll");
+    // The phone drops the held id here; were it sent again, the desktop has to refuse and not commit.
+    samples.gitAlreadyMade = await failure(act("commit", { message: "Stops at the push", push: true, ...expected }, "livetest-moved"));
+    check(["commit_already_made", "repository_changed"].includes(samples.gitAlreadyMade.code) && commits() === before + 1, JSON.stringify(samples.gitAlreadyMade));
+    await act("commit", { message: "What was staged since", push: true });
+    check(onRemote() === commits() && commits() === before + 2, "the new files are not committed and pushed");
+    return samples.gitAlreadyMade.code;
   });
   await step("app: detached HEAD", async () => {
     git(["checkout", "-q", "--detach"]);
@@ -414,8 +442,14 @@ export async function pageCases(ctx) {
     const monos = (await count()) - before;
     const add = { name: "Once", value };
     await request("vault.add", add, "livetest-vault-once");
-    const again = await failure(request("vault.add", add, "livetest-vault-once"));
-    return `mono.create made ${monos}; vault.add again: ${again.message}`;
+    // hhoangg/zptah#347 keeps a receipt: the same id gets the first answer. An older desktop says the name is taken.
+    const again = await request("vault.add", add, "livetest-vault-once").then(
+      () => "the first answer",
+      (error) => error.message,
+    );
+    const entries = (await request("vault.list")).entries.filter((e) => e.name === "Once").length;
+    check(entries === 1, `${entries} entries named Once`);
+    return `mono.create made ${monos}; vault.add again: ${again}`;
   });
 
   // --- Sessions ---

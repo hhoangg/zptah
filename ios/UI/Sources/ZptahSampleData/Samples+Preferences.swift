@@ -61,7 +61,10 @@ extension SampleBackend: PreferencesBackend {
     public var phoneFingerprint: String? { "0000111122223333" }
 
     public func profile() async throws -> AccountProfile { sampleProfile }
-    public func setDisplayName(_ name: String) async throws { sampleProfile.displayName = name }
+    public func setDisplayName(_ name: String) async throws {
+        if sampleUnreachable { throw BackendError("The server could not be reached.") }
+        sampleProfile.displayName = name
+    }
     public func passkeys() async throws -> [PasskeyInfo] { samplePasskeys }
     public func addPasskey() async throws { store.toast = "Sample data adds no passkey" }
     public func renamePasskey(_ id: String, to name: String) async throws {

@@ -122,7 +122,7 @@ public final class AppStore {
     /// What the vault pages hold, and the rules for clearing it.
     @ObservationIgnored public let vault = VaultState()
     /// A "New session" whose answer was lost, kept whole: trying again repeats exactly it.
-    public var unconfirmedStart: NewSessionDraft?
+    public var unconfirmedStart: NewSessionDraft? { get { shelf.unconfirmedStart } set { shelf.unconfirmedStart = newValue } }
 
     /// Whether starting `draft` could make a second session beside one that may exist.
     public func mayStartAnother(_ draft: NewSessionDraft) -> Bool { unconfirmedStart != nil && unconfirmedStart != draft }
@@ -144,15 +144,6 @@ public final class AppStore {
         }
     }
 
-    /// Messages that are not in their chat yet, by chat.
-    @ObservationIgnored private var outboxes: [String: Outbox] = [:]
-    public func outbox(for chat: ChatRef) -> Outbox {
-        let key = "\(chat.kind == .mono ? "mono" : "session"):\(chat.id)"
-        if let held = outboxes[key] { return held }
-        let made = Outbox()
-        outboxes[key] = made
-        return made
-    }
     /// What the account and phone pages hold.
     @ObservationIgnored public let account = AccountState()
     /// What the project pages (files, changes, git) hold.
@@ -164,6 +155,17 @@ public final class AppStore {
         guard let key = drafts.keys.first(where: { $0.kind == chat.kind && $0.id == chat.id }) else { return nil }
         return drafts.removeValue(forKey: key)
     }
+    /// The app keeps one for each computer, so switching computers loses no words.
+    @ObservationIgnored public var shelf = WritingShelf()
+
+    /// The name of the chat now: the page was opened with a name that a rename since has made old.
+    public func title(of ref: ChatRef) -> String {
+        let now = ref.kind == .session ? sessions.first { $0.id == ref.id }?.title : mono(ref.id)?.name
+        return now.flatMap { $0.isEmpty ? nil : $0 } ?? ref.title
+    }
+
+    /// A page of `ref`, with what was left unsent there.
+    public func page(of ref: ChatRef) -> ChatStore { ChatStore(ref, writing: shelf.writing(ref)) }
     public let computerSettings = ComputerSettingsState()
     public let terminal = TerminalState()
     public let cloud = CloudPageState()
@@ -422,6 +424,40 @@ public final class AppStore {
     }
 }
 
+/// What the user has typed or picked for one chat and not sent. It outlives the page, so leaving a chat loses
+/// nothing, and a message still on its way is known to the page that is opened next.
+@MainActor
+@Observable
+public final class Writing {
+    var draft = ""
+    var replyTo: String?
+    var attachments: [ComposerAttachment] = []
+    var unsent: UnsentMessage?
+    var question: QuestionDraft?
+    var sending = false
+    /// A message that went along with the start of a cloud instance and is not in the chat yet.
+    var waking: WakingMessage?
+    public init() {}
+}
+
+/// The unsent words of every chat of one computer.
+@MainActor
+@Observable
+public final class WritingShelf {
+    @ObservationIgnored private var chats: [ChatRef: Writing] = [:]
+    var unconfirmedStart: NewSessionDraft?
+    public init() {}
+
+    func writing(_ ref: ChatRef) -> Writing {
+        // The title of a chat can change while its words wait.
+        let key = ChatRef(ref.kind, id: ref.id, title: "")
+        if let held = chats[key] { return held }
+        let new = Writing()
+        chats[key] = new
+        return new
+    }
+}
+
 /// One open chat.
 @MainActor
 @Observable
@@ -442,14 +478,16 @@ public final class ChatStore: Identifiable {
     public enum Unavailable: Hashable, Sendable { case notAvailable, notSelected }
     /// Opens at the first message instead of the last one.
     public var opensAtTop = false
-    public var draft = ""
-    private(set) var sending = false
+    /// What the user has not sent yet; the same for every page of this chat.
+    let writing: Writing
+    public var draft: String { get { writing.draft } set { writing.draft = newValue } }
+    private(set) var sending: Bool { get { writing.sending } set { writing.sending = newValue } }
     public var sheet: ChatSheet?
     /// There are turns before the first one shown.
     public var hasOlder = false
     public var loadingOlder = false
     /// The message being replied to.
-    public var replyTo: String?
+    public var replyTo: String? { get { writing.replyTo } set { writing.replyTo = newValue } }
     /// Too many taps reached the computer at once; goes away by itself.
     public var throttled = false
     /// The latest message is further down although the list did not scroll there yet.
@@ -460,23 +498,21 @@ public final class ChatStore: Identifiable {
     public var reactions: [String: String] = [:]
 
     /// Where the user is in the pending question.
-    public var questionDraft: QuestionDraft?
+    public var questionDraft: QuestionDraft? { get { writing.question } set { writing.question = newValue } }
     /// The last answer to a question did not reach the computer.
     public var answerFailed = false
+    /// The failed answer got no reply: the computer may have it.
+    public var answerUnconfirmed = false
 
     /// Files waiting to go with the next message.
-    public var attachments: [ComposerAttachment] = []
+    public var attachments: [ComposerAttachment] { get { writing.attachments } set { writing.attachments = newValue } }
     /// What could not be added, until the next try.
     public var notices: [ComposerNotice] = []
     /// A short word about the last thing added ("Photo scaled to 2048 px").
     public var info: String?
     /// Held until the turn ends. No computer sends this yet.
     public var queued: [QueuedMessage] = []
-    @ObservationIgnored public private(set) var outbox = Outbox()
-    public var unsent: UnsentMessage? {
-        get { outbox.unsent }
-        set { outbox.unsent = newValue }
-    }
+    public var unsent: UnsentMessage? { get { writing.unsent } set { writing.unsent = newValue } }
     public var usageLimit: UsageLimit?
     /// The models, accounts and access modes of this chat; `nil` until the computer told.
     public var catalog: ModelCatalog?
@@ -501,16 +537,29 @@ public final class ChatStore: Identifiable {
     /// Opens the keyboard when the chat appears.
     public var wantsKeyboard = false
 
-    public init(_ ref: ChatRef, outbox: Outbox? = nil) {
+    public init(_ ref: ChatRef, writing: Writing? = nil) {
         self.ref = ref
-        if let outbox { self.outbox = outbox }
-        wakeSent = self.outbox.waking != nil
+        self.writing = writing ?? Writing()
+        wakeSent = self.writing.waking != nil
     }
 
     public func add(_ files: [ComposerAttachment]) {
         let result = AttachmentRules.add(files, to: attachments)
         attachments = result.attachments
         notices = result.notices
+    }
+
+    /// Words that come from elsewhere (a queued message, a report) go after what is already typed.
+    func put(_ text: String) {
+        let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if typed.isEmpty { draft = text } else if typed != text.trimmingCharacters(in: .whitespacesAndNewlines) { draft += "\n\n" + text }
+    }
+
+    /// Words another page left for this chat. `true` when there were some.
+    func takeDraft(of store: AppStore) -> Bool {
+        guard let text = store.takeDraft(for: ref) else { return false }
+        put(text)
+        return true
     }
 
     public func note(_ notice: ComposerNotice) {
@@ -560,10 +609,10 @@ public final class ChatStore: Identifiable {
                 throw BackendError("This computer cannot take attachments")
             }
             taken()
-            // A message still owed to the user is not dropped because another one went.
-            if let unsent, earlier != nil || !unsent.mayStillShow { self.unsent = nil }
+            // Only this one: a message still waiting is not dropped because another went.
+            if earlier != nil { unsent = nil }
             if wake, command == nil {
-                outbox.waking = WakingMessage(text: text, attachments: files, since: Date(), before: before)
+                writing.waking = WakingMessage(text: text, attachments: files, since: Date(), before: before)
                 wakeSent = true
             }
             error = nil
@@ -574,14 +623,14 @@ public final class ChatStore: Identifiable {
                 sheet = .wake(WakeRequest(action: .send(text: text, attachments: files), instance: cloudInstance ?? "Cloud instance", price: cloudPrice))
             } else {
                 taken()
-                var kept = UnsentMessage(text: text, attachments: files, problems: [.of(refused.code, computer: computer, message: refused.message)])
-                kept.wake = wake
-                kept.command = command
-                kept.lost = refused.code == "timeout" || earlier?.lost == true
-                kept.kept = earlier?.kept == true
-                kept.doubt = earlier?.doubt == true
-                kept.before = before
-                unsent = kept
+                var held = UnsentMessage(text: text, attachments: files, problems: [.of(refused.code, computer: computer, message: refused.message)])
+                held.wake = wake
+                held.command = command
+                held.lost = refused.code == "timeout" || earlier?.lost == true
+                held.kept = earlier?.kept == true
+                held.doubt = earlier?.doubt == true
+                held.before = before
+                keep(held)
             }
             return refused.code == "timeout" ? nil : false
         } catch {

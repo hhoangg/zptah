@@ -131,9 +131,9 @@ struct AccountSheetView: View {
             if valid == current { return close() }
             store.accountChange("Saved") { try await save(valid, $0) }
         }) {
-            LabeledField(label: title, text: $name, hint: hint, autofocus: true)
+            LabeledField(label: title, text: $name, hint: account.problem ?? hint, autofocus: true)
         }
-        .onAppear { name = current ?? "" }
+        .onAppear { name = current ?? ""; account.problem = nil }
     }
 
     private func inviteSheet(_ invite: NewInvite) -> some View {

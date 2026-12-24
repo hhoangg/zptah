@@ -59,13 +59,39 @@ struct MonoTasksScreen: View {
     }
 }
 
+/// A note typed for a task. It is cleared only once the computer has it.
+@MainActor
+@Observable
+final class TaskNoteDraft {
+    var text = ""
+    var writing = false
+    private(set) var adding = false
+    private(set) var problem: String?
+
+    var trimmed: String { String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2000)) }
+
+    func add(to task: String, of mono: String, in store: AppStore) async {
+        guard !adding, !trimmed.isEmpty else { return }
+        guard store.canAnswerNow, let backend = store.monosBackend else { problem = "\(store.computer.name) cannot be changed from here now"; return }
+        adding = true
+        defer { adding = false }
+        problem = nil
+        let sent = text
+        do {
+            store.monoBoards[mono] = try await backend.change(.note(trimmed), task: task, of: mono)
+            if text == sent { text = ""; writing = false }
+        } catch {
+            problem = error.localizedDescription
+        }
+    }
+}
+
 /// S47: what can be done with one task.
 struct MonoTaskSheet: View {
     let store: AppStore
     let mono: String
     let id: String
-    @State private var note = ""
-    @State private var writing = false
+    @State private var note = TaskNoteDraft()
     @State private var confirming = false
     @FocusState private var typing: Bool
 
@@ -98,24 +124,21 @@ struct MonoTaskSheet: View {
                         }
                     }
                     if control {
-                        if writing {
+                        if note.writing {
                             VStack(alignment: .trailing, spacing: 8) {
-                                TextField("A note for the Mono", text: $note, axis: .vertical)
+                                TextField("A note for the Mono", text: $note.text, axis: .vertical)
                                     .type(.body).focused($typing).lineLimit(1...4)
                                     .padding(.horizontal, 16).padding(.vertical, 14)
                                     .background(Tone.surface, in: RoundedRectangle(cornerRadius: Metric.wellRadius, style: .continuous))
-                                Button("Add note") {
-                                    change(.note(String(note.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2000))))
-                                    note = ""
-                                    writing = false
-                                }
-                                .buttonStyle(PillButtonStyle(height: 40, fillsWidth: false))
-                                .disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                if let problem = note.problem { Text(problem).type(.meta, Tone.danger).frame(maxWidth: .infinity, alignment: .leading) }
+                                Button(note.adding ? "Adding…" : "Add note") { Task { await note.add(to: id, of: mono, in: store) } }
+                                    .buttonStyle(PillButtonStyle(height: 40, fillsWidth: false))
+                                    .disabled(note.adding || note.trimmed.isEmpty)
                             }
                             .padding(.top, 8)
                         } else {
                             Card {
-                                Button { writing = true; typing = true } label: { ListRow(icon: .edit, title: "Add a note for the Mono", trailing: .none) }
+                                Button { note.writing = true; typing = true } label: { ListRow(icon: .edit, title: "Add a note for the Mono", trailing: .none) }
                                     .buttonStyle(RowButtonStyle())
                             }
                             .padding(.top, 8)

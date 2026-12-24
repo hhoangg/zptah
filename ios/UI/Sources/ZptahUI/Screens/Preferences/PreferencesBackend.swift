@@ -56,7 +56,11 @@ extension AppStore {
                     toast = done
                 }
             } catch {
-                account.sheet = nil
+                // A form with typed words stays, to say why and be saved again.
+                switch account.sheet {
+                case .displayName, .passkeyName: break
+                default: account.sheet = nil
+                }
                 account.problem = error.localizedDescription
                 toast = error.localizedDescription
             }

@@ -40,6 +40,30 @@ final class ComposerTests: XCTestCase {
     private func object(_ text: String) throws -> Wire.Object { try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? Wire.Object) }
     private func file(_ name: String, bytes: Int = 3) -> ComposerAttachment { ComposerAttachment(name: name, mimeType: "text/plain", data: Data(count: bytes)) }
 
+    func testAMessageThatArrivesKeepsTheOneThatWasNotSent() async {
+        let backend = FakeComposer()
+        let chat = ChatStore(ChatRef(.session, id: "s1", title: "One"))
+        backend.refusal = SendRefused(code: "busy")
+        chat.draft = "first"
+        await chat.send(with: backend)
+        backend.refusal = nil
+        chat.draft = "second"
+        await chat.send(with: backend)
+        XCTAssertEqual(chat.unsent?.text, "first")
+    }
+
+    func testASecondRefusedMessagePutsTheFirstBackInTheBox() async {
+        let backend = FakeComposer()
+        let chat = ChatStore(ChatRef(.session, id: "s1", title: "One"))
+        backend.refusal = SendRefused(code: "busy")
+        chat.draft = "first"
+        await chat.send(with: backend)
+        chat.draft = "second"
+        await chat.send(with: backend)
+        XCTAssertEqual(chat.unsent?.text, "second")
+        XCTAssertEqual(chat.draft, "first")
+    }
+
     func testLimitsOfOneMessage() {
         let many = AttachmentRules.add((1...12).map { file("\($0)") }, to: [])
         XCTAssertEqual(many.attachments.count, 10)

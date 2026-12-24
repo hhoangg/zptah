@@ -216,6 +216,7 @@ extension SampleBackend: MonosBackend {
     public func board(of mono: String) async throws -> MonoBoard { store.monoBoards[mono] ?? Samples.board }
 
     public func change(_ change: MonoTaskChange, task: String, of mono: String) async throws -> MonoBoard {
+        if sampleUnreachable { throw BackendError("The server could not be reached.") }
         var board = try await board(of: mono)
         guard let at = board.tasks.firstIndex(where: { $0.id == task }) else { return board }
         switch change {

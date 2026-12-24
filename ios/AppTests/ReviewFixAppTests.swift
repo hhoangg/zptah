@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Zptah
 @testable import ZptahUI
@@ -59,6 +60,69 @@ final class ReviewFixAppTests: XCTestCase {
     private func lost() -> Result<String, Error> { .failure(LinkError.SessionEnded) }
     private func refused(_ code: String, _ message: String = "no") -> Result<String, Error> { .failure(LinkError.Desktop(message: message, code: code, retryAfter: nil)) }
     private let pending = Result<String, Error>.success(#"{"pending":true}"#)
+
+    // MARK: Chats
+
+    private func frame(_ link: FakeLink, _ fields: [String: Any]) {
+        var frame: [String: Any] = ["order": [String](), "turns": [String]()]
+        frame.merge(fields) { _, new in new }
+        link.listener.onWatchFrame(rid: link.rids.last!, frameJson: JSON.text(frame))
+    }
+
+    private func openChat(_ link: FakeLink, _ backend: LinkBackend) async -> ChatStore {
+        let chat = backend.store.page(of: ChatRef(.session, id: "s1", title: "One"))
+        backend.open(chat)
+        await until("watched") { !link.watches.isEmpty }
+        frame(link, ["busy": true])
+        await until("working") { chat.isWorking }
+        return chat
+    }
+
+    func testAFailedStopIsStillSaidWhileTheReplyStreams() async throws {
+        let link = await connect()
+        let backend = LinkBackend(model: model)
+        defer { backend.close() }
+        let chat = await openChat(link, backend)
+        link.script("session.cancel", [refused("", "the agent would not stop")])
+        await chat.run { try await backend.stop(chat) }
+        XCTAssertEqual(chat.error, "the agent would not stop")
+        frame(link, ["busy": false])
+        await until("applied") { !chat.isWorking }
+        XCTAssertEqual(chat.error, "the agent would not stop")
+    }
+
+    func testALostReplyToAnAnswerIsNotTakenForARefusal() async throws {
+        let link = await connect()
+        let backend = LinkBackend(model: model)
+        defer { backend.close() }
+        let chat = await openChat(link, backend)
+        frame(link, ["question": ["requestId": 4, "questions": [["id": "q", "prompt": "Which?", "allowCustom": true]]]])
+        await until("asked") { chat.items.contains { if case .question = $0.content { true } else { false } } }
+        link.answer("session.answerQuestion", lost())
+        do {
+            try await backend.answer(QuestionRequest(id: "4", questions: []), in: chat, with: nil)
+            XCTFail("no error")
+        } catch {
+            XCTAssertEqual((error as? SendRefused)?.code, "timeout")
+        }
+    }
+
+    /// A notification tapped while another chat is open.
+    func testAChatPutInPlaceOfAnotherIsTheOneThatIsWatched() async throws {
+        let link = await connect()
+        let backend = LinkBackend(model: model)
+        defer { backend.close() }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: RootView(store: backend.store))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        func watched(_ id: String) -> Bool { link.watches.contains { $0["conversationId"] as? String == id } }
+        backend.store.go(to: .chat(ChatRef(.session, id: "s1", title: "One")))
+        await until("the first chat") { watched("s1") }
+        backend.store.go(to: .chat(ChatRef(.session, id: "s2", title: "Two")))
+        await until("the second chat") { watched("s2") }
+    }
 
     // MARK: Git (I1)
 

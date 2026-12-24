@@ -13,6 +13,7 @@ struct GitNotice: View {
         case .noGitHubCLI: Banner(icon: .pr, title: "GitHub CLI is not installed", subtitle: "Install gh on \(computer).", style: .warning)
         case .pushOff: Banner(icon: .keyhole, title: "Pushing is off for phones", subtitle: "Turn it on in \(computer)'s settings.", style: .warning)
         case .notRepository: Banner(icon: .branch, title: "This is not a git repository", subtitle: "Files still work.", style: .danger)
+        case .moved: Banner(icon: .warning, title: "The repository changed", subtitle: "This attempt did not run. Check the Git status on \(computer) and confirm again.", style: .warning)
         case .offline: Banner(icon: .warning, title: "Connection lost", subtitle: "Check the Git status before trying again.", style: .danger)
         case .other(let said): Banner(icon: .warning, title: "Git could not finish", subtitle: said, style: .danger)
         }

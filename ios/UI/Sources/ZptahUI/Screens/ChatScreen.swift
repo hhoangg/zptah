@@ -14,8 +14,10 @@ struct ChatScreen: View {
 
     init(store: AppStore, ref: ChatRef) {
         self.store = store
-        _chat = State(initialValue: ChatStore(ref, outbox: store.outbox(for: ref)))
+        _chat = State(initialValue: store.page(of: ref))
     }
+
+    private var title: String { store.title(of: chat.ref) }
 
     private var backgroundImage: UIImage? {
         guard acted == nil, chat.unavailable == nil, let session = store.sessions.first(where: { $0.chat == chat.ref }) else { return nil }
@@ -57,7 +59,7 @@ struct ChatScreen: View {
                             .padding(.top, chat.items.isEmpty ? 0 : 14)
                     }
                     if chat.ref.isChief, chat.unavailable == nil {
-                        ChiefChatCards(store: store, name: chat.ref.title).padding(.top, chat.items.isEmpty ? 0 : 10)
+                        ChiefChatCards(store: store, name: title).padding(.top, chat.items.isEmpty ? 0 : 10)
                     }
                     if chat.cloud != nil || chat.moveBack != nil || chat.moveAsked || chat.cloudGallery != nil {
                         CloudChatCards(store: store, chat: chat).padding(.top, chat.items.isEmpty ? 0 : 14)
@@ -105,7 +107,7 @@ struct ChatScreen: View {
             .defaultScrollAnchor(chat.opensAtTop ? .top : .bottom)
             .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .top, spacing: 0) {
-                PageHeader(title: chat.unavailable == nil ? chat.ref.title : "Session", subtitle: chat.unavailable == nil ? headerSubtitle : nil, action: detailsAction)
+                PageHeader(title: chat.unavailable == nil ? title : "Session", subtitle: chat.unavailable == nil ? headerSubtitle : nil, action: detailsAction)
                     .background { if acted == nil { HeaderFade() } }
                     .opacity(acted == nil ? 1 : 0.35)
             }
@@ -150,8 +152,8 @@ struct ChatScreen: View {
         .onChange(of: chat.items) { chat.checkOutbox(computer: store.computer.name) }
         .onChange(of: chat.cloud) { chat.checkOutbox(computer: store.computer.name) }
         // The time limits of a message that waits for a start pass without the computer saying anything.
-        .task(id: chat.outbox.waking != nil) {
-            while !Task.isCancelled, chat.outbox.waking != nil {
+        .task(id: chat.writing.waking != nil) {
+            while !Task.isCancelled, chat.writing.waking != nil {
                 chat.checkOutbox(computer: store.computer.name)
                 try? await Task.sleep(for: .seconds(5))
             }
@@ -217,11 +219,7 @@ struct ChatScreen: View {
     }
 
     private func takeDraft() {
-        if let text = store.takeDraft(for: chat.ref) {
-            // What is already typed stays.
-            chat.draft = chat.draft.isEmpty || chat.draft == text ? text : chat.draft + "\n" + text
-            typing = true
-        }
+        if chat.takeDraft(of: store) { typing = true }
     }
 
     /// A web address asks first. A path opens the file the computer has; anything else does nothing.
@@ -330,7 +328,7 @@ struct ChatScreen: View {
             chat.queued.removeFirst()
             Task { await chat.run { try await backend.send(first.text, to: chat) } }
         } edit: { message in
-            chat.draft = message.text
+            chat.put(message.text)
             chat.queued.removeAll { $0.id == message.id }
             typing = true
         }
@@ -418,7 +416,7 @@ struct ChatScreen: View {
         if chat.armed == "draft" { return "Write a draft" }
         if chat.isWorking { return "Send a follow-up…" }
         if chat.ref.kind == .session { return "Send a follow-up" }
-        return "Message \(chat.ref.title.count > 18 ? "this Mono" : chat.ref.title)"
+        return "Message \(title.count > 18 ? "this Mono" : title)"
     }
 
     private var blocked: String? {

@@ -43,7 +43,7 @@ final class FinalReviewTests: XCTestCase {
     private func stopped(_ chat: ChatStore) { chat.cloud = SessionCloud(kind: "sandbox", instance: "box", state: .stopped) }
 
     private func chat(_ store: AppStore) -> ChatStore {
-        let chat = ChatStore(ref, outbox: store.outbox(for: ref))
+        let chat = store.page(of: ref)
         chat.items = [ChatItem(id: "t1/u#0", .user("Ship it"))]
         return chat
     }
@@ -90,6 +90,18 @@ final class FinalReviewTests: XCTestCase {
         await chat.retry(with: computer, computer: "Studio")
         XCTAssertEqual(computer.sent.map(\.wake), [true, false], "nothing wakes without a tap on the question")
         XCTAssertNotNil(chat.sheet)
+    }
+
+    func testASecondFailureDoesNotPushTheLostSendIntoTheBox() async {
+        let computer = HeldComputer()
+        computer.answers = [timeout, SendRefused(code: "busy")]
+        let store = AppStore(computer: Computer(name: "Studio", status: .online, canControl: true))
+        let chat = chat(store)
+        _ = await wake(chat, computer)
+        chat.draft = "Another one"
+        await chat.send(with: computer, computer: "Studio")
+        XCTAssertEqual(chat.unsent?.text, "Ship it", "from the box it would be sent as a new message")
+        XCTAssertEqual(chat.draft, "Another one")
     }
 
     // MARK: F2
@@ -146,7 +158,7 @@ final class FinalReviewTests: XCTestCase {
         chat.cloud?.state = .available
         chat.items.append(ChatItem(id: "t2/u#0", .user("Publish")))
         chat.checkOutbox(now: now + 5)
-        XCTAssertNil(chat.outbox.waking)
+        XCTAssertNil(chat.writing.waking)
         chat.checkOutbox(now: now + 2000)
         XCTAssertNil(chat.unsent)
     }
@@ -155,7 +167,7 @@ final class FinalReviewTests: XCTestCase {
         let (_, _, chat, now) = await woken()
         chat.items.insert(ChatItem(id: "t0/u#0", .user("Publish")), at: 0)
         chat.checkOutbox(now: now + 5)
-        XCTAssertNotNil(chat.outbox.waking)
+        XCTAssertNotNil(chat.writing.waking)
     }
 
     func testAnotherMessageDoesNotDropTheOneThatDidNotGo() async {

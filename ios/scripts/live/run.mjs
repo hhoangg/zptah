@@ -502,6 +502,8 @@ async function main() {
       const request = await approval("Deploy [approval]");
       samples.approval = watched.live.frames.findLast((frame) => frame.approvals?.length);
       check(await core("canAllow", { approval: request }), "the core does not offer Allow");
+      // Only a desktop with hhoangg/zptah#348 sends a level; a deploy is not one it calls low.
+      check(request.risk === undefined || request.risk === "high", `risk ${request.risk}`);
       samples.workspaceWaiting = await until("waiting in workspace.list", async () => {
         const list = await phone.request("workspace.list");
         return list.sessions.find((s) => s.id === session)?.waiting === "approval" ? list : null;
@@ -528,12 +530,24 @@ async function main() {
       await answer(request, "deny");
       await until("no approval left", () => watched.live.approvals?.length === 0);
     });
+    await step("app: only on a desktop with #348: an ordinary file edit is low", async () => {
+      await until("idle", () => watched.live.busy === false);
+      const request = await approval("Change a note [edit-approval]");
+      if (request.risk !== undefined) {
+        samples.approvalLow = watched.live.frames.findLast((frame) => frame.approvals?.length);
+        check(request.risk === "low", `risk ${request.risk}: ${JSON.stringify(request)}`);
+      }
+      await answer(request, "deny");
+      await until("no approval left", () => watched.live.approvals?.length === 0);
+      return request.risk ?? "skipped: no risk level from this desktop";
+    });
     await step("app: answer a question", async () => {
       await until("idle", () => watched.live.busy === false);
       await say("Ask me [question]");
       const question = await until("a question", () => watched.live.question);
       samples.question = watched.live.frames.findLast((frame) => frame.question);
       const [color, pages] = question.questions;
+      check(color.header === undefined || (color.header === "Color" && pages.header === "Pages"), JSON.stringify(question));
       await phone.request("session.answerQuestion", { conversationId: session, requestId: question.requestId, reply: { kind: "answered", answers: { [color.id]: [], [pages.id]: pages.options.map((o) => o.id) }, custom: { [color.id]: "Orange, please" } } });
       await until(() => `the answers in ${textOf(watched.live).slice(-300)}`, () => /Answers: .*Orange, please.*Home.*Pricing/.test(textOf(watched.live)) && !watched.live.question);
     });

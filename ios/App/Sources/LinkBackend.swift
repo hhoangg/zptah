@@ -17,6 +17,8 @@ final class LinkBackend: Backend {
         var updates: AnyCancellable?
         /// The last list of approvals that was shown.
         var approvalList = 0
+        /// The last error of the watch that was shown.
+        var watchError: String?
         weak var store: ChatStore?
         /// A Mono's browser cards, read every few seconds while it is open.
         var cards: [BrowserApproval] = []
@@ -40,6 +42,7 @@ final class LinkBackend: Backend {
         desktopId = model.currentDesktop?.id
         store = AppStore(computer: Computer(name: model.currentDesktop?.name ?? "Computer", status: .reconnecting, canControl: false))
         store.backend = self
+        if let desktopId { store.shelf = model.shelf(desktopId) }
         // `objectWillChange` fires before the change; one hop later the values are the new ones.
         model.objectWillChange
             .receive(on: DispatchQueue.main)
@@ -246,9 +249,9 @@ final class LinkBackend: Backend {
         open.approvalList = link.approvalLists
         // A request the browser card list covers is shown from that list, which says who may answer it.
         for approval in link.approvals where !listed.contains(approval.id) {
-            // The computer sends a title and a text, no kind: shown as they are, never guessed. `risk` is optional.
+            // The computer sends a title and a text, no kind: shown as they are, never guessed. No `risk` is high.
             var request = ApprovalRequest(
-                id: approval.id, chat: chat.ref, asker: chat.ref.title, kind: .unknown, risk: ApprovalRequest.Risk.wire(approval.risk),
+                id: approval.id, chat: chat.ref, asker: chat.ref.title, kind: .unknown, risk: ApprovalRequest.Risk.wire(approval.risk) ?? .high,
                 // The computer sends no such list for a Mono's chat and takes no such answer there: a Mono's steps,
                 // passwords included, come as browser cards, which say who may allow them. So no Allow here, whether
                 // or not that list has arrived.
@@ -286,7 +289,8 @@ final class LinkBackend: Backend {
         if chat.isWorking != link.busy { chat.isWorking = link.busy }
         let subtitle = subtitle(chat, busy: link.busy)
         if chat.subtitle != subtitle { chat.subtitle = subtitle }
-        if chat.error != link.error { chat.error = link.error }
+        // Only a change of the watch's own error: a frame must not wipe what a failed action says.
+        if open.watchError != link.error { open.watchError = link.error; chat.error = link.error }
         if chat.unavailable != link.unavailable { chat.unavailable = link.unavailable }
     }
 
@@ -332,7 +336,7 @@ final class LinkBackend: Backend {
         try await send(OutgoingMessage(text: text), to: chat)
     }
 
-    func stop(_ chat: ChatStore) async throws { await (try link(chat)).cancel() }
+    func stop(_ chat: ChatStore) async throws { try await link(chat).cancel() }
 
     func answer(_ request: ApprovalRequest, with answer: ApprovalPolicy.Answer) async throws {
         guard answer != .allowForSession else { throw BackendError("This computer cannot keep an approval") }
@@ -363,8 +367,7 @@ final class LinkBackend: Backend {
     func answer(_ question: QuestionRequest, in chat: ChatStore, with answer: QuestionAnswer?) async throws {
         let link = try link(chat)
         guard let prompt = link.question, String(prompt.requestId) == question.id else { throw BackendError("This was already answered") }
-        if let answer { await link.answer(question: prompt, choices: answer.choices, custom: answer.own) } else { await link.skip(question: prompt) }
-        if link.question?.requestId == prompt.requestId { throw BackendError(link.error ?? "The answer was not sent") }
+        if let answer { try await link.answer(question: prompt, choices: answer.choices, custom: answer.own) } else { try await link.skip(question: prompt) }
     }
 }
 

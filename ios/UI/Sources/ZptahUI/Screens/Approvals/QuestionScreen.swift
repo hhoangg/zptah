@@ -7,12 +7,15 @@ struct QuestionScreen: View {
     @State private var chat: ChatStore
     @State private var seen = false
     @FocusState private var typing: Bool
+    /// The question whose own answer is being written. Not the focus itself: the field that took it goes away with
+    /// the card, and the focus with it.
+    @State private var writing: String?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     init(store: AppStore, chat: ChatRef) {
         self.store = store
         chatRef = chat
-        _chat = State(initialValue: ChatStore(chat))
+        _chat = State(initialValue: store.page(of: chat))
     }
 
     private var request: QuestionRequest? {
@@ -26,7 +29,7 @@ struct QuestionScreen: View {
         guard let request else { return false }
         let draft = draft(request)
         let question = request.questions[min(draft.page, request.questions.count - 1)]
-        return question.allowsOwnAnswer && (typing || !(draft.answer.own[question.id] ?? "").isEmpty)
+        return question.allowsOwnAnswer && (writing == question.id || typing || !(draft.answer.own[question.id] ?? "").isEmpty)
     }
 
     var body: some View {
@@ -41,6 +44,11 @@ struct QuestionScreen: View {
             }
         }
         .onAppear { store.connect(chat, on: .approvals(.question(chatRef))) }
+        .onChange(of: typing) { _, focused in
+            guard focused, let request else { return }
+            let page = min(draft(request).page, request.questions.count - 1)
+            writing = request.questions[page].id
+        }
         .onChange(of: request != nil, initial: true) { if request != nil { seen = true } }
         .task(id: chat.wantsKeyboard) {
             guard chat.wantsKeyboard else { return }
@@ -61,7 +69,7 @@ struct QuestionScreen: View {
             }
             .padding(.bottom, 14)
         }
-        if question.allowsOwnAnswer, typing || !own.isEmpty {
+        if question.allowsOwnAnswer, writing == question.id || typing || !own.isEmpty {
             ownAnswer(request, question, index)
         } else {
             QuestionCard(request: request, canAnswer: canAnswer, draft: binding(request), ownFocus: $typing) { answer in send(request, answer) }
@@ -71,7 +79,7 @@ struct QuestionScreen: View {
             PartLabel(text: "Already answered").padding(.top, 16)
             RowGroup(Array(request.questions.prefix(index))) { question in
                 Button { chat.questionDraft?.page = request.questions.firstIndex { $0.id == question.id } ?? 0 } label: {
-                    ListRow(icon: .success, title: question.header ?? question.prompt, subtitle: Self.answered(question, draft.answer), iconColor: Tone.success)
+                    ListRow(icon: .success, title: HiddenText.name(question.header ?? question.prompt), subtitle: Self.answered(question, draft.answer), iconColor: Tone.success)
                 }
                 .buttonStyle(RowButtonStyle())
             }
@@ -82,7 +90,7 @@ struct QuestionScreen: View {
         }
         if chat.answerFailed {
             if store.showsStateGallery { PartLabel(text: "When it cannot be sent").padding(.top, 16) }
-            Banner(icon: .warning, title: "Answer not sent", subtitle: "Try again.", style: .danger).padding(.top, 8)
+            Banner(icon: .warning, title: chat.answerUnconfirmed ? "No reply from the computer" : "Answer not sent", subtitle: chat.answerUnconfirmed ? "It may have your answer. Check the chat before you send it again." : "Try again.", style: .danger).padding(.top, 8)
         }
     }
 
@@ -92,6 +100,7 @@ struct QuestionScreen: View {
         let last = index == request.questions.count - 1
         return VStack(alignment: .leading, spacing: 0) {
             Text(request.questions.count > 1 ? "Question \(index + 1) of \(request.questions.count)" : "Question").type(.metaMedium, Tone.accent)
+            QuestionHeader(question: question).padding(.top, 6)
             Text(question.prompt).type(.headline).fixedSize(horizontal: false, vertical: true).padding(.top, 6)
             VStack(spacing: 8) {
                 ForEach(question.options) { option in
@@ -127,6 +136,11 @@ struct QuestionScreen: View {
         }
         .disabled(!canAnswer)
         .onAppear { keepOpen(request) }
+        .task {
+            // The card's field is gone by now; this one takes the focus over.
+            try? await Task.sleep(for: .milliseconds(100))
+            if !Task.isCancelled, canAnswer { typing = true }
+        }
     }
 
     private func draft(_ request: QuestionRequest) -> QuestionDraft {
@@ -154,10 +168,12 @@ struct QuestionScreen: View {
         guard canAnswer, let backend = store.backend else { return }
         typing = false
         chat.answerFailed = false
+        chat.answerUnconfirmed = false
         Task {
             do {
                 try await backend.answer(request, in: chat, with: answer)
             } catch {
+                chat.answerUnconfirmed = (error as? SendRefused)?.code == "timeout"
                 chat.answerFailed = true
             }
         }

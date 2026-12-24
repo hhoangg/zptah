@@ -115,7 +115,6 @@ struct ApprovalScreen: View {
 
     private func footnote(_ request: ApprovalRequest) -> String {
         if let note = ApprovalPolicy.note(for: request, canControl: store.computer.canControl) { return note }
-        if request.risk == .high { return "Allow once covers this request only. A phone cannot always allow high-risk steps." }
         return "Allow once covers this request only."
     }
 

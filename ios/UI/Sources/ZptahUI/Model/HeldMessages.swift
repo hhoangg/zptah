@@ -1,14 +1,4 @@
 import Foundation
-import Observation
-
-/// What a chat still owes the user: a message that did not go, and one that went along with the start of a cloud
-/// instance and is not in the chat yet. `AppStore` holds it by chat, so leaving the page loses neither.
-@MainActor @Observable public final class Outbox {
-    public var unsent: UnsentMessage?
-    public var waking: WakingMessage?
-
-    public init() {}
-}
 
 /// A message the computer took together with a start. It drops it when the start fails, and says nothing to the
 /// phone, so the phone keeps it until the chat shows its turn.
@@ -59,9 +49,9 @@ extension ChatStore {
     /// here: a message that did not get there is shown as unsent, for the user to send.
     public func checkOutbox(now: Date = Date(), computer: String = "The computer") {
         if let unsent, unsent.mayStillShow, shows(unsent.text, after: unsent.before) { self.unsent = nil }
-        guard var waking = outbox.waking else { return }
+        guard var waking = writing.waking else { return }
         if shows(waking.text, after: waking.before) {
-            outbox.waking = nil
+            writing.waking = nil
             wakeSent = false
             return
         }
@@ -88,16 +78,37 @@ extension ChatStore {
             problem = SendProblem(cause: .cloud, title: "The instance was not ready in time", message: "Check the chat before sending it again.")
         }
         guard let problem else {
-            outbox.waking = waking
+            writing.waking = waking
             return
         }
-        outbox.waking = nil
+        writing.waking = nil
         wakeSent = false
         var unsent = UnsentMessage(text: waking.text, attachments: waking.attachments, problems: [problem])
         unsent.kept = true
         unsent.doubt = doubt
         unsent.before = waking.before
-        self.unsent = unsent
+        keep(unsent)
+    }
+
+    /// Only one message can wait to be tried again, and another goes back into the box. The one that may have arrived
+    /// keeps the place: from the box it would be sent as a new message.
+    func keep(_ message: UnsentMessage) {
+        var shown = message
+        var boxed: UnsentMessage?
+        if let older = unsent, older.text != message.text {
+            if older.mayHaveArrived, !message.mayHaveArrived {
+                shown = older
+                boxed = message
+                error = message.problems.first?.title
+            } else {
+                boxed = older
+            }
+        }
+        if let boxed {
+            put(boxed.text)
+            attachments += boxed.attachments
+        }
+        unsent = shown
     }
 
     /// "Try again". After a lost answer it repeats the same request, so the computer answers from what it did the

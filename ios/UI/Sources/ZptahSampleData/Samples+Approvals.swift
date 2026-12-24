@@ -26,7 +26,7 @@ extension SampleBackend {
     private var edit: ApprovalRequest {
         var request = ApprovalRequest(
             id: "sample-edit-login", chat: Samples.login, asker: "Pixel", kind: .editFiles, risk: .low, title: "Edit 1 file",
-            summary: "Pixel wants to change a file in storefront.", detail: "src/auth/session.ts\n+12 −4", at: Self.now.addingTimeInterval(-60)
+            summary: "Pixel wants to change a file in storefront.", detail: "src/auth/session.ts\n+12 −4", canRemember: true, at: Self.now.addingTimeInterval(-60)
         )
         request.project = "storefront"
         return request

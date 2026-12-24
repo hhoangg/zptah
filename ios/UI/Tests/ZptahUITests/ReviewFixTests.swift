@@ -173,6 +173,18 @@ final class ReviewFixTests: XCTestCase {
         }
     }
 
+    /// The app uses this to tell a first try again from a commit of newly staged files (hhoangg/zptah#347).
+    func testACommitAndPushSaysWhetherFilesAreStagedNow() async {
+        for staged in [true, false] {
+            let git = GitStatus(branch: "fix/x", ahead: 1, head: "a1")
+            let backend = Recording(git: git, files: [ChangedFile(path: "a.ts", staged: staged, unstaged: !staged)])
+            let store = backend.store
+            await store.askPush(Samples.storefront, .commitAndPush)
+            await store.push(Samples.storefront, .commitAndPush)
+            XCTAssertEqual(backend.sent.map { $0?.staged }, [staged])
+        }
+    }
+
     func testTheRedWarningStandsForTheDefaultBranchAndForAnUnknownOne() {
         for step in [PushStep.sync, .publish, .commitAndPush] {
             XCTAssertTrue(PushQuestion(step, GitStatus(branch: "main"), computer: "Mac").toDefault)
@@ -241,5 +253,38 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
         ShareFile.remove(url)
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+}
+
+/// A computer that remembers what each Git action was confirmed against.
+@MainActor private final class Recording: ChangesBackend {
+    let store = AppStore(computer: Computer(name: "Mac", status: .online, canControl: true))
+    let git: GitStatus
+    let files: [ChangedFile]
+    private(set) var sent: [GitExpectation?] = []
+    var canPush: Bool { true }
+
+    init(git: GitStatus, files: [ChangedFile]) {
+        self.git = git
+        self.files = files
+        store.backend = self
+        store.project.open(Samples.storefront)
+        store.project.git = .value(git)
+        store.project.message = "words"
+    }
+
+    func refresh() async {}
+    func open(_ chat: ChatStore) {}
+    func close(_ chat: ChatStore) {}
+    func send(_ text: String, to chat: ChatStore) async throws {}
+    func stop(_ chat: ChatStore) async throws {}
+    func answer(_ request: ApprovalRequest, with answer: ApprovalPolicy.Answer) async throws {}
+    func answer(_ question: QuestionRequest, in chat: ChatStore, with answer: QuestionAnswer?) async throws {}
+    func switchComputer() {}
+    func projectChanges(_ ref: ProjectRef) async throws -> ProjectChanges { ProjectChanges(branch: git.branch, files: files) }
+    func projectGit(_ ref: ProjectRef) async throws -> GitStatus { git }
+    func gitAction(_ ref: ProjectRef, _ action: GitAction, expected: GitExpectation?) async throws -> GitReply {
+        sent.append(expected)
+        return GitReply()
     }
 }

@@ -56,7 +56,7 @@ enum Samples {
     static let inbox: [InboxItem] = [
         .approval(ApprovalRequest(
             id: "sample-edit", chat: pixel, asker: "Pixel", kind: .editFiles, risk: .low, title: "Edit 1 file",
-            summary: "Pixel wants to change a file in storefront.", detail: "src/auth/session.ts\n+12 −4", at: ago(minutes: 1)
+            summary: "Pixel wants to change a file in storefront.", detail: "src/auth/session.ts\n+12 −4", canRemember: true, at: ago(minutes: 1)
         )),
         .approval(ApprovalRequest(
             id: "sample-pay", chat: atlas, asker: "Atlas", kind: .payment, risk: .high, title: "Pay $49.00",
