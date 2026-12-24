@@ -7,7 +7,9 @@
 //   [approval]        asks to run a command, then says what was decided
 //   [long-approval]   the same with a command too long for a phone (the desktop cuts it)
 //   [question]        asks a question with options, then repeats the answer
+//   [app:NAME {...}]  runs the app action NAME with that input, as a Mono or the Chief does, and says what it got
 //   anything else     answers "Echo: ..." after a tool call
+import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
@@ -55,7 +57,13 @@ async function turn(text) {
   const stop = new Promise((resolve) => (stopTurn = () => ((stopped = true), resolve())));
   out({ type: "system", subtype: "init", model, tools: [], mcp_servers: [] });
   const work = async () => {
-    if (text.includes("[hold]")) {
+    const action = text.match(/\[app:([A-Za-z.]+) (\{.*\})\]/);
+    if (text.startsWith("You write concise git commit messages")) {
+      await say(JSON.stringify({ subject: "Update the example files", body: "" }));
+    } else if (action) {
+      const run = spawnSync(process.env.LIVE_APP_CLI, ["app", action[1], "--json", action[2]], { encoding: "utf8", timeout: 20_000 });
+      await say(`App ${action[1]}: ${run.status === 0 ? run.stdout.trim().slice(0, 3000) : `failed ${run.stderr.trim().slice(0, 500)}`}`);
+    } else if (text.includes("[hold]")) {
       await say("Working until you stop me.");
       await stop;
     } else if (text.includes("[stream]")) {

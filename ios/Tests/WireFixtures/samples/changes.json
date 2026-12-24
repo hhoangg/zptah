@@ -1,0 +1,319 @@
+{
+ "branch": "main",
+ "files": [
+  {
+   "additions": 1,
+   "deletions": 1,
+   "hidden": true,
+   "lines": [],
+   "marker": "hidden: sensitive file",
+   "relative": ".env",
+   "staged": true,
+   "status": "modified",
+   "unstaged": false
+  },
+  {
+   "additions": 2,
+   "deletions": 0,
+   "lines": [
+    {
+     "kind": "context",
+     "newNumber": 1,
+     "oldNumber": 1,
+     "runs": [
+      [
+       "# Example",
+       0
+      ]
+     ],
+     "text": "# Example"
+    },
+    {
+     "kind": "add",
+     "newNumber": 2,
+     "oldNumber": null,
+     "runs": [],
+     "text": ""
+    },
+    {
+     "kind": "add",
+     "newNumber": 3,
+     "oldNumber": null,
+     "runs": [
+      [
+       "more",
+       1
+      ]
+     ],
+     "text": "more"
+    }
+   ],
+   "palette": [
+    "#569CD6",
+    "#D4D4D4"
+   ],
+   "relative": "README.md",
+   "staged": false,
+   "status": "modified",
+   "unstaged": true
+  },
+  {
+   "additions": 1,
+   "deletions": 0,
+   "lines": [
+    {
+     "kind": "add",
+     "newNumber": 1,
+     "oldNumber": null,
+     "text": "new"
+    }
+   ],
+   "relative": "added.txt",
+   "staged": true,
+   "status": "added",
+   "unstaged": false
+  },
+  {
+   "additions": 0,
+   "deletions": 1,
+   "lines": [
+    {
+     "kind": "del",
+     "newNumber": null,
+     "oldNumber": 1,
+     "text": "soon gone"
+    }
+   ],
+   "relative": "gone.txt",
+   "staged": false,
+   "status": "deleted",
+   "unstaged": true
+  },
+  {
+   "additions": 120000,
+   "deletions": 90000,
+   "lines": [],
+   "relative": "large.txt",
+   "staged": false,
+   "status": "modified",
+   "unstaged": true
+  },
+  {
+   "additions": 0,
+   "deletions": 0,
+   "lines": [],
+   "relative": "logo.bin",
+   "staged": false,
+   "status": "modified",
+   "unstaged": true
+  },
+  {
+   "additions": 0,
+   "deletions": 0,
+   "lines": [
+    {
+     "kind": "add",
+     "newNumber": 1,
+     "oldNumber": null,
+     "text": "keeps its content when it is renamed"
+    },
+    {
+     "kind": "add",
+     "newNumber": 2,
+     "oldNumber": null,
+     "text": "keeps its content when it is renamed"
+    },
+    {
+     "kind": "add",
+     "newNumber": 3,
+     "oldNumber": null,
+     "text": "keeps its content when it is renamed"
+    },
+    {
+     "kind": "add",
+     "newNumber": 4,
+     "oldNumber": null,
+     "text": "keeps its content when it is renamed"
+    },
+    {
+     "kind": "add",
+     "newNumber": 5,
+     "oldNumber": null,
+     "text": "keeps its content when it is renamed"
+    }
+   ],
+   "relative": "new-name.txt",
+   "staged": true,
+   "status": "added",
+   "unstaged": false
+  },
+  {
+   "additions": 0,
+   "deletions": 0,
+   "lines": [
+    {
+     "kind": "del",
+     "newNumber": null,
+     "oldNumber": 1,
+     "text": "keeps its content when it is renamed"
+    },
+    {
+     "kind": "del",
+     "newNumber": null,
+     "oldNumber": 2,
+     "text": "keeps its content when it is renamed"
+    },
+    {
+     "kind": "del",
+     "newNumber": null,
+     "oldNumber": 3,
+     "text": "keeps its content when it is renamed"
+    },
+    {
+     "kind": "del",
+     "newNumber": null,
+     "oldNumber": 4,
+     "text": "keeps its content when it is renamed"
+    },
+    {
+     "kind": "del",
+     "newNumber": null,
+     "oldNumber": 5,
+     "text": "keeps its content when it is renamed"
+    }
+   ],
+   "relative": "old-name.txt",
+   "staged": true,
+   "status": "deleted",
+   "unstaged": false
+  },
+  {
+   "additions": 1,
+   "deletions": 1,
+   "lines": [
+    {
+     "kind": "context",
+     "newNumber": 1,
+     "oldNumber": 1,
+     "runs": [
+      [
+       "const",
+       0
+      ],
+      [
+       " ",
+       1
+      ],
+      [
+       "one",
+       2
+      ],
+      [
+       " = ",
+       1
+      ],
+      [
+       "1",
+       3
+      ],
+      [
+       ";\r",
+       1
+      ]
+     ],
+     "text": "const one = 1;\r"
+    },
+    {
+     "kind": "del",
+     "newNumber": null,
+     "oldNumber": 2,
+     "runs": [
+      [
+       "const",
+       0
+      ],
+      [
+       " ",
+       1
+      ],
+      [
+       "two",
+       2
+      ],
+      [
+       " = ",
+       1
+      ],
+      [
+       "2",
+       3
+      ],
+      [
+       ";\r",
+       1
+      ]
+     ],
+     "text": "const two = 2;\r"
+    },
+    {
+     "kind": "add",
+     "newNumber": 2,
+     "oldNumber": null,
+     "runs": [
+      [
+       "const",
+       0
+      ],
+      [
+       " ",
+       1
+      ],
+      [
+       "two",
+       2
+      ],
+      [
+       " = ",
+       1
+      ],
+      [
+       "3",
+       3
+      ],
+      [
+       ";\r",
+       1
+      ]
+     ],
+     "text": "const two = 3;\r"
+    }
+   ],
+   "palette": [
+    "#569CD6",
+    "#D4D4D4",
+    "#9CDCFE",
+    "#B5CEA8"
+   ],
+   "relative": "src/windows.ts",
+   "staged": false,
+   "status": "modified",
+   "unstaged": true
+  },
+  {
+   "additions": 1,
+   "deletions": 0,
+   "lines": [
+    {
+     "kind": "add",
+     "newNumber": 1,
+     "oldNumber": null,
+     "text": "untracked"
+    }
+   ],
+   "relative": "untracked.txt",
+   "staged": false,
+   "status": "untracked",
+   "unstaged": true
+  }
+ ]
+}

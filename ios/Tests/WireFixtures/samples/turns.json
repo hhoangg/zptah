@@ -1,19 +1,19 @@
 [
  {
-  "completedAt": 1799999959000,
+  "completedAt": 1799999908000,
   "copyText": "Echo: Say hello",
-  "durationMs": 75,
+  "durationMs": 70,
   "footer": true,
   "id": "t0",
   "items": [
    {
-    "at": 1799999958000,
+    "at": 1799999908000,
     "id": "r0",
     "text": "Say hello",
     "type": "user"
    },
    {
-    "durationMs": 75,
+    "durationMs": 70,
     "entries": [
      {
       "id": "p2",
@@ -27,7 +27,7 @@
     "id": "t0:header",
     "live": false,
     "model": "claude-test",
-    "startedAt": 1799999958000,
+    "startedAt": 1799999908000,
     "type": "header"
    },
    {
