@@ -70,7 +70,7 @@ struct SessionsScreen: View {
             id: session.id, open: Binding(get: { store.swipedSession }, set: { store.swipedSession = $0 }),
             enabled: store.canAnswerNow && store.sessionsBackend != nil,
             onArchive: { store.sessionSheet = .archive(session) },
-            onDelete: { store.sessionSheet = .delete(session) }
+            onDelete: session.isCloud ? nil : { store.sessionSheet = .delete(session) }
         ) {
             SessionRow(session: session, now: now)
                 .contentShape(Rectangle())

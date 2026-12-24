@@ -12,7 +12,8 @@ import Foundation
     func cloudInstances() async throws -> CloudList
     /// The computer's warning, if it has one.
     func stop(instance: CloudInstance) async throws -> String?
-    func stop(session: String) async throws
+    /// The computer's warning, if it has one.
+    func stop(session: String) async throws -> String?
     func resume(session: String) async throws
     func retryStart(session: String) async throws
     func keepRunning(session: String) async throws
@@ -49,6 +50,8 @@ extension AppStore {
                 if state.sheet?.id == asked { state.sheet = nil }
                 state.problem = error.localizedDescription
                 toast = error.localizedDescription
+                // It may have been done all the same: the page reads again.
+                state.revision += 1
             }
         }
     }

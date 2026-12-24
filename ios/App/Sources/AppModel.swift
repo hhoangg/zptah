@@ -101,7 +101,11 @@ final class AppModel: ObservableObject {
     let notifications = NotificationCenterBridge()
     let keepAlive = KeepAlive()
 
-    @Published var signedIn = SessionCookie.value(for: Preferences.storedBaseURL) != nil
+    @Published var signedIn = SessionCookie.value(for: Preferences.storedBaseURL) != nil {
+        didSet { syncKeepAlive() }
+    }
+    /// What the sign-in page has to say about the sign-out that led to it.
+    @Published var signInNotice: String?
     @Published var busy = false
     /// Why the last sign-in did not work (S118).
     @Published var signInProblem: SignInProblem?
@@ -121,6 +125,8 @@ final class AppModel: ObservableObject {
     @Published var pendingRoute: ChatTarget?
     /// A notification tap or a Live Activity button, until a screen takes it.
     @Published var pendingOpen: PendingOpen?
+    /// A link of this app that leads nowhere was opened.
+    @Published var unknownLink = false
     @Published var deviceFingerprint: String?
 
     /// As the account says it, for the Settings row.
@@ -166,7 +172,7 @@ final class AppModel: ObservableObject {
     init() {
         notifications.model = self
         keepAlive.onChange = { [weak self] _ in self?.link?.wake() }
-        if prefs.keepAlive { keepAlive.start() }
+        syncKeepAlive()
         if let key = try? secrets.store.read(KeychainKey.devicePrivateKey), let pub = try? devicePublicKey(privateKey: key) {
             deviceFingerprint = keyFingerprint(publicKey: pub)
         }
@@ -184,6 +190,8 @@ final class AppModel: ObservableObject {
             self?.actionRunner.reset()
         }
         if signedIn { shared.signedIn = true }
+        // Here, not where a computer is opened: a session can end before one was.
+        accountData.onClear("session defaults") { SessionDefault.clear() }
     }
 
     // MARK: The account
@@ -198,6 +206,7 @@ final class AppModel: ObservableObject {
         desktops = []
         pendingRoute = nil
         pendingOpen = nil
+        unknownLink = false
         visibleChat = nil
         needsCodes = false
         invitesLeft = nil
@@ -242,7 +251,7 @@ final class AppModel: ObservableObject {
     // MARK: Sign-in and device
 
     func signIn() async {
-        busy = true; error = nil; signInProblem = nil
+        busy = true; error = nil; signInProblem = nil; signInNotice = nil
         defer { busy = false }
         do {
             try await PasskeySignIn().signIn(api: api)
@@ -296,7 +305,9 @@ final class AppModel: ObservableObject {
         prefs.lastHandle = nil
         signedOut = false
         signedIn = false
-        await server.logout(cookie: cookie, deviceId: deviceId)
+        if await server.logout(cookie: cookie, deviceId: deviceId) == false {
+            signInNotice = "Signed out on this phone. The server could not be told, so your account may still list this phone as signed in. Sign it out under Security."
+        }
     }
 
     /// Signs out of the current server first, then switches. The old cookie is only ever sent to the old server.
@@ -320,7 +331,10 @@ final class AppModel: ObservableObject {
         var listed = false
         if let id { do { try await old.forgetDevice(id) } catch { listed = (error as? APIError)?.status != 404 } }
         await signOut(from: old)
-        error = listed ? "This phone was forgotten here, but your account still lists it. Remove it in the web app under Devices." : nil
+        if listed {
+            signInNotice = [signInNotice, "This phone was forgotten here, but your account still lists it. Remove it in the web app under Devices."]
+                .compactMap { $0 }.joined(separator: " ")
+        }
     }
 
     /// Creates the device key once (Keychain, this device only) and registers its public half with the Worker.
@@ -453,6 +467,7 @@ final class AppModel: ObservableObject {
         desktopOnline = true
         changedKey = nil
         errorLog = []
+        gitResumes = false
     }
 
     /// The open computer got a new name or look; the link stays.
@@ -550,7 +565,7 @@ final class AppModel: ObservableObject {
         let command = commandIds.command(desktopId: desktopId, method: method, params: text)
         do {
             let answer = JSON.object(try await link.request(method: method, paramsJson: text, commandId: command.id))
-            commandIds.answered(command, reply: answer)
+            commandIds.answered(command, method: method, reply: answer)
             return answer
         } catch {
             noteFailure(method, error)
@@ -563,6 +578,11 @@ final class AppModel: ObservableObject {
     var gitPollDelay: Duration = .seconds(1)
     var gitRounds = LongCommand.rounds
 
+    /// The computer says whether a branch is detached, so it is one that hands out a Git failure once and then runs
+    /// the same command id again, past the commit it already made (hhoangg/zptah#347). An older one keeps a failure
+    /// under its id for good.
+    var gitResumes = false
+
     /// `project.gitAction`. The computer answers `pending`, or that it has not answered, while the action runs, and hands
     /// over the result only to the same command id, so it is asked again with that id until there is one. The id of a
     /// commit or push also stays while its answer is missing: the same tap again reads the first run's result and
@@ -570,9 +590,14 @@ final class AppModel: ObservableObject {
     func gitAction(_ params: [String: Any]) async throws -> [String: Any] {
         guard let desktop = currentDesktop else { throw LinkError.NotReady }
         let text = JSON.text(params)
-        let command = commandIds.command(desktopId: desktop.id, method: "project.gitAction", params: text)
+        let action = params["action"] as? String ?? ""
+        // A commit that pushes may be tried again after its own commit moved HEAD: that is the same command, sent
+        // as first confirmed.
+        var same = params
+        if gitResumes, action == "commit", params["push"] as? Bool == true { same["expectedHead"] = nil }
+        let command = commandIds.command(desktopId: desktop.id, method: "project.gitAction", params: JSON.text(same), tag: action, sending: text)
         // Running these twice does no harm, and an old answer to them would be wrong on a later tap.
-        let repeatable = !["commit", "sync", "pr"].contains(params["action"] as? String)
+        let repeatable = !["commit", "sync", "pr"].contains(action)
         do {
             let answer = try await LongCommand.finish(
                 rounds: gitRounds,
@@ -581,17 +606,32 @@ final class AppModel: ObservableObject {
             ) {
                 // Another computer must never get the same action.
                 guard self.currentDesktop?.id == desktop.id, let link = self.link else { throw LinkError.SessionEnded }
-                let answer = JSON.object(try await link.request(method: "project.gitAction", paramsJson: text, commandId: command.id))
+                let answer = JSON.object(try await link.request(method: "project.gitAction", paramsJson: command.sent, commandId: command.id))
                 guard self.currentDesktop?.id == desktop.id else { throw LinkError.SessionEnded }
                 return answer
             }
-            if repeatable || answer["pending"] as? Bool != true { commandIds.succeeded(command) }
+            if answer["pending"] as? Bool != true {
+                commandIds.succeeded(command)
+                if action != "commit", action != "generate" { commandIds.forgetCommits() }
+            } else if repeatable {
+                commandIds.succeeded(command)
+            }
             return answer
         } catch {
             noteFailure("project.gitAction", error)
-            if repeatable || Self.isFinal(error) { commandIds.succeeded(command) }
+            // A commit whose push failed goes on under its id, so nothing is committed twice; unless the computer
+            // says it cannot go on from there.
+            let resumes = gitResumes && action == "commit" && !Self.cannotResume(error)
+            if repeatable || Self.isFinal(error) && !resumes { commandIds.succeeded(command) }
             throw error
         }
+    }
+
+    /// How the computer refuses an id for good: it cannot resume its commit (`still_at_commit`), or the branch or
+    /// commit is not the one confirmed (`refuse_if_moved`, both in `mobile/project.rs`).
+    private static func cannotResume(_ error: Error) -> Bool {
+        guard case LinkError.Desktop(let message, _, _) = error else { return false }
+        return message.hasPrefix("The commit was already made") || message.hasPrefix("The repository changed")
     }
 
     private static func isNotAnsweredYet(_ error: Error) -> Bool {
@@ -613,6 +653,12 @@ final class AppModel: ObservableObject {
         let code = if case LinkError.Desktop(_, let code, _) = error, let code { code } else { "failed" }
         let time = Date().formatted(date: .omitted, time: .shortened)
         errorLog = Array((errorLog + ["\(time) \(method) \(code)"]).suffix(20))
+    }
+
+    /// What this phone kept about a computer it forgets. Its pinned key stays on purpose.
+    func forgetLocal(_ desktopId: String) {
+        if prefs.lastDesktopId == desktopId { prefs.lastDesktopId = nil }
+        SessionDefault.write(SessionDefault(), for: desktopId)
     }
 
     /// The pinned key of a computer, as it shows it.
@@ -702,7 +748,12 @@ final class AppModel: ObservableObject {
     func setKeepAlive(_ on: Bool) {
         objectWillChange.send()
         prefs.keepAlive = on
-        if on { keepAlive.start() } else { keepAlive.stop() }
+        syncKeepAlive()
+    }
+
+    /// The location updates that keep the app alive run only for a signed-in account that asked for them.
+    private func syncKeepAlive() {
+        if signedIn, prefs.keepAlive { keepAlive.start() } else { keepAlive.stop() }
     }
 
     // MARK: Deep links
@@ -715,7 +766,7 @@ final class AppModel: ObservableObject {
         switch parseDeepLink(url: url.absoluteString) {
         case .session(let id): pendingRoute = ChatTarget(kind: "session", id: id, title: sessions.first { $0.id == id }?.title ?? "Session")
         case .mono(let id): pendingRoute = ChatTarget(kind: "mono", id: id, title: monos.first { $0.id == id }?.name ?? "Mono")
-        case nil: break
+        case nil: if url.scheme == "zptah" { unknownLink = true }
         }
     }
 

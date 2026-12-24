@@ -115,9 +115,18 @@ final class WorkerAPI {
         return cookie
     }
 
-    func logout(cookie: String?, deviceId: String?) async {
-        guard let cookie else { return }
-        _ = try? await call("POST", "/api/auth/logout", body: deviceId.map { ["deviceId": $0] } ?? [:], cookie: cookie)
+    /// `false` when the server could not be told, so the session is still listed there.
+    @discardableResult
+    func logout(cookie: String?, deviceId: String?) async -> Bool {
+        guard let cookie else { return true }
+        do {
+            _ = try await call("POST", "/api/auth/logout", body: deviceId.map { ["deviceId": $0] } ?? [:], cookie: cookie)
+        } catch let error as APIError where error.needsLogin {
+            return true
+        } catch {
+            return false
+        }
+        return true
     }
 
     func registerDevice(name: String, publicKey: Data) async throws -> String {

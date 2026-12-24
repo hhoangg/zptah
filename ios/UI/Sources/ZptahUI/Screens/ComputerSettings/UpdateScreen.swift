@@ -31,7 +31,10 @@ struct UpdateScreen: View {
             }
         } footer: {
             if let status, status.available, store.computer.canControl, !state.updating {
-                WideButton(label: "Update and restart", disabled: state.busy) { state.sheet = .update(status.running) }
+                WideButton(label: "Update and restart", disabled: state.busy) {
+                    state.updatingFrom = status.current
+                    state.sheet = .update(status.running)
+                }
                     .padding(.horizontal, Metric.margin).padding(.bottom, 10)
             }
         }
@@ -42,7 +45,7 @@ struct UpdateScreen: View {
             while state.updating, !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
                 await read()
-                if let status, status.problem != nil || !status.available { state.updating = false }
+                if let status, status.ends(updateFrom: state.updatingFrom) { state.updating = false }
             }
         }
     }

@@ -43,14 +43,37 @@ do {
     check(send("\(CommandIds.limit)").id == send("\(CommandIds.limit)").id && send("0").id != oldest.id, "the oldest goes first")
 }
 
-// A stop whose answer was lost is not repeated once the instance was resumed: that would get the old answer.
+// Every confirmed Stop is its own command: a repeated stop is harmless, the old answer to it is not.
 do {
     let ids = CommandIds()
     let send = { (method: String) in ids.command(desktopId: "A", method: method, params: "{\"sessionId\":\"s\"}") }
-    let lost = send("cloud.stop")
-    check(send("cloud.stop") == lost, "a retry of the stop")
-    ids.succeeded(send("cloud.resume"))
-    check(send("cloud.stop").id != lost.id, "a stop after a resume is a new decision")
+    check(send("cloud.stop").id != send("cloud.stop").id, "a stop tried again is a new command")
+    // What bills keeps its id until it is answered, so that a lost answer starts nothing twice.
+    for method in ["cloud.resume", "cloud.retryStart", "cloud.keepRunning", "cloud.moveToCloud"] {
+        check(send(method) == send(method), "\(method) asked again has the same id")
+    }
+    let resume = send("cloud.resume"), move = send("cloud.moveToCloud")
+    _ = send("cloud.stop")
+    check(send("cloud.resume") != resume, "a resume after a stop is a new decision")
+    check(send("cloud.moveToCloud") == move, "a move is not dropped by a stop: it makes an instance")
+    let again = send("cloud.resume")
+    ids.succeeded(send("cloud.cancelMove"), method: "cloud.cancelMove")
+    check(send("cloud.resume") != again, "another cloud change makes the resume a new one")
+    check(send("cloud.moveToCloud") == move, "and still keeps the move")
+    ids.succeeded(move, method: "cloud.moveToCloud")
+    check(send("cloud.moveToCloud") != move, "its own answer ends it")
+}
+
+// A commit and push that failed at the push goes on from there, until the tree moves.
+do {
+    let ids = CommandIds()
+    let commit = { ids.command(desktopId: "A", method: "project.gitAction", params: "{\"action\":\"commit\"}", tag: "commit") }
+    let sync = ids.command(desktopId: "A", method: "project.gitAction", params: "{\"action\":\"sync\"}", tag: "sync")
+    let first = commit()
+    check(commit() == first, "asked again under its id")
+    ids.forgetCommits()
+    check(commit() != first, "after a stage or a sync it is another commit")
+    check(ids.command(desktopId: "A", method: "project.gitAction", params: "{\"action\":\"sync\"}", tag: "sync") == sync, "only commits are forgotten")
 }
 
 func page(_ range: ClosedRange<Int>) -> [[String: Any]] { range.map { ["id": "t\($0)"] } }

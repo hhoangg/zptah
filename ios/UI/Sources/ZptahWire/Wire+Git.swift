@@ -35,12 +35,12 @@ extension Wire {
         return GitStatus(
             branch: string(json["branch"]) ?? "", changedFiles: count("files"), remote: remote, upstream: json["upstream"] as? Bool ?? false,
             defaultBranch: string(json["defaultBranch"]) ?? "", ahead: count("ahead"), behind: count("behind"), aheadOfDefault: count("aheadOfDefault"),
-            canGenerate: json["canGenerate"] as? Bool ?? true, pullRequest: pr
+            canGenerate: json["canGenerate"] as? Bool ?? true, pullRequest: pr, detached: json["detached"] as? Bool ?? false, head: string(json["head"])
         )
     }
 
     /// `project.gitAction`, with the project.
-    public static func gitActionParams(_ ref: ProjectRef, _ action: GitAction) -> Object {
+    public static func gitActionParams(_ ref: ProjectRef, _ action: GitAction, expected: GitExpectation? = nil) -> Object {
         var params = projectParams(ref)
         switch action {
         case .stage(let paths): params["action"] = "stage"; params["paths"] = paths
@@ -54,6 +54,15 @@ extension Wire {
             if push { params["push"] = true }
         case .sync: params["action"] = "sync"
         case .pullRequest: params["action"] = "pr"
+        }
+        // Only what leaves the tree as confirmed: staging and writing a message confirm nothing.
+        if let expected {
+            switch action {
+            case .commit, .sync, .pullRequest:
+                params["expectedBranch"] = expected.branch
+                params["expectedHead"] = expected.head
+            default: break
+            }
         }
         return params
     }

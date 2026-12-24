@@ -70,7 +70,10 @@ extension SampleBackend: PreferencesBackend {
     public func removePasskey(_ id: String) async throws { samplePasskeys.removeAll { $0.id == id } }
     public func replaceRecoveryCodes() async throws {}
     public func signedInClients() async throws -> [SignedInClient] { sampleClients }
-    public func signOut(client id: String) async throws { sampleClients.removeAll { $0.id == id } }
+    public func signOut(client id: String) async throws {
+        if sampleStuckClients.contains(id) { throw BackendError("The server could not be reached.") }
+        sampleClients.removeAll { $0.id == id }
+    }
     public func invites() async throws -> InviteList { sampleInvites }
 
     public func createInvite() async throws -> NewInvite {
@@ -161,6 +164,9 @@ extension SampleBackend: PreferencesBackend {
             store.showsStateGallery = true
             account.searchDraft = "pass"
             page(.search)
+        case "s228":
+            store.retryPage = { [weak store] in store?.path = [] }
+            page(.notFound)
         default: return false
         }
         return true

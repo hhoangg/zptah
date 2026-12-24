@@ -23,8 +23,10 @@ struct DevicesScreen: View {
                 if let own = confirmed.first(where: \.current) {
                     SectionLabel(title: "This phone").padding(.top, 18)
                     SettingsCard {
-                        if own.access == .control {
-                            SettingsAction(icon: .lock, title: "Lower to read only", subtitle: "Applies at once", trailing: .none) { state.sheet = .lower }
+                        if own.requestedRead {
+                            ListRow(icon: .lock, title: "Read only requested", subtitle: "This phone has Control until \(store.computer.name) applies it", trailing: .none)
+                        } else if own.access == .control {
+                            SettingsAction(icon: .lock, title: "Lower to read only", subtitle: "\(store.computer.name) applies it", trailing: .none) { state.sheet = .lower }
                         } else {
                             ListRow(icon: .lock, title: "Read only", subtitle: "Control is given on the computer", trailing: .none)
                         }
@@ -53,7 +55,15 @@ struct DevicesScreen: View {
             }
         }
         .computerSheets(store)
-        .task(id: state.revision) { await read() }
+        .task(id: state.revision) {
+            await read()
+            // Read again until the grant itself says read only, for as long as other own actions are watched.
+            let end = store.clock().addingTimeInterval(CloudAction.window)
+            while list?.devices.contains(where: \.requestedRead) == true, store.clock() < end, !Task.isCancelled {
+                try? await Task.sleep(for: store.cloud.pollEvery)
+                await read()
+            }
+        }
     }
 
     private func pending(_ device: DeviceAccess, passkey: Bool) -> some View {

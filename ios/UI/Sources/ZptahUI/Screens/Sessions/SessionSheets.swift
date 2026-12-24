@@ -26,7 +26,7 @@ struct SessionSheetView: View {
 }
 
 /// After a session left the list, nothing that is open may still show it.
-private extension AppStore {
+extension AppStore {
     func leave(_ session: SessionSummary) {
         path.removeAll { $0 == .chat(session.chat) }
         swipedSession = nil
@@ -159,8 +159,10 @@ private struct SessionActionsSheet: View {
                 if control {
                     group([
                         Action(id: "archive", icon: .archive, title: "Archive") { store.sessionSheet = .archive(session) },
-                        Action(id: "delete", icon: .trash, title: "Delete", color: Tone.danger) { store.sessionSheet = .delete(session) },
-                    ])
+                        // The computer refuses to delete a cloud session from a phone: that would leave its instance behind.
+                        session.isCloud ? nil : Action(id: "delete", icon: .trash, title: "Delete", color: Tone.danger) { store.sessionSheet = .delete(session) },
+                    ].compactMap { $0 })
+                    if session.isCloud { FootNote("Delete a cloud session on \(store.computer.name).") }
                 }
             }
             .padding(.horizontal, Metric.margin)
@@ -321,7 +323,7 @@ private struct ArchiveSheet: View {
                         Button { stops = stop } label: {
                             ListRow(
                                 icon: stop ? .stop : .play, title: stop ? "Stop instance" : "Keep instance running",
-                                subtitle: stop ? "Billing stops" : ["It keeps billing", store.sessionsBackend?.hourlyPrice(of: session)].compactMap { $0 }.joined(separator: ", "), trailing: .check(stops == stop)
+                                subtitle: stop ? "Billing stops once it has stopped. Refused while another session is running on it." : ["It keeps billing", store.sessionsBackend?.hourlyPrice(of: session)].compactMap { $0 }.joined(separator: ", "), trailing: .check(stops == stop)
                             )
                         }
                         .buttonStyle(RowButtonStyle())
@@ -331,11 +333,14 @@ private struct ArchiveSheet: View {
             }
         } buttons: {
             Button(session.isCloud ? "Archive session" : "Archive") {
-                let stop = session.isCloud ? stops : nil
                 close()
-                store.change("Archived") { [weak store] backend in
-                    try await backend.archive(session, stopInstance: stop)
-                    store?.leave(session)
+                if session.isCloud {
+                    store.archiveCloud(session, stop: stops)
+                } else {
+                    store.change("Archived") { [weak store] backend in
+                        try await backend.archive(session, stopInstance: nil)
+                        store?.leave(session)
+                    }
                 }
             }
             .buttonStyle(PillButtonStyle(height: 50))

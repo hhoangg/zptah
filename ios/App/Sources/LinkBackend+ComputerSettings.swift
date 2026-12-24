@@ -52,7 +52,8 @@ extension LinkBackend: ComputerSettingsBackend {
             let own = id == model.prefs.deviceId
             let access: DeviceAccess.Access = state == "pending" ? .waiting : grant["permission"] as? String == "control" ? .control : .read
             return DeviceAccess(id: id, name: own ? "This phone" : name, fingerprint: Self.short(grant["fingerprint"] as? String ?? ""),
-                                access: access, form: own ? .phone : .other, current: own, lastUsed: seen[id])
+                                access: access, form: own ? .phone : .other, current: own, lastUsed: seen[id],
+                                requestedRead: access == .control && grant["requestedPermission"] as? String == "read")
         }
         let terminal = (model.desktopState["capabilities"] as? [String])?.contains("terminal") == true
         return DeviceList(devices: devices.sorted { $0.current && !$1.current }, webTerminal: terminal ? true : nil)
@@ -122,7 +123,7 @@ extension LinkBackend: ComputerSettingsBackend {
         let reply = try await ask("desktop.updateStatus", [:])
         guard let current = reply["current"] as? String, let latest = reply["latest"] as? String else { throw BackendError("\(store.computer.name) sent no version") }
         return UpdateStatus(current: current, latest: latest, available: reply["updateAvailable"] as? Bool == true,
-                            running: running(reply["runningSessions"]), problem: reply["lastFailure"] as? String ?? reply["error"] as? String)
+                            running: running(reply["runningSessions"]), lastFailure: reply["lastFailure"] as? String, checkError: reply["error"] as? String)
     }
 
     private func running(_ value: Any?) -> [RunningSession] {
@@ -162,6 +163,9 @@ extension LinkBackend: ComputerSettingsBackend {
         model.notifications.removeAll()
         model.activities.endAll()
         model.shared.setControl(false, desktop.id)
+        // Or the next launch would open it again by itself, and its chats would keep their marks.
+        model.forgetLocal(desktop.id)
+        store.marks.forget(store.sessions.map(\.chat) + store.monos.map(\.chat))
         if model.currentDesktop?.id == desktop.id { model.switchTo(nil) }
     }
 

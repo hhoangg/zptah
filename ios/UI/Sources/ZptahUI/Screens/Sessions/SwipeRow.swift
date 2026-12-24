@@ -6,22 +6,23 @@ struct SwipeRow<Content: View>: View {
     @Binding var open: String?
     let enabled: Bool
     let onArchive: () -> Void
-    let onDelete: () -> Void
+    /// `nil` when the computer would refuse it: a cloud session is deleted there only.
+    let onDelete: (() -> Void)?
     @ViewBuilder let content: Content
     @GestureState private var drag: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static var reveal: CGFloat { 168 }
+    private var reveal: CGFloat { onDelete == nil ? 84 : 168 }
 
     var body: some View {
-        let offset = min(0, max(-Self.reveal, (open == id ? -Self.reveal : 0) + drag))
+        let offset = min(0, max(-reveal, (open == id ? -reveal : 0) + drag))
         content
             .offset(x: offset)
             .background(alignment: .trailing) {
                 if offset < 0 {
                     HStack(spacing: 0) {
                         action(.archive, "Archive", Tone.text, Tone.raised, onArchive)
-                        action(.trash, "Delete", Tone.danger, Tone.dangerFill, onDelete)
+                        if let onDelete { action(.trash, "Delete", Tone.danger, Tone.dangerFill, onDelete) }
                     }
                 }
             }
@@ -42,7 +43,7 @@ struct SwipeRow<Content: View>: View {
             .accessibilityActions {
                 if enabled {
                     Button("Archive", action: onArchive)
-                    Button("Delete", action: onDelete)
+                    if let onDelete { Button("Delete", action: onDelete) }
                 }
             }
     }
@@ -57,7 +58,7 @@ struct SwipeRow<Content: View>: View {
                 Text(title).type(.caption, color)
             }
             .foregroundStyle(color)
-            .frame(width: Self.reveal / 2)
+            .frame(width: 84)
             .frame(maxHeight: .infinity)
             .background(fill)
         }

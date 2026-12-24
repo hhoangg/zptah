@@ -34,7 +34,7 @@ extension LinkBackend: VaultBackend {
     private func vaultCall(_ method: String, _ params: [String: Any], fallback: VaultFailure) async throws -> [String: Any] {
         do {
             return try await model.request(method, params)
-        } catch LinkError.Desktop(_, let code, _) where code == "timeout" {
+        } catch LinkError.Desktop(let message, let code, _) where code == "timeout" || message == CommandIds.notAnsweredYet || message.hasPrefix("Desktop is still working") {
             throw VaultError(method == "vault.list" ? .offline : .maybeSaved)
         } catch LinkError.Desktop(let message, let code, _) {
             throw VaultError(.from(code: code ?? "", message: message, fallback: fallback))

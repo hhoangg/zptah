@@ -7,14 +7,17 @@ extension SampleBackend: CloudBackend {
     public var canMoveSessions: Bool { true }
     public var canWithdrawMove: Bool { true }
 
-    public func cloudInstances() async throws -> CloudList { sampleCloud }
+    public func cloudInstances() async throws -> CloudList {
+        cloudReads += 1
+        return sampleCloud
+    }
 
     public func stop(instance: CloudInstance) async throws -> String? {
-        if let at = sampleCloud.instances.firstIndex(where: { $0.id == instance.id }) { sampleCloud.instances[at].stopRequested = true }
+        if let at = sampleCloud.instances.firstIndex(where: { $0.id == instance.id }) { sampleCloud.instances[at].stopReport = .stopping }
         return nil
     }
 
-    public func stop(session: String) async throws {}
+    public func stop(session: String) async throws -> String? { nil }
 
     public func resume(session: String) async throws {
         if let at = sampleCloud.instances.firstIndex(where: { $0.sessions.contains { $0.id == session } }) { sampleCloud.instances[at].state = .starting }
@@ -33,7 +36,7 @@ extension SampleBackend: CloudBackend {
         switch change {
         case .copySetup(let on, _): sampleCloudSettings.copySetup = on
         case .copyInstructions(let on): sampleCloudSettings.copyInstructions = on
-        case .project(let project):
+        case .project(let project, _):
             if let at = sampleCloudSettings.projects.firstIndex(where: { $0.id == project.id }) { sampleCloudSettings.projects[at] = project }
         }
         return sampleCloudSettings

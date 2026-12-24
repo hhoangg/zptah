@@ -116,6 +116,8 @@ final class KeepAlive: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     var onChange: ((Bool) -> Void)?
     private(set) var running = false
+    /// Asked to run; whether it does also depends on what iOS allows.
+    private(set) var wanted = false
 
     override init() {
         super.init()
@@ -127,6 +129,7 @@ final class KeepAlive: NSObject, CLLocationManagerDelegate {
     }
 
     func start() {
+        wanted = true
         switch manager.authorizationStatus {
         case .notDetermined: manager.requestAlwaysAuthorization()
         case .authorizedAlways, .authorizedWhenInUse: begin()
@@ -135,6 +138,7 @@ final class KeepAlive: NSObject, CLLocationManagerDelegate {
     }
 
     func stop() {
+        wanted = false
         manager.stopUpdatingLocation()
         manager.allowsBackgroundLocationUpdates = false
         running = false

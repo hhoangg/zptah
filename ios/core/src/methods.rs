@@ -148,12 +148,14 @@ pub fn is_allowed(method: &str) -> bool {
 /// repeat from its receipts. A read gets a new id every time: a receipt would answer it with old data. `vault.list` is
 /// a read whose class says control because it needs that permission.
 ///
-/// No `vault.*` call keeps one: the desktop does not look at receipts for the vault, so the id would do nothing, and the
-/// phone would hold a hash of a typed secret under it.
+/// Of the vault only `vault.add` keeps one: the desktop has a receipt for it (a keyed digest stands for the value), so a
+/// repeat after a lost reply gets the first answer. It does not look at receipts for any other `vault.*` call. A desktop
+/// without that receipt ignores the id and refuses a second add by name.
 pub fn keeps_command_id(method: &str) -> bool {
-    !method.starts_with("vault.")
-        && (method_class(method) == Some("control")
-            || matches!(method, "session.start" | "project.gitAction"))
+    method == "vault.add"
+        || !method.starts_with("vault.")
+            && (method_class(method) == Some("control")
+                || matches!(method, "session.start" | "project.gitAction"))
 }
 
 /// Methods answered as a stream (`watch: true` in the envelope).

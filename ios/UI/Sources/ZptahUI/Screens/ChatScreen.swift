@@ -390,8 +390,9 @@ struct ChatScreen: View {
     private var cloudWait: String? {
         if chat.moveBack?.phase == .moving { return "Moving back to \(store.computer.name)…" }
         guard let cloud = chat.cloud, chat.moveBack == nil else { return nil }
-        if cloud.starting { return "Starting the instance…" }
-        return cloud.moving && !cloud.moveFailed ? "Moving to the cloud…" : nil
+        if cloud.moving { return cloud.moveFailed ? nil : "Moving to the cloud…" }
+        // Also a start without its steps (a plain resume): the computer refuses a message until it is done.
+        return cloud.starting || cloud.state == .starting ? "Starting the instance…" : nil
     }
 
     private var placeholder: String {

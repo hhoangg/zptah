@@ -97,6 +97,8 @@ public final class AppStore {
     public var answeredNotice: String?
     /// The chat to open with the keyboard up (Reply on a Live Activity).
     @ObservationIgnored public var keyboardChat: ChatRef?
+    /// What "Try again" does on the page that could not open (S228); `nil` when nothing can be tried again.
+    public var retryPage: (() -> Void)?
     public var path: [Route] = [] {
         didSet {
             closeLeftChats()
@@ -444,6 +446,8 @@ public final class ChatStore: Identifiable {
     public var cloudInstance: String?
     public var cloudPrice: String?
     public var cloud: SessionCloud?
+    /// A message of this chat was sent along with a start: it goes on when the instance is ready.
+    public var wakeSent = false
     public var moveBack: MoveBack?
     /// A move to the cloud was asked and the computer says nothing more about it.
     public var moveAsked = false
@@ -487,8 +491,10 @@ public final class ChatStore: Identifiable {
     }
 
     /// One try. `taken` runs when the message has left the box: delivered, or kept as unsent.
-    func deliver(_ text: String, _ files: [ComposerAttachment], wake: Bool, with backend: any Backend, computer: String, taken: () -> Void = {}) async {
-        guard !sending else { return }
+    /// `true` when it arrived, `false` when it did not, `nil` when that is not known.
+    @discardableResult
+    func deliver(_ text: String, _ files: [ComposerAttachment], wake: Bool, with backend: any Backend, computer: String, taken: () -> Void = {}) async -> Bool? {
+        guard !sending else { return false }
         sending = true
         defer { sending = false }
         notices = []
@@ -508,6 +514,7 @@ public final class ChatStore: Identifiable {
             taken()
             unsent = nil
             error = nil
+            return true
         } catch let refused as SendRefused {
             error = nil
             if refused.code == "wake_required", !wake {
@@ -516,8 +523,10 @@ public final class ChatStore: Identifiable {
                 taken()
                 unsent = UnsentMessage(text: text, attachments: files, problems: [.of(refused.code, computer: computer, message: refused.message)])
             }
+            return refused.code == "timeout" ? nil : false
         } catch {
             self.error = error.localizedDescription
+            return false
         }
     }
 

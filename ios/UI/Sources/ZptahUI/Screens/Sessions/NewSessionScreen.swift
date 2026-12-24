@@ -187,7 +187,7 @@ struct NewSessionScreen: View {
                     dismiss()
                 }
             } catch let refused as SendRefused where refused.code == "timeout" {
-                failure = "The session may have been started. Trying again does not start a second one."
+                failure = "The session may have been started. Trying again with the same text does not start a second one."
             } catch {
                 failure = error.localizedDescription
             }

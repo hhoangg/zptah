@@ -24,8 +24,8 @@ extension LinkBackend: CloudBackend {
         try await stopCloud(["kind": instance.kind, "instance": instance.instance])
     }
 
-    func stop(session: String) async throws {
-        if let warning = try await stopCloud(["sessionId": session]) { store.toast = warning }
+    func stop(session: String) async throws -> String? {
+        try await stopCloud(["sessionId": session])
     }
 
     private func stopCloud(_ params: [String: Any]) async throws -> String? {
@@ -35,7 +35,10 @@ extension LinkBackend: CloudBackend {
         return warning
     }
 
-    func resume(session: String) async throws { try await cloud("cloud.resume", session) }
+    func resume(session: String) async throws {
+        let reply = try await ask("cloud.resume", ["sessionId": session])
+        guard reply["accepted"] as? Bool != false else { throw BackendError("\(store.computer.name) did not start it") }
+    }
     func retryStart(session: String) async throws { try await cloud("cloud.retryStart", session) }
     func keepRunning(session: String) async throws { try await cloud("cloud.keepRunning", session) }
     func cancelMove(session: String) async throws {
