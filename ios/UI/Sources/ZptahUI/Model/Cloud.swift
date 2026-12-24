@@ -6,6 +6,49 @@ public enum CloudState: String, Sendable {
     case available, starting, stopping, stopped, unavailable, unknown
 }
 
+/// What the computer says about a stop it was asked for.
+public enum StopReport: String, Sendable {
+    case stopping, takingLong, stillRunning
+
+    public var text: String {
+        switch self {
+        case .stopping: "Stopping"
+        case .takingLong: "Stopping is taking longer than usual"
+        case .stillRunning: "The instance is still running"
+        }
+    }
+}
+
+/// A Stop or a start this phone asked for and the computer has not reported yet. A request is not a result: nothing
+/// is called stopped, or not billing, until the computer says so.
+public struct CloudAction: Equatable, Sendable {
+    public enum Kind: Sendable { case stop, resume }
+
+    public var kind: Kind
+    /// After this it is not known, and the page says so.
+    public var until: Date
+    /// The computer's warning about what a stop interrupted.
+    public var warning: String?
+
+    public init(_ kind: Kind, until: Date, warning: String? = nil) {
+        self.kind = kind
+        self.until = until
+        self.warning = warning
+    }
+
+    /// Whether a state the computer reports answers it. A stop only by "stopped"; a start by anything that shows the
+    /// computer looked at the instance again.
+    public func answered(by state: CloudState) -> Bool {
+        switch kind {
+        case .stop: state == .stopped
+        case .resume: [.available, .starting, .stopping, .unavailable].contains(state)
+        }
+    }
+
+    /// How long the state is read again after an own action (`OWN_ACTION_WATCH_MS` of the web app).
+    public static let window: TimeInterval = 150
+}
+
 public struct CloudInstance: Identifiable, Hashable, Sendable {
     public struct Session: Identifiable, Hashable, Sendable {
         public var id: String
@@ -28,13 +71,13 @@ public struct CloudInstance: Identifiable, Hashable, Sendable {
     public var sessions: [Session]
     /// Only what the computer sends, and only ever shown as an estimate.
     public var pricePerHour: Double?
-    /// A stop was asked and has not happened yet.
-    public var stopRequested: Bool
+    public var stopReport: StopReport?
 
-    public var id: String { "\(kind)/\(instance)" }
+    public var id: String { Self.id(kind, instance) }
+    public static func id(_ kind: String, _ instance: String) -> String { "\(kind)/\(instance)" }
 
     public init(kind: String, instance: String, name: String, state: CloudState, lastUsedAt: Date? = nil, sessions: [Session] = [],
-                pricePerHour: Double? = nil, stopRequested: Bool = false) {
+                pricePerHour: Double? = nil, stopReport: StopReport? = nil) {
         self.kind = kind
         self.instance = instance
         self.name = name
@@ -42,8 +85,20 @@ public struct CloudInstance: Identifiable, Hashable, Sendable {
         self.lastUsedAt = lastUsedAt
         self.sessions = sessions
         self.pricePerHour = pricePerHour
-        self.stopRequested = stopRequested
+        self.stopReport = stopReport
     }
+
+    /// The web app's rule: anything that runs or may run.
+    public var canStop: Bool { Self.canStop(state, report: stopReport) }
+    public static func canStop(_ state: CloudState, report: StopReport?) -> Bool {
+        switch state {
+        case .available, .starting, .unavailable: true
+        case .stopping: report == .stillRunning
+        case .stopped, .unknown: false
+        }
+    }
+    /// Its state is expected to change.
+    public var moving: Bool { state == .starting || state == .stopping || stopReport != nil }
 
     public var price: String? { pricePerHour.map { String(format: "About $%.2f/hour", $0) } }
 
@@ -191,9 +246,11 @@ public struct CloudSettingsInfo: Equatable, Sendable {
         public var branch: String
         public var devcontainer: String
         public var account: String?
+        /// Without it the computer refuses a Docker account for this project.
+        public var sandboxConfigured: Bool
 
         public init(id: String, name: String, backend: String, machine: String = "", idleMinutes: Int = 30, branch: String = "",
-                    devcontainer: String = "", account: String? = nil) {
+                    devcontainer: String = "", account: String? = nil, sandboxConfigured: Bool = true) {
             self.id = id
             self.name = name
             self.backend = backend
@@ -202,6 +259,7 @@ public struct CloudSettingsInfo: Equatable, Sendable {
             self.branch = branch
             self.devcontainer = devcontainer
             self.account = account
+            self.sandboxConfigured = sandboxConfigured
         }
     }
 
@@ -236,7 +294,8 @@ public enum CloudSettingsChange: Equatable, Sendable {
     /// `acknowledge` goes only after the user saw the notice.
     case copySetup(Bool, acknowledge: Bool)
     case copyInstructions(Bool)
-    case project(CloudSettingsInfo.Project)
+    /// Only what differs from `from` is sent, so a change made on the computer meanwhile stays.
+    case project(CloudSettingsInfo.Project, from: CloudSettingsInfo.Project)
 }
 
 /// What removing a Docker account would touch.
@@ -249,36 +308,41 @@ public struct RemovalPlan: Equatable, Hashable, Sendable {
     public var live: [String]
     /// What the computer could not check.
     public var warning: String?
+    /// The computer's own words for everything the removal does; shown as they are.
+    public var lines: [String]
 
-    public init(id: String, accountId: String, name: String, projects: [String], live: [String] = [], warning: String? = nil) {
+    public init(id: String, accountId: String, name: String, projects: [String], live: [String] = [], warning: String? = nil, lines: [String] = []) {
         self.id = id
         self.accountId = accountId
         self.name = name
         self.projects = projects
         self.live = live
         self.warning = warning
+        self.lines = lines
     }
 }
 
 public enum CloudSheet: Identifiable, Hashable, Sendable {
     case stop(CloudInstance)
-    /// Stopping the instance of one chat.
-    case stopSession(String)
+    /// Stopping the instance of one chat, with its id when the chat knows it.
+    case stopSession(String, instance: String? = nil)
     case resume(CloudInstance)
     case move(session: String, project: String, title: String)
     case moveBack(session: String)
     case cancelMove(session: String)
+    case retry(session: String)
     case remove(RemovalPlan)
     case notice(String)
 
     public var id: String {
         switch self {
         case .stop(let instance): "stop \(instance.id)"
-        case .stopSession(let session): "stop session \(session)"
+        case .stopSession(let session, _): "stop session \(session)"
         case .resume(let instance): "resume \(instance.id)"
         case .move(let session, _, _): "move \(session)"
         case .moveBack(let session): "back \(session)"
         case .cancelMove(let session): "cancel \(session)"
+        case .retry(let session): "retry \(session)"
         case .remove(let plan): "remove \(plan.id)"
         case .notice: "notice"
         }
@@ -292,12 +356,31 @@ public enum CloudSheet: Identifiable, Hashable, Sendable {
     /// Goes up after a change, so the page under a sheet reads again.
     public var revision = 0
     public var problem: String?
+    /// The instances as last read, and why the last read failed.
+    public var list: CloudList?
+    public var listFailure: String?
+    /// The app stopped reading although something may still change.
+    public var paused = false
+    /// What was asked and not reported yet, by `CloudInstance.id`.
+    public var actions: [String: CloudAction] = [:]
+    /// Goes up after every read, so that a page looks at the clock again.
+    public var reads = 0
+    public var pollEvery = Duration.seconds(7)
 
     public init() {}
+
+    /// What the computer says now may answer what was asked.
+    public func observe(_ id: String, _ state: CloudState) {
+        if actions[id]?.answered(by: state) == true { actions[id] = nil }
+    }
 
     public func wipe() {
         sheet = nil
         busy = false
         problem = nil
+        list = nil
+        listFailure = nil
+        paused = false
+        actions = [:]
     }
 }

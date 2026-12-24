@@ -65,6 +65,7 @@ struct CloudChatCards: View {
             } else if chat.moveAsked {
                 moveAsked
             } else if let cloud = chat.cloud {
+                asked(cloud)
                 if cloud.startFailed {
                     startFailed(cloud)
                 } else if cloud.starting {
@@ -77,11 +78,45 @@ struct CloudChatCards: View {
             }
             if store.showsStateGallery { gallery }
         }
+        .onChange(of: chat.cloud?.state, initial: true) { _, state in
+            guard let state else { return }
+            if state == .available { chat.wakeSent = false }
+            if let id = store.cloudID(of: chat) { store.cloud.observe(id, state) }
+        }
+        // What was asked is read again until the computer reports it, as on the list.
+        .task(id: store.cloud.revision) {
+            if action != nil { await store.followCloud(page: false) }
+        }
+    }
+
+    private var action: CloudAction? { store.cloudID(of: chat).flatMap { store.cloud.actions[$0] } }
+    private var report: StopReport? {
+        store.cloudID(of: chat).flatMap { id in store.cloud.list?.instances.first { $0.id == id } }?.stopReport
+    }
+
+    /// What this phone asked of the instance and the computer has not reported.
+    @ViewBuilder private func asked(_ cloud: SessionCloud) -> some View {
+        let _ = store.cloud.reads
+        if let action, !action.answered(by: cloud.state) {
+            let stops = action.kind == .stop
+            if store.cloudUnknown(action) {
+                Banner(icon: .warning, title: "Not known whether it \(stops ? "stopped" : "started")", subtitle: "Check again.", style: .warning,
+                       action: "Check again", run: { if let id = store.cloudID(of: chat) { Task { await store.checkCloudAgain(id) } } })
+            } else if stops {
+                Banner(icon: .stop, title: report?.text ?? "Stop requested", subtitle: "Waiting for \(computer) to report it. It may still bill.", style: .info,
+                       action: report == .stillRunning && control ? "Stop" : nil, run: acts ? { stop() } : nil)
+            } else if cloud.state == .stopped {
+                Banner(icon: .play, title: "Resume requested", subtitle: "Waiting for \(computer) to report it. It may already bill.", style: .info)
+            }
+            if let warning = action.warning { Text(warning).type(.meta, Tone.muted) }
+        }
     }
 
     @ViewBuilder private func starting(_ cloud: SessionCloud) -> some View {
-        Banner(icon: .cloud, title: "Starting the instance", subtitle: [cloud.eta.map { "\($0)." }, "It bills now."].compactMap { $0 }.joined(separator: " "),
-               style: .info, action: control ? "Stop" : nil, run: acts ? { stop() } : nil)
+        if action?.kind != .stop {
+            Banner(icon: .cloud, title: "Starting the instance", subtitle: [cloud.eta.map { "\($0)." }, "It bills now."].compactMap { $0 }.joined(separator: " "),
+                   style: .info, action: control ? "Stop" : nil, run: acts ? { stop() } : nil)
+        }
         CloudStepList(steps: cloud.startup)
     }
 
@@ -92,10 +127,10 @@ struct CloudChatCards: View {
             Banner(icon: .cloud, title: "The instance was kept", subtitle: "It bills until you stop it.", style: .warning)
         }
         if control {
-            WideButton(label: "Retry the start", icon: .refresh, disabled: !acts) { store.cloudChange { try await $0.retryStart(session: session) } }
+            WideButton(label: "Retry the start", icon: .refresh, disabled: !acts) { store.cloud.sheet = .retry(session: session) }
             FootNote("A retry starts the instance, which bills while it runs.")
         }
-        if cloud.kept && control {
+        if cloud.kept && control && action?.kind != .stop {
             WideButton(label: "Stop instance", variant: .destructive, disabled: !acts) { stop() }
         }
     }
@@ -120,12 +155,16 @@ struct CloudChatCards: View {
     }
 
     @ViewBuilder private func running(_ cloud: SessionCloud) -> some View {
-        if let stops = cloud.stopsAt, cloud.state == .available {
+        if let stops = cloud.stopsAt, cloud.state == .available, action == nil {
             Banner(icon: .timer, title: "It stops at \(stops.formatted(date: .omitted, time: .shortened))", subtitle: "Nothing has used it for a while.", style: .warning,
                    action: control ? "Keep" : nil, run: acts ? { store.cloudChange { try await $0.keepRunning(session: session) } } : nil)
             if control { Text("Keeping it running keeps billing until it stops.").type(.meta, Tone.muted) }
         }
-        if cloud.state != .available { CloudStateBar(state: cloud.state, computer: computer) }
+        // A request says it instead of the state the computer reported before it.
+        if cloud.state != .available, action == nil {
+            let stops = CloudInstance.canStop(cloud.state, report: report) && control
+            CloudStateBar(state: cloud.state, computer: computer, sent: chat.wakeSent, stop: stops && acts ? { stop() } : nil)
+        }
     }
 
     @ViewBuilder private func moveBack(_ back: MoveBack) -> some View {
@@ -186,7 +225,7 @@ struct CloudChatCards: View {
 
     /// The sheet says what stopping does before anything is stopped.
     private func stop() {
-        store.cloud.sheet = .stopSession(session)
+        store.cloud.sheet = .stopSession(session, instance: store.cloudID(of: chat))
     }
 
     /// The design's side by side states, in the sample app only.
@@ -201,7 +240,7 @@ struct CloudChatCards: View {
                 ForEach(MoveRefusal.allCases, id: \.self) { $0.banner(computer) }
             case .stopRequested:
                 SectionLabel(title: "After you stop it")
-                Banner(icon: .stop, title: "Stop requested", subtitle: "The instance is stopping.", style: .info)
+                Banner(icon: .stop, title: "Stop requested", subtitle: "Waiting for \(computer) to report it. It may still bill.", style: .info)
             }
         }
     }
@@ -211,13 +250,18 @@ struct CloudChatCards: View {
 struct CloudStateBar: View {
     let state: CloudState
     let computer: String
+    /// A message went along with the start.
+    var sent = false
+    var stop: (() -> Void)?
 
     var body: some View {
         switch state {
         case .stopped: Banner(icon: .cloudOff, title: "Stopped", subtitle: "Sending wakes it, then it bills again.", style: .warning)
-        case .stopping: Banner(icon: .hourglass, title: "Stopping", subtitle: "Sending wakes it again when it stops.", style: .warning)
-        case .starting: Banner(icon: .spinner, title: "Waking", subtitle: "Your message sends when it is ready.", style: .info)
-        case .unavailable: Banner(icon: .warning, title: "Unavailable", subtitle: "Sending is off until it is back.", style: .danger)
+        case .stopping: Banner(icon: .hourglass, title: "Stopping", subtitle: "Sending wakes it again when it stops.", style: .warning, action: stop == nil ? nil : "Stop", run: stop)
+        case .starting:
+            Banner(icon: .spinner, title: sent ? "Waking" : "Starting", subtitle: sent ? "Your message sends when it is ready." : "You can send when it is ready.",
+                   style: .info, action: stop == nil ? nil : "Stop", run: stop)
+        case .unavailable: Banner(icon: .warning, title: "Unavailable", subtitle: "Sending is off until it is back.", style: .danger, action: stop == nil ? nil : "Stop", run: stop)
         case .unknown: Banner(icon: .wifiOff, title: "Not connected", subtitle: "\(computer) cannot reach it now.", style: .danger)
         case .available: EmptyView()
         }

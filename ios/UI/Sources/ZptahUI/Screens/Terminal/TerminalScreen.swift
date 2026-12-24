@@ -74,6 +74,14 @@ struct TerminalScreen: View {
         .terminalCloseSheet(store)
         .coversWhenInactive { true }
         .onAppear { typing = writes }
+        .onChange(of: writes) { _, writes in if !writes { typing = false } }
+        .alert("Paste several lines?", isPresented: Binding(get: { store.terminal.pasting != nil }, set: { if !$0 { store.terminal.pasting = nil } }),
+               presenting: store.terminal.pasting) { text in
+            Button("Paste and run") { store.typeInTerminal(text.replacingOccurrences(of: "\n", with: "\r"), id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { text in
+            Text("\(text.split(separator: "\n", omittingEmptySubsequences: false).count) lines. Each line runs in the shell as soon as it arrives.")
+        }
         .onDisappear { typing = false }
     }
 
@@ -132,7 +140,8 @@ struct TerminalScreen: View {
     }
 
     private func send(_ keys: String) {
-        guard store.canTypeInTerminal, let backend = store.terminalBackend else { return }
+        // Not while it reconnects: the hidden keyboard may still hand over a key.
+        guard store.canTypeInTerminal, store.terminal.isLive(id) else { return }
         var keys = keys
         // Held for one key, as on a keyboard.
         if control, let first = keys.unicodeScalars.first, keys.count == 1, (0x40...0x7F).contains(first.value) {
@@ -140,7 +149,7 @@ struct TerminalScreen: View {
             control = false
         }
         if alt, keys.count == 1 { keys = "\u{1B}" + keys; alt = false }
-        Task { await backend.type(keys, in: id) }
+        store.typeInTerminal(keys, id)
     }
 
     /// Only a tap on Copy writes the clipboard, on this phone alone.
@@ -151,7 +160,7 @@ struct TerminalScreen: View {
     }
 
     private func paste() {
-        if let text = UIPasteboard.general.string { send(text) }
+        if let text = UIPasteboard.general.string { store.pasteInTerminal(text, id) }
     }
 
     private func ended(_ terminal: TerminalInfo) -> some View {

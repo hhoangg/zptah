@@ -49,6 +49,17 @@ final class AppModelTests: XCTestCase {
         FakeServer.on("POST /api/devices", 200, ["deviceId": device])
     }
 
+    func testOnlyALinkOfThisAppThatLeadsNowhereShowsTheErrorPage() {
+        model.handle(url: URL(string: "https://zptah.test/somewhere")!)
+        XCTAssertFalse(model.unknownLink)
+        model.handle(url: URL(string: "zptah://session/abc")!)
+        XCTAssertFalse(model.unknownLink)
+        model.handle(url: URL(string: "zptah://nowhere")!)
+        XCTAssertTrue(model.unknownLink)
+        model.clearAccount()
+        XCTAssertFalse(model.unknownLink)
+    }
+
     private func desktop(_ id: String) -> Desktop { Desktop(["id": id, "name": "Mac \(id)"])! }
 
     /// Opens a computer and has it confirm this phone.

@@ -111,7 +111,7 @@ struct ChangesTab: View {
         if let git = project.git.value {
             RowGroup([0, 1], id: \.self) { index in
                 if index == 0 {
-                    ListRow(icon: .branch, title: "Branch", value: git.branch, trailing: .none)
+                    ListRow(icon: .branch, title: "Branch", value: git.detached ? "Detached at \(git.branch)" : git.branch, trailing: .none)
                 } else {
                     ListRow(icon: .commit, title: "Ahead / behind", value: "\(git.ahead) / \(git.behind)", trailing: .none)
                 }

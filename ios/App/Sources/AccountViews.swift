@@ -20,6 +20,7 @@ struct SignInFlow: View {
                 SignInScreen(
                     busy: model.busy, signedOut: model.signedOut, lastAccount: model.prefs.lastHandle,
                     note: "Accounts are created and recovered in your browser, at \(host).",
+                    notice: model.signInNotice,
                     signIn: { Task { await model.signIn() } }, createAccount: { web("/register") }, recover: { web("/recover") },
                     settings: { showSettings = true }
                 )

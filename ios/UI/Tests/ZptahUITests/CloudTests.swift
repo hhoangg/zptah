@@ -14,7 +14,7 @@ final class CloudTests: XCTestCase {
         ], "otherCount": 2])
         XCTAssertEqual(list.instances.map(\.price), ["About $0.36/hour", nil])
         XCTAssertEqual(list.instances.map(\.state), [.available, .unknown])
-        XCTAssertEqual(list.instances.map(\.stopRequested), [false, true])
+        XCTAssertEqual(list.instances.map(\.stopReport), [nil, .stopping])
         XCTAssertEqual(list.others, 2)
     }
 
@@ -36,7 +36,8 @@ final class CloudTests: XCTestCase {
         XCTAssertEqual(Set(Wire.cloudChange(.copySetup(true, acknowledge: false)).keys), ["copyClaudeSetup"])
         XCTAssertEqual(Set(Wire.cloudChange(.copySetup(true, acknowledge: true)).keys), ["copyClaudeSetup", "acknowledgeNotice"])
         XCTAssertEqual(Set(Wire.cloudChange(.copyInstructions(false)).keys), ["copyInstructions"])
-        let change = Wire.cloudChange(.project(.init(id: "p", name: "notes", backend: "codespace")))
+        let change = Wire.cloudChange(.project(.init(id: "p", name: "notes", backend: "codespace"),
+                                               from: .init(id: "p", name: "notes", backend: "sandbox", machine: "small", account: "team")))
         XCTAssertEqual(Set(change.keys), ["projectId", "defaultBackend", "dockerAccount", "codespace"])
         XCTAssertTrue(change["dockerAccount"] is NSNull)
         XCTAssertTrue((change["codespace"] as? [String: Any])?["machine"] is NSNull)

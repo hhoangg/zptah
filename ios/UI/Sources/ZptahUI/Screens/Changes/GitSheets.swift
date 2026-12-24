@@ -65,7 +65,7 @@ struct WorkSheetView: View {
                 HStack(spacing: 41) {
                     Button("Commit") {
                         Task {
-                            if let reply = await store.runGit(ref, .commit(message: project.message, push: false)), !reply.pending {
+                            if let reply = await store.runGit(ref, .commit(message: project.message, push: false), expected: project.commitSeen?.expectation), !reply.pending {
                                 project.message = ""
                                 project.sheet = nil
                                 store.succeeded = "Committed"
@@ -74,7 +74,7 @@ struct WorkSheetView: View {
                         }
                     }
                     .buttonStyle(PillButtonStyle(variant: .secondary, padding: 6))
-                    if store.canPushGit, git?.remote.isEmpty == false {
+                    if store.canPushGit, git?.remote.isEmpty == false, git?.detached != true {
                         Button("Commit and push") {
                             if project.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 project.problem = .emptyMessage
@@ -88,7 +88,7 @@ struct WorkSheetView: View {
                 }
                 .disabled(project.working)
                 .padding(.top, 10)
-                Text(store.canPushGit ? "Pushing makes the change visible to other people." : "Pushing is off for phones on \(store.computer.name).")
+                Text(git?.detached == true ? "No branch is checked out, so the commit cannot be pushed from here." : store.canPushGit ? "Pushing makes the change visible to other people." : "Pushing is off for phones on \(store.computer.name).")
                     .type(.meta, Tone.muted).padding(.top, 12)
             }
             .padding(.horizontal, Metric.margin)

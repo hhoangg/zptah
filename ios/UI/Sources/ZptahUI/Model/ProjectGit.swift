@@ -93,7 +93,15 @@ public struct GitStatus: Equatable, Sendable {
     public var aheadOfDefault: Int
     public var canGenerate: Bool
     public var pullRequest: PullRequest?
-    public init(branch: String, changedFiles: Int = 0, remote: String = "origin", upstream: Bool = true, defaultBranch: String = "main", ahead: Int = 0, behind: Int = 0, aheadOfDefault: Int = 0, canGenerate: Bool = true, pullRequest: PullRequest? = nil) {
+    /// No branch is checked out: `branch` is the commit. An older computer does not say.
+    public var detached: Bool
+    /// The commit it is on; an older computer does not say.
+    public var head: String?
+    /// What a confirm screen showing this sends with the action, so the computer refuses when it moved.
+    public var expectation: GitExpectation? { head.map { GitExpectation(branch: branch, head: $0) } }
+    public init(branch: String, changedFiles: Int = 0, remote: String = "origin", upstream: Bool = true, defaultBranch: String = "main", ahead: Int = 0, behind: Int = 0, aheadOfDefault: Int = 0, canGenerate: Bool = true, pullRequest: PullRequest? = nil, detached: Bool = false, head: String? = nil) {
+        self.detached = detached
+        self.head = head
         self.branch = branch
         self.changedFiles = changedFiles
         self.remote = remote
@@ -116,19 +124,19 @@ public struct GitStatus: Equatable, Sendable {
 
     /// What can be sent from here: publishing, syncing or opening a pull request.
     public var syncStep: PushStep? {
-        guard !remote.isEmpty else { return nil }
+        guard !remote.isEmpty, !detached else { return nil }
         if !upstream { return .publish }
         return ahead > 0 || behind > 0 ? .sync : nil
     }
 
     /// Whether a push asked about on `other` still sends the same: same branch, remote and commits.
     public func pushesTheSame(as other: GitStatus) -> Bool {
-        branch == other.branch && remote == other.remote && upstream == other.upstream && defaultBranch == other.defaultBranch
+        branch == other.branch && head == other.head && detached == other.detached && remote == other.remote && upstream == other.upstream && defaultBranch == other.defaultBranch
             && ahead == other.ahead && behind == other.behind && aheadOfDefault == other.aheadOfDefault
     }
 
     public var canCreatePullRequest: Bool {
-        !remote.isEmpty && pullRequest == nil && !defaultBranch.isEmpty && !onDefaultBranch && changedFiles == 0 && aheadOfDefault > 0 && behind == 0
+        !detached && !remote.isEmpty && pullRequest == nil && !defaultBranch.isEmpty && !onDefaultBranch && changedFiles == 0 && aheadOfDefault > 0 && behind == 0
     }
 }
 
@@ -139,7 +147,7 @@ public enum PushStep: String, Hashable, Sendable {
     /// The same intent on the branch as it is now; `nil` when there is nothing of it left to do.
     public func on(_ git: GitStatus) -> PushStep? {
         switch self {
-        case .commitAndPush: git.remote.isEmpty ? nil : self
+        case .commitAndPush: git.remote.isEmpty || git.detached ? nil : self
         case .sync, .publish: git.syncStep
         case .pullRequest: git.canCreatePullRequest ? self : nil
         }
@@ -190,6 +198,16 @@ public struct PushQuestion: Equatable, Sendable {
     }
 
     private static func commits(_ count: Int) -> String { count == 1 ? "1 commit" : "\(count) commits" }
+}
+
+/// The branch and commit the user confirmed an action against (`expectedBranch`, `expectedHead`).
+public struct GitExpectation: Equatable, Sendable {
+    public var branch: String
+    public var head: String
+    public init(branch: String, head: String) {
+        self.branch = branch
+        self.head = head
+    }
 }
 
 public enum GitAction: Equatable, Sendable {

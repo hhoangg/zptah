@@ -52,7 +52,11 @@ public final class ProjectState {
     /// The branch changed between the question and the tap, so it was asked again.
     public var askedAgain = false
     public var problem: GitFailure?
-    public var sheet: WorkSheet?
+    public var sheet: WorkSheet? {
+        didSet { if sheet == .commit, oldValue != .commit { commitSeen = git.value } }
+    }
+    /// The branch as it was when the commit sheet opened: what "Commit" confirms.
+    public var commitSeen: GitStatus?
 
     public init() {}
 
@@ -70,6 +74,7 @@ public final class ProjectState {
         message = ""
         asked = nil
         askedAgain = false
+        commitSeen = nil
         problem = nil
         sheet = nil
     }

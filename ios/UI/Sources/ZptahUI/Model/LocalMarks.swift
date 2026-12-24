@@ -12,6 +12,17 @@ public struct LocalMarks {
         for key in ["zptah.hiddenMonos", "zptah.reactions", "zptah.unread"] { defaults?.removeObject(forKey: key) }
     }
 
+    /// Forgets the marks of these chats: their computer was forgotten.
+    public func forget(_ chats: [ChatRef]) {
+        let keys = Set(chats.map(Self.key))
+        if let reactions = defaults?.dictionary(forKey: "zptah.reactions") { defaults?.set(reactions.filter { !keys.contains($0.key) }, forKey: "zptah.reactions") }
+        if let unread = defaults?.stringArray(forKey: "zptah.unread") { defaults?.set(unread.filter { !keys.contains($0) }, forKey: "zptah.unread") }
+        if let hidden = defaults?.stringArray(forKey: "zptah.hiddenMonos") {
+            let monos = Set(chats.filter { $0.kind == .mono }.map(\.id))
+            defaults?.set(hidden.filter { !monos.contains($0) }, forKey: "zptah.hiddenMonos")
+        }
+    }
+
     private static func key(_ chat: ChatRef) -> String { "\(chat.kind == .mono ? "mono" : "session")/\(chat.id)" }
 
     /// The agents the session list leaves out, kept for every project.

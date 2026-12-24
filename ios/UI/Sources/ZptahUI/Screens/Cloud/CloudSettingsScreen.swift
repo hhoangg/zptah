@@ -94,6 +94,8 @@ struct CloudDefaultsScreen: View {
     let projectId: String
     @State private var settings: CloudSettingsInfo?
     @State private var project: CloudSettingsInfo.Project?
+    /// As read: saving sends only what differs from it.
+    @State private var read: CloudSettingsInfo.Project?
     @State private var idle = ""
     @State private var failure: String?
 
@@ -118,6 +120,11 @@ struct CloudDefaultsScreen: View {
                     }
                     .buttonStyle(RowButtonStyle())
                     .modifier(Grouped())
+                    .disabled(!project.sandboxConfigured)
+                    .opacity(project.sandboxConfigured ? 1 : 0.4)
+                    if !project.sandboxConfigured {
+                        FootNote("Set up Docker sandbox for this project on \(store.computer.name) before picking an account.").padding(.top, 8)
+                    }
                 }
                 FootNote("Applies from the next start. Running sessions keep theirs.").padding(.top, 10)
                 if let problem = store.cloud.problem { Banner(icon: .warning, title: "Not saved", subtitle: problem, style: .danger).padding(.top, 14) }
@@ -130,8 +137,9 @@ struct CloudDefaultsScreen: View {
             if let settings, var project {
                 WideButton(label: "Save", disabled: minutes(settings) == nil || store.cloud.busy || !store.canAnswerNow) {
                     project.idleMinutes = minutes(settings) ?? project.idleMinutes
+                    let old = read ?? project
                     store.cloudChange { backend in
-                        _ = try await backend.change(.project(project))
+                        if project != old { _ = try await backend.change(.project(project, from: old)) }
                         store.succeeded = "Saved"
                         store.toast = "Saved"
                         if store.path.last == .cloud(.projectDefaults(projectId: projectId)) { store.path.removeLast() }
@@ -159,6 +167,7 @@ struct CloudDefaultsScreen: View {
             guard let found = read.projects.first(where: { $0.id == projectId }) else { failure = "That project is not there any more."; return }
             settings = read
             project = found
+            self.read = found
             idle = store.showsStateGallery ? "300" : "\(found.idleMinutes)"
         } catch {
             failure = error.localizedDescription

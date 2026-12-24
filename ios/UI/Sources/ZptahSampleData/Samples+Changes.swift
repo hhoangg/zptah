@@ -47,7 +47,8 @@ extension SampleBackend: ChangesBackend {
     public func projectChanges(_ ref: ProjectRef) async throws -> ProjectChanges { sampleChanges }
     public func projectGit(_ ref: ProjectRef) async throws -> GitStatus { sampleGit }
 
-    public func gitAction(_ ref: ProjectRef, _ action: GitAction) async throws -> GitReply {
+    public func gitAction(_ ref: ProjectRef, _ action: GitAction, expected: GitExpectation?) async throws -> GitReply {
+        sampleExpected.append(expected)
         try await Task.sleep(for: delayForVault)
         func stage(_ paths: [String]?, _ on: Bool) {
             for index in sampleChanges.files.indices where paths?.contains(sampleChanges.files[index].path) != false {

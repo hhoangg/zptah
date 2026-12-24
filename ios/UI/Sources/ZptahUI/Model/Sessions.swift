@@ -209,6 +209,8 @@ public protocol SessionsBackend: AnyObject {
     /// `stopInstance` is asked for a cloud session only.
     func archive(_ session: SessionSummary, stopInstance: Bool?) async throws
     func delete(_ session: SessionSummary) async throws
+    /// Whether the computer still lists the session; `nil` when that could not be told.
+    func isListed(_ session: SessionSummary) async throws -> Bool?
 
     func loadOlder(_ project: ProjectSummary) async
 }

@@ -71,8 +71,11 @@ struct ComputerSheetView: View {
             }
         case .lower:
             question(.lock, Tone.warning, Tone.warningFill, "Lower to read only?",
-                     "This phone can then only look at \(name). Only the computer can give Control back.", fact: nil) {
-                button("Lower to read only", .destructive) { store.computerChange("This phone can read only") { try await $0.lowerToReadOnly() } }
+                     "Once \(name) applies it, this phone can only look. Only the computer can give Control back.", fact: nil) {
+                button("Lower to read only", .destructive) { store.computerChange {
+                        try await $0.lowerToReadOnly()
+                        store.toast = "Read only requested"
+                    } }
                 button("Keep Control", .secondary, action: close)
             }
         case .forget:

@@ -54,7 +54,25 @@ extension LinkBackend: SessionsBackend {
         var params: [String: Any] = ["conversationId": session.id]
         if let stopInstance { params["cloud"] = stopInstance ? "stop" : "keep" }
         try await change("session.archive", params)
-        forget(session)
+        // A cloud archive happens after this answer, or not at all: the row stays until the computer drops it.
+        if stopInstance == nil { forget(session) }
+    }
+
+    /// Read page by page, since an older session is not in the workspace list. `nil` when it was not found either way.
+    func isListed(_ session: SessionSummary) async throws -> Bool? {
+        var offset = 0
+        for _ in 0..<10 {
+            let reply = try await ask("sessions.list", ["projectId": session.projectId, "offset": offset, "limit": 100])
+            let cards = reply["sessions"] as? [[String: Any]] ?? []
+            if cards.contains(where: { $0["id"] as? String == session.id }) { return true }
+            guard reply["hasMore"] as? Bool == true, !cards.isEmpty else {
+                forget(session)
+                await refresh()
+                return false
+            }
+            offset += cards.count
+        }
+        return nil
     }
 
     func delete(_ session: SessionSummary) async throws {
