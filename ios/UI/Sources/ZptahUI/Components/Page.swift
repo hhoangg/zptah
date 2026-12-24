@@ -62,7 +62,9 @@ struct FlowRow: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var y = bounds.minY
-        for row in arrange(subviews, width: bounds.width) {
+        // The bounds are the size asked for above, rounded to pixels: without the half point a full row can wrap here
+        // and not there, and is then drawn over what follows.
+        for row in arrange(subviews, width: bounds.width + 0.5) {
             var x = bounds.minX
             for (view, size) in row.views {
                 view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))

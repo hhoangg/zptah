@@ -174,6 +174,14 @@ final class NavigationTests: XCTestCase {
         return app
     }
 
+    func testTheChipsOfAnApprovalStayAboveTheCommand() {
+        launch("-screen", "s53")
+        let header = title("Full command"), chip = title("Cannot be undone")
+        XCTAssertTrue(header.waitForExistence(timeout: 10))
+        XCTAssertTrue(chip.exists)
+        XCTAssertLessThanOrEqual(chip.frame.maxY, header.frame.minY, "the chip is drawn over the command")
+    }
+
     func testAPageWithoutABottomBarIsNotDrawnOver() {
         let app = XCUIApplication()
         app.launchArguments = ["-screen", "s98", "-hideSampleTag", "YES"]
