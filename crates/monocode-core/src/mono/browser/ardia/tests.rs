@@ -65,6 +65,11 @@ pub(super) struct State {
     pub redirects: HashMap<String, String>,
     /// How many binds answer `tab_asleep` before one works.
     pub asleep: usize,
+    /// How many binds name another tab than the one asked for, or time out.
+    pub wrong_binds: usize,
+    pub bind_timeouts: usize,
+    /// `tabs close` does not answer in time.
+    pub close_times_out: bool,
     pub next_tab: u32,
     /// Tabs Ardia has open (ids of `tabs open`).
     pub tabs: Vec<String>,
@@ -468,6 +473,9 @@ impl Runner for FakeRunner {
                 if let Some(hook) = st.on_close.take() {
                     hook(&mut st);
                 }
+                if st.close_times_out {
+                    return Err(RunFailure::TimedOut);
+                }
                 let id = arg(2).to_owned();
                 if !st.tabs.contains(&id) {
                     return Ok(Output {
@@ -549,6 +557,16 @@ impl Runner for FakeRunner {
                                 stdout: ASLEEP.into(),
                                 stderr: String::new(),
                             });
+                        }
+                        if st.bind_timeouts > 0 {
+                            st.bind_timeouts -= 1;
+                            return Err(RunFailure::TimedOut);
+                        }
+                        if st.wrong_binds > 0 {
+                            st.wrong_binds -= 1;
+                            let mut reply = json_of(BIND);
+                            reply["data"]["appTabId"] = json!("tab-user-own");
+                            return ok(reply.to_string());
                         }
                         st.bound_user = false;
                         if let Some((user, url, title)) = st.user_tab.clone() {

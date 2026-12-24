@@ -5,23 +5,49 @@
 //! so its thread can be watched.
 //!
 //! The browser part sits behind [`Driver`], so the sequence is tested without a browser.
-use crate::mono::browser::ardia::{self, runner::Failure, ArdiaProfile};
+use crate::mono::browser::ardia::{
+    self,
+    controller::{Bound, SingleTab},
+    runner::Failure,
+    ArdiaProfile, Controller,
+};
 use serde_json::Value;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The `ardia browse` session the Slack sender uses. Its tabs are its own: no tab of the user's
-/// is ever bound, typed in or closed. Nothing here closes a tab at all: a tab id that no longer
-/// answers is only forgotten from the sender's own table (`remove_tab`), never closed, so a tab
-/// another app or Mono opened in the same Ardia is never touched.
-pub const SESSION: &str = "zptah-slack";
+/// The `ardia browse` session the Slack sender uses. It works in one tab per profile, for every
+/// send. Only tabs zptah opened for this session are bound, typed in or closed: never one of the
+/// user's ([`Controller::bind_single_tab`]). The tab closes when nothing was sent for
+/// [`ardia::controller::STALE_SESSION_MINUTES`].
+///
+/// [`session_name`] adds the zptah instance, so two installs never share a session.
+const SESSION: &str = "zptah-slack";
+/// The sender's session name for one zptah instance ([`Controller::instance`]).
+pub fn session_name(instance: &str) -> String {
+    if instance.is_empty() {
+        SESSION.to_owned()
+    } else {
+        format!("{SESSION}-{instance}")
+    }
+}
 /// The owner of the sender's tabs in the Ardia controller's table.
 const TAB_OWNER: &str = "slack";
+/// The key the sender's sends run under (they are serialised).
+pub const TURN: &str = "slack-send";
+/// The pause before a bind of the sender's tab is tried again.
+const BIND_DELAY: Duration = Duration::from_millis(500);
 /// Each browser step's timeout.
 const STEP: Duration = Duration::from_secs(15);
 /// How long the composer may take to appear after the page opens.
 const COMPOSER_WAIT: Duration = Duration::from_secs(20);
 /// How long Slack's member list may take to offer the mention.
 const MENTION_WAIT: Duration = Duration::from_millis(1500);
+
+/// The least time left with which typing starts: a message half typed stays as a draft.
+pub const TYPING_MIN: Duration = Duration::from_secs(15);
+/// What typing needs besides one second for each line.
+const TYPING_BASE: Duration = Duration::from_secs(5);
+const NO_TIME: &str = "There was not enough time left to type the message in Slack.";
 
 /// The browser steps the sender needs.
 pub trait Driver {
@@ -35,6 +61,10 @@ pub trait Driver {
     fn press(&self, target: &str, key: &str) -> Result<(), String>;
     fn click(&self, target: &str) -> Result<(), String>;
     fn pause(&self, how_long: Duration);
+    /// How long keys may still be typed.
+    fn left(&self) -> Duration {
+        Duration::MAX
+    }
 }
 
 /// The Slack web client address of a channel, or of a thread in it.
@@ -192,12 +222,20 @@ pub fn type_message_tracked(
         if let Some(found) = find_composer(&driver.refs()?, thread) {
             break found;
         }
+        if driver.left() < TYPING_MIN {
+            return Err(NO_TIME.into());
+        }
         if started.elapsed() >= COMPOSER_WAIT {
             return Err("The Slack message box did not appear. Sign in to Slack (app.slack.com) in Ardia and try again.".into());
         }
         driver.pause(Duration::from_secs(1));
     };
     let target = format!("@{composer}");
+    // Checked before the first key, so a message that can not be finished is not started.
+    let lines = u64::try_from(text.split('\n').count()).unwrap_or(u64::MAX);
+    if driver.left() < TYPING_MIN.max(TYPING_BASE.saturating_add(Duration::from_secs(lines))) {
+        return Err(NO_TIME.into());
+    }
     *typing = true;
     let mut lines = text.split('\n').map(|l| l.trim_end_matches('\r'));
     let first = lines.next().unwrap_or("");
@@ -346,6 +384,10 @@ pub fn find_posted(
 /// The Ardia driver: the process-wide controller and its `ardia browse` session.
 pub struct Ardia {
     pub profile: String,
+    pub(crate) controller: Arc<Controller>,
+    pub(crate) bind_delay: Duration,
+    /// No key is typed from this time on (the controller's clock).
+    pub(crate) until: u64,
 }
 
 fn failure(what: &str, failure: Failure) -> String {
@@ -408,53 +450,64 @@ impl Ardia {
         let profiles = profiles()?;
         Ok(Self {
             profile: pick_profile(configured, &profiles)?,
+            controller: ardia::controller().clone(),
+            bind_delay: BIND_DELAY,
+            until: u64::MAX,
         })
     }
 
-    fn browse(&self, cmd: &[&str], values: &[&str]) -> Result<Value, Failure> {
-        ardia::controller()
-            .cli()
-            .browse_timeout(SESSION, cmd, values, STEP)
+    /// Keeps the ids of the sender's tabs in `file`, so a later run of the app closes them.
+    pub(crate) fn keep_tabs_in(&self, file: Option<&std::path::Path>) {
+        if let Some(file) = file {
+            self.controller.set_state_file(file.to_path_buf());
+        }
     }
 
-    fn bind(&self, tab: &str) -> Result<(), String> {
-        let data = self
-            .browse(&["tab", tab], &[])
-            .map_err(|f| failure("select the Slack tab", f))?;
-        if data["appTabId"].as_str() != Some(tab) {
-            return Err(
-                "Ardia selected another tab than the Slack one, so nothing was typed.".into(),
-            );
+    /// The browse session of this zptah instance.
+    pub(crate) fn session(&self) -> String {
+        session_name(&self.controller.instance())
+    }
+
+    /// One command in the sender's session. None starts once the time is up.
+    fn browse(&self, cmd: &[&str], values: &[&str]) -> Result<Value, Failure> {
+        let step = STEP.min(self.left());
+        if step.is_zero() {
+            return Err(Failure::BudgetSpent);
         }
-        Ok(())
+        self.controller
+            .cli()
+            .browse_timeout(&self.session(), cmd, values, step)
     }
 }
 
 impl Driver for Ardia {
     fn ready(&self) -> Result<(), String> {
-        ardia::controller()
+        self.controller
             .check_live(&self.profile, false)
             .map(drop)
             .map_err(|r| format!("Ardia is not ready: {}", r.message()))
     }
 
     fn show(&self, url: &str) -> Result<(), String> {
-        let controller = ardia::controller();
-        // Reuse the sender's own tab; one that is gone is forgotten (never a tab of the user's).
-        for tab in controller.session_tabs_in(SESSION, &self.profile) {
-            if self.bind(&tab).is_ok() {
-                return self
-                    .browse(&["open"], &[url])
-                    .map(drop)
-                    .map_err(|f| failure("open Slack", f));
-            }
-            controller.remove_tab(SESSION, &tab);
+        let session = self.session();
+        self.controller.touch_tabs(&session, TURN);
+        let bound = self.controller.bind_single_tab(&SingleTab {
+            session: &session,
+            owner: TAB_OWNER,
+            profile: &self.profile,
+            url,
+            step: STEP,
+            delay: self.bind_delay,
+            until: self.until,
+        })?;
+        // A new tab is already loading the address.
+        match bound {
+            Bound::Opened => Ok(()),
+            Bound::Reused => self
+                .browse(&["open"], &[url])
+                .map(drop)
+                .map_err(|f| failure("open Slack", f)),
         }
-        let tab = controller
-            .keep_focus(|| controller.cli().tabs_open(url, &self.profile))
-            .map_err(|f| failure("open a Slack tab", f))?;
-        controller.add_tab(SESSION, TAB_OWNER, &self.profile, &tab);
-        self.bind(&tab)
     }
 
     fn refs(&self) -> Result<Value, String> {
@@ -483,6 +536,10 @@ impl Driver for Ardia {
 
     fn pause(&self, how_long: Duration) {
         std::thread::sleep(how_long);
+    }
+
+    fn left(&self) -> Duration {
+        self.controller.left_until(self.until)
     }
 }
 

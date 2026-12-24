@@ -202,7 +202,9 @@ impl Controller {
     /// A browser command answered.
     pub fn note_ok(&self) {
         let now = self.now();
-        self.lock().last_ok_ms = now;
+        let mut inner = self.lock();
+        inner.last_ok_ms = now;
+        inner.up = true;
     }
 
     /// Whether Ardia was not seen answering for [`PING_AFTER`].
@@ -238,6 +240,20 @@ impl Controller {
         {
             inner.last_app_session = Some(id);
         }
+    }
+
+    /// `turn` uses the tabs of `session` now, so the stale-session sweep leaves them until the
+    /// session is unused again. For a caller that is not a Mono (see [`Self::touch_session`]).
+    /// Waits while the sweep closes tabs, so a call never starts in a tab that is being closed.
+    pub fn touch_tabs(&self, session: &str, turn: &str) {
+        let _sweep = self.sweep_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let now = self.now();
+        let mut inner = self.lock();
+        inner
+            .session_used
+            .insert(session.to_owned(), (now, turn.to_owned()));
+        // In use again: an end that did not finish no longer applies.
+        inner.pending_end.remove(session);
     }
 
     /// Whether zptah may quit Ardia without asking: only an Ardia zptah started itself, that the
@@ -494,6 +510,14 @@ impl Controller {
     /// the user's tabs are never in a session. Returns the sessions it ended.
     pub fn sweep_stale_sessions(&self) -> Vec<String> {
         let now = self.now();
+        let is_stale = |inner: &Inner, session: &str| {
+            inner.pending_end.contains(session)
+                || inner.session_used.get(session).is_some_and(|(used, turn)| {
+                    inner.sessions.contains_key(session)
+                        && !inner.busy.contains(turn)
+                        && now.saturating_sub(*used) >= STALE_SESSION_MINUTES * 60_000
+                })
+        };
         let stale: Vec<String> = {
             let inner = self.lock();
             if !inner.up || inner.quitting {
@@ -501,19 +525,24 @@ impl Controller {
             }
             inner
                 .session_used
-                .iter()
-                .filter(|(session, (used, turn))| {
-                    inner.sessions.contains_key(*session)
-                        && !inner.busy.contains(turn)
-                        && now.saturating_sub(*used) >= STALE_SESSION_MINUTES * 60_000
-                })
-                .map(|(session, _)| session.clone())
-                .chain(inner.pending_end.iter().cloned())
+                .keys()
+                .chain(inner.pending_end.iter())
+                .filter(|session| is_stale(&inner, session))
+                .cloned()
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect()
         };
         for session in &stale {
+            let _sweep = self.sweep_lock.lock().unwrap_or_else(|e| e.into_inner());
+            // Used again while an earlier session was closed, or Ardia is gone.
+            let skip = {
+                let inner = self.lock();
+                !inner.up || !is_stale(&inner, session)
+            };
+            if skip {
+                continue;
+            }
             eprintln!("[ardia] closing the tabs of an ended or unused browser session");
             self.end_session(session);
             if self.session_tabs(session).is_empty() {
