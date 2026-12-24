@@ -690,7 +690,10 @@ impl Monos {
                     .flatten()
                     .ok_or("Session is no longer available")?;
                 let text = proposal.instruction.clone();
-                let queued = view.update(cx, |v, cx| v.chief_direct(text, cx))?;
+                // The owner's click here is what sends these words.
+                let queued = view.update(cx, |v, cx| {
+                    v.as_person(cx, |v, cx| v.chief_direct(text, cx))
+                })?;
                 // A stopped workspace is woken as any send wakes it (the card's note warned it
                 // costs money); the queued command flushes once it is back.
                 if queued.is_some() && view.read(cx).chief_cloud_asleep() {
@@ -773,6 +776,17 @@ impl Monos {
     }
 
     // ---- The Mono's proposal-bound send ----
+
+    /// Whether a bound send carries exactly the words the owner confirmed on one of the Chief's
+    /// own cards. With context a Mono added around them they are no longer only the owner's,
+    /// and a command from another desktop was not confirmed here.
+    pub(super) fn chief_sends_confirmed_text(&self, proposal_id: &str, prompt: &str) -> bool {
+        self.roster
+            .chief
+            .as_ref()
+            .and_then(|chief| chief.proposal(proposal_id))
+            .is_some_and(|p| p.surface != Surface::Peer && p.instruction.trim() == prompt.trim())
+    }
 
     /// The Mono's bound call failed after the proposal was matched to it: the proposal becomes
     /// `Refused(reason)`, so the turn does not end as `NotAttempted` and the Mono cannot retry

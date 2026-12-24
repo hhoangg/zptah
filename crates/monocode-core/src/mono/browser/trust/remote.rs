@@ -5,13 +5,15 @@
 //! * [`answer`] answers one of them (`mono.answerBrowserApproval`). The mobile policy has already
 //!   checked the device (Control access, its Mono selection, and the desktop's "remote approvals"
 //!   toggle) before this runs.
-//! * A card about money (a payment, a card number, an act on a banking or payment site) is listed
-//!   read only and is never answered from a device: no policy lets a device approve a payment, so
-//!   the user answers it on the computer ([`answerable_remotely`]).
+//! * A card about money (a payment, a card number, an act on a banking or payment site, a step on
+//!   a checkout page the gate could not read) is listed read only and is never allowed from a
+//!   device: no policy lets a device approve a payment, so the user answers it on the computer
+//!   ([`computer_only`]). The rule reads the card's typed facts, never its text.
 //! * [`notify`] sends a web push when a card opens.
 
 use super::approval::{existing_queue, PendingApproval, UserAnswer};
-use crate::mono::browser::copy::{self, Lang};
+use crate::mono::browser::copy::{self, CardFacts, Lang};
+use crate::mono::browser::risk::signals::{is_checkout_path, site_category};
 use crate::mono::browser::risk::Category;
 use serde_json::{json, Value};
 
@@ -23,6 +25,10 @@ pub const ANSWER_METHOD: &str = "mono.answerBrowserApproval";
 /// Shown in place of the buttons on a card a device can not answer.
 pub const ON_THE_COMPUTER: &str = "A payment is approved only on the computer.";
 
+/// The same for a step on a banking or payment site that is not known to be a payment.
+pub const SITE_ON_THE_COMPUTER: &str =
+    "A step on a banking, payment or government site is approved only on the computer.";
+
 /// Whether a category keeps a card off the device's buttons: money and card numbers.
 pub fn money(c: Category) -> bool {
     matches!(
@@ -31,15 +37,38 @@ pub fn money(c: Category) -> bool {
     )
 }
 
-/// Whether a paired device may answer this card.
+/// Why only the computer may allow this card; `None` when a paired device may.
+///
+/// The categories alone are not enough. The classifier files an act on a banking or payment site
+/// under what the act is (deleting, sending, unclear, a blind pointer) and drops
+/// [`Category::SensitiveSite`], and a tab takeover carries no category, so the kind of site is
+/// read from the addresses the card acts on, as Full auto does with `site_kind`. On a checkout
+/// page a step the gate could not read may be the payment itself.
+pub fn computer_only(facts: &CardFacts) -> Option<&'static str> {
+    let has = |c: Category| facts.categories.contains(&c);
+    if has(Category::Payment) || has(Category::CredentialEntry) {
+        return Some(ON_THE_COMPUTER);
+    }
+    let mut urls = std::iter::once(&facts.url).chain(&facts.touched_urls);
+    if facts.categories.iter().any(|c| money(*c))
+        || facts.site_kind.is_some()
+        || urls.clone().any(|url| site_category(url).is_some())
+    {
+        return Some(SITE_ON_THE_COMPUTER);
+    }
+    let unread = has(Category::Unclear) || has(Category::BlindPointer);
+    (unread && urls.any(|url| is_checkout_path(url))).then_some(ON_THE_COMPUTER)
+}
+
+/// Whether a paired device may allow this card.
 pub fn answerable_remotely(card: &PendingApproval) -> bool {
-    !card.facts.categories.iter().any(|c| money(*c))
+    computer_only(&card.facts).is_none()
 }
 
 /// One card for a device: its text in `lang`, the answers it may give, and why not.
 pub fn card_json(card: &PendingApproval, lang: Lang) -> Value {
     let text = card.text_in(lang);
-    let answerable = answerable_remotely(card);
+    let computer_only = computer_only(&card.facts);
     json!({
         "id": card.id,
         "monoId": card.mono_id,
@@ -54,8 +83,8 @@ pub fn card_json(card: &PendingApproval, lang: Lang) -> Value {
         "allowOnce": text.allow_once,
         "allowConversation": text.allow_conversation,
         "deny": text.deny,
-        "answerable": answerable,
-        "readOnlyReason": (!answerable).then_some(ON_THE_COMPUTER),
+        "answerable": computer_only.is_none(),
+        "readOnlyReason": computer_only,
     })
 }
 

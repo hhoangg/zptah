@@ -9,16 +9,26 @@ static NEXT: AtomicUsize = AtomicUsize::new(1);
 /// Opens one card of a fresh Mono on a thread and waits until it is listed. Returns the Mono id,
 /// the card id and the thread that ends with the card's outcome.
 fn open_card(categories: Vec<Category>) -> (String, String, std::thread::JoinHandle<Outcome>) {
+    open_facts(facts(categories, ""))
+}
+
+fn facts(categories: Vec<Category>, url: &str) -> CardFacts {
+    let mut facts = CardFacts::new("Mira", "example.com", ActionDesc::Other, categories);
+    facts.url = url.into();
+    facts
+}
+
+fn open_facts(facts: CardFacts) -> (String, String, std::thread::JoinHandle<Outcome>) {
     let mono = format!("mono-remote-{}", NEXT.fetch_add(1, Ordering::SeqCst));
     let queue = queue_for(&mono);
     let sub = queue.subscribe(|| {});
-    let offer = !categories.iter().any(|c| money(*c));
+    let offer = !facts.categories.iter().any(|c| money(*c));
     let request = Request {
         mono_id: mono.clone(),
         session_id: 1,
         tool: "browser_click".into(),
         tab: None,
-        facts: CardFacts::new("Mira", "example.com", ActionDesc::Other, categories),
+        facts,
         screenshot: None,
         offer_conversation: offer,
     };
@@ -90,7 +100,8 @@ fn a_payment_card_is_read_only_on_a_device_but_can_be_denied() {
         let (mono, id, handle) = open_card(vec![category, Category::SendUnnamed]);
         let card = &cards_json(&mono, Lang::En, true)["cards"][0];
         assert_eq!(card["answerable"], false, "{category:?}");
-        assert_eq!(card["readOnlyReason"], ON_THE_COMPUTER);
+        let reason = card["readOnlyReason"].as_str().unwrap();
+        assert!(reason.contains("only on the computer"), "{reason}");
         for allow in ["allowOnce", "allowConversation"] {
             assert_eq!(answer(&mono, &id, allow), Err(Refused::OnTheComputer));
         }
@@ -107,4 +118,76 @@ fn the_list_says_when_the_desktop_keeps_remote_approvals_off() {
     assert_eq!(listed, json!({"cards": [], "remoteApprovals": false}));
     // Naming a Mono with no queue creates none.
     assert!(existing_queue("mono-remote-empty").is_none());
+}
+
+const BANK: &str = "https://vietcombank.com.vn/transfer";
+const SHOP: &str = "https://shop.example/notes";
+
+#[test]
+fn a_card_on_a_banking_or_payment_site_is_allowed_only_on_the_computer_whatever_its_category() {
+    let mut cards: Vec<CardFacts> = [
+        Category::Unclear,
+        Category::BlindPointer,
+        Category::Destructive,
+        Category::SendUnnamed,
+        Category::SoulRule,
+        Category::Upload,
+    ]
+    .into_iter()
+    .map(|c| facts(vec![c], BANK))
+    .collect();
+    // Taking over a tab of the user has no category.
+    cards.push(facts(Vec::new(), "https://www.paypal.com/home"));
+    // A flow that starts elsewhere and reaches the bank later, and one the card only names.
+    let mut later = facts(vec![Category::Unclear], SHOP);
+    later.touched_urls = vec![SHOP.into(), BANK.into()];
+    cards.push(later);
+    let mut named = facts(vec![Category::Unclear], SHOP);
+    named.site_kind = site_category(BANK);
+    assert!(named.site_kind.is_some());
+    cards.push(named);
+    for card in cards {
+        let what = format!("{:?} {}", card.categories, card.url);
+        let (mono, id, handle) = open_facts(card);
+        let listed = &cards_json(&mono, Lang::En, true)["cards"][0];
+        assert_eq!(listed["answerable"], false, "{what}");
+        assert_eq!(listed["readOnlyReason"], SITE_ON_THE_COMPUTER, "{what}");
+        for allow in ["allowOnce", "allowConversation"] {
+            assert_eq!(
+                answer(&mono, &id, allow),
+                Err(Refused::OnTheComputer),
+                "{what}"
+            );
+        }
+        // The refused answer left the card waiting; a deny is still taken.
+        assert_eq!(queue_for(&mono).pending().len(), 1, "{what}");
+        assert_eq!(answer(&mono, &id, "deny"), Ok(()), "{what}");
+        assert_eq!(handle.join().unwrap(), Outcome::Answered(UserAnswer::Deny));
+    }
+}
+
+#[test]
+fn a_step_that_could_not_be_read_on_a_checkout_page_is_allowed_only_on_the_computer() {
+    let checkout = "https://shop.example/checkout";
+    for c in [Category::Unclear, Category::BlindPointer] {
+        assert_eq!(
+            computer_only(&facts(vec![c], checkout)),
+            Some(ON_THE_COMPUTER)
+        );
+        assert_eq!(computer_only(&facts(vec![c], SHOP)), None, "{c:?}");
+    }
+    // A step whose meaning is known and is not a payment stays answerable there.
+    let known = facts(vec![Category::Destructive], checkout);
+    assert_eq!(computer_only(&known), None);
+}
+
+#[test]
+fn the_computer_still_allows_a_card_a_device_can_not() {
+    let (mono, id, handle) = open_facts(facts(vec![Category::Unclear], BANK));
+    assert_eq!(answer(&mono, &id, "allowOnce"), Err(Refused::OnTheComputer));
+    assert!(queue_for(&mono).answer(&id, UserAnswer::AllowOnce));
+    assert_eq!(
+        handle.join().unwrap(),
+        Outcome::Answered(UserAnswer::AllowOnce)
+    );
 }

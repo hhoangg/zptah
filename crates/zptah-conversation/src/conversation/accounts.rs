@@ -330,7 +330,16 @@ impl Conversation {
         let outer = self.mobile_no_wake;
         self.mobile_no_wake = outer || carried;
         self.settings.automatic_resume = automatic;
-        self.launch_prompt("Continue from where you left off.".into(), cx);
+        // The automatic resume runs when the allowance resets, which may be with nobody there:
+        // neither it nor what was queued before it counts as a person's turn.
+        if automatic {
+            for message in &mut self.follow_ups.state.messages {
+                message.attended = false;
+            }
+        }
+        self.attending(!automatic, cx, |this, cx| {
+            this.launch_prompt("Continue from where you left off.".into(), cx)
+        });
         self.settings.automatic_resume = false;
         self.mobile_no_wake = outer;
         cx.emit(SessionChanged);

@@ -127,6 +127,11 @@ pub struct Settings {
     /// are left out. Set for the nightly check, which reads untrusted text unattended.
     #[serde(skip)]
     pub isolate_mcp: bool,
+    /// A person's own action started this turn: they typed it, or clicked, here or on a paired
+    /// device. Only such a turn uses what was allowed for the session; a turn started by Slack,
+    /// a schedule, a workflow, another agent or the app itself asks as usual.
+    #[serde(skip)]
+    pub attended: bool,
     #[serde(skip)]
     pub environment: std::collections::HashMap<String, String>,
     #[serde(skip)]

@@ -657,6 +657,11 @@ pub fn browser_working(conversation: i64) -> bool {
     ardia::upstream::browser_working(conversation)
 }
 
+/// The file that keeps the tabs zptah opened in Ardia. `root` is the Monos folder.
+pub(crate) fn tabs_file(root: &std::path::Path) -> std::path::PathBuf {
+    root.join("_ardia").join("tabs.json")
+}
+
 /// The launch for a Mono that has its browser on: the gate runs the `ardia` command for it.
 fn attach_ardia(
     ctx: &crate::agent::MonoContext,
@@ -676,7 +681,7 @@ fn attach_ardia(
     let dir = output_dir(&ctx.root, &ctx.mono.id);
     let _ = output::prepare(&dir);
     output::sweep_keeping(&dir, &store.audit_screenshots(&ctx.mono.id));
-    controller.set_state_file(ctx.root.join("_ardia").join("tabs.json"));
+    controller.set_state_file(tabs_file(&ctx.root));
     controller.set_idle_minutes(ardia::controller::idle_minutes_in(&database));
     let upstream = ardia::upstream::upstream_for(&ctx.mono.id)
         .unwrap_or_else(|| ardia::ArdiaUpstream::new(&ctx.mono.id, controller.clone()));

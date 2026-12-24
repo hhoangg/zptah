@@ -213,7 +213,10 @@ impl Conversation {
             return;
         }
         self.mobile_no_wake = true;
-        self.submit_from_remote_now(prompt, attachments, cx);
+        // A paired device's message is the person's own.
+        self.attending(true, cx, |this, cx| {
+            this.submit_from_remote_now(prompt, attachments, cx)
+        });
         self.mobile_no_wake = false;
     }
 
@@ -335,6 +338,7 @@ impl Conversation {
             // Full access from a remote device (a Mono's chat only, see the shell) applies to
             // this chat alone: it never becomes the remembered default of new chats.
             Some(AccessMode::FullAccess) => {
+                monocode_core::provider::forget_session_grants(self.summary.id);
                 self.settings.access = AccessMode::FullAccess;
                 self.save_settings(cx);
             }
@@ -1049,6 +1053,143 @@ mod usage_tests {
                 v.launched_marks[2..],
                 [(false, true), (false, false), (false, false)]
             );
+        });
+    }
+
+    /// Only a person's action starts an `attended` turn, the kind that uses what was allowed
+    /// for the session. Text the app hands in, and the app's own resume, do not.
+    #[gpui::test]
+    fn only_a_persons_action_starts_an_attended_turn(cx: &mut gpui::TestAppContext) {
+        let store = Arc::new(std::sync::Mutex::new(
+            monocode_core::store::Store::open(std::path::Path::new(":memory:")).unwrap(),
+        ));
+        let summary = locked(&store)
+            .unwrap()
+            .create("claude", "/fixture")
+            .unwrap();
+        let view = cx.new(|cx| Conversation::new(summary, store.clone(), cx));
+        cx.run_until_parked();
+        let ran = |cx: &mut gpui::TestAppContext,
+                   act: &dyn Fn(&mut Conversation, &mut Context<Conversation>)| {
+            view.update(cx, |v, cx| {
+                v.loaded = true;
+                v.set_busy_for_test(false);
+                v.follow_ups.state.messages.clear();
+                v.launched_attended.clear();
+                act(v, cx);
+            });
+            cx.run_until_parked();
+            view.update(cx, |v, _| v.launched_attended.clone())
+        };
+        let typed = ran(cx, &|v, cx| {
+            v.input.update(cx, |input, cx| {
+                input.set_text("typed".into(), cx);
+                cx.emit(input::Submitted);
+            });
+        });
+        assert_eq!(typed, [true]);
+        // Slack, workflows, orchestration and agents hand their text in this way.
+        let handed = ran(cx, &|v, cx| {
+            v.install_transfer(v.settings.clone(), Some("from slack".into()), cx)
+        });
+        assert_eq!(handed, [false]);
+        // A new session's first prompt is a person's only when their click says so.
+        let quick = ran(cx, &|v, cx| {
+            v.quick_submit("from a button".into(), v.settings.clone(), cx)
+        });
+        assert_eq!(quick, [false]);
+        let clicked_quick = ran(cx, &|v, cx| {
+            v.as_person(cx, |v, cx| {
+                v.quick_submit("from a button".into(), v.settings.clone(), cx)
+            })
+        });
+        assert_eq!(clicked_quick, [true]);
+        let phone = ran(cx, &|v, cx| {
+            v.mobile_submit("from my phone".into(), Vec::new(), cx)
+        });
+        assert_eq!(phone, [true]);
+        // A report to a coordinator is the app's own.
+        let report = ran(cx, &|v, cx| v.send_coordinator_report("done".into(), cx));
+        assert_eq!(report, [false]);
+        // A Mono's outbox: the app's messages are the internal ones.
+        for internal in [false, true] {
+            let mono = ran(cx, &|v, cx| {
+                let message = monocode_core::mono::Message {
+                    id: format!("outbox-{internal}"),
+                    text: "hello".into(),
+                    sent_at: None,
+                    internal,
+                    error: None,
+                    attachments: Vec::new(),
+                };
+                assert!(v.mono_dispatch(&message, cx));
+            });
+            assert_eq!(mono, [!internal]);
+        }
+        let limit = || {
+            Some(Limit {
+                resets_at: Some(usage::now_ms() + 60_000),
+                resume_at_reset: false,
+                no_wake: false,
+            })
+        };
+        let clicked = ran(cx, &|v, cx| {
+            v.settings.usage_limit = limit();
+            v.resume_usage(cx);
+        });
+        assert_eq!(clicked, [true]);
+        let automatic = ran(cx, &|v, cx| {
+            v.settings.usage_limit = limit();
+            v.resume_usage_as(true, cx);
+        });
+        assert_eq!(automatic, [false]);
+        // A queued message keeps its origin, whoever's turn it follows.
+        for attended in [false, true] {
+            let queued = ran(cx, &|v, cx| {
+                v.set_busy_for_test(true);
+                v.attending(attended, cx, |v, cx| {
+                    v.enqueue_follow_up("later".into(), None, cx)
+                });
+                v.set_busy_for_test(false);
+                let message = v.follow_ups.state.messages[0].clone();
+                v.attending(!attended, cx, |v, cx| v.launch_message(message, cx));
+            });
+            assert_eq!(queued, [attended]);
+        }
+        // So does a send that waits for the history.
+        let deferred = ran(cx, &|v, cx| {
+            v.attending(true, cx, |v, cx| {
+                v.defer_history_action(|v, cx| v.launch_prompt("waited".into(), cx), cx)
+            });
+            v.run_history_actions(cx);
+        });
+        assert_eq!(deferred, [true]);
+    }
+
+    #[gpui::test]
+    fn changing_the_access_mode_drops_the_session_grants(cx: &mut gpui::TestAppContext) {
+        use monocode_core::provider::session_grants_generation as generation;
+        let store = Arc::new(std::sync::Mutex::new(
+            monocode_core::store::Store::open(std::path::Path::new(":memory:")).unwrap(),
+        ));
+        let summary = locked(&store)
+            .unwrap()
+            .create("claude", "/fixture")
+            .unwrap();
+        let id = summary.id;
+        let view = cx.new(|cx| Conversation::new(summary, store.clone(), cx));
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            v.loaded = true;
+            v.settings.access = AccessMode::Supervised;
+            let start = generation(id);
+            v.menu_choice(&format!("access:{}", AccessMode::Supervised.id()), cx);
+            assert_eq!(generation(id), start, "the same mode drops nothing");
+            v.menu_choice(&format!("access:{}", AccessMode::AutoAcceptEdits.id()), cx);
+            assert_eq!(generation(id), start + 1);
+            // The phone's Full access sets the mode without the desktop menu.
+            v.mobile_configure(None, &Default::default(), Some(AccessMode::FullAccess), cx);
+            assert_eq!(generation(id), start + 2);
         });
     }
 

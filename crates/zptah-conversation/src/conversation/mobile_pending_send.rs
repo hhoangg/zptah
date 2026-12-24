@@ -216,7 +216,9 @@ impl Conversation {
             return;
         }
         self.mobile_no_wake = false;
-        self.submit_from_remote_now(send.prompt, send.attachments, cx);
+        self.attending(true, cx, |this, cx| {
+            this.submit_from_remote_now(send.prompt, send.attachments, cx)
+        });
     }
 }
 

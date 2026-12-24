@@ -389,6 +389,12 @@ read and change the browser under these rules, decided on the desktop by compari
   can be lowered from the desktop or any Control device. Residual risk, accepted: a person holding the user's unlocked phone and passkey
   can raise a Mono to Full auto or Full access, as they could already send it prompts.
 - **Payments** are unchanged: a browser approval card about money is view and Deny only from any device.
+  The desktop decides this from the card's typed facts, never from its text (`computer_only` in
+  `mono/browser/trust/remote.rs`): a payment or a card number, any step on a banking, payment or government
+  site whatever its category (also a tab takeover and a flow that reaches such a site), and a step the gate
+  could not read on a checkout page. The card is listed with `answerable: false` and a `readOnlyReason`; an
+  Allow is refused with `needs_desktop` and the card stays open on the computer. Limit: an ordinary agent
+  tool call (`session.answerApproval`) that happens to spend money is not recognised as a payment.
 - **Passwords and codes**: typing into a password, one-time code or recovery code field stays refused, except a value taken
   from the Vault below with `browser_fill_secret`: only into a password or one-time code field, at once on the entry's own
   site and after the owner's approval on the computer anywhere else, without the Mono seeing the value (PR #323, replacing the earlier per-Mono password site list, which is removed).

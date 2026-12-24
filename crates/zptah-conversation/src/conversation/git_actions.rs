@@ -285,7 +285,8 @@ impl Conversation {
         if !self.git_actions_shown() {
             return;
         }
-        self.start_git_action(action, cx);
+        // Reached from the pill and its menu only: a click.
+        self.attending(true, cx, |this, cx| this.start_git_action(action, cx));
     }
     /// `/stage` or `/commit` typed in the composer: the pill's action, also
     /// when the pill is hidden, unless a skill of that name claims it.
@@ -912,5 +913,45 @@ mod tests {
             );
         }
         assert!(GitAction::Stage.prompt().contains("Do not commit."));
+    }
+
+    /// The pill, its menu and the typed commands are the person's own, so their turns use
+    /// what was allowed for the session. The same command handed in by the app is not.
+    #[gpui::test]
+    fn git_clicks_and_commands_are_the_persons_own(cx: &mut TestAppContext) {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let summary = store.create("claude", "/missing/git-attended").unwrap();
+        let window = cx.update(|cx| {
+            input::bind(cx);
+            crate::popover::bind(cx);
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut view = Conversation::new(summary, Arc::new(Mutex::new(store)), cx);
+                    view.loaded = true;
+                    view.summary.has_messages = true;
+                    view.hold_launches = true;
+                    view
+                })
+            })
+            .unwrap()
+        });
+        window
+            .update(cx, |view, _, cx| {
+                view.session_git.unstaged = true;
+                view.session_git.staged = true;
+                view.session_unpushed = true;
+                let action = view.git_offers(cx)[0];
+                view.run_git_action(action, cx);
+                assert!(view.git_action_choice(&format!("git-action:{}", action.id()), cx));
+                for command in ["/commit", "/stage", "/visualize compare them"] {
+                    view.input
+                        .update(cx, |input, cx| input.set_text(command.into(), cx));
+                    view.attending(true, cx, |view, cx| view.send(cx));
+                }
+                assert_eq!(view.test_launched_attended(), [true; 5]);
+                view.install_transfer(view.settings.clone(), Some("/commit".into()), cx);
+                assert_eq!(view.test_launched_attended()[5..], [false]);
+            })
+            .unwrap();
     }
 }

@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 mod acp;
 pub(crate) use acp::is_legacy_antigravity_server;
 mod browser_gate;
+mod claude_permissions;
 mod commands;
 pub use commands::{
     compact, discover_commands, native_invocation, native_prompt, prepare_prompt, supports_compact,
@@ -66,6 +67,15 @@ pub(crate) fn retire_session_task(session: i64) -> thread::JoinHandle<()> {
         process::retire_session_processes(snapshot, retiring);
     })
 }
+/// Drops what "Allow for this session" granted to app session `session`: it was deleted or the
+/// user changed its access mode.
+pub fn forget_session_grants(session: i64) {
+    session_grants::forget(session);
+}
+/// Rises each time app session `session`'s grants are dropped. For tests of the callers.
+pub fn session_grants_generation(session: i64) -> u64 {
+    session_grants::generation(session)
+}
 pub fn discard_worktree(path: &Path) {
     parked::discard_worktree(path);
     opencode::discard_worktree(path);
@@ -78,6 +88,7 @@ pub fn forget_session(kind: Kind, provider_id: &str, account_id: &str, cwd: &Pat
 }
 mod questions;
 mod rewind;
+mod session_grants;
 mod tasks;
 pub use rewind::{rewind_last_turn, supports_rewind, RewindError};
 #[cfg(test)]
@@ -385,6 +396,12 @@ struct Protocol {
     ardia_stopped: std::collections::HashSet<String>,
     previous_turn: Option<String>,
     interrupt_id: Option<String>,
+    /// Set when this run may use and add to its session's "Allow for this session" grants.
+    grant: Option<session_grants::Scope>,
+    /// This Claude process was given session rules, by an answer or when it started.
+    holds_rules: bool,
+    /// This Claude process started without session grants that existed then.
+    lacks_grants: bool,
     claude_prompt_sent: bool,
     /// The run still has to write `/goal` before its prompt.
     goal_set_pending: bool,
@@ -443,6 +460,9 @@ impl Protocol {
             &request.settings,
         );
         Self {
+            grant: None,
+            holds_rules: false,
+            lacks_grants: false,
             goal_set_pending: goal_run,
             goal_active: goal_run,
             goal_turns: 0,
@@ -1324,11 +1344,19 @@ impl Protocol {
                 stdin,
             );
         }
+        // Claude's card offers the session answer only when it would remember something.
+        let can_remember = if kind == "claude" {
+            self.approvals.get(&id).is_some_and(|(_, _, request)| {
+                !claude_permissions::session_updates(request, &self.request.cwd).is_empty()
+            })
+        } else {
+            self.request.kind != Kind::Codex && !file_change
+        };
         events.push(Event::Approval(Approval {
             id,
             title,
             detail,
-            can_remember: self.request.kind != Kind::Codex && !file_change,
+            can_remember,
             can_allow_once: true,
         }));
         Ok(())
@@ -1400,8 +1428,14 @@ impl Protocol {
                 json!({"behavior":"deny","message":"Denied by the user"})
             };
             if session && allow {
-                if let Some(suggestions) = request.get("permission_suggestions") {
-                    response["updatedPermissions"] = suggestions.clone();
+                let updates = claude_permissions::session_updates(&request, &self.request.cwd);
+                if !updates.is_empty() {
+                    self.holds_rules = true;
+                    if let Some(grant) = self.grant {
+                        let request = &self.request;
+                        grant.remember(&request.cwd, request.settings.access, &updates);
+                    }
+                    response["updatedPermissions"] = updates.into();
                 }
             }
             write_json(
@@ -1892,14 +1926,46 @@ fn run_operation(
         return Err("Stopped".into());
     }
     let eligible = !probe && !command_probe && !request.settings.text_only;
+    let grant = (!probe && !command_probe)
+        .then(|| session_grants::scope(&request))
+        .flatten();
     let cached = eligible
         .then(|| parked::take(&parked::key(&request)))
-        .flatten();
+        .flatten()
+        .and_then(|cached| {
+            // Not reused: a process holding grants that were dropped since; one holding any
+            // session rule for a turn no person started, which must ask as usual; and one
+            // without some of the session's grants for a turn that should have them.
+            // Compaction runs no tools.
+            let protocol = &cached.protocol;
+            let dropped = protocol.grant.is_some_and(|grant| !grant.current());
+            let attended = request.settings.attended;
+            let unfit = !compact
+                && if attended {
+                    protocol.lacks_grants
+                        || (!protocol.holds_rules
+                            && grant.is_some_and(|grant| {
+                                !grant
+                                    .frames(&request.cwd, request.settings.access)
+                                    .is_empty()
+                            }))
+                } else {
+                    protocol.holds_rules
+                };
+            if dropped || unfit {
+                thread::spawn(move || drop(cached));
+                None
+            } else {
+                Some(cached)
+            }
+        });
     let (mut wire, mut protocol, warm) = if let Some(cached) = cached {
         let mut protocol = Protocol::new(request);
         protocol.acp = cached.protocol.acp;
         protocol.pi = cached.protocol.pi;
         protocol.previous_turn = cached.protocol.active_turn;
+        protocol.holds_rules = cached.protocol.holds_rules;
+        protocol.lacks_grants = cached.protocol.lacks_grants;
         (cached.wire, protocol, true)
     } else {
         if eligible {
@@ -1934,6 +2000,7 @@ fn run_operation(
         protocol.probe = probe;
         protocol.compact = compact;
         protocol.command_probe = command_probe;
+        protocol.grant = grant;
         if warm {
             if protocol.request.kind.is_acp() {
                 protocol.acp_resume_warm(&mut stdin)?;
@@ -1963,6 +2030,17 @@ fn run_operation(
                 &mut stdin,
                 json!({"type":"control_request","request_id":"native-init","request":{"subtype":"initialize"}}),
             )?;
+            if let Some(grant) = protocol.grant {
+                let request = &protocol.request;
+                for frame in grant.frames(&request.cwd, request.settings.access) {
+                    if request.settings.attended {
+                        write_json(&mut stdin, frame)?;
+                        protocol.holds_rules = true;
+                    } else {
+                        protocol.lacks_grants = true;
+                    }
+                }
+            }
         }
         let mut pending_bytes = 0;
         let mut last_emit = Instant::now();
@@ -3667,6 +3745,72 @@ mod tests {
         assert_eq!(response["response"]["request_id"], "permission-2");
         assert_eq!(response["response"]["response"]["behavior"], "allow");
         assert_eq!(response["response"]["response"]["updatedInput"], input);
+    }
+    /// Sends one Claude permission request, answers it, and returns the card and the reply.
+    fn claude_answer(suggestions: Option<Value>, decision: Decision) -> (Approval, Value) {
+        let mut claude = protocol(Kind::Claude);
+        let mut request = json!({"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"touch probe.txt"}});
+        if let Some(suggestions) = suggestions {
+            request["permission_suggestions"] = suggestions;
+        }
+        let mut out = Vec::new();
+        let events = claude
+            .frame(
+                json!({"type":"control_request","request_id":"permission","request":request}),
+                &mut out,
+            )
+            .unwrap();
+        let [Event::Approval(card)] = events.as_slice() else {
+            panic!("expected an approval, got {events:?}")
+        };
+        claude
+            .respond(
+                Control {
+                    id: card.id.clone(),
+                    decision,
+                },
+                &mut out,
+            )
+            .unwrap();
+        let reply: Value = serde_json::from_slice(&out).unwrap();
+        (card.clone(), reply["response"]["response"].clone())
+    }
+    #[test]
+    fn claude_session_approval_never_names_a_settings_file() {
+        let suggestions = json!([
+            {"type":"addRules","behavior":"allow","destination":"localSettings",
+             "rules":[{"toolName":"Bash","ruleContent":"touch probe.txt"}]},
+            {"type":"setMode","mode":"acceptEdits","destination":"session"},
+        ]);
+        let (card, reply) = claude_answer(Some(suggestions.clone()), Decision::Session);
+        assert!(card.can_remember);
+        assert_eq!(reply["behavior"], "allow");
+        assert_eq!(reply["updatedInput"]["command"], "touch probe.txt");
+        // The card asks about a shell command: accepted edits are not part of the answer.
+        assert_eq!(
+            reply["updatedPermissions"],
+            json!([
+                {"type":"addRules","behavior":"allow","destination":"session",
+                 "rules":[{"toolName":"Bash","ruleContent":"touch probe.txt"}]},
+            ])
+        );
+        for decision in [Decision::Allow, Decision::Deny] {
+            let (_, reply) = claude_answer(Some(suggestions.clone()), decision);
+            assert!(reply.get("updatedPermissions").is_none(), "{reply}");
+        }
+    }
+    #[test]
+    fn claude_request_with_nothing_to_remember_is_allow_once() {
+        for suggestions in [
+            None,
+            Some(json!([])),
+            Some(json!([{"type":"removeRules","destination":"localSettings"}])),
+        ] {
+            let (card, reply) = claude_answer(suggestions, Decision::Session);
+            assert!(card.can_allow_once && !card.can_remember);
+            assert_eq!(reply["behavior"], "allow");
+            assert!(reply.get("updatedPermissions").is_none(), "{reply}");
+        }
     }
     #[test]
     fn selected_model_effort_and_access_reach_the_codex_turn() {
