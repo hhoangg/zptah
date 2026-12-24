@@ -60,6 +60,7 @@ public struct RootView: View {
         }
         .bottomSheet(item: $store.sessionSheet, height: \.height) { sheet in SessionSheetView(store: store, sheet: sheet) }
         .bottomSheet(item: $store.monoSheet, height: \.height) { sheet in MonoSheetView(store: store, sheet: sheet) }
+        .cloudSheets(store)
         .bottomSheet(isPresented: $store.showsControlRequest, height: 560) { ControlRequestSheet(store: store) }
         .bottomSheet(item: Binding(get: { store.vault.sheet }, set: { store.vault.sheet = $0 }), height: { store.vaultSheetHeight($0) }) { sheet in VaultSheetView(store: store, sheet: sheet) }
         .bottomSheet(item: Binding(get: { store.account.sheet }, set: { store.account.sheet = $0 }), height: AccountSheetView.height) { sheet in AccountSheetView(store: store, sheet: sheet) }

@@ -54,6 +54,9 @@ struct ChatScreen: View {
                     if chat.ref.isChief, chat.unavailable == nil {
                         ChiefChatCards(store: store, name: chat.ref.title).padding(.top, chat.items.isEmpty ? 0 : 10)
                     }
+                    if chat.cloud != nil || chat.moveBack != nil || chat.moveAsked || chat.cloudGallery != nil {
+                        CloudChatCards(store: store, chat: chat).padding(.top, chat.items.isEmpty ? 0 : 14)
+                    }
                     if chat.throttled {
                         Banner(icon: .hourglass, title: "Too many taps at once", subtitle: "Try again in a moment.", style: .warning)
                             .padding(.top, 14)
@@ -276,7 +279,8 @@ struct ChatScreen: View {
             placeholder: placeholder,
             isWorking: chat.isWorking,
             canSend: chat.canSend,
-            blocked: blocked,
+            blocked: blocked ?? cloudWait,
+            blockedByCloud: blocked == nil && cloudWait != nil,
             attachments: chat.attachments,
             model: chat.catalog?.modelLabel,
             access: chat.catalog?.accessLabel,
@@ -366,6 +370,14 @@ struct ChatScreen: View {
     private var canSend: Bool { store.computer.status == .online && store.computer.canControl }
     /// Known to be read only, not merely out of reach.
     private var readOnly: Bool { store.computer.status == .online && !store.computer.canControl }
+
+    /// Nothing can be sent while the instance starts or the session moves.
+    private var cloudWait: String? {
+        if chat.moveBack?.phase == .moving { return "Moving back to \(store.computer.name)…" }
+        guard let cloud = chat.cloud, chat.moveBack == nil else { return nil }
+        if cloud.starting { return "Starting the instance…" }
+        return cloud.moving && !cloud.moveFailed ? "Moving to the cloud…" : nil
+    }
 
     private var placeholder: String {
         if chat.armed == "btw" { return "Ask a side question" }

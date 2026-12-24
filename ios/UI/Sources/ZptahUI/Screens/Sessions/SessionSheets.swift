@@ -138,7 +138,15 @@ private struct SessionActionsSheet: View {
                     control ? Action(id: "rename", icon: .edit, title: "Rename") { store.sessionSheet = .edit(session) } : nil,
                     control ? Action(id: "move", icon: .folder, title: "Move to folder") { store.sessionSheet = .edit(session) } : nil,
                     control && backend?.offersCloudMove == true && !session.isCloud
-                        ? Action(id: "cloud", icon: .cloud, title: "Move to the cloud") { open(.upcoming("Move to the cloud")) } : nil,
+                        ? Action(id: "cloud", icon: .cloud, title: "Move to the cloud") {
+                            close()
+                            store.cloud.sheet = .move(session: session.id, project: session.projectId, title: session.title)
+                        } : nil,
+                    control && store.cloudBackend?.canMoveSessions == true && session.isCloud
+                        ? Action(id: "back", icon: .computer, title: "Continue on \(store.computer.name)") {
+                            close()
+                            store.cloud.sheet = .moveBack(session: session.id)
+                        } : nil,
                     Action(id: "copy", icon: .copy, title: "Copy session ID") {
                         UIPasteboard.general.string = session.id
                         close()

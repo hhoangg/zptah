@@ -12,6 +12,10 @@ struct CloudDestination: View {
     let route: CloudRoute
 
     var body: some View {
-        UpcomingScreen(title: "Cloud")
+        switch route {
+        case .instances: CloudInstancesScreen(store: store)
+        case .settings: CloudSettingsScreen(store: store)
+        case .projectDefaults(let id): CloudDefaultsScreen(store: store, projectId: id)
+        }
     }
 }

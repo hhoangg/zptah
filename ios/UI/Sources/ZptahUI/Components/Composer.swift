@@ -9,6 +9,8 @@ struct Composer: View {
     let canSend: Bool
     /// Why nothing can be sent now; replaces the box.
     let blocked: String?
+    /// The wait is for a cloud instance: the box keeps its send button, off.
+    var blockedByCloud = false
     var attachments: [ComposerAttachment] = []
     /// What the chat runs with; `nil` hides the two buttons.
     var model: String?
@@ -28,9 +30,12 @@ struct Composer: View {
         Group {
             if let blocked {
                 HStack(spacing: 10) {
-                    Icon(.lock)
-                    Text(blocked).type(.labelRegular, Tone.soft)
+                    Icon(blockedByCloud ? .wifiOff : .lock)
+                    Text(blocked).type(blockedByCloud ? .body : .labelRegular, Tone.soft)
                     Spacer(minLength: 0)
+                    if blockedByCloud {
+                        Icon(.arrowUp, size: 18).frame(width: 36, height: 36).background(Tone.raised, in: Circle()).padding(.trailing, -8).accessibilityHidden(true)
+                    }
                 }
                 .foregroundStyle(Tone.muted)
                 .padding(.horizontal, 16)

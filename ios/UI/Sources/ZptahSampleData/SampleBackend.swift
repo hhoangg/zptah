@@ -44,6 +44,20 @@ public final class SampleBackend: Backend {
     var sampleAlerts = Samples.alerts
     var sampleStays = true
     var sampleSelection = PhoneSelection.sample
+    var sampleCloud = CloudList(instances: [
+        CloudInstance(kind: "sandbox", instance: "notes", name: "sandbox-notes", state: .available, lastUsedAt: Samples.ago(minutes: 5),
+                      sessions: [.init(id: "sample-notes", title: "Write release notes", busy: true)], pricePerHour: 0.36),
+        CloudInstance(kind: "codespace", instance: "orders", name: "codespace-orders", state: .starting, lastUsedAt: Samples.ago(minutes: 0),
+                      sessions: [.init(id: "sample-orders", title: "Import old orders")], pricePerHour: 0.18),
+        CloudInstance(kind: "sandbox", instance: "old", name: "sandbox-old", state: .stopped, lastUsedAt: Samples.ago(minutes: 60 * 24 * 3),
+                      sessions: [.init(id: "sample-old", title: "Old notes")], pricePerHour: 0.36),
+    ])
+    var sampleCloudSettings = CloudSettingsInfo(
+        github: "sample-user", copySetup: true, copyInstructions: true,
+        accounts: [.init(id: "team", name: "demo-team", note: "Works, expires Mar 1. Used by 2"), .init(id: "old", name: "demo-old", note: "Token expired. Not used", works: false)],
+        projects: [.init(id: "storefront", name: "storefront", backend: "sandbox", branch: "main", account: "team"),
+                   .init(id: "infra", name: "infra", backend: "codespace", branch: "main", account: "team")]
+    )
     var sampleDevices = DeviceList(devices: [
         DeviceAccess(id: "tablet", name: "Tablet browser", fingerprint: "71be 0a4d c8f3", access: .waiting),
         DeviceAccess(id: "phone", name: "This phone", fingerprint: "9c41 e07d 52ba", access: .control, form: .phone, current: true),

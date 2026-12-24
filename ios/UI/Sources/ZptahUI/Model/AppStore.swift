@@ -109,6 +109,7 @@ public final class AppStore {
     public var drafts: [ChatRef: String] = [:]
     public let computerSettings = ComputerSettingsState()
     public let terminal = TerminalState()
+    public let cloud = CloudPageState()
     /// Approvals on their way to the computer, so a second tap does nothing.
     private(set) var answering: Set<String> = []
 
@@ -364,6 +365,13 @@ public final class ChatStore: Identifiable {
     /// "Docker sandbox", for a chat that runs in the cloud.
     public var cloudInstance: String?
     public var cloudPrice: String?
+    public var cloud: SessionCloud?
+    public var moveBack: MoveBack?
+    /// A move to the cloud was asked and the computer says nothing more about it.
+    public var moveAsked = false
+    /// The design's side-by-side states, in the sample app only.
+    public enum CloudGallery: Sendable { case bars, refusals, stopRequested }
+    public var cloudGallery: CloudGallery?
     public var dictation: DictationState?
     /// "draft" or "btw": the next message goes as that command.
     public var armed: String?

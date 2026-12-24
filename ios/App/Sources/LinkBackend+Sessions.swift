@@ -6,7 +6,7 @@ import ZptahWire
 extension LinkBackend: SessionsBackend {
     /// The desktop has no list of allowed actions.
     var offersProjectPages: Bool { true }
-    var offersCloudMove: Bool { false }
+    var offersCloudMove: Bool { canMoveSessions }
     func changes(of session: SessionSummary) -> String? { nil }
     func allowedActionCount(of session: SessionSummary) -> Int? { nil }
     func hourlyPrice(of session: SessionSummary) -> String? { nil }
