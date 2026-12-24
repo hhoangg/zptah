@@ -35,7 +35,7 @@ extension Wire {
         return GitStatus(
             branch: string(json["branch"]) ?? "", changedFiles: count("files"), remote: remote, upstream: json["upstream"] as? Bool ?? false,
             defaultBranch: string(json["defaultBranch"]) ?? "", ahead: count("ahead"), behind: count("behind"), aheadOfDefault: count("aheadOfDefault"),
-            canGenerate: json["canGenerate"] as? Bool ?? true, pullRequest: pr
+            canGenerate: json["canGenerate"] as? Bool ?? true, pullRequest: pr, detached: json["detached"] as? Bool ?? false
         )
     }
 

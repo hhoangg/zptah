@@ -95,7 +95,7 @@ extension AppStore {
 
     private func nothingLeft(_ step: PushStep) {
         project.sheet = nil
-        project.problem = step == .commitAndPush ? .noRemote : .other("The branch changed on \(computer.name). There is nothing to send like this now.")
+        project.problem = step == .commitAndPush && project.git.value?.detached != true ? .noRemote : .other("The branch changed on \(computer.name). There is nothing to send like this now.")
     }
 
     /// What a confirmed push does. It goes only if the branch is still what the question named; otherwise it asks again.

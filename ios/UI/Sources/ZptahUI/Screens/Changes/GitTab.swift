@@ -45,9 +45,9 @@ struct GitTab: View {
     private func rows(_ git: GitStatus) -> some View {
         RowGroup([0, 1, 2, 3, 4], id: \.self) { index in
             switch index {
-            case 0: ListRow(icon: .branch, title: "Branch", value: git.branch, trailing: .none)
+            case 0: ListRow(icon: .branch, title: "Branch", value: git.detached ? "Detached at \(git.branch)" : git.branch, trailing: .none)
             case 1: ListRow(icon: .branch, title: "Default branch", value: git.defaultBranch.isEmpty ? "Unknown" : git.defaultBranch, trailing: .none)
-            case 2: ListRow(icon: .link, title: "Upstream", value: git.upstream ? "Tracking" : git.remote.isEmpty ? "No remote" : "Not published", trailing: .none)
+            case 2: ListRow(icon: .link, title: "Upstream", value: git.detached ? "No branch checked out" : git.upstream ? "Tracking" : git.remote.isEmpty ? "No remote" : "Not published", trailing: .none)
             case 3: ListRow(icon: .commit, title: "Ahead / behind", value: "\(git.ahead) / \(git.behind)", trailing: .none)
             default:
                 Button(action: showChanges) { ListRow(icon: .file, title: "Changed files", value: "\(git.changedFiles)") }
