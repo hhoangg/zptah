@@ -147,6 +147,7 @@ struct ChatSheetView: View {
                 let sent = await chat.deliver(text, attachments, wake: true, with: backend, computer: store.computer.name) {
                     if ChatStore.message(chat.draft, replyingTo: chat.replyTo) == text { chat.draft = "" }
                     chat.replyTo = nil
+                    if chat.unsent?.text == text { chat.unsent = nil }
                     chat.attachments.removeAll { file in attachments.contains { $0.id == file.id } }
                 }
                 // The instance was asked to start: its old state is not repeated until the computer reports again.

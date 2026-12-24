@@ -210,10 +210,7 @@ struct ChatScreen: View {
     }
 
     private func takeDraft() {
-        if let text = store.drafts.removeValue(forKey: chat.ref) {
-            chat.draft = text
-            typing = true
-        }
+        if chat.takeDraft(of: store) { typing = true }
     }
 
     /// A web address asks first. A path opens the file the computer has; anything else does nothing.
@@ -322,7 +319,7 @@ struct ChatScreen: View {
             chat.queued.removeFirst()
             Task { await chat.run { try await backend.send(first.text, to: chat) } }
         } edit: { message in
-            chat.draft = message.text
+            chat.put(message.text)
             chat.queued.removeAll { $0.id == message.id }
             typing = true
         }

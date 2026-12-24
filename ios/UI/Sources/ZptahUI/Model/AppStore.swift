@@ -469,6 +469,8 @@ public final class ChatStore: Identifiable {
     public var questionDraft: QuestionDraft? { get { writing.question } set { writing.question = newValue } }
     /// The last answer to a question did not reach the computer.
     public var answerFailed = false
+    /// The failed answer got no reply: the computer may have it.
+    public var answerUnconfirmed = false
 
     /// Files waiting to go with the next message.
     public var attachments: [ComposerAttachment] { get { writing.attachments } set { writing.attachments = newValue } }
@@ -512,6 +514,19 @@ public final class ChatStore: Identifiable {
         let result = AttachmentRules.add(files, to: attachments)
         attachments = result.attachments
         notices = result.notices
+    }
+
+    /// Words that come from elsewhere (a queued message, a report) go after what is already typed.
+    func put(_ text: String) {
+        let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if typed.isEmpty { draft = text } else if typed != text.trimmingCharacters(in: .whitespacesAndNewlines) { draft += "\n\n" + text }
+    }
+
+    /// Words another page left for this chat. `true` when there were some.
+    func takeDraft(of store: AppStore) -> Bool {
+        guard let text = store.drafts.removeValue(forKey: ref) else { return false }
+        put(text)
+        return true
     }
 
     public func note(_ notice: ComposerNotice) {
@@ -558,7 +573,6 @@ public final class ChatStore: Identifiable {
                 throw BackendError("This computer cannot take attachments")
             }
             taken()
-            unsent = nil
             error = nil
             return true
         } catch let refused as SendRefused {
@@ -567,6 +581,11 @@ public final class ChatStore: Identifiable {
                 sheet = .wake(WakeRequest(action: .send(text: text, attachments: files), instance: cloudInstance ?? "Cloud instance", price: cloudPrice))
             } else {
                 taken()
+                // Only one can wait to be tried again: an earlier one goes back into the box, so it is not lost.
+                if let older = unsent, older.text != text {
+                    put(older.text)
+                    attachments += older.attachments
+                }
                 unsent = UnsentMessage(text: text, attachments: files, problems: [.of(refused.code, computer: computer, message: refused.message)])
             }
             return refused.code == "timeout" ? nil : false
