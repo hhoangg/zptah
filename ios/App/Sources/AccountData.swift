@@ -44,6 +44,44 @@ final class CommandIds {
 
     func succeeded(_ command: Command) { ids.removeAll { $0.key == command.key } }
     func clear() { ids = [] }
+
+    /// The computer's sentence for a call it has not answered in time. The call goes on there.
+    nonisolated static let notAnsweredYet = "Desktop did not answer"
+
+    /// A reply arrived. With `pending` the computer is still at it, and the id is what asks it again.
+    func answered(_ command: Command, reply: [String: Any]) {
+        if reply["pending"] as? Bool != true { succeeded(command) }
+    }
+
+    /// The computer refused. It keeps how a `project.gitAction` ended under its id, a failure too, so trying again has
+    /// to be a new command. Without an answer the id stays.
+    func refused(_ command: Command, method: String, message: String) {
+        if method == "project.gitAction", message != Self.notAnsweredYet { succeeded(command) }
+    }
+}
+
+/// Asks again, under the same command id, while the computer is still at a long action (`useRunGitAction` of the web
+/// app).
+@MainActor
+enum LongCommand {
+    /// Each round waits up to 20 s on the computer.
+    nonisolated static let rounds = 15
+
+    static func finish(
+        rounds: Int = LongCommand.rounds,
+        pause: () async throws -> Void,
+        stillRunning: (Error) -> Bool,
+        send: () async throws -> [String: Any]
+    ) async throws -> [String: Any] {
+        for round in 0..<rounds {
+            if round > 0 { try await pause() }
+            do {
+                let reply = try await send()
+                if reply["pending"] as? Bool != true { return reply }
+            } catch where stillRunning(error) {}
+        }
+        return ["pending": true]
+    }
 }
 
 /// The turns paged in above the ones a watch delivers. They are only shown while they join up with those.

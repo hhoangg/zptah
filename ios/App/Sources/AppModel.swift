@@ -511,9 +511,14 @@ final class AppModel: ObservableObject {
         let text = JSON.text(params)
         guard keepsCommandId(method: method) else { return JSON.object(try await link.request(method: method, paramsJson: text, commandId: nil)) }
         let command = commandIds.command(desktopId: desktop.id, method: method, params: text)
-        let answer = try await link.request(method: method, paramsJson: text, commandId: command.id)
-        commandIds.succeeded(command)
-        return JSON.object(answer)
+        do {
+            let answer = JSON.object(try await link.request(method: method, paramsJson: text, commandId: command.id))
+            commandIds.answered(command, reply: answer)
+            return answer
+        } catch let error as LinkError {
+            if case .Desktop(let message, _, _) = error { commandIds.refused(command, method: method, message: message) }
+            throw error
+        }
     }
 
     /// `opened` gets the rid before any frame is delivered; returning false stops the watch at once.
