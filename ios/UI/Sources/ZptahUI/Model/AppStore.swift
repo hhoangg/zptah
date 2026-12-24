@@ -221,7 +221,7 @@ public final class AppStore {
     /// Pages that open on top of the tabs.
     public enum Route: Hashable, Sendable {
         case chat(ChatRef)
-        // One case per area of the plan; its pages are listed in `Screens/<Area>/<Area>Route.swift`.
+        // One case per area of the app; its pages are listed in `Screens/<Area>/<Area>Route.swift`.
         case account(SignInRoute)
         case pairing(PairingRoute)
         case computers(ComputersRoute)

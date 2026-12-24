@@ -5,7 +5,7 @@ import ZptahUI
 #endif
 
 /// The Live Activity of one turn (S273 to S281). The same shape a later ActivityKit push carries in `content-state`
-/// and `attributes`; it is written down in the plan.
+/// and `attributes`.
 public struct TurnActivity: Hashable, Codable, Sendable {
     public enum Phase: String, Codable, Sendable { case running, waiting, finished, failed }
 

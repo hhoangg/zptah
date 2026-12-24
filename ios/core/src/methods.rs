@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 /// The registry, compiled in so a protocol change that drops a method fails the tests.
 pub const METHODS_JSON: &str = include_str!("../../../web/protocol/methods.json");
 
-/// Methods the iOS app may send, by part of the plan. Each must exist in methods.json with an allowed class.
+/// Methods the iOS app may send, by area of the app. Each must exist in methods.json with an allowed class.
 pub const APP_METHODS: &[&str] = &[
     // Phase 2: the main screens.
     "workspace.list",

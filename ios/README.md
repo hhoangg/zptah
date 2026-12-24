@@ -75,7 +75,7 @@ Both make one simulator (`zptah-iPhone`), shut it down when done, and build into
 ## Build (Mac)
 
 Needs Xcode, `xcodegen` (`brew install xcodegen`) and Rust with `rustup target add aarch64-apple-ios`.
-Run one build at a time (the scripts refuse while cargo, rustc or xcodebuild runs).
+Run one build at a time: the build scripts check for a running build and refuse.
 
 ```bash
 ios/scripts/build-rust.sh          # Rust static library -> ios/build/ZptahCore.xcframework + Swift bindings

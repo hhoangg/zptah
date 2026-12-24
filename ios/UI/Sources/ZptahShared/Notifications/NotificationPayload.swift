@@ -2,7 +2,7 @@ import Foundation
 import ZptahUI
 
 /// What a notification says, under the key `zptah` of its `userInfo`. A local notification of the app and a push of a
-/// later sender use the same shape; it is written down in the plan ("Work outside the iOS app").
+/// later sender use the same shape; see "Notifications, actions and Live Activities" in ios/README.md.
 ///
 /// Untrusted: it is parsed field by field, ids are limited to a safe alphabet, texts are cut, and nothing in it is a
 /// URL or a route. What a tap or a button does follows from these fields and is checked again against the computer.

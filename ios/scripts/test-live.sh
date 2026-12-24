@@ -4,7 +4,7 @@
 #
 #   ios/scripts/test-live.sh [--fixtures DIR] [--verbose]
 #
-#   --fixtures DIR      writes the JSON the desktop sent, anonymised (ios/UI/Tests/ZptahUITests/Fixtures)
+#   --fixtures DIR      writes the JSON the desktop sent, anonymised (ios/Tests/WireFixtures/samples)
 #   LIVE_SKIP_BUILD=1   use the desktop binaries that are already in crates/monocode-gpui/target/native-dev
 #   LIVE_KEEP=1         keep the temp dir (Worker log, desktop data)
 #

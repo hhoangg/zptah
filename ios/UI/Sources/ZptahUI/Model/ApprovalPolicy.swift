@@ -1,5 +1,5 @@
-/// What this phone may answer. The rules are the owner's decisions of 23 December 2026, in one place, so that no screen
-/// can offer more than they allow. The computer checks every answer again.
+/// What this phone may answer. The rules are in one place, so that no screen can offer more than they allow. The computer
+/// applies its own checks to every answer.
 public enum ApprovalPolicy {
     public enum Answer: Hashable, Sendable { case deny, allowOnce, allowForSession }
     public enum BrowserAnswer: Hashable, Sendable { case deny, allowOnce, allowConversation }

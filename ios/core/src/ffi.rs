@@ -277,13 +277,13 @@ pub struct DeviceKey {
     pub fingerprint: String,
 }
 
-/// A new X25519 device key. Swift stores `private_key` in the Keychain (this device only) and never logs it.
 /// True when a call of `method` that failed must be repeated with the same command id.
 #[uniffi::export]
 pub fn keeps_command_id(method: String) -> bool {
     crate::methods::keeps_command_id(&method)
 }
 
+/// A new X25519 device key. Swift stores `private_key` in the Keychain (this device only) and never logs it.
 #[uniffi::export]
 pub fn generate_device_key() -> DeviceKey {
     let (private, public) = crate::noise::generate_keypair();
