@@ -37,7 +37,7 @@ final class NavigationTests: XCTestCase {
     /// iOS may offer to keep what was typed into a secret field, and its card takes the next tap.
     private func dismissSavePassword() {
         let later = app.buttons["Not Now"].firstMatch
-        guard later.waitForExistence(timeout: 3) else { return }
+        guard later.waitForExistence(timeout: 10) else { return }
         // A tap while the card is still coming up does nothing.
         for _ in 0..<3 where later.exists {
             Thread.sleep(forTimeInterval: 1)
