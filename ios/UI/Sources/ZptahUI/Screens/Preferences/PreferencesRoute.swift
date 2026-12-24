@@ -31,7 +31,7 @@ struct PreferencesDestination: View {
         case .profile: ProfileScreen(store: store)
         case .invites: InvitesScreen(store: store)
         case .search: SettingsSearchScreen(store: store)
-        case .notFound: UpcomingScreen(title: "Settings")
+        case .notFound: NotFoundScreen(store: store)
         }
     }
 }

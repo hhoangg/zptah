@@ -121,6 +121,8 @@ final class AppModel: ObservableObject {
     @Published var sessions: [SessionCard] = []
     /// A chat to open from a deep link or a notification tap.
     @Published var pendingRoute: ChatTarget?
+    /// A link of this app that leads nowhere was opened.
+    @Published var unknownLink = false
     @Published var deviceFingerprint: String?
 
     /// As the account says it, for the Settings row.
@@ -182,6 +184,7 @@ final class AppModel: ObservableObject {
         currentDesktop = nil
         desktops = []
         pendingRoute = nil
+        unknownLink = false
         visibleChat = nil
         needsCodes = false
         invitesLeft = nil
@@ -722,7 +725,7 @@ final class AppModel: ObservableObject {
         switch parseDeepLink(url: url.absoluteString) {
         case .session(let id): pendingRoute = ChatTarget(kind: "session", id: id, title: sessions.first { $0.id == id }?.title ?? "Session")
         case .mono(let id): pendingRoute = ChatTarget(kind: "mono", id: id, title: monos.first { $0.id == id }?.name ?? "Mono")
-        case nil: break
+        case nil: if url.scheme == "zptah" { unknownLink = true }
         }
     }
 
