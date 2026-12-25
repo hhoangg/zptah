@@ -590,4 +590,41 @@ mod tests {
             assert_ne!(channel, APP_CHANNEL);
         }
     }
+
+    /// Panics at the first status, inside the link's task, and passes on what comes after.
+    struct PanicsOnConnecting(std::sync::mpsc::Sender<LinkStatus>);
+
+    impl LinkListener for PanicsOnConnecting {
+        fn on_status(&self, status: LinkStatus) {
+            assert_ne!(status, LinkStatus::Connecting, "the panic of this test");
+            let _ = self.0.send(status);
+        }
+        fn on_state(&self, _: String) {}
+        fn on_watch_frame(&self, _: u32, _: String) {}
+        fn on_watch_closed(&self, _: u32, _: Option<String>) {}
+        fn on_presence(&self, _: bool) {}
+    }
+
+    #[test]
+    fn a_link_that_panics_is_reported_as_stopped() {
+        let (statuses, seen) = std::sync::mpsc::channel();
+        let config = Config {
+            base_url: "http://127.0.0.1:9".into(),
+            desktop_id: String::new(),
+            device_id: String::new(),
+            channel: APP_CHANNEL,
+            desktop_public_key: Vec::new(),
+            device_private_key: Zeroizing::new(Vec::new()),
+            device_name: String::new(),
+            user_agent: String::new(),
+            session_cookie: Zeroizing::new(String::new()),
+            rekey_after_messages: crate::channel::REKEY_AFTER_MESSAGES,
+        };
+        let _link = LinkClient::start(config, Arc::new(PanicsOnConnecting(statuses)));
+        let status = seen.recv_timeout(std::time::Duration::from_secs(20));
+        assert!(
+            matches!(&status, Ok(LinkStatus::Stopped { reason, .. }) if reason == "crashed"),
+            "{status:?}"
+        );
+    }
 }
