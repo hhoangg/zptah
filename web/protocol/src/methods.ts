@@ -354,6 +354,9 @@ export const GitActionParamsSchema = z.object({
   push: z.boolean().optional(),
   createPr: z.boolean().optional(),
   harness: HarnessSchema.optional(),
+  /** `branch` and `head` of `project.git` as the user confirmed them: the desktop refuses when either differs now. */
+  expectedBranch: z.string().optional(),
+  expectedHead: z.string().optional(),
 });
 
 const ProjectScope = { projectId: ProjectId, worktreePath: WorktreePath };
@@ -1094,6 +1097,10 @@ export const METHODS = {
     params: z.object(ProjectScope),
     result: z.looseObject({
       branch: z.string(),
+      /** No branch is checked out (`branch` is then the commit). Older desktops leave it out. */
+      detached: z.boolean().optional(),
+      /** The commit HEAD names; null before the first one. Older desktops leave it out. */
+      head: z.string().nullable().optional(),
       files: z.number(),
       remote: z.boolean(),
       /** Name of the git remote the desktop uses (for example `origin`); an empty string when there is no remote. */
