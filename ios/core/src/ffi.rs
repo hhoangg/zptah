@@ -145,7 +145,21 @@ impl LinkClient {
     /// What `connect` does with a checked `Config`. Not exported to Swift.
     pub fn start(config: Config, listener: Arc<dyn LinkListener>) -> Arc<Self> {
         let (tx, rx) = mpsc::unbounded_channel();
-        runtime().spawn(client::run(config, Arc::new(Bridge(listener)), rx));
+        let bridge = Arc::new(Bridge(listener));
+        let link = runtime().spawn(client::run(config, bridge.clone(), rx));
+        // A panic ends the link's task without a word, and the app would show "Connecting" for good.
+        runtime().spawn(async move {
+            if link.await.is_err_and(|e| e.is_panic()) {
+                client::Listener::on_status(
+                    &*bridge,
+                    client::Status::Stopped {
+                        reason: "crashed".into(),
+                        message: "The connection stopped working. Close the app and open it again."
+                            .into(),
+                    },
+                );
+            }
+        });
         Arc::new(Self { commands: tx })
     }
 }

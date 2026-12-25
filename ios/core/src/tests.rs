@@ -1021,6 +1021,43 @@ async fn close_ends_a_link_that_is_still_connecting() {
     assert_eq!(statuses.recv().await, None, "nothing after Close");
 }
 
+/// The other tests use `ws://localhost`; the app always uses TLS, which panics when rustls has no crypto provider.
+#[tokio::test]
+async fn an_https_server_is_reached_over_tls() {
+    use tokio::io::AsyncReadExt;
+
+    let (_, desktop_public) = generate_keypair();
+    let (device_private, _) = generate_keypair();
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = server.local_addr().unwrap().port();
+    let mut config = local_config(port, desktop_public, &device_private);
+    config.base_url = format!("https://localhost:{port}");
+    let (status_tx, mut statuses) = tokio::sync::mpsc::unbounded_channel();
+    let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = tokio::spawn(run(
+        config,
+        std::sync::Arc::new(Statuses(status_tx)),
+        command_rx,
+    ));
+    let first_byte = tokio::time::timeout(Duration::from_secs(20), async {
+        let (mut socket, _) = server.accept().await.unwrap();
+        socket.read_u8().await
+    })
+    .await
+    .expect("a connection");
+    assert_eq!(first_byte.ok(), Some(0x16), "a TLS handshake record");
+    let mut seen = Vec::new();
+    while !matches!(seen.last(), Some(Status::Offline)) {
+        let status = tokio::time::timeout(Duration::from_secs(20), statuses.recv())
+            .await
+            .expect("a status")
+            .expect("the client runs");
+        seen.push(status);
+    }
+    assert!(commands.send(Command::Close).is_ok());
+    client.await.unwrap();
+}
+
 /// The real driver against a local relay that drops the socket once: the reopened watch gets a new rid.
 #[tokio::test]
 async fn a_watch_reopened_after_a_reconnect_gets_a_new_rid() {
