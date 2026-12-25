@@ -15,7 +15,8 @@ use crate::mono::browser::copy::{ActionDesc, Lang};
 use crate::mono::browser::gate::{Gate, Origins, Policy, Upstream, Verdict};
 use crate::mono::browser::risk::Category;
 use crate::mono::browser::trust::approval::UserAnswer;
-use crate::mono::browser::BrowserLevel;
+use crate::mono::browser::trust::grants::GrantBook;
+use crate::mono::browser::{BrowserLevel, MonoBrowserStore};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -1367,6 +1368,53 @@ fn a_value_never_becomes_an_option() {
 
 fn recorded_steps(a: &Act) {
     a.r.runner.lock().flow_steps = None;
+}
+
+/// The flow that deletes the account, with one more step on a banking site.
+fn banking_flow() -> Value {
+    with_step(
+        risky_flow(),
+        step(
+            14,
+            &["find", "role", "link", "click", "--name", "Home", "--exact"],
+            "https://www.chase.com/",
+            "click Home",
+            "Home",
+            "link",
+        ),
+    )
+}
+
+#[test]
+fn a_flow_that_reaches_a_banking_site_is_never_covered_by_a_grant() {
+    let a = flow_act_with(BrowserLevel::Act, no_limits(), banking_flow());
+    a.answer(Some(UserAnswer::AllowConversation));
+    for _ in 0..2 {
+        let (error, text) = run(&a, json!({"name": NAME}));
+        assert!(!error, "{text}");
+    }
+    assert_eq!(a.cards().len(), 2);
+    assert!(a.cards().iter().all(|c| !c.offer_conversation));
+    let store = MonoBrowserStore::at(a.db.clone());
+    assert!(store.list_grants(&a.mono, None).is_empty());
+}
+
+#[test]
+fn a_stored_flow_grant_is_used_only_off_banking_sites() {
+    for (flow, cards) in [(risky_flow(), 0), (banking_flow(), 1)] {
+        let a = flow_act_with(BrowserLevel::Act, no_limits(), flow.clone());
+        let site = flow["site"].as_str().unwrap();
+        let hash = model::flow_hash(&flow, site, &BTreeMap::new());
+        let store = MonoBrowserStore::at(a.db.clone());
+        let granted = GrantBook::stored(store, &a.mono, 0).grant(
+            &format!("flow:{NAME}@{site}:{}", &hash[..32]),
+            &[Category::Destructive].into_iter().collect(),
+        );
+        assert!(!granted.is_empty());
+        let (error, text) = run(&a, json!({"name": NAME}));
+        assert!(!error, "{text}");
+        assert_eq!(a.cards().len(), cards);
+    }
 }
 
 #[test]

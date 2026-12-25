@@ -10,6 +10,7 @@ use crate::mono::browser::soul_rules::Parsed;
 use crate::mono::browser::trust::approval::{
     ApprovalQueue, PendingApproval, Subscription, UserAnswer,
 };
+use crate::mono::browser::trust::grants::GrantBook;
 use crate::mono::browser::{BrowserLevel, MonoBrowserStore};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -846,6 +847,98 @@ fn a_risky_click_asks_and_a_conversation_grant_covers_the_next_one() {
     assert!(error && text.contains("Denied by the user"), "{text}");
     assert!(b.sent().is_empty());
     assert_eq!(b.rows_of("browser_click")[0].decision, "asked_denied");
+}
+
+/// A page with one button that deletes something.
+fn delete_page() -> Page {
+    Page {
+        title: "Files".into(),
+        elements: vec![El::new("e1", "button", "Delete file").attr("type", "button")],
+        forms: vec![],
+        ..Page::default()
+    }
+}
+
+#[test]
+fn a_conversation_grant_does_not_reach_a_payment_site_of_the_same_domain() {
+    let a = act();
+    a.answer(Some(UserAnswer::AllowConversation));
+    a.on_at(delete_page(), "https://drive.google.com/drive");
+    let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+    assert!(!error, "{text}");
+    assert_eq!(a.cards().len(), 1);
+    a.on_at(delete_page(), "https://payments.google.com/home");
+    let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+    assert!(!error, "{text}");
+    assert_eq!(a.cards().len(), 2, "a step on a payment site asks");
+    assert!(!a.cards()[1].offer_conversation);
+    // The grant itself still holds on the other hosts of the domain.
+    a.on_at(delete_page(), "https://docs.google.com/document");
+    let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+    assert!(!error, "{text}");
+    assert_eq!(a.cards().len(), 2);
+}
+
+#[test]
+fn a_grant_does_not_reach_a_link_or_a_form_that_leads_to_a_payment_site() {
+    let link = Page {
+        title: "Files".into(),
+        elements: vec![
+            El::new("e1", "link", "Delete file").attr("href", "https://payments.google.com/remove")
+        ],
+        forms: vec![],
+        ..Page::default()
+    };
+    let mut form = delete_page();
+    form.elements = vec![El::new("e1", "button", "Delete file").attr("type", "submit")];
+    form.forms = vec![Some("https://payments.google.com/remove".into())];
+    for page in [link, form] {
+        let a = act();
+        a.answer(Some(UserAnswer::AllowConversation));
+        a.on_at(delete_page(), "https://drive.google.com/drive");
+        let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+        assert!(!error, "{text}");
+        a.on_at(page, "https://drive.google.com/drive");
+        let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+        assert!(!error, "{text}");
+        assert_eq!(a.cards().len(), 2);
+        assert!(!a.cards()[1].offer_conversation);
+    }
+}
+
+#[test]
+fn no_grant_is_made_from_a_step_on_a_banking_payment_or_government_site() {
+    for url in [
+        "https://www.chase.com/accounts",
+        "https://pay.google.com/home",
+        "https://www.irs.gov/account",
+    ] {
+        let a = act();
+        a.answer(Some(UserAnswer::AllowConversation));
+        a.on_at(delete_page(), url);
+        for _ in 0..2 {
+            let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+            assert!(!error, "{url}: {text}");
+        }
+        assert_eq!(a.cards().len(), 2, "{url}");
+        assert!(a.cards().iter().all(|c| !c.offer_conversation), "{url}");
+        let store = MonoBrowserStore::at(a.db.clone());
+        assert!(store.list_grants(&a.mono, None).is_empty(), "{url}");
+        assert_eq!(a.rows_of("browser_click")[0].decision, "asked_allowed_once");
+    }
+}
+
+#[test]
+fn a_grant_already_stored_for_a_banking_site_is_not_used() {
+    let a = act();
+    let store = MonoBrowserStore::at(a.db.clone());
+    let granted = GrantBook::stored(store, &a.mono, 0)
+        .grant("chase.com", &[Category::Destructive].into_iter().collect());
+    assert!(!granted.is_empty());
+    a.on_at(delete_page(), "https://www.chase.com/accounts");
+    let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+    assert!(!error, "{text}");
+    assert_eq!(a.cards().len(), 1);
 }
 
 #[test]

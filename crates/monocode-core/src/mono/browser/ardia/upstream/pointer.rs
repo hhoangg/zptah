@@ -451,6 +451,7 @@ fn combine(a: Evaluation, b: Evaluation) -> Evaluation {
         categories: all,
         site: a.site,
         reason,
+        sensitive_site: a.sensitive_site || b.sensitive_site,
     }
 }
 

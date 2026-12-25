@@ -562,6 +562,7 @@ impl ArdiaUpstream {
                 // navigation it is too (an address outside the task, a sensitive site, data
                 // read elsewhere carried in the address).
                 action.target_url = new_window_load.as_deref();
+                action.sends_to = destinations.iter().map(|(_, url)| url.as_str()).collect();
                 action.form = read.form.signals();
                 action.element = cand.element.clone();
                 action.page_title = &read.title;

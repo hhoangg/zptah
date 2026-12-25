@@ -47,9 +47,10 @@ use crate::mono::browser::trust::approval::{
     offers_conversation, NoticeKind, Outcome, Request, UserAnswer,
 };
 use crate::mono::browser::trust::audit::{typed_summary, AuditDecision, DecisionAudit};
+use crate::mono::browser::trust::remote::computer_only;
 use crate::mono::browser::trust::{
-    Action as TrustAction, Answer, BrowserLevel, Config as TrustConfig, Evaluation, HandAction,
-    Tier,
+    on_sensitive_site, Action as TrustAction, Answer, BrowserLevel, Config as TrustConfig,
+    Evaluation, HandAction, Tier,
 };
 use crate::mono::browser::trusted_sites;
 use std::collections::BTreeSet;
@@ -1064,6 +1065,7 @@ impl ArdiaUpstream {
         // A card was shown in this call: a call that lost Ardia is not repeated (see `call_tool`).
         self.conv(id, |c| c.carded = true);
         let categories: Vec<Category> = ev.categories.iter().copied().collect();
+        let offer_conversation = !ev.sensitive_site && computer_only(&facts).is_none();
         let request = Request {
             mono_id: self.mono_id.clone(),
             session_id: id,
@@ -1071,7 +1073,11 @@ impl ArdiaUpstream {
             tab: None,
             facts,
             screenshot: None,
-            offer_conversation: offers_conversation(&categories, ev.tier == Tier::Always),
+            // The one place every card passes: a card that does not offer "Allow in this
+            // conversation" stores no grant, whatever answers it. `computer_only` reads the
+            // card's addresses (all of a flow's), `sensitive_site` also where a link would load.
+            offer_conversation: offer_conversation
+                && offers_conversation(&categories, ev.tier == Tier::Always),
         };
         // All the cards of one call share one wait (`approval_timeout`): a call that shows
         // several must still end before the harness gives up.
@@ -1641,6 +1647,7 @@ impl ArdiaUpstream {
                 categories: BTreeSet::new(),
                 site: registrable_domain_of(&url).unwrap_or_default(),
                 reason: "take over the user's tab".into(),
+                sensitive_site: on_sensitive_site([url.as_str()]),
             };
             let mut facts = CardFacts::new(
                 &act.mono_label,
@@ -2052,6 +2059,7 @@ impl ArdiaUpstream {
                 "{going} {} may send the form again (that page was the answer to a form sent with POST)",
                 audit_url(&target)
             ),
+            sensitive_site: on_sensitive_site([page.as_str(), target.as_str()]),
         };
         let mut facts = CardFacts::new(
             &act.mono_label,

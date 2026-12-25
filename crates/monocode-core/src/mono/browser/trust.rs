@@ -26,7 +26,7 @@ use super::risk::decide::{
 };
 use super::risk::signals::{
     domains_in_text, element_classification, gate_categories, host_of, names_site_by_bare_name,
-    registrable_domain_of, ActionKind, ElementSignals, FormSignals, TaskContext,
+    registrable_domain_of, site_category, ActionKind, ElementSignals, FormSignals, TaskContext,
 };
 use super::risk::Category;
 use super::soul_rules::{ActionFacts, FactKind, Parsed};
@@ -321,6 +321,8 @@ pub struct Action<'a> {
     pub declared: BTreeSet<Category>,
     /// Categories the extension found while preparing the action.
     pub ext: BTreeSet<Category>,
+    /// Where the action sends the page: the link's address, the form's action.
+    pub sends_to: Vec<&'a str>,
 }
 
 impl<'a> Action<'a> {
@@ -339,6 +341,7 @@ impl<'a> Action<'a> {
             typed: None,
             declared: declared_risk(tool, args),
             ext: BTreeSet::new(),
+            sends_to: Vec::new(),
         }
     }
 }
@@ -434,6 +437,16 @@ pub struct Evaluation {
     pub site: String,
     /// A short plain reason for the audit row.
     pub reason: String,
+    /// The step touches a banking, payment or government site ([`on_sensitive_site`]): no grant
+    /// covers it and none is made from it.
+    pub sensitive_site: bool,
+}
+
+/// Whether one of the addresses a step touches is on a banking, payment or government site
+/// ([`site_category`]). A grant is keyed by the registrable domain, so one made on another host
+/// of that domain (`drive.google.com`) would otherwise reach such a site (`payments.google.com`).
+pub fn on_sensitive_site<'a>(urls: impl IntoIterator<Item = &'a str>) -> bool {
+    urls.into_iter().any(|url| site_category(url).is_some())
 }
 
 /// The user's answer to a card.
@@ -739,6 +752,12 @@ impl TrustState {
         let task = self.task_context(a);
         let on_url = a.target_url.unwrap_or(a.page_url);
         let site = registrable_domain_of(on_url).unwrap_or_default();
+        // The page acted on, where a navigation goes and where a click or a submit sends.
+        let sensitive_site = on_sensitive_site(
+            std::iter::once(a.page_url)
+                .chain(a.target_url)
+                .chain(a.sends_to.iter().copied()),
+        );
         if tier == Tier::Refused {
             return Evaluation {
                 decision: Decision::Deny(format!("{} is not available in this browser.", a.tool)),
@@ -746,6 +765,7 @@ impl TrustState {
                 categories: BTreeSet::new(),
                 site,
                 reason: "tool refused".into(),
+                sensitive_site,
             };
         }
 
@@ -850,8 +870,9 @@ impl TrustState {
             }
         }
 
-        // A tier K action always asks: a grant never covers it.
-        let covered = if tier == Tier::Always {
+        // A tier K action always asks: a grant never covers it. Nor does one cover a step on a
+        // banking, payment or government site.
+        let covered = if tier == Tier::Always || sensitive_site {
             BTreeSet::new()
         } else if let Some(held) = &self.grant_snapshot {
             held.get(&site).cloned().unwrap_or_default()
@@ -884,16 +905,21 @@ impl TrustState {
             categories,
             site,
             reason,
+            sensitive_site,
         }
     }
 
-    /// Applies the user's answer to an evaluation: "Allow in this conversation" records a grant (never for payment or credential entry, never for a tier K tool). Returns
-    /// the categories granted.
+    /// Applies the user's answer to an evaluation: "Allow in this conversation" records a grant
+    /// (never for payment or credential entry, never for a tier K tool, never for a step on a
+    /// banking, payment or government site). Returns the categories granted.
     pub fn commit(&mut self, evaluation: &Evaluation, answer: Answer) -> BTreeSet<Category> {
         if !matches!(answer, Answer::AllowedOnce | Answer::AllowedTask) {
             return BTreeSet::new();
         }
-        if answer == Answer::AllowedTask && evaluation.tier != Tier::Always {
+        if answer == Answer::AllowedTask
+            && evaluation.tier != Tier::Always
+            && !evaluation.sensitive_site
+        {
             let grantable: BTreeSet<Category> = evaluation
                 .categories
                 .iter()
