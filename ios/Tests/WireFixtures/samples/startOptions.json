@@ -1,0 +1,38 @@
+{
+ "backends": [
+  {
+   "kind": "codespace",
+   "ready": false
+  },
+  {
+   "kind": "sandbox",
+   "ready": false
+  }
+ ],
+ "branches": [
+  "main",
+  "feature/phone"
+ ],
+ "sizes": [
+  {
+   "id": "1cpu-2g",
+   "name": "1 CPU, 2 GB"
+  },
+  {
+   "id": "2cpu-4g",
+   "name": "2 CPUs, 4 GB"
+  },
+  {
+   "id": "4cpu-8g",
+   "name": "4 CPUs, 8 GB"
+  },
+  {
+   "id": "8cpu-16g",
+   "name": "8 CPUs, 16 GB"
+  },
+  {
+   "id": "16cpu-32g",
+   "name": "16 CPUs, 32 GB"
+  }
+ ]
+}

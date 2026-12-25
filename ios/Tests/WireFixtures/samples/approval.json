@@ -1,0 +1,60 @@
+{
+ "approvals": [
+  {
+   "detail": "{\n  \"command\": \"npm run deploy -- --dry-run\",\n  \"description\": \"Deploy the example site\"\n}",
+   "label": "Allow Bash?",
+   "requestId": "ap-00000000000000000000000000000001-1",
+   "truncated": false
+  }
+ ],
+ "busy": true,
+ "older": false,
+ "order": [
+  "t0",
+  "t4",
+  "t10",
+  "t12"
+ ],
+ "turns": [
+  {
+   "id": "t12",
+   "items": [
+    {
+     "at": 1799999914000,
+     "id": "r12",
+     "text": "Deploy [approval]",
+     "type": "user"
+    },
+    {
+     "entries": [],
+     "harness": "claude",
+     "id": "t12:header",
+     "live": true,
+     "model": "claude-test",
+     "startedAt": 1799999914000,
+     "type": "header",
+     "waiting": "Waiting for approval"
+    },
+    {
+     "id": "w14",
+     "live": true,
+     "phases": [
+      {
+       "id": "p14",
+       "kind": "run",
+       "steps": [],
+       "title": "Run npm run deploy -- --dry-run"
+      }
+     ],
+     "type": "work"
+    },
+    {
+     "id": "input:\"ask-1-6\"",
+     "text": "Waiting for approval on desktop: Allow Bash?",
+     "type": "notice"
+    }
+   ]
+  }
+ ],
+ "usageLimit": null
+}

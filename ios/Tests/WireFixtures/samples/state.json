@@ -1,0 +1,28 @@
+{
+ "capabilities": [
+  "cloud",
+  "gitPush",
+  "approvals",
+  "mentionedFiles",
+  "mentionedFiles2",
+  "fileTransfer",
+  "slashCommands",
+  "workflows",
+  "hostHealth",
+  "monoEmoji",
+  "visualControls",
+  "deviceApproval",
+  "monoReset",
+  "monoBrowser",
+  "monoBrowserSetup",
+  "monoFullAccess"
+ ],
+ "desktop": {
+  "name": "Example Desktop",
+  "version": "0.1.0"
+ },
+ "permission": "control",
+ "proto": 1,
+ "state": "confirmed",
+ "type": "state"
+}

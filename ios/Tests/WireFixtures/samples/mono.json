@@ -1,0 +1,34 @@
+[
+ {
+  "completedAt": 1799999925000,
+  "copyText": "Echo: <local_time>Friday 1 January 2027, 08:00</local_time>\nHello Mono",
+  "durationMs": 30,
+  "footer": true,
+  "id": "t0",
+  "items": [
+   {
+    "at": 1799999925000,
+    "id": "r0",
+    "text": "Hello Mono",
+    "type": "user"
+   },
+   {
+    "durationMs": 30,
+    "entries": [],
+    "harness": "claude",
+    "id": "t0:header",
+    "label": "MonoInvader",
+    "live": false,
+    "model": "MonoInvader",
+    "startedAt": 1799999925000,
+    "type": "header"
+   },
+   {
+    "id": "r3",
+    "text": "Echo: <local_time>Friday 1 January 2027, 08:00</local_time>\nHello Mono",
+    "type": "text"
+   }
+  ],
+  "stampAt": 1799999925000
+ }
+]

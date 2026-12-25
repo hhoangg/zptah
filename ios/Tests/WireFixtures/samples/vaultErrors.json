@@ -1,0 +1,54 @@
+{
+ "duplicate": {
+  "code": null,
+  "message": "A vault entry named \"bare site\" already exists."
+ },
+ "publicSuffix": {
+  "code": null,
+  "message": "The site github.io is a public suffix shared by many sites. Use the site itself, like shop.github.io."
+ },
+ "siteWithPath": {
+  "code": null,
+  "message": "The site must be an origin only, like https://shop.example (no path, query or user name)."
+ },
+ "siteForm": {
+  "code": null,
+  "message": "The site has spaces."
+ },
+ "longName": {
+  "code": null,
+  "message": "The name is longer than 120 characters."
+ },
+ "longValue": {
+  "code": null,
+  "message": "The value is longer than 8192 bytes."
+ },
+ "longNote": {
+  "code": null,
+  "message": "The note is longer than 2000 characters."
+ },
+ "longUsername": {
+  "code": null,
+  "message": "The username is longer than 512 characters."
+ },
+ "emptyName": {
+  "code": null,
+  "message": "A vault entry needs a name."
+ },
+ "noValue": {
+  "code": null,
+  "message": "Provide value"
+ },
+ "emptyValue": {
+  "code": null,
+  "message": "A vault entry needs a value."
+ },
+ "missing": {
+  "code": "not_found",
+  "message": "No vault entry has that name or id."
+ },
+ "renameOntoOther": {
+  "code": null,
+  "message": "A vault entry named \"Bare site\" already exists."
+ }
+}

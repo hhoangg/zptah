@@ -1,0 +1,4 @@
+{
+ "code": null,
+ "message": "remote: the server said no        \nTo /home/example/remote.git\n ! [remote rejected] main -> main (pre-receive hook declined)\nerror: failed to push some refs to '/home/example/remote.git'"
+}

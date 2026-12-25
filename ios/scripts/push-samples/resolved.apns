@@ -1,0 +1,27 @@
+{
+  "Simulator Target Bundle": "app.zptah.ios.sample",
+  "aps": {
+    "alert": {
+      "title": "Already answered",
+      "body": "Fix flaky login test was answered on Sample Mac."
+    },
+    "category": "OPEN",
+    "thread-id": "sample-desktop.needs",
+    "sound": "default"
+  },
+  "zptah": {
+    "v": 1,
+    "kind": "resolved",
+    "desktop": {
+      "id": "sample-desktop",
+      "name": "Sample Mac"
+    },
+    "chat": {
+      "target": "session",
+      "id": "sample-session-1",
+      "title": "Fix flaky login test"
+    },
+    "at": 1798108860000,
+    "requestId": "sample-request-1"
+  }
+}

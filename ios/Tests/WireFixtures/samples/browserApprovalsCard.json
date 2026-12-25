@@ -1,0 +1,22 @@
+{
+ "cards": [
+  {
+   "id": "card-1",
+   "monoId": "mono-1",
+   "tool": "browser_click",
+   "site": "shop.example",
+   "createdMs": 1798000000000,
+   "expiresMs": 1798000300000,
+   "headline": "Pay 40.00 on shop.example",
+   "lines": ["Click Pay now"],
+   "purpose": "Buy the parts",
+   "categories": ["payment"],
+   "allowOnce": "Allow once",
+   "allowConversation": null,
+   "deny": "Deny",
+   "answerable": false,
+   "readOnlyReason": "Answer this on the computer."
+  }
+ ],
+ "remoteApprovals": true
+}
