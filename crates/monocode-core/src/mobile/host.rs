@@ -140,7 +140,8 @@ pub(super) const APP_METHODS: &[&str] = &[
 /// Under the phone's own wait, so it hears why rather than timing out. The web client gives up after 35 s counted from
 /// its own send, and the relay and the host's queue take part of that, so the host answers (a result or a clear error)
 /// well before.
-const REPLY_WAIT: Duration = Duration::from_secs(20);
+/// The app's own waits (a slow Git action answering `pending`) must end clearly before this one.
+pub const REPLY_WAIT: Duration = Duration::from_secs(20);
 /// `file.prepare` hashes the file and uploads it before it answers (the upload alone may take 4 minutes), so it waits longer.
 const LONG_REPLY_WAIT: Duration = Duration::from_secs(5 * 60 + 30);
 /// `file.prepare` calls one device may have in flight, and all devices together. They are outside [`MAX_PENDING`]: a
@@ -575,6 +576,11 @@ impl Request {
     /// its `code`; a plain `String` error reaches it as text only.
     pub fn reply(self, result: Result<Value, Failure>) {
         let _ = self.reply.send(result);
+    }
+
+    /// The host stopped waiting, so nobody will hear the answer.
+    pub fn is_abandoned(&self) -> bool {
+        self.reply.is_closed()
     }
 }
 

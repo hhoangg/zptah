@@ -16,7 +16,7 @@ use monocode_core::{
     agent::{AccessMode, Settings, TurnInfo},
     mobile::{
         DeviceContext, DeviceKind, Event, MobileHost, Push, Request, WatchStart, audit,
-        denylist::DenyList, folders, notify, policy, watch, web_link,
+        denylist::DenyList, folders, host::REPLY_WAIT, notify, policy, watch, web_link,
     },
     transcript::Row,
 };
@@ -36,8 +36,9 @@ const PUSH_INTERVAL: Duration = Duration::from_millis(50);
 const DEFAULT_TAIL: usize = 3;
 const MAX_PAGE: usize = 100;
 const READ_TURNS: usize = 30;
-/// Under the host's 25 second wait; the phone asks again with the same ID.
-const GIT_ACTION_WAIT: Duration = Duration::from_secs(20);
+/// How long a Git action is waited for before answering `pending`; the phone then asks again with the same
+/// ID. It ends well before the host gives up, or a slow action reads as "Desktop did not answer".
+const GIT_ACTION_WAIT: Duration = Duration::from_secs(REPLY_WAIT.as_secs() - 5);
 const MAX_RECEIPTS: usize = 1000;
 const MAX_GIT_JOBS: usize = 100;
 /// How many answered approval requests are remembered (H-08).
@@ -51,6 +52,8 @@ pub(super) struct Mobile {
     /// Commands by device-scoped ID, so a phone's retry never runs one twice.
     receipts: HashMap<String, Receipt>,
     receipt_order: VecDeque<String>,
+    /// Keys the digest that stands for a secret in a receipt's signature.
+    secret_digest: std::hash::RandomState,
     /// Git actions can outlast a request; the phone asks again until done.
     git_jobs: HashMap<String, GitJob>,
     git_order: VecDeque<String>,
@@ -153,6 +156,10 @@ enum Receipt {
 struct GitJob {
     signature: String,
     result: Arc<Mutex<Option<Result<Value, Failure>>>>,
+    /// Kept across reruns of this command ID, so none commits or pushes a second time.
+    progress: Arc<Mutex<project::GitProgress>>,
+    /// The phone was answered with the error, so asking again tries again.
+    failure_heard: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -2109,17 +2116,22 @@ impl Shell {
 
     /// Staging, committing, pushing and pull requests, as the Changes panel
     /// runs them. A slow action keeps running; the phone asks again with the
-    /// same command ID until it is done, and asking again never reruns it.
+    /// same command ID until it is done. A success is kept and never reruns. A
+    /// failure is answered once; asking again after that tries again, past the
+    /// commit and push already made.
     fn mobile_git_action(&mut self, request: Request, cx: &mut Context<Self>) {
         let signature = request.params.to_string();
-        let result = match self.mobile.git_jobs.get(&request.command_id) {
-            Some(job) if job.signature != signature => {
-                return request.reply(Err(
-                    "Command ID was already used with different input".into()
-                ));
-            }
-            Some(job) => job.result.clone(),
-            None => {
+        let job = self.mobile.git_jobs.get(&request.command_id);
+        if job.is_some_and(|job| job.signature != signature) {
+            return request.reply(Err(
+                "Command ID was already used with different input".into()
+            ));
+        }
+        let result = match job {
+            Some(job) if !job.failure_heard => job.result.clone(),
+            _ => {
+                let progress = job.map(|job| job.progress.clone()).unwrap_or_default();
+                let new = job.is_none();
                 let cwd = match self.mobile_project_path(
                     &string(&request.params, "projectId").unwrap_or_default(),
                     &request.device,
@@ -2130,6 +2142,7 @@ impl Shell {
                 };
                 let result = Arc::new(Mutex::new(None));
                 let slot = result.clone();
+                let done_so_far = progress.clone();
                 let params = request.params.clone();
                 let chosen = cx
                     .try_global::<crate::settings::Preferences>()
@@ -2139,38 +2152,56 @@ impl Shell {
                         let deny = DenyList::for_project(&cwd);
                         let cwd = PathBuf::from(cwd);
                         let outcome = project::resolve_root(&cwd, params["worktreePath"].as_str())
-                            .and_then(|root| project::git_action(&root, &params, chosen, &deny));
+                            .and_then(|root| {
+                                let mut progress = done_so_far
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                project::git_action(&root, &params, chosen, &deny, &mut progress)
+                            });
                         if let Ok(mut slot) = slot.lock() {
                             *slot = Some(outcome);
                         }
                     })
                     .detach();
-                if self.mobile.git_jobs.len() >= MAX_GIT_JOBS
-                    && let Some(oldest) = self.mobile.git_order.pop_front()
-                {
-                    self.mobile.git_jobs.remove(&oldest);
+                if new {
+                    if self.mobile.git_jobs.len() >= MAX_GIT_JOBS
+                        && let Some(oldest) = self.mobile.git_order.pop_front()
+                    {
+                        self.mobile.git_jobs.remove(&oldest);
+                    }
+                    self.mobile.git_order.push_back(request.command_id.clone());
                 }
-                self.mobile.git_order.push_back(request.command_id.clone());
                 self.mobile.git_jobs.insert(
                     request.command_id.clone(),
                     GitJob {
                         signature,
                         result: result.clone(),
+                        progress,
+                        failure_heard: false,
                     },
                 );
                 result
             }
         };
         cx.spawn(async move |this, cx| {
-            let started = std::time::Instant::now();
+            let deadline = cx.background_executor().now() + GIT_ACTION_WAIT;
             loop {
                 let done = result.lock().ok().and_then(|slot| slot.clone());
                 if let Some(done) = done {
+                    let heard = done.is_err() && !request.is_abandoned();
                     // The Changes panel and badges read the new state too.
-                    let _ = this.update(cx, |this, cx| this.sync_git(cx));
+                    let _ = this.update(cx, |this, cx| {
+                        if heard
+                            && let Some(job) = this.mobile.git_jobs.get_mut(&request.command_id)
+                            && Arc::ptr_eq(&job.result, &result)
+                        {
+                            job.failure_heard = true;
+                        }
+                        this.sync_git(cx)
+                    });
                     return request.reply(done);
                 }
-                if started.elapsed() >= GIT_ACTION_WAIT {
+                if cx.background_executor().now() >= deadline {
                     return request.reply(Ok(json!({"pending": true})));
                 }
                 cx.background_executor()
@@ -2717,6 +2748,47 @@ impl Shell {
 
     // MARK: commands
 
+    /// Remembers a command that started, dropping the oldest past the limit.
+    fn keep_pending_receipt(&mut self, command_id: &str, signature: String) {
+        if self.mobile.receipts.len() >= MAX_RECEIPTS
+            && let Some(oldest) = self.mobile.receipt_order.pop_front()
+        {
+            self.mobile.receipts.remove(&oldest);
+        }
+        self.mobile.receipt_order.push_back(command_id.to_owned());
+        self.mobile
+            .receipts
+            .insert(command_id.to_owned(), Receipt::Pending(signature));
+    }
+
+    /// How a started command ended. A success is kept; a failure may be retried under the same ID,
+    /// so nothing of it stays.
+    fn settle_receipt(
+        &mut self,
+        command_id: &str,
+        signature: String,
+        result: &Result<Value, Failure>,
+    ) {
+        match result {
+            Ok(_) => {
+                let done = Receipt::Done(signature, result.clone());
+                // Dropped as the oldest while it ran: it takes a place again.
+                if self
+                    .mobile
+                    .receipts
+                    .insert(command_id.to_owned(), done)
+                    .is_none()
+                {
+                    self.mobile.receipt_order.push_back(command_id.to_owned());
+                }
+            }
+            Err(_) => {
+                self.mobile.receipts.remove(command_id);
+                self.mobile.receipt_order.retain(|held| held != command_id);
+            }
+        }
+    }
+
     fn mobile_command(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
         let signature = json!([request.method, request.params]).to_string();
         match self.mobile.receipts.get(&request.command_id) {
@@ -2740,32 +2812,10 @@ impl Shell {
             }
             None => {}
         }
-        if self.mobile.receipts.len() >= MAX_RECEIPTS
-            && let Some(oldest) = self.mobile.receipt_order.pop_front()
-        {
-            self.mobile.receipts.remove(&oldest);
-        }
-        self.mobile
-            .receipt_order
-            .push_back(request.command_id.clone());
-        self.mobile.receipts.insert(
-            request.command_id.clone(),
-            Receipt::Pending(signature.clone()),
-        );
+        self.keep_pending_receipt(&request.command_id, signature.clone());
         let command = request.command_id.clone();
         let finish = move |this: &mut Shell, request: Request, result: Result<Value, Failure>| {
-            // A failed command may be retried with the same ID.
-            match &result {
-                Ok(_) => {
-                    this.mobile.receipts.insert(
-                        command.clone(),
-                        Receipt::Done(signature.clone(), result.clone()),
-                    );
-                }
-                Err(_) => {
-                    this.mobile.receipts.remove(&command);
-                }
-            }
+            this.settle_receipt(&command, signature.clone(), &result);
             for repeat in this.mobile.joined.remove(&command).unwrap_or_default() {
                 repeat.reply(result.clone());
             }
@@ -6679,6 +6729,265 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         answer.try_recv().ok()
+    }
+
+    /// Sends one request under `command` and returns where its answer arrives.
+    fn send_command(
+        window: &gpui::WindowHandle<Shell>,
+        cx: &mut gpui::TestAppContext,
+        command: &str,
+        method: &str,
+        params: Value,
+    ) -> impl FnMut(&mut gpui::TestAppContext) -> Option<Result<Value, Failure>> + use<> {
+        let (request, mut answer) = Request::with_receiver(command, method, params, phone());
+        window
+            .update(cx, |shell, window, cx| {
+                shell.handle_mobile_request(request, window, cx)
+            })
+            .unwrap();
+        move |cx| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_millis(100));
+            }
+            cx.run_until_parked();
+            answer.try_recv().ok()
+        }
+    }
+
+    #[gpui::test]
+    fn a_slow_git_action_answers_pending_before_the_host_gives_up(cx: &mut gpui::TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        let params = json!({"projectId": "p", "action": "sync"});
+        // A job that never finishes, as a push behind a slow hook looks to the phone.
+        window
+            .update(cx, |shell, _, _| {
+                shell.mobile.git_jobs.insert(
+                    "slow".into(),
+                    GitJob {
+                        signature: params.to_string(),
+                        result: Default::default(),
+                        progress: Default::default(),
+                        failure_heard: false,
+                    },
+                );
+            })
+            .unwrap();
+        let (request, mut answer) =
+            Request::with_receiver("slow", "project.gitAction", params, phone());
+        window
+            .update(cx, |shell, window, cx| {
+                shell.handle_mobile_request(request, window, cx)
+            })
+            .unwrap();
+        let step = std::time::Duration::from_millis(100);
+        let mut waited = std::time::Duration::ZERO;
+        let reply = loop {
+            cx.run_until_parked();
+            if let Ok(reply) = answer.try_recv() {
+                break reply;
+            }
+            assert!(waited < REPLY_WAIT, "still no answer after {waited:?}");
+            cx.executor().advance_clock(step);
+            waited += step;
+        };
+        assert_eq!(reply, Ok(json!({"pending": true})));
+        assert!(
+            waited + std::time::Duration::from_secs(4) <= REPLY_WAIT,
+            "{waited:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_failed_git_action_is_heard_once_and_then_retried_without_a_second_commit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (window, _, _) = super::super::tests::window(cx);
+        let base = std::env::temp_dir().join(format!(
+            "zptah-mobile-git-retry-{}-{}",
+            std::process::id(),
+            monocode_core::time::now_ms()
+        ));
+        let repo = base.join("repo");
+        let remote = base.join("remote.git");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        git(&repo, &["config", "user.name", "Test"]);
+        git(&repo, &["config", "user.email", "t@example.com"]);
+        git(&repo, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(&repo, &["add", "a.txt"]);
+        git(
+            &repo,
+            &["remote", "add", "origin", &remote.to_string_lossy()],
+        );
+        let path = repo.to_string_lossy().into_owned();
+        window
+            .update(cx, |shell, _, _| {
+                shell.workspace.projects.push(path.clone())
+            })
+            .unwrap();
+        let params = json!({"projectId": project_id(&path), "action": "commit", "message": "one", "push": true});
+
+        // The reply of the first attempt is lost, so the error is still owed.
+        drop(send_command(
+            &window,
+            cx,
+            "g1",
+            "project.gitAction",
+            params.clone(),
+        ));
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(100));
+        }
+        cx.run_until_parked();
+        let made = git(&repo, &["rev-parse", "HEAD"]);
+        std::fs::create_dir_all(&remote).unwrap();
+        git(&remote, &["init", "-q", "--bare"]);
+        let mut again = send_command(&window, cx, "g1", "project.gitAction", params.clone());
+        assert!(
+            again(cx).expect("an answer").is_err(),
+            "the real error, once"
+        );
+
+        // Asked again with the remote fixed: the push runs, the commit does not.
+        let mut retried = send_command(&window, cx, "g1", "project.gitAction", params.clone());
+        assert_eq!(retried(cx), Some(Ok(json!({}))));
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]), made);
+        assert_eq!(git(&remote, &["rev-parse", "main"]), made);
+
+        // A success is kept: the same ID never pushes again.
+        std::fs::remove_dir_all(&remote).unwrap();
+        let mut repeated = send_command(&window, cx, "g1", "project.gitAction", params);
+        assert_eq!(repeated(cx), Some(Ok(json!({}))));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[gpui::test]
+    fn a_vault_add_sent_again_gets_the_first_answer(cx: &mut gpui::TestAppContext) {
+        const FAKE: &str = "fake-vault-value-123";
+        let (window, _, _) = super::super::tests::window(cx);
+        let dir = vault_store(&window, cx);
+        let params = json!({"name": "Shop", "value": FAKE});
+
+        let first = send_command(&window, cx, "v1", "vault.add", params.clone())(cx)
+            .expect("an answer")
+            .expect("added");
+        let again = send_command(&window, cx, "v1", "vault.add", params)(cx)
+            .expect("an answer")
+            .expect("the first answer, not a taken name");
+        assert_eq!(again, first);
+        let other = json!({"name": "Shop", "value": "fake-vault-value-456"});
+        let refused = send_command(&window, cx, "v1", "vault.add", other)(cx)
+            .expect("an answer")
+            .unwrap_err();
+        assert!(
+            refused.error.contains("different input"),
+            "{}",
+            refused.error
+        );
+        window
+            .update(cx, |shell, _, _| {
+                for receipt in shell.mobile.receipts.values() {
+                    let (Receipt::Pending(signature) | Receipt::Done(signature, _)) = receipt;
+                    assert!(!signature.contains(FAKE));
+                }
+                assert!(!format!("{first}").contains(FAKE));
+            })
+            .unwrap();
+
+        // A failed command leaves no place behind, a vault add or any other.
+        let failed =
+            send_command(&window, cx, "s1", "session.rename", json!({}))(cx).expect("an answer");
+        assert!(failed.is_err());
+        // A failed add is not kept: the same ID may try again.
+        let empty = json!({"name": "", "value": FAKE});
+        for _ in 0..2 {
+            let failed = send_command(&window, cx, "v2", "vault.add", empty.clone())(cx)
+                .expect("an answer")
+                .unwrap_err();
+            assert!(!failed.error.contains("still working"), "{}", failed.error);
+        }
+        window
+            .update(cx, |shell, _, _| {
+                assert_eq!(shell.mobile.receipt_order, ["v1"]);
+                assert_eq!(shell.mobile.receipts.len(), 1);
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_pending_git_action_that_fails_is_answered_with_its_error(cx: &mut gpui::TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        let params = json!({"projectId": "p", "action": "sync"});
+        let slot: Arc<Mutex<Option<Result<Value, Failure>>>> = Default::default();
+        window
+            .update(cx, |shell, _, _| {
+                shell.mobile.git_jobs.insert(
+                    "slow".into(),
+                    GitJob {
+                        signature: params.to_string(),
+                        result: slot.clone(),
+                        progress: Default::default(),
+                        failure_heard: false,
+                    },
+                );
+            })
+            .unwrap();
+        let mut first = send_command(&window, cx, "slow", "project.gitAction", params.clone());
+        cx.run_until_parked();
+        cx.executor().advance_clock(GIT_ACTION_WAIT);
+        assert_eq!(first(cx), Some(Ok(json!({"pending": true}))));
+        *slot.lock().unwrap() = Some(Err("the hook failed".into()));
+        let mut again = send_command(&window, cx, "slow", "project.gitAction", params);
+        assert_eq!(again(cx), Some(Err("the hook failed".into())));
+        window
+            .update(cx, |shell, _, _| {
+                assert!(shell.mobile.git_jobs["slow"].failure_heard)
+            })
+            .unwrap();
+    }
+
+    /// The host puts the device in front of each command ID, so two devices that pick the same ID
+    /// never share a receipt.
+    #[gpui::test]
+    fn a_vault_add_from_two_devices_keeps_two_receipts(cx: &mut gpui::TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        let dir = vault_store(&window, cx);
+        let add = |name: &str| json!({"name": name, "value": "fake-vault-value-123"});
+        let first = send_command(&window, cx, "phone:v1", "vault.add", add("Shop"))(cx)
+            .expect("an answer")
+            .expect("added");
+        let other = send_command(&window, cx, "web:v1", "vault.add", add("Bank"))(cx)
+            .expect("an answer")
+            .expect("added");
+        assert_ne!(first, other);
+        // The same name from the second device is taken, not the first device's answer.
+        let taken =
+            send_command(&window, cx, "web:v2", "vault.add", add("Shop"))(cx).expect("an answer");
+        assert!(taken.is_err());
+        let again =
+            send_command(&window, cx, "phone:v1", "vault.add", add("Shop"))(cx).expect("an answer");
+        assert_eq!(again, Ok(first));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Gives the test window a store on disk, so the vault has a database and a key.

@@ -489,6 +489,7 @@ fn diff_stats_for(root: &Path) -> DiffStats {
             "-z",
             "--no-ext-diff",
             "--numstat",
+            "--no-renames",
             "HEAD",
             "--",
             ".",
@@ -498,7 +499,15 @@ fn diff_stats_for(root: &Path) -> DiffStats {
     } else {
         if let Some(text) = git_run(
             root,
-            &["diff", "-z", "--no-ext-diff", "--numstat", "--", "."],
+            &[
+                "diff",
+                "-z",
+                "--no-ext-diff",
+                "--numstat",
+                "--no-renames",
+                "--",
+                ".",
+            ],
         ) {
             add_numstat_map(&text, &mut files);
         }
@@ -510,6 +519,7 @@ fn diff_stats_for(root: &Path) -> DiffStats {
                 "--no-ext-diff",
                 "--cached",
                 "--numstat",
+                "--no-renames",
                 "--",
                 ".",
             ],
@@ -552,6 +562,7 @@ fn diff_index_with(root: &Path, include_sync: bool) -> DiffIndex {
             "--relative",
             "--no-ext-diff",
             "--numstat",
+            "--no-renames",
             "HEAD",
             "--",
             ".",
@@ -583,6 +594,7 @@ fn diff_index_with(root: &Path, include_sync: bool) -> DiffIndex {
                 "--relative",
                 "--no-ext-diff",
                 "--numstat",
+                "--no-renames",
                 "--",
                 ".",
             ],
@@ -598,6 +610,7 @@ fn diff_index_with(root: &Path, include_sync: bool) -> DiffIndex {
                 "--no-ext-diff",
                 "--cached",
                 "--numstat",
+                "--no-renames",
                 "--",
                 ".",
             ],
@@ -1344,6 +1357,12 @@ fn git_branch(root: &Path) -> Option<String> {
 
 fn git_head_branch(root: &Path) -> Option<String> {
     git_stdout(root, &["symbolic-ref", "--short", "HEAD"]).filter(|branch| branch != "HEAD")
+}
+
+/// Whether a repository has no branch checked out, so there is nothing to publish or push. A
+/// branch without a commit yet is not detached.
+pub fn head_detached(cwd: &Path) -> bool {
+    git_is_work_tree(cwd) && git_head_branch(cwd).is_none()
 }
 
 fn git_is_work_tree(root: &Path) -> bool {

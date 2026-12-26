@@ -461,6 +461,19 @@ describe("git status (F-67)", () => {
     expect(within(view).getByRole("button", { name: "PR #12" })).toBeInTheDocument();
   });
 
+  it("offers no Publish or Push on a detached HEAD", async () => {
+    status = { ...status, branch: "abc1234", detached: true, upstream: false, remoteName: "origin" };
+    mount("git");
+    const view = await screen.findByTestId("git-status");
+    expect(view).toHaveTextContent("Detached HEAD at abc1234");
+    expect(view).toHaveTextContent("No branch checked out");
+    // Staged files are there to commit, so the commit button is; nothing beside it leaves the machine.
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Commit 1 file" }));
+    const dialog = await screen.findByRole("dialog", { name: "Commit" });
+    expect(within(dialog).queryByRole("button", { name: "Commit and push" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Publish/ })).not.toBeInTheDocument();
+  });
+
   it("names the git remote", async () => {
     status = { ...status, remoteName: "origin" };
     mount("git");
@@ -578,6 +591,206 @@ describe("one queue per project", () => {
     await waitFor(() => expect(added.length).toBeGreaterThan(0));
     await waitFor(() => expect(removed).toEqual(added));
   });
+});
+
+describe("the branch and commit a confirm screen showed", () => {
+  const refusal = "The repository changed: it is on another branch or commit now.";
+
+  async function openCommit(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole("button", { name: /^Commit \d+ files?$/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Commit" });
+    await user.type(within(dialog).getByRole("textbox", { name: "Commit message" }), "wip");
+    return dialog;
+  }
+
+  async function confirmPush(user: ReturnType<typeof userEvent.setup>) {
+    const button = await screen.findByRole("button", { name: "Push" });
+    await waitFor(() => expect(button).toBeEnabled());
+    await user.click(button);
+  }
+
+  it("sends them with a commit and with a sync", async () => {
+    const user = userEvent.setup();
+    status = { ...status, ahead: 1, head: "a1" };
+    mount("changes/");
+    const dialog = await openCommit(user);
+    await user.click(within(dialog).getByRole("button", { name: "Commit" }));
+    await waitFor(() => expect(actions).toHaveLength(1));
+    expect(actions[0]).toMatchObject({ action: "commit", expectedBranch: "feature/x", expectedHead: "a1" });
+    await user.click(await screen.findByRole("button", { name: "Sync" }));
+    await confirmPush(user);
+    await waitFor(() => expect(actions).toHaveLength(2));
+    expect(actions[1]).toEqual({ projectId: "proj-alpha", action: "sync", expectedBranch: "feature/x", expectedHead: "a1" });
+  });
+
+  it("reads the status again after a refusal and waits for a new confirmation", async () => {
+    const user = userEvent.setup();
+    status = { ...status, ahead: 1, head: "a1" };
+    actionImpl = (params) => {
+      if (params.expectedHead !== status.head) throw new FixtureError(refusal);
+      return { message: "ok" };
+    };
+    const sent = recordGitIds();
+    mount("changes/");
+    await user.click(await screen.findByRole("button", { name: "Sync" }));
+    expect(await screen.findByRole("dialog")).toHaveTextContent('"feature/x"');
+    // Another branch is checked out on the computer while the screen is open.
+    status = { ...status, branch: "feature/y", head: "b2" };
+    await confirmPush(user);
+    await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent("this attempt did not run"));
+    expect(screen.getByRole("dialog")).toHaveTextContent('"feature/y"');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(sent).toHaveLength(1);
+    await confirmPush(user);
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]?.params).toMatchObject({ expectedBranch: "feature/y", expectedHead: "b2" });
+    expect(sent[1]?.id).not.toBe(sent[0]?.id);
+  });
+
+  it("does the same for a commit", async () => {
+    const user = userEvent.setup();
+    status = { ...status, head: "a1" };
+    actionImpl = (params) => {
+      if (params.expectedHead !== status.head) throw new FixtureError(refusal);
+      return { message: "ok" };
+    };
+    mount("changes/");
+    const dialog = await openCommit(user);
+    status = { ...status, head: "b2" };
+    await user.click(within(dialog).getByRole("button", { name: "Commit" }));
+    await waitFor(() => expect(dialog).toHaveTextContent("this attempt did not run"));
+    expect(actions).toHaveLength(1);
+    const button = within(dialog).getByRole("button", { name: "Commit" });
+    await waitFor(() => expect(button).toBeEnabled());
+    await user.click(button);
+    await waitFor(() => expect(actions).toHaveLength(2));
+    expect(actions[1]).toMatchObject({ expectedHead: "b2" });
+  });
+
+  it("keeps the id and the first values when a commit and push is tried again", async () => {
+    const user = userEvent.setup();
+    status = { ...status, head: "a1" };
+    actionImpl = () => {
+      // The commit was made, so the next status names it and nothing is staged.
+      status = { ...status, head: "b2" };
+      files = files.filter((file) => file.staged !== true);
+      throw new FixtureError("push failed");
+    };
+    const sent = recordGitIds();
+    mount("changes/");
+    const dialog = await openCommit(user);
+    await user.click(within(dialog).getByRole("button", { name: "Commit and push" }));
+    await confirmPush(user);
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await confirmPush(user);
+    await waitFor(() => expect(sent).toHaveLength(2));
+    await user.click(screen.getAllByRole("button", { name: "Cancel" }).at(-1) as HTMLElement);
+    await user.click(await within(dialog).findByRole("button", { name: "Commit and push" }));
+    await confirmPush(user);
+    await waitFor(() => expect(sent).toHaveLength(3));
+    expect(new Set(sent.map((call) => call.id)).size).toBe(1);
+    expect(sent[2]?.params).toEqual(sent[0]?.params);
+  }, 15_000);
+
+  it("reads the status again after a failed sync, so the next tap is not refused", async () => {
+    const user = userEvent.setup();
+    status = { ...status, ahead: 1, head: "a1" };
+    actionImpl = () => {
+      // The pull ran and moved HEAD, the push did not.
+      status = { ...status, head: "b2" };
+      throw new FixtureError("push failed");
+    };
+    mount("changes/");
+    await user.click(await screen.findByRole("button", { name: "Sync" }));
+    await confirmPush(user);
+    await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent("push failed"));
+    await confirmPush(user);
+    await waitFor(() => expect(actions).toHaveLength(2));
+    expect(actions[1]).toMatchObject({ expectedHead: "b2" });
+  });
+
+  it("starts a new command when HEAD moved and something new is staged", async () => {
+    const user = userEvent.setup();
+    status = { ...status, head: "a1" };
+    actionImpl = () => {
+      // The commit was made; files are staged again on the computer.
+      status = { ...status, head: "b2" };
+      throw new FixtureError("push failed");
+    };
+    const sent = recordGitIds();
+    mount("changes/");
+    const dialog = await openCommit(user);
+    await user.click(within(dialog).getByRole("button", { name: "Commit and push" }));
+    await confirmPush(user);
+    await waitFor(() => expect(screen.getAllByRole("dialog").at(-1)).toHaveTextContent("push failed"));
+    await confirmPush(user);
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]?.id).not.toBe(sent[0]?.id);
+    expect(sent[1]?.params).toMatchObject({ expectedHead: "b2" });
+  }, 15_000);
+
+  it("knows a refusal by its code, whatever the wording", async () => {
+    const user = userEvent.setup();
+    status = { ...status, ahead: 1, head: "a1" };
+    actionImpl = () => {
+      throw new FixtureError("Another wording", "repository_changed");
+    };
+    mount("changes/");
+    await user.click(await screen.findByRole("button", { name: "Sync" }));
+    await confirmPush(user);
+    await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent("this attempt did not run"));
+  });
+
+  it("sends nothing extra to a desktop that reports no head", async () => {
+    const user = userEvent.setup();
+    status = { ...status, ahead: 1 };
+    mount("changes/");
+    await user.click(await screen.findByRole("button", { name: "Sync" }));
+    await confirmPush(user);
+    await waitFor(() => expect(actions).toHaveLength(1));
+    expect(actions[0]).toEqual({ projectId: "proj-alpha", action: "sync" });
+  });
+});
+
+describe("ids of a failed commit", () => {
+  it("retries under the same id, and under a new one after the staging changed", async () => {
+    const user = userEvent.setup();
+    let refusal = "push failed";
+    actionImpl = (params) => {
+      if (params.action === "commit") throw new FixtureError(refusal);
+      return { message: "ok" };
+    };
+    const sent = recordGitIds();
+    mount("changes/", { capabilities: NO_PUSH });
+    const commits = () => sent.filter((call) => call.params["action"] === "commit");
+    const commit = async (times: number) => {
+      await user.click(await screen.findByRole("button", { name: /^Commit \d+ files?$/ }));
+      const dialog = await screen.findByRole("dialog", { name: "Commit" });
+      const message = within(dialog).getByRole("textbox", { name: "Commit message" });
+      await user.clear(message);
+      await user.type(message, "wip");
+      for (let i = 0; i < times; i += 1) {
+        const before = commits().length;
+        const button = within(dialog).getByRole("button", { name: "Commit" });
+        await waitFor(() => expect(button).toBeEnabled());
+        await user.click(button);
+        await waitFor(() => expect(commits()).toHaveLength(before + 1));
+      }
+      await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    };
+    await commit(2);
+    expect(commits()[1]?.id).toBe(commits()[0]?.id);
+    await user.click(screen.getByRole("checkbox", { name: "Stage b.ts" }));
+    await waitFor(() => expect(sent.some((call) => call.params["action"] === "stage")).toBe(true));
+    await commit(1);
+    expect(commits()[2]?.id).not.toBe(commits()[0]?.id);
+    // The desktop refuses to resume it (the files changed on the computer): the next press is a new command.
+    refusal = "The commit was already made, and the branch or the staged changes are different now.";
+    await commit(2);
+    expect(commits()[3]?.id).toBe(commits()[2]?.id);
+    expect(commits()[4]?.id).not.toBe(commits()[3]?.id);
+  }, 15_000);
 });
 
 describe("generate ids and polling", () => {

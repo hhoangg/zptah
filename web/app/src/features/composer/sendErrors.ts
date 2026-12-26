@@ -24,6 +24,8 @@ const MESSAGES: Readonly<Record<string, string>> = {
   fresh_required: "Confirm with your passkey first, then try again.",
   reauth_required: "That code expired or was used up. Ask for a new one.",
   reauth_failed: "That code is not right.",
+  repository_changed: "The repository changed on your desktop. Check the Git status and try again.",
+  commit_already_made: "That commit was already made. Check the Git status on your desktop.",
   nothing_to_retry: "There is nothing to send again.",
 };
 
