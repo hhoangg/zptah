@@ -464,6 +464,11 @@ pub const METHODS: &[Entry] = &[
     app("project.gitAction", Class::Param),
     app("session.start", Class::Param),
     app("conversation.send", Class::Control),
+    // Changes to a message waiting in a conversation's queue (`mobile::queue`), under the
+    // access of `conversation.send`.
+    app("conversation.waitingEdit", Class::Control),
+    app("conversation.waitingRemove", Class::Control),
+    app("conversation.waitingSend", Class::Control),
     app("session.answerApproval", Class::Control),
     app("session.resumeUsage", Class::Control),
     app("session.resumeUsageAtReset", Class::Control),
@@ -1321,6 +1326,8 @@ fn capabilities_with(flags: &PolicyFlags, approvals_gate: bool) -> Vec<String> {
     list.push("workflows".to_owned());
     // `host.health` (a read): CPU, memory and the heavy processes, for the status chip of the footer.
     list.push("hostHealth".to_owned());
+    // `queue` in a conversation's state and the `conversation.waiting*` changes (`mobile::queue`).
+    list.push("messageQueue".to_owned());
     list
 }
 
@@ -1458,6 +1465,36 @@ mod tests {
     }
 
     #[test]
+    fn a_queue_change_needs_control_and_follows_the_access_of_sending() {
+        for method in [
+            "conversation.waitingEdit",
+            "conversation.waitingRemove",
+            "conversation.waitingSend",
+        ] {
+            for conversation in ["mono:m1", "mono:m2", "chief", "s1"] {
+                let params = json!({"conversationId": conversation, "messageId": "a"});
+                for kind in [DeviceKind::Phone, DeviceKind::Web, DeviceKind::Peer] {
+                    for permission in [Permission::Read, Permission::Control] {
+                        for monos in [None, Some(vec!["m1".to_owned()])] {
+                            let mut device = ctx(kind, permission);
+                            device.monos = monos;
+                            let send = call(&device, "conversation.send", params.clone(), &ON);
+                            let change = call(&device, method, params.clone(), &ON);
+                            assert_eq!(change, send, "{kind:?} {permission:?} {method}");
+                        }
+                    }
+                }
+            }
+            let reader = ctx(DeviceKind::Web, Permission::Read);
+            assert_eq!(
+                call(&reader, method, json!({"conversationId": "s1"}), &ON),
+                Some(Code::ReadOnly),
+                "{method}"
+            );
+        }
+    }
+
+    #[test]
     fn a_mentioned_file_read_is_an_app_read_for_every_device_and_follows_the_mono_selection() {
         let entry = entry("chat.mentionedFile").unwrap();
         assert_eq!(
@@ -1559,6 +1596,9 @@ mod tests {
             }
             for method in [
                 "conversation.send",
+                "conversation.waitingEdit",
+                "conversation.waitingRemove",
+                "conversation.waitingSend",
                 "chief.proposal.send",
                 "chief.proposal.edit",
                 "chief.proposal.cancel",
@@ -2236,7 +2276,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageQueue"
             ]
         );
         assert_eq!(
@@ -2248,7 +2289,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageQueue"
             ]
         );
         assert_eq!(
@@ -2263,7 +2305,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageQueue"
             ]
         );
         // The gate alone does not list approvals: the desktop toggle is needed too.
@@ -2276,7 +2319,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageQueue"
             ]
         );
         let toggle = PolicyFlags {
@@ -2292,7 +2336,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageQueue"
             ]
         );
         assert_eq!(
@@ -2305,7 +2350,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageQueue"
             ]
         );
         assert_eq!(
@@ -2321,7 +2367,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageQueue"
             ]
         );
     }
@@ -2346,7 +2393,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageQueue"
             ]
         );
         assert_eq!(
@@ -2359,7 +2407,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageQueue"
             ]
         );
         assert_eq!(
@@ -2374,7 +2423,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageQueue"
             ]
         );
         assert_eq!(
@@ -2386,7 +2436,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageQueue"
             ]
         );
     }
@@ -2469,7 +2520,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageQueue"
             ]
         );
         assert_eq!(
@@ -2484,7 +2536,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageQueue"
             ]
         );
     }

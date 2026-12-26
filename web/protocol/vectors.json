@@ -817,6 +817,7 @@
       "visualControls",
       "workflows",
       "hostHealth",
+      "messageQueue",
       "deviceApproval",
       "monoFullAccess"
     ],
@@ -850,6 +851,7 @@
           "visualControls",
           "workflows",
           "hostHealth",
+          "messageQueue",
           "deviceApproval",
           "monoFullAccess"
         ],

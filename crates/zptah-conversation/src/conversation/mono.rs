@@ -175,18 +175,8 @@ impl Conversation {
     /// Withdraws a queued command (a revoke of the desktop that sent it): it leaves the queue
     /// unless the provider is taking it right now. True when it was removed.
     pub fn chief_dequeue(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
-        if self.follow_ups.sending.as_deref() == Some(id) {
-            return false;
-        }
-        let before = self.follow_ups.state.messages.len();
-        self.follow_ups.state.messages.retain(|m| m.id != id);
-        self.follow_ups.continuations.retain(|queued| queued != id);
-        if self.follow_ups.requested.as_deref() == Some(id) {
-            self.follow_ups.requested = self.follow_ups.continuations.front().cloned();
-        }
-        let removed = self.follow_ups.state.messages.len() != before;
+        let removed = self.remove_queued(id, cx);
         if removed {
-            self.save_follow_ups(cx);
             cx.notify();
         }
         removed

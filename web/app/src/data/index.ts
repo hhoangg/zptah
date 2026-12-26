@@ -8,6 +8,7 @@ export {
   conversationQueryOptions,
   openConversation,
   useApprovals,
+  useMessageQueue,
   useApprovalsSeq,
   useChiefExtra,
   useCloud,

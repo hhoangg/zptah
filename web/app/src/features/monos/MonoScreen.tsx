@@ -12,6 +12,7 @@ import { useCatalog, useConversation } from "@/data";
 import { useMonoTools, type CatalogMono } from "@/features/sessions/workspaceFilter";
 import { ChiefCards, ChiefInlineCards, ChiefProposalsProvider } from "@/features/chief/ChiefCards";
 import { CHIEF_ID, CHIEF_DEFAULT_NAME } from "@/features/chief/chief";
+import { MessageQueue } from "@/features/composer/MessageQueue";
 import { assertFitsRequest, toWire } from "@/features/composer/attachments";
 import { useRequestControl } from "@/features/composer/useRequestControl";
 import { readChatDraft, writeChatDraft } from "@/features/composer/chatDraft";
@@ -291,6 +292,7 @@ export function MonoScreen({ desktopId, monoId, chief = false }: { desktopId: st
                 {replies.error}
               </p>
             ) : null}
+            <MessageQueue key={conversationId} sessionId={conversationId} readOnly={readOnly} />
             {state?.question ? <SessionQuestionCard sessionId={conversationId} prompt={state.question} readOnly={readOnly} /> : null}
             {chief || empty || !mono ? null : (
               <MonoCompact conversationId={conversationId} phase={mono.compactPhase} busy={state?.busy ?? false} readOnly={readOnly} offline={!ready} />

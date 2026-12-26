@@ -80,6 +80,7 @@ use gpui::{
 };
 use monocode_core::{
     agent::{AccessMode, Settings},
+    mobile::queue,
     mono::{
         self, Message, Mono, Roster,
         files::AgentFiles,
@@ -1152,6 +1153,90 @@ impl Monos {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         self.send_as_user(id, text, attachments, cx).map(|_| ())
+    }
+    /// Mono `id`'s outbox as a paired device sees it. As in the desktop's chat, the app's own
+    /// messages show only once they failed, and Retry (send) and Discard (remove) are
+    /// offered only on a failed message.
+    pub fn mobile_queue(&self, id: &str, cx: &gpui::App) -> queue::Queue {
+        let Some(mono) = self.roster.get(id) else {
+            return queue::Queue::default();
+        };
+        let delivered = self.chats.get(id).map(|v| v.read(cx).mono_delivered());
+        let inflight = self.inflight.get(id).map(|m| m.id.as_str());
+        let items = mono
+            .outbox
+            .iter()
+            .filter(|m| !delivered.is_some_and(|d| d.contains(&m.id)))
+            .filter(|m| !m.internal || m.error.is_some())
+            .map(|message| {
+                let text = if message.internal {
+                    "Completion update".to_owned()
+                } else {
+                    message.text.clone()
+                };
+                let sending = inflight == Some(message.id.as_str());
+                let failed = message.error.is_some();
+                queue::Item {
+                    id: message.id.clone(),
+                    version: queue::version(&text, &message.attachments, None),
+                    text,
+                    attachments: message.attachments.iter().map(queue::attachment).collect(),
+                    mode: None,
+                    internal: message.internal,
+                    failed,
+                    sending,
+                    can_edit: false,
+                    can_remove: failed && !sending,
+                    can_send: failed && !sending,
+                }
+            })
+            .collect();
+        queue::Queue {
+            paused: false,
+            items,
+        }
+    }
+    /// A paired device's Retry or Discard of `message`, which it saw as `version`.
+    pub fn mobile_queue_action(
+        &mut self,
+        id: &str,
+        message: &str,
+        version: &str,
+        action: queue::Action,
+        cx: &mut Context<Self>,
+    ) -> queue::Outcome {
+        // A turn that just failed reaches the outbox here before the judging reads it.
+        if self.apply_failures(id, cx) {
+            self.save(cx);
+            self.configure_chat(id, cx);
+        }
+        let delivered = self.inflight.get(id).is_some_and(|m| m.id == message)
+            || self
+                .chats
+                .get(id)
+                .is_some_and(|v| v.read(cx).mono_delivered().contains(message))
+            || self
+                .roster
+                .get(id)
+                .and_then(|m| m.session_id)
+                .is_some_and(|session| {
+                    locked(&self.store).is_ok_and(|store| {
+                        store
+                            .setting(&format!("mono-delivered:{session}:{message}"))
+                            .is_ok_and(|marker| marker.is_some())
+                    })
+                });
+        if delivered {
+            return queue::Outcome::AlreadySent;
+        }
+        let items = self.mobile_queue(id, cx).items;
+        let outcome = queue::judge(items.iter().find(|i| i.id == message), version, &action);
+        if outcome == queue::Outcome::Done {
+            // An open chat is what takes a retried message.
+            self.ensure_chat(id, cx);
+            self.queue_changed(id, message, action == queue::Action::Remove, cx);
+        }
+        outcome
     }
     /// A message from outside the app (a Slack reply in a thread the Mono watches), queued in
     /// Mono `id`'s chat as an app message. The outbox is saved, so it survives a restart.

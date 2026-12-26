@@ -1,6 +1,7 @@
 //! Composer.tsx / MessageQueue.tsx's durable follow-ups and saved user draft.
 use super::*;
 use monocode_core::follow_up::{Message, State};
+use monocode_core::mobile::queue;
 
 #[derive(Default)]
 pub(super) struct FollowUps {
@@ -587,48 +588,9 @@ impl Conversation {
             return;
         }
         if save {
-            let text = edit.input.read(cx).content.to_string();
-            let prepared = self.completion.read(cx).prepare_prompt(&text);
-            // Images of the notes of an `@today/<key>` mention follow the text:
-            // those of the old text go (matched by their unique stored file
-            // name, as the queue keeps renamed copies), those of the new come.
-            let old = self
-                .follow_ups
-                .state
-                .messages
-                .iter()
-                .find(|m| m.id == edit.id)
-                .map(|m| (m.text.clone(), m.attachments.clone()));
-            let attachments = old.map(|(old_text, mut kept)| {
-                let completion = self.completion.read(cx);
-                let gone: Vec<_> = completion
-                    .today_turn_images(&old_text, &[], true)
-                    .iter()
-                    .filter_map(|path| path.file_name().map(ToOwned::to_owned))
-                    .collect();
-                kept.retain(|path| {
-                    path.file_name()
-                        .is_none_or(|name| !gone.contains(&name.to_owned()))
-                });
-                let added = completion.today_turn_images(&text, &kept, true);
-                kept.extend(added);
-                kept
-            });
-            if let Some(message) = self
-                .follow_ups
-                .state
-                .messages
-                .iter_mut()
-                .find(|m| m.id == edit.id)
-            {
-                if text.trim().is_empty() && message.attachments.is_empty() {
-                    return;
-                }
-                if let Some(attachments) = attachments {
-                    message.attachments = attachments;
-                }
-                message.replace_text(text, prepared);
-                message.error = None;
+            let (id, text) = (edit.id.clone(), edit.input.read(cx).content.to_string());
+            if !self.rewrite_queued(&id, text, cx) {
+                return;
             }
         }
         self.follow_ups.edit = None;
@@ -639,6 +601,172 @@ impl Conversation {
             self.pump_follow_ups(cx);
         }
         cx.notify();
+    }
+    /// Gives the queued message `id` new words. False when that would leave it empty.
+    fn rewrite_queued(&mut self, id: &str, text: String, cx: &mut Context<Self>) -> bool {
+        let prepared = self.completion.read(cx).prepare_prompt(&text);
+        let Some(message) = self
+            .follow_ups
+            .state
+            .messages
+            .iter_mut()
+            .find(|m| m.id == id)
+        else {
+            return true;
+        };
+        if text.trim().is_empty() && message.attachments.is_empty() {
+            return false;
+        }
+        // Images of the notes of an `@today/<key>` mention follow the text:
+        // those of the old text go (matched by their unique stored file
+        // name, as the queue keeps renamed copies), those of the new come.
+        let completion = self.completion.read(cx);
+        let gone: Vec<_> = completion
+            .today_turn_images(&message.text, &[], true)
+            .iter()
+            .filter_map(|path| path.file_name().map(ToOwned::to_owned))
+            .collect();
+        message.attachments.retain(|path| {
+            path.file_name()
+                .is_none_or(|name| !gone.contains(&name.to_owned()))
+        });
+        let added = completion.today_turn_images(&text, &message.attachments, true);
+        message.attachments.extend(added);
+        message.replace_text(text, prepared);
+        message.error = None;
+        true
+    }
+    /// Takes the message `id` out of the queue, unless the provider is taking it right now.
+    /// True when it was removed.
+    pub(super) fn remove_queued(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if self.follow_ups.sending.as_deref() == Some(id) {
+            return false;
+        }
+        let before = self.follow_ups.state.messages.len();
+        self.follow_ups.state.messages.retain(|m| m.id != id);
+        self.follow_ups.continuations.retain(|queued| queued != id);
+        if self.follow_ups.requested.as_deref() == Some(id) {
+            self.follow_ups.requested = self.follow_ups.continuations.front().cloned();
+        }
+        if self.follow_ups.edit.as_ref().is_some_and(|e| e.id == id) {
+            self.follow_ups.edit = None;
+        }
+        let removed = self.follow_ups.state.messages.len() != before;
+        if removed {
+            self.save_follow_ups(cx);
+        }
+        removed
+    }
+    /// Whether the queue offers Steer, which sends a message now.
+    fn queue_steers(&self) -> bool {
+        Kind::from_id(&self.summary.provider).can_steer() && !self.is_remote()
+    }
+    /// The Steer button: the person sends the message `id` now.
+    fn steer_queued(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.follow_ups.sending.as_deref() == Some(id) {
+            return;
+        }
+        let busy = self.busy;
+        if let Some(message) = self
+            .follow_ups
+            .state
+            .messages
+            .iter_mut()
+            .find(|m| m.id == id)
+        {
+            if !message.can_steer() && busy {
+                return;
+            }
+            message.steer = true;
+            // The click is the person sending it.
+            message.attended = true;
+            message.error = None;
+            self.follow_ups.requested = Some(id.to_owned());
+            self.save_follow_ups(cx);
+        }
+    }
+    /// Whether the saved queue is in memory, so a paired device may change it.
+    pub fn mobile_queue_ready(&self) -> bool {
+        self.loaded && !self.loading
+    }
+    /// Loads the conversation so its queue can be shown. A remote session is left alone:
+    /// loading it would connect to its Host.
+    pub fn mobile_load_queue(&mut self, cx: &mut Context<Self>) {
+        if !self.is_remote() {
+            self.load(cx);
+        }
+    }
+    /// The queue as a paired device sees it, with what [`Self::message_queue`] would let a
+    /// click do to each message.
+    pub fn mobile_queue(&self) -> queue::Queue {
+        let items = self
+            .follow_ups
+            .state
+            .messages
+            .iter()
+            .map(|message| {
+                let id = Some(message.id.as_str());
+                let sending = self.follow_ups.sending.as_deref() == id;
+                // Open in the desktop's own editor: its Save would undo a change from here.
+                let editing = self.follow_ups.edit.as_ref().map(|e| e.id.as_str()) == id;
+                queue::Item {
+                    id: message.id.clone(),
+                    version: queue::version(
+                        &message.text,
+                        &message.attachments,
+                        message.mode.as_deref(),
+                    ),
+                    text: message.text.clone(),
+                    attachments: message.attachments.iter().map(queue::attachment).collect(),
+                    mode: message.mode.clone(),
+                    internal: false,
+                    failed: message.error.is_some(),
+                    sending,
+                    can_edit: !sending && !editing,
+                    can_remove: !sending,
+                    can_send: !sending
+                        && !editing
+                        && self.queue_steers()
+                        && (message.can_steer() || !self.busy),
+                }
+            })
+            .collect();
+        queue::Queue {
+            paused: self.follow_ups.state.paused && !self.follow_ups.resuming,
+            items,
+        }
+    }
+    /// A paired device's change to the queued message `id`, which it saw as `version`.
+    /// The queue must be loaded.
+    pub fn mobile_queue_action(
+        &mut self,
+        id: &str,
+        version: &str,
+        action: queue::Action,
+        cx: &mut Context<Self>,
+    ) -> queue::Outcome {
+        if self.follow_ups.state.delivered.iter().any(|d| d == id) {
+            return queue::Outcome::AlreadySent;
+        }
+        let items = self.mobile_queue().items;
+        let outcome = queue::judge(items.iter().find(|i| i.id == id), version, &action);
+        if outcome == queue::Outcome::Done {
+            match action {
+                queue::Action::Edit(text) => {
+                    if !self.rewrite_queued(id, text, cx) {
+                        return queue::Outcome::Unavailable;
+                    }
+                    self.save_follow_ups(cx);
+                }
+                queue::Action::Remove => {
+                    self.remove_queued(id, cx);
+                }
+                queue::Action::Send => self.steer_queued(id, cx),
+            }
+            cx.emit(SessionChanged);
+            cx.notify();
+        }
+        outcome
     }
     pub(super) fn message_queue(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let width = self.composer_anchor.get().map(|bounds| bounds.size.width);
@@ -682,26 +810,9 @@ impl Conversation {
                     } else {
                         let (steer, edit, remove) = (id.clone(), id.clone(), id);
                         row.child(div().flex_1().min_w_0().py_1().child(div().id("queued-message-text").role(Role::Label).aria_label(message.label()).truncate().text_color(content(0.75)).child(message.label())).when_some(self.queue_wait_note(message), |d, note| d.child(div().id("queue-wait").role(Role::Label).aria_label(note).text_color(content(0.45)).child(note))).when_some(message.error.clone(), |d, error| d.child(div().id("queue-error").role(Role::Alert).text_color(gpui::rgb(0xf87171)).child(error))))
-                            .when(Kind::from_id(&self.summary.provider).can_steer() && !self.is_remote(), |d| d.child(queue_button("queue-steer", "Steer queued message", "queue-steer").w_auto().px_2().gap(px(6.)).opacity(if sending { 0.4 } else { 1. }).child("Steer").on_click(cx.listener(move |this, _, _, cx| {
-                                if !sending && let Some(message) = this.follow_ups.state.messages.iter_mut().find(|m| m.id == steer) {
-                                    if !message.can_steer() && this.busy { return; }
-                                    message.steer = true;
-                                    // The click is the person sending it.
-                                    message.attended = true;
-                                    message.error = None;
-                                    this.follow_ups.requested = Some(steer.clone());
-                                    this.save_follow_ups(cx);
-                                }
-                            }))))
+                            .when(self.queue_steers(), |d| d.child(queue_button("queue-steer", "Steer queued message", "queue-steer").w_auto().px_2().gap(px(6.)).opacity(if sending { 0.4 } else { 1. }).child("Steer").on_click(cx.listener(move |this, _, _, cx| this.steer_queued(&steer, cx)))))
                             .child(queue_button("queue-edit", "Edit queued message", "pencil-edit").opacity(if sending { 0.4 } else { 1. }).on_click(cx.listener(move |this, _, window, cx| { if !sending { this.edit_queued(edit.clone(), window, cx); } })))
-                            .child(queue_button("queue-remove", "Remove queued message", "trash").opacity(if sending { 0.4 } else { 1. }).on_click(cx.listener(move |this, _, _, cx| {
-                                if !sending {
-                                    this.follow_ups.state.messages.retain(|m| m.id != remove);
-                                    this.follow_ups.continuations.retain(|id| id != &remove);
-                                    if this.follow_ups.requested.as_ref() == Some(&remove) { this.follow_ups.requested = this.follow_ups.continuations.front().cloned(); }
-                                    this.save_follow_ups(cx);
-                                }
-                            })))
+                            .child(queue_button("queue-remove", "Remove queued message", "trash").opacity(if sending { 0.4 } else { 1. }).on_click(cx.listener(move |this, _, _, cx| { this.remove_queued(&remove, cx); })))
                     })
                     .map(|row| self.follow_ups.motion.row(&message.id, row, row_width, window))
             }));
@@ -1112,6 +1223,55 @@ mod tests {
             received.try_recv(),
             Err(std::sync::mpsc::TryRecvError::Disconnected)
         ));
+    }
+
+    #[gpui::test]
+    fn a_devices_send_now_steers_once_and_waits_for_the_desktops_editor(cx: &mut TestAppContext) {
+        let window = conversation(cx);
+        let (controls, received) = std::sync::mpsc::channel();
+        window
+            .update(cx, |view, _, cx| {
+                view.busy = true;
+                view.follow_ups.ready = true;
+                view.controls = Some(controls);
+                view.enqueue_follow_up("later".into(), None, cx);
+                view.enqueue_follow_up("plan it".into(), Some("plan".into()), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let item = window
+            .update(cx, |view, _, _| view.mobile_queue().items)
+            .unwrap();
+        assert!(item[0].can_send);
+        assert!(!item[1].can_send, "a mode cannot steer a running turn");
+        assert_eq!(item[1].mode.as_deref(), Some("plan"));
+        let (id, version) = (item[0].id.clone(), item[0].version.clone());
+        window
+            .update(cx, |view, window, cx| {
+                view.edit_queued(id.clone(), window, cx);
+                let refused = view.mobile_queue_action(&id, &version, queue::Action::Send, cx);
+                assert_eq!(refused, queue::Outcome::Unavailable);
+                view.finish_queue_edit(false, window, cx);
+                let sent = view.mobile_queue_action(&id, &version, queue::Action::Send, cx);
+                assert_eq!(sent, queue::Outcome::Done);
+                // A second tap before the save lands asks for the same message again.
+                view.mobile_queue_action(&id, &version, queue::Action::Send, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                view.pump_follow_ups(cx);
+                let again = view.mobile_queue_action(&id, &version, queue::Action::Send, cx);
+                assert_eq!(again, queue::Outcome::AlreadySent);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let Decision::Steer(steered) = received.try_recv().unwrap().decision else {
+            panic!("expected the message to steer")
+        };
+        assert_eq!(steered.text, "later");
+        assert!(received.try_recv().is_err(), "it is sent once");
     }
 
     #[gpui::test]

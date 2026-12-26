@@ -1408,6 +1408,19 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
     return frame;
   },
   "conversation.send": (p, { world }) => world.send(p.conversationId, p.text, p.wake),
+  // The mock holds no queue: every message a device names has left it.
+  "conversation.waitingEdit": (p, { world }) => {
+    world.session(p.conversationId);
+    return { sessionId: p.conversationId, outcome: "gone" };
+  },
+  "conversation.waitingRemove": (p, { world }) => {
+    world.session(p.conversationId);
+    return { sessionId: p.conversationId, outcome: "gone" };
+  },
+  "conversation.waitingSend": (p, { world }) => {
+    world.session(p.conversationId);
+    return { sessionId: p.conversationId, outcome: "gone" };
+  },
 
   "commands.list": (p, ctx) => {
     if (p.projectId !== undefined) folderProject(ctx, p.projectId);
