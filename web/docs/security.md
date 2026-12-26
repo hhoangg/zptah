@@ -373,10 +373,10 @@ undone and asks nothing at the desktop (gap G11); the passkey ticket now takes t
   (`mono.reset.ticket`, `mono.reset.ticket.consumed`); which of the two it was is in the desktop's log. As for every ticket here, the passkey
   assertion proves the user is present and the ticket carries the action: one assertion may mint more than one ticket within its 60 seconds.
 - **Fails closed.** A missing, rejected or unverifiable ticket is `fresh_required`, audited as `mono_delete_ticket_refused`, and nothing is deleted. The
-  device is looked up and authorised again after the check, and once more by the app right before it deletes, because the call may have waited in the
-  app's queue: a device revoked, lowered or narrowed by then is refused with that reason, and any other change of its permission or selection is
-  `fresh_required`. The host then marks the call (`ticketVerified`, dropped from anything a device sends) and
-  the app refuses a delete without that mark, or one whose caller was already told the desktop did not answer. A ticket is spent once the server
+  device is looked up and authorised again after the check. The host then marks the call (`ticketVerified`, dropped from anything a device sends) and
+  the app refuses a delete without that mark, or one whose caller was already told the desktop did not answer. Because the call may have waited in the
+  app's queue, the app looks the device up and authorises it once more right before it deletes: a device revoked, lowered or narrowed by then is
+  refused with that reason, and any other change of its permission or selection is `fresh_required`. A ticket is spent once the server
   accepts it, also when the delete is then refused (the Mono is being reset or is gone, the device was lowered meanwhile): trying again needs a new one.
 - **What is deleted.** Exactly what Delete in the desktop's own menu deletes (one shared function): the Mono leaves the list with its settings and its
   waiting messages, its running chat turn and habit runs stop, its habits no longer run, its commands waiting from the Chief fail, and its browser data
@@ -386,9 +386,11 @@ undone and asks nothing at the desktop (gap G11); the passkey ticket now takes t
   Monos and cannot be deleted.
 - **The user is told.** The desktop shows a "Remote delete" banner naming the device and the Mono, and `mobile-audit.jsonl`
   has the call and, once the Mono is gone, `mono_deleted` with the detail `mono=<id>`.
-- **Clients read the list after any error.** A finished delete is answered as done even if the device was revoked meanwhile, but an answer can still be
-  lost (the desktop took longer than 20 seconds, the connection dropped). An error therefore does not prove that the Mono is still there: read the Mono
-  list (`workspace.list`) before showing a failure or trying again.
+- **An error does not prove that the Mono is still there.** The answer to a finished delete can be lost: the desktop took longer than 20 seconds, the
+  connection dropped, or the device was revoked just then (the host does not turn a finished delete into an error, but a revoke normally closes the
+  connection first). After any error, ask `mono.profile` for that Mono before showing a failure or trying again: it reads the live list and answers
+  `Mono is no longer available` once the Mono is gone. `workspace.list` can still show a deleted Mono for a moment, because its catalog is rebuilt after
+  the delete. A revoked device can read neither.
 
 ### Mono browser setup
 
