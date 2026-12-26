@@ -491,7 +491,10 @@ pub const METHODS: &[Entry] = &[
     app("mono.profile", Class::Read),
     app("mono.update", Class::Control),
     app("mono.reset", Class::Control),
-    app("mono.delete", Class::Denied),
+    // Takes the Mono off the roster for good, exactly as the desktop's own Delete does. A web device
+    // with Control and a fresh passkey ticket bound to this Mono and this action: see
+    // `Access::WebPasskey` (and host.rs, which checks the ticket).
+    app("mono.delete", Class::Control),
     app("mono.create", Class::Control),
     app("mono.file", Class::Read),
     // A Mono's task board (`mono::board`): reading is a read; marking done, reopening,
@@ -600,6 +603,9 @@ pub enum Access {
     /// (`confirmFullAccess`) and a passkey ticket the host verifies before the app sees the call.
     /// Phones never get it: they have no passkey.
     MonoFullAccess,
+    /// A web device with Control, and a passkey ticket the host verifies for every such call before
+    /// the app sees it (`mono.delete`). Phones never get it: they have no passkey.
+    WebPasskey,
     /// Answered `unsupported` on the web transport.
     UnsupportedWeb,
 }
@@ -665,6 +671,7 @@ pub fn classify(method: &str, params: &Value) -> Option<Access> {
                 Access::MonoFullAccess
             }
             "session.configure" if full_access(params) => Access::DeniedForRemote,
+            "mono.delete" => Access::WebPasskey,
             "cloud.moveToCloud" | "cloud.moveToLocal" | "cloud.cancelMove" => {
                 Access::ControlWith(vec![Toggle::RemoteCloudStart, Toggle::RemoteGitPush])
             }
@@ -1042,6 +1049,12 @@ pub fn authorize_full(
         }
         Access::DeniedForRemote => return Err(Denial::new(Code::Forbidden)),
         Access::MonoFullAccess => mono_full_access_allowed(device, params)?,
+        Access::WebPasskey => {
+            if !web {
+                return Err(Denial::new(Code::Forbidden));
+            }
+            require_control(device)?;
+        }
         Access::UnsupportedWeb => {
             if web {
                 return Err(Denial::new(Code::Unsupported));
@@ -1255,6 +1268,10 @@ pub fn device_capabilities(flags: &PolicyFlags, device: &Device) -> Vec<String> 
         if device.permission == Permission::Control && !hidden("monoReset") {
             list.push("monoReset".to_owned());
         }
+        // Deleting a Mono: the same, with a ticket of its own.
+        if device.permission == Permission::Control && !hidden("monoDelete") {
+            list.push("monoDelete".to_owned());
+        }
         // A Mono's browser settings: a Control device may read them and lower them (the remote
         // kill-switch) and raise them (each raise needs a fresh passkey ticket). Full access on a
         // Mono's chat is the same: a passkey ticket and the warning confirmed, no desktop opt-in.
@@ -1437,9 +1454,8 @@ mod tests {
                 Access::DeniedForRemote
             );
         }
-        for method in ["mono.saveFile", "mono.delete"] {
-            assert_eq!(c(method, json!({})), Access::DeniedForWeb);
-        }
+        assert_eq!(c("mono.saveFile", json!({})), Access::DeniedForWeb);
+        assert_eq!(c("mono.delete", json!({})), Access::WebPasskey);
         assert_eq!(c("mono.reset", json!({})), Access::Control);
         assert_eq!(c("mono.emoji", json!({})), Access::Read);
         // A plain read stays a read; a write through mono.file is a save.
@@ -1718,6 +1734,8 @@ mod tests {
                 | "cloud.moveToCloud"
                 | "cloud.moveToLocal"
                 | "cloud.cancelMove" => continue,
+                // Needs a passkey, which a phone does not have.
+                "mono.delete" => continue,
                 // A shell is for browsers only: see the terminal tests.
                 _ if entry.class == Class::Terminal => continue,
                 _ => json!({}),
@@ -1729,7 +1747,10 @@ mod tests {
                 entry.name
             );
         }
-        assert_eq!(call(&phone, "mono.delete", json!({}), &off), None);
+        assert_eq!(
+            call(&phone, "mono.delete", json!({}), &off),
+            Some(Code::Forbidden)
+        );
         for action in ["sync", "pr"] {
             assert_eq!(
                 call(&phone, "project.gitAction", json!({"action": action}), &off),
@@ -1859,6 +1880,13 @@ mod tests {
                     Access::DeniedForRemote => Some(Code::Forbidden),
                     // Never with these empty params; covered by its own test.
                     Access::MonoFullAccess => unreachable!("{} with empty params", entry.name),
+                    Access::WebPasskey => {
+                        if web {
+                            read.then_some(Code::ReadOnly)
+                        } else {
+                            Some(Code::Forbidden)
+                        }
+                    }
                     Access::UnsupportedWeb => web.then_some(Code::Unsupported),
                     // Read-only first, then the toggle, which is off here.
                     Access::Terminal => Some(if !web {
@@ -1926,9 +1954,10 @@ mod tests {
     fn web_cannot_write_monos_and_git_push_needs_the_toggle() {
         let off = OFF;
         let web = ctx(DeviceKind::Web, Permission::Control);
-        for method in ["mono.saveFile", "mono.delete"] {
-            assert_eq!(call(&web, method, json!({}), &ON), Some(Code::Forbidden));
-        }
+        assert_eq!(
+            call(&web, "mono.saveFile", json!({}), &ON),
+            Some(Code::Forbidden)
+        );
         // A web Control device may reset a Mono (host.rs adds the passkey ticket check).
         assert_eq!(call(&web, "mono.reset", json!({}), &ON), None);
         let web_reader = ctx(DeviceKind::Web, Permission::Read);
@@ -1938,6 +1967,34 @@ mod tests {
         );
         let phone_control = ctx(DeviceKind::Phone, Permission::Control);
         assert_eq!(call(&phone_control, "mono.reset", json!({}), &ON), None);
+        // Deleting one: the same for a web device, and never for a device without a passkey.
+        assert_eq!(call(&web, "mono.delete", json!({}), &off), None);
+        assert_eq!(
+            call(&web_reader, "mono.delete", json!({}), &ON),
+            Some(Code::ReadOnly)
+        );
+        for permission in [Permission::Read, Permission::Control] {
+            assert_eq!(
+                call(
+                    &ctx(DeviceKind::Phone, permission),
+                    "mono.delete",
+                    json!({"ticket": "t", "ticketVerified": true}),
+                    &ON
+                ),
+                Some(Code::Forbidden)
+            );
+        }
+        // Only a Mono of the device's selection.
+        let mut narrowed = ctx(DeviceKind::Web, Permission::Control);
+        narrowed.monos = Some(vec!["m1".into()]);
+        assert_eq!(
+            call(&narrowed, "mono.delete", json!({"monoId": "m1"}), &ON),
+            None
+        );
+        assert_eq!(
+            call(&narrowed, "mono.delete", json!({"monoId": "m2"}), &ON),
+            Some(Code::NotSelected)
+        );
         let pushes = [
             json!({"action": "sync"}),
             json!({"action": "pr"}),
@@ -2620,7 +2677,7 @@ mod tests {
         assert_eq!(
             code(authorize_full(
                 &control,
-                "mono.delete",
+                "mono.saveFile",
                 &json!({}),
                 &PolicyFlags::default(),
                 false,
@@ -2811,7 +2868,8 @@ mod tests {
     }
 
     #[test]
-    fn mono_reset_is_advertised_to_control_web_devices_only_and_emoji_to_every_web_device() {
+    fn mono_reset_and_delete_are_advertised_to_control_web_devices_only_and_emoji_to_every_web_device(
+    ) {
         let row = |kind, permission| Device {
             id: "caps-test-device".into(),
             name: "Laptop".into(),
@@ -2843,6 +2901,8 @@ mod tests {
         assert!(has(&web_control, "monoReset") && has(&web_control, "monoEmoji"));
         assert!(!has(&web_read, "monoReset") && has(&web_read, "monoEmoji"));
         assert!(!has(&phone, "monoReset") && !has(&phone, "monoEmoji"));
+        assert!(has(&web_control, "monoDelete"));
+        assert!(!has(&web_read, "monoDelete") && !has(&phone, "monoDelete"));
         assert!(has(&web_control, "visualControls") && has(&web_read, "visualControls"));
         assert!(!has(&phone, "visualControls"));
         // Answering a pending device is offered to every web device, never to a phone.

@@ -77,7 +77,7 @@ describe("every method of methods.json is served", () => {
   it("denied and unsupportedWeb methods are present in the list and answered with the documented codes", () => {
     const denied = names.filter((n) => METHODS[n].class === "denied");
     const unsupported = names.filter((n) => METHODS[n].class === "unsupportedWeb");
-    expect(denied).toEqual(expect.arrayContaining(["mono.saveFile", "mono.delete", "device.enroll"]));
+    expect(denied).toEqual(expect.arrayContaining(["mono.saveFile", "device.enroll"]));
     expect(unsupported).toEqual(expect.arrayContaining(["project.fileHighlight", "device.push"]));
   });
 
@@ -252,6 +252,18 @@ describe("Mono emoji and reset", () => {
     expect((await s.client.request("mono.reset", { monoId: "mono-example", ticket: "t", deleteFiles: false })).ok).toBe(true);
     const read = await setup({ permission: "read" });
     expect(await read.client.request("mono.reset", { monoId: "mono-example", ticket: "t" })).toMatchObject({ ok: false, code: "read_only" });
+  });
+
+  it("mono.delete needs a ticket, Control and the monoDelete capability", async () => {
+    const s = await setup();
+    expect(s.client.state?.capabilities).toContain("monoDelete");
+    expect(await s.client.request("mono.delete", { monoId: "mono-example" })).toMatchObject({ ok: false, code: "fresh_required" });
+    expect((await s.client.request("mono.delete", { monoId: "mono-example", ticket: "t" })).ok).toBe(true);
+    const read = await setup({ permission: "read" });
+    expect(read.client.state?.capabilities).not.toContain("monoDelete");
+    expect(await read.client.request("mono.delete", { monoId: "mono-example", ticket: "t" })).toMatchObject({ ok: false, code: "read_only" });
+    const old = await setup({ desktop: { capabilities: ["cloud", "monoReset"] } });
+    expect((await old.client.request("mono.delete", { monoId: "mono-example", ticket: "t" })).ok).toBe(false);
   });
 
   it("the fixture Mono conversation carries emoji picks at correct UTF-16 offsets with a stripped text", async () => {

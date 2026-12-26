@@ -716,8 +716,8 @@ enum Locked {
     /// the device row and the name of the project the call names, if the
     /// published catalog has it.
     Terminal(Box<Device>, Option<String>),
-    /// `mono.reset` of a web device: forwarded to the app once the server has
-    /// accepted its passkey ticket (checked with no lock held).
+    /// `mono.reset` or `mono.delete` of a web device: forwarded to the app once
+    /// the server has accepted its passkey ticket (checked with no lock held).
     MonoReset(Box<Device>),
     /// `device.confirm` or `device.deny` of a web device: answered by the host
     /// once the server has accepted the ticket (checked with no lock held).
@@ -733,6 +733,25 @@ enum Locked {
 /// replaces or removes an entry) is bound to in place of a Mono id: the vault is the whole app's,
 /// not one Mono's.
 pub const VAULT_TICKET_SCOPE: &str = "vault";
+
+/// What a `mono.delete` ticket is bound to: this and the Mono id, in place of the bare Mono id of a
+/// `mono.reset` ticket. Both kinds are minted and consumed by the server's `mono-reset-ticket`
+/// routes, which compare the binding exactly, so neither is ever accepted for the other. No Mono
+/// id holds a colon, and [`mono_ticket_binding`] refuses a reset that names one like this.
+pub const MONO_DELETE_TICKET_SCOPE: &str = "delete:";
+
+/// What the ticket of a `mono.reset` or `mono.delete` must be bound to, or `None` when the call
+/// names no Mono a ticket could be for.
+fn mono_ticket_binding(method: &str, mono_id: &str) -> Option<String> {
+    if mono_id.is_empty() || mono_id.starts_with(MONO_DELETE_TICKET_SCOPE) {
+        return None;
+    }
+    match method {
+        "mono.reset" => Some(mono_id.to_owned()),
+        "mono.delete" => Some(format!("{MONO_DELETE_TICKET_SCOPE}{mono_id}")),
+        _ => None,
+    }
+}
 
 /// The vault calls that may carry a passkey ticket.
 fn vault_ticket_method(method: &str) -> bool {
@@ -1452,10 +1471,12 @@ impl MobileHost {
             return Err("Invalid mobile parameters".into());
         }
         // Only the host says a passkey ticket was verified (a browser raise,
-        // Full access on a Mono's chat, revealing or re-pointing a vault entry): a device's
+        // Full access on a Mono's chat, deleting a Mono, revealing or re-pointing a vault entry): a device's
         // own copy of the flag is dropped before anything reads the call.
-        if matches!(method, "mono.browserUpdate" | "session.configure")
-            || vault_ticket_method(method)
+        if matches!(
+            method,
+            "mono.browserUpdate" | "session.configure" | "mono.delete"
+        ) || vault_ticket_method(method)
         {
             if let Some(map) = params.as_object_mut() {
                 map.remove(crate::mono::browser::web_setup::TICKET_VERIFIED);
@@ -1592,7 +1613,7 @@ impl MobileHost {
                 // Answering a pending device is for web devices: a phone is
                 // confirmed on the desktop.
                 "device.confirm" | "device.deny" => return Err(unsupported()),
-                "mono.reset" if via == DeviceKind::Web => {
+                "mono.reset" | "mono.delete" if via == DeviceKind::Web => {
                     // Needs a fresh passkey ticket: checked after this block,
                     // with no lock held.
                     break 'locked Locked::MonoReset(Box::new(device));
@@ -1653,8 +1674,17 @@ impl MobileHost {
                 if self.pending.load(Ordering::SeqCst) >= MAX_PENDING {
                     return Err(busy());
                 }
-                self.verify_mono_reset(&device, peer, method, &params)
-                    .await?
+                let context = self
+                    .verify_mono_reset(&device, peer, method, &params)
+                    .await?;
+                // The app deletes nothing without the host's word that a ticket was spent.
+                if method == "mono.delete" {
+                    if let Some(map) = params.as_object_mut() {
+                        map.remove("ticket");
+                        map.insert(policy::TICKET_VERIFIED.into(), json!(true));
+                    }
+                }
+                context
             }
             Locked::MonoBrowser(device) => {
                 request["id"]
@@ -2302,7 +2332,8 @@ impl MobileHost {
         Ok(Value::Null)
     }
 
-    /// The passkey gate of a web `mono.reset`: the ticket must be present and
+    /// The passkey gate of a web `mono.reset` or `mono.delete`: the ticket must be
+    /// present, bound to this Mono and this action ([`mono_ticket_binding`]) and
     /// accepted by the server (off the lock and off the async worker). Every
     /// refusal is audited with a fixed reason, never the ticket. The device is
     /// then looked up and authorised again, since it may have been revoked,
@@ -2323,7 +2354,11 @@ impl MobileHost {
             .collect();
         let refuse = |detail: &str| {
             audit_device(
-                audit::Lifecycle::MonoResetTicketRefused,
+                if method == "mono.delete" {
+                    audit::Lifecycle::MonoDeleteTicketRefused
+                } else {
+                    audit::Lifecycle::MonoResetTicketRefused
+                },
                 device,
                 Some(&format!("{detail} mono={named}")),
             );
@@ -2334,14 +2369,15 @@ impl MobileHost {
             .filter(|ticket| !ticket.is_empty() && ticket.len() <= 4096)
             .ok_or_else(|| refuse("no ticket"))?
             .to_owned();
-        let mono_id = params["monoId"].as_str().unwrap_or_default().to_owned();
+        let binding = mono_ticket_binding(method, params["monoId"].as_str().unwrap_or_default())
+            .ok_or_else(|| refuse("no mono"))?;
         let server_id = device
             .server_device_id
             .clone()
             .ok_or_else(|| refuse(TicketCheck::NoIdentity.reason()))?;
         let host = self.clone();
         let check = tokio::task::spawn_blocking(move || {
-            host.verify_mono_reset_ticket_blocking(&server_id, &ticket, &mono_id)
+            host.verify_mono_reset_ticket_blocking(&server_id, &ticket, &binding)
         })
         .await
         .unwrap_or(TicketCheck::Unreachable);
@@ -6000,6 +6036,199 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(failure.code.as_deref(), Some("read_only"));
+        assert!(events.try_recv().is_err(), "nothing reached the app");
+        std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
+    }
+
+    fn delete_call(params: Value) -> Value {
+        json!({"version":VERSION,"id":"d","method":"mono.delete","params":params})
+    }
+
+    #[tokio::test]
+    async fn a_web_mono_delete_spends_a_ticket_of_its_own_for_that_mono_once() {
+        let (host, events, _phone) = paired();
+        host.set_flags_for_test(true, true);
+        let mut control = web_row("wc", "web-control");
+        control.permission = Permission::Control;
+        host.add_device_for_test(control);
+        host.add_device_for_test(web_row("wr", "web-read"));
+        let log =
+            std::env::temp_dir().join(format!("monoptah-delete-audit-{}", uuid::Uuid::new_v4()));
+        let _turn = audit::test_log(&log);
+        // The server: each ticket is bound to one string and is accepted once for exactly that.
+        let tickets = Arc::new(Mutex::new(HashMap::from([
+            ("fake-reset-m1".to_owned(), "m1".to_owned()),
+            ("fake-delete-m1".to_owned(), "delete:m1".to_owned()),
+            ("fake-delete-m2".to_owned(), "delete:m2".to_owned()),
+        ])));
+        let asked = Arc::new(Mutex::new(0u32));
+        {
+            let (tickets, asked) = (tickets.clone(), asked.clone());
+            host.set_mono_reset_ticket_verifier(move |_, ticket, binding| {
+                *asked.lock().unwrap() += 1;
+                let mut tickets = tickets.lock().unwrap();
+                if tickets.get(&ticket) == Some(&binding) {
+                    tickets.remove(&ticket);
+                    TicketCheck::Accepted
+                } else {
+                    TicketCheck::Rejected
+                }
+            });
+        }
+        let code = |answer: Result<Value, Failure>| answer.unwrap_err().code;
+        let fresh = Some("fresh_required".to_owned());
+        // Refused before any ticket is spent: a read-only device, no ticket, a flag the device
+        // set itself, no Mono, and a command with no id.
+        let answer = host
+            .handle_web(
+                "web-read",
+                delete_call(json!({"monoId": "m1", "ticket": "fake-delete-m1"})),
+            )
+            .await;
+        assert_eq!(code(answer).as_deref(), Some("read_only"));
+        for params in [
+            json!({"monoId": "m1"}),
+            json!({"monoId": "m1", "ticket": ""}),
+            json!({"monoId": "m1", "ticket": 5}),
+            json!({"monoId": "m1", "ticketVerified": true}),
+            json!({"ticket": "fake-delete-m1"}),
+            json!({"monoId": "delete:m1", "ticket": "fake-delete-m1"}),
+        ] {
+            let answer = host.handle_web("web-control", delete_call(params)).await;
+            assert_eq!(code(answer), fresh);
+        }
+        let nameless = json!({"version":VERSION,"method":"mono.delete","params":{"monoId":"m1","ticket":"fake-delete-m1"}});
+        assert_eq!(
+            host.handle_web("web-control", nameless)
+                .await
+                .unwrap_err()
+                .error,
+            "Missing command ID"
+        );
+        // A delete ticket never resets, not even through a made-up Mono id.
+        let answer = host
+            .handle_web(
+                "web-control",
+                reset_call(json!({"monoId": "delete:m1", "ticket": "fake-delete-m1"})),
+            )
+            .await;
+        assert_eq!(code(answer), fresh);
+        assert_eq!(*asked.lock().unwrap(), 0, "no ticket reached the server");
+        // The wrong action or the wrong Mono.
+        for call in [
+            delete_call(json!({"monoId": "m1", "ticket": "fake-reset-m1"})),
+            delete_call(json!({"monoId": "m1", "ticket": "fake-delete-m2"})),
+            reset_call(json!({"monoId": "m1", "ticket": "fake-delete-m1"})),
+        ] {
+            assert_eq!(code(host.handle_web("web-control", call).await), fresh);
+        }
+        assert_eq!(tickets.lock().unwrap().len(), 3, "none was accepted");
+        assert!(events.try_recv().is_err(), "nothing reached the app");
+        // The right one reaches the app as verified, without the ticket.
+        let app = events.clone();
+        let answering = tokio::spawn(async move {
+            let Ok(Event::Request(request)) = app.recv().await else {
+                panic!("expected a request");
+            };
+            assert_eq!(request.method, "mono.delete");
+            assert_eq!(
+                request.params,
+                json!({"monoId": "m1", "ticketVerified": true})
+            );
+            request.reply(Ok(Value::Null));
+        });
+        let good = delete_call(json!({"monoId": "m1", "ticket": "fake-delete-m1"}));
+        assert_eq!(
+            host.handle_web("web-control", good.clone()).await.unwrap(),
+            Value::Null
+        );
+        answering.await.unwrap();
+        // And never twice.
+        assert_eq!(code(host.handle_web("web-control", good).await), fresh);
+        assert!(events.try_recv().is_err());
+        let lines = audit::read_recent(&log, 100);
+        let refused = |event: &str, detail: &str| {
+            lines
+                .iter()
+                .any(|line| line["event"] == event && line["detail"] == detail)
+        };
+        for detail in ["no ticket mono=m1", "no mono mono=", "rejected mono=m1"] {
+            assert!(
+                refused("mono_delete_ticket_refused", detail),
+                "{detail}: {lines:?}"
+            );
+        }
+        assert!(refused("mono_reset_ticket_refused", "rejected mono=m1"));
+        assert!(
+            lines.iter().any(|line| line["method"] == "mono.delete"
+                && line["monoId"] == "m1"
+                && line["outcome"] == "ok"),
+            "a delete is recorded: {lines:?}"
+        );
+        assert!(!format!("{lines:?}").contains("fake-"), "no ticket is kept");
+        drop(_turn);
+        let _ = std::fs::remove_dir_all(&log);
+        std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_web_mono_delete_fails_closed_and_is_decided_again_after_the_ticket_check() {
+        let (host, events, phone) = paired();
+        host.set_flags_for_test(true, true);
+        let mut control = web_row("wc", "web-control");
+        control.permission = Permission::Control;
+        host.add_device_for_test(control);
+        let call = || delete_call(json!({"monoId": "m1", "ticket": "fake-ticket"}));
+        // An unreachable server or a desktop with no identity deletes nothing.
+        for check in [TicketCheck::Unreachable, TicketCheck::NoIdentity] {
+            host.set_mono_reset_ticket_verifier(move |_, _, _| check);
+            let failure = host.handle_web("web-control", call()).await.unwrap_err();
+            assert_eq!(failure.code.as_deref(), Some("fresh_required"), "{check:?}");
+        }
+        // Changed while the server answers: narrowed to other Monos, lowered to read-only, revoked.
+        type Change = fn(&mut Vec<Device>);
+        let changes: [(Change, &str); 3] = [
+            (
+                |devices| {
+                    let row = devices.iter_mut().find(|d| d.id == "wc").unwrap();
+                    row.monos = Some(vec!["m2".into()]);
+                },
+                "not_selected",
+            ),
+            (
+                |devices| {
+                    let row = devices.iter_mut().find(|d| d.id == "wc").unwrap();
+                    row.monos = None;
+                    row.permission = Permission::Read;
+                },
+                "read_only",
+            ),
+            (|devices| devices.retain(|d| d.id != "wc"), "revoked"),
+        ];
+        for (change, code) in changes {
+            for device in &mut host.inner.lock().unwrap().config.devices {
+                if device.id == "wc" {
+                    device.permission = Permission::Control;
+                    device.monos = None;
+                }
+            }
+            let changed = host.clone();
+            host.set_mono_reset_ticket_verifier(move |_, _, _| {
+                change(&mut changed.inner.lock().unwrap().config.devices);
+                TicketCheck::Accepted
+            });
+            let failure = host.handle_web("web-control", call()).await.unwrap_err();
+            assert_eq!(failure.code.as_deref(), Some(code));
+        }
+        // A phone has no passkey: it is refused with or without a ticket.
+        host.set_mono_reset_ticket_verifier(|_, _, _| panic!("a phone spends no ticket"));
+        for params in [
+            json!({"monoId": "m1"}),
+            json!({"monoId": "m1", "ticket": "fake-ticket", "ticketVerified": true}),
+        ] {
+            let error = host.handle(&phone, delete_call(params)).await.unwrap_err();
+            assert_eq!(error, policy::Code::Forbidden.message());
+        }
         assert!(events.try_recv().is_err(), "nothing reached the app");
         std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
     }
