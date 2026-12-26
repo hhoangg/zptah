@@ -175,6 +175,7 @@ mod tests {
             detail: "git status --short".into(),
             can_remember,
             can_allow_once: true,
+            risk: monocode_core::approval_risk::Risk::Medium,
         }
     }
 

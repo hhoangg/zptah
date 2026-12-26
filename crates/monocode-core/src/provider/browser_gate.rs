@@ -37,6 +37,7 @@ impl Protocol {
             // "Always allow" would turn a one-off question into a standing permission.
             can_remember: false,
             can_allow_once: true,
+            risk: crate::approval_risk::browser_request(&ask.request),
         };
         self.gate_asks.insert(
             id,

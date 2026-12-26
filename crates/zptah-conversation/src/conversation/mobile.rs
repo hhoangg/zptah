@@ -34,6 +34,8 @@ pub struct MobileApproval {
     pub detail: String,
     /// The label or detail was cut for the device, which then cannot allow it.
     pub truncated: bool,
+    /// Information for the device only.
+    pub risk: monocode_core::approval_risk::Risk,
 }
 
 /// An approval a remote device was shown, kept so its answer finds the
@@ -485,6 +487,7 @@ impl Conversation {
                     label,
                     detail,
                     truncated,
+                    risk: approval.risk,
                 }
             })
             .collect()
@@ -606,6 +609,7 @@ impl Conversation {
                 detail: (*detail).into(),
                 can_remember: true,
                 can_allow_once: true,
+                risk: monocode_core::approval_risk::Risk::Medium,
             })
             .collect();
         receive
@@ -683,13 +687,17 @@ fn question_prompt(request: &Question) -> Value {
                     value
                 })
                 .collect();
-            json!({
+            let mut question = json!({
                 "id": item_id(item, ix),
                 "prompt": item.prompt,
                 "multiSelect": item.multiple,
                 "allowCustom": item.allow_custom,
                 "options": options,
-            })
+            });
+            if !item.header.is_empty() {
+                question["header"] = json!(capped(&item.header, APPROVAL_LABEL_MAX).0);
+            }
+            question
         })
         .collect();
     let mut prompt = json!({
@@ -1362,6 +1370,7 @@ mod question_tests {
             items: vec![
                 QuestionItem {
                     id: "fruit".into(),
+                    header: "Fruit".into(),
                     prompt: "Which fruit?".into(),
                     multiple: false,
                     allow_custom: true,
@@ -1380,6 +1389,7 @@ mod question_tests {
                 },
                 QuestionItem {
                     id: String::new(),
+                    header: String::new(),
                     prompt: "Toppings?".into(),
                     multiple: true,
                     allow_custom: false,
@@ -1404,6 +1414,16 @@ mod question_tests {
         assert_eq!(prompt["autoResolveAt"], 1_000);
         assert!(prompt.get("title").is_none());
         let fruit = &prompt["questions"][0];
+        assert_eq!(fruit["header"], "Fruit");
+        assert!(prompt["questions"][1].get("header").is_none());
+        let mut long = question();
+        long.items[0].header = "h".repeat(10_000);
+        let header = question_prompt(&long)["questions"][0]["header"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count();
+        assert!(header <= APPROVAL_LABEL_MAX + 1, "{header}");
         assert_eq!(fruit["multiSelect"], false);
         assert_eq!(fruit["allowCustom"], true);
         assert_eq!(

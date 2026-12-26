@@ -34,6 +34,8 @@ impl Protocol {
             detail: String::new(),
             can_remember: false,
             can_allow_once: true,
+            // An MCP server's own request: nothing to judge.
+            risk: crate::approval_risk::Risk::High,
         }));
         Ok(())
     }

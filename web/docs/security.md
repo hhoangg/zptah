@@ -395,6 +395,25 @@ read and change the browser under these rules, decided on the desktop by compari
   could not read on a checkout page. The card is listed with `answerable: false` and a `readOnlyReason`; an
   Allow is refused with `needs_desktop` and the card stays open on the computer. Limit: an ordinary agent
   tool call (`session.answerApproval`) that happens to spend money is not recognised as a payment.
+- **Risk level** (`risk` on approvals and browser cards: `low`, `medium`, `high`, `payment`). Information
+  for the device's own screens and notifications; the desktop never reads it back and it widens nothing:
+  who may allow what is decided as above, whatever the level. A missing or unknown value is read as `high`.
+  The desktop takes it from structured data (tool name, paths, the parsed command; for browser cards the
+  typed facts), never from text the agent wrote about itself, and picks `high` for what it can not judge
+  (`crates/monocode-core/src/approval_risk.rs`). `low` is an edit of a source file or a document, told by its extension, inside the working directory, with
+  no dot-file, dot-folder or `node_modules` in its path. `medium` is a command on a short list
+  (reads, tests, builds, lint, read-only `gh` and Git, a plain commit), a read inside the directory, or an
+  edit of any other file there, such as one that decides what a later command runs (`package.json`,
+  `build.rs`, lock files, scripts and the like). `high` covers agent instructions, hooks, CI, IDE tasks and
+  credentials, anything outside the directory (links and `..` followed), every edit when the directory is
+  the home folder, a filesystem root or a folder of settings (`/etc`, `~/.config`, `~/Library`), an ACP
+  tool call with an argument that is not understood, and every command not on the list: there is no shell parser, so
+  quotes, expansions, patterns and redirects are `high` apart from a few exact forms. `payment` is a
+  browser payment, bank, wallet or crypto step. Limits: a `medium` command still runs the project's own
+  code (tests, build scripts, commit hooks), an ordinary source file runs too once the project is built,
+  `rg` and the Grep tool can match lines of a credential file that Git does not ignore,
+  and paths are resolved when the request arrives, so a shell that changed folder in an earlier command is
+  not seen. A level describes a request; it is not a reason to approve one without asking.
 - **Passwords and codes**: typing into a password, one-time code or recovery code field stays refused, except a value taken
   from the Vault below with `browser_fill_secret`: only into a password or one-time code field, at once on the entry's own
   site and after the owner's approval on the computer anywhere else, without the Mono seeing the value (PR #323, replacing the earlier per-Mono password site list, which is removed).
