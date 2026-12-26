@@ -49,12 +49,14 @@ export function GitStatusView({ projectId }: { projectId: string }) {
         <Row label="Branch" title={status.branch}>
           <span className="inline-flex items-start gap-2">
             <Icon name="branch" size={16} className="mt-0.5 shrink-0" />
-            {status.branch}
+            {status.detached ? `Detached HEAD at ${status.branch}` : status.branch}
           </span>
         </Row>
         <Row label="Default branch" title={status.defaultBranch}>{status.defaultBranch}</Row>
         {status.remoteName ? <Row label="Remote">{status.remoteName}</Row> : null}
-        <Row label="Upstream">{status.remote ? (status.upstream ? "Tracking a remote branch" : "Not published") : "No remote"}</Row>
+        <Row label="Upstream">
+          {status.detached ? "No branch checked out" : status.remote ? (status.upstream ? "Tracking a remote branch" : "Not published") : "No remote"}
+        </Row>
         <Row label="Ahead / behind">
           {status.ahead} ahead, {status.behind} behind
         </Row>

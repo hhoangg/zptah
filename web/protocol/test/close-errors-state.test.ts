@@ -79,6 +79,8 @@ describe("error codes", () => {
         "fresh_required",
         "reauth_required",
         "reauth_failed",
+        "repository_changed",
+        "commit_already_made",
       ].sort(),
     );
   });
