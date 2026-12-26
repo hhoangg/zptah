@@ -1772,7 +1772,10 @@ impl MobileHost {
                 .lock()
                 .is_ok_and(|inner| find_device(&inner, via, peer).is_ok()),
         };
-        if !admitted {
+        // A finished delete is told as it ended, also to a device revoked meanwhile: the answer
+        // carries no data, and "failed" would be wrong about something that cannot be undone.
+        let deleted = method == "mono.delete" && response.is_ok();
+        if !admitted && !deleted {
             return Err(revoked("Device revoked"));
         }
         response
@@ -3224,6 +3227,34 @@ impl MobileHost {
         Ok(())
     }
 
+    /// Decides a call again right before the app does something that cannot be undone: the request
+    /// carries the device as it was when the host forwarded it, and it may have waited in the app's
+    /// queue since. The stored device is looked up now and authorised with the same policy. One
+    /// that still may, but whose permission or selection is not what it was, must confirm again.
+    /// Answers the device as stored, for the audit line and the notice.
+    pub fn authorize_again(
+        &self,
+        seen: &DeviceContext,
+        method: &str,
+        params: &Value,
+    ) -> Result<Device, Failure> {
+        let inner = self.inner.lock().map_err(unavailable)?;
+        check_enabled(&inner, seen.kind)?;
+        let device = inner
+            .config
+            .devices
+            .iter()
+            .find(|device| device.id == seen.id && device.kind == seen.kind)
+            .cloned()
+            .ok_or_else(|| revoked("Device revoked or not paired"))?;
+        let now = device_context(&device);
+        policy::authorize(&now, method, params).map_err(Failure::from)?;
+        if now != *seen {
+            return Err(policy::Code::FreshRequired.failure());
+        }
+        Ok(device)
+    }
+
     /// Adds a Mono the device just created to its Mono selection, so the device
     /// can open and edit it. A device that sees every Mono (`None`) already can.
     /// Its watches are left alone: only an addition changed.
@@ -3816,15 +3847,15 @@ impl MobileHost {
     }
 
     /// Sets the saved flags in memory only, so a running client keeps running.
-    #[cfg(test)]
-    pub(super) fn set_flags_for_test(&self, enabled: bool, web_enabled: bool) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_flags_for_test(&self, enabled: bool, web_enabled: bool) {
         let mut inner = self.inner.lock().unwrap();
         inner.config.enabled = enabled;
         inner.config.web_enabled = web_enabled;
     }
 
-    #[cfg(test)]
-    pub(super) fn add_device_for_test(&self, device: Device) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn add_device_for_test(&self, device: Device) {
         let mut inner = self.inner.lock().unwrap();
         inner.config.devices.push(device);
     }
@@ -6230,6 +6261,68 @@ mod tests {
             assert_eq!(error, policy::Code::Forbidden.message());
         }
         assert!(events.try_recv().is_err(), "nothing reached the app");
+        std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
+    }
+
+    /// The device is revoked after the app deleted the Mono and before it answered: the caller and
+    /// the audit log hear what happened. Every other outcome still ends as `revoked`.
+    #[tokio::test]
+    async fn a_finished_mono_delete_is_told_even_to_a_device_revoked_meanwhile() {
+        let (host, events, _phone) = paired();
+        host.set_flags_for_test(true, true);
+        let log =
+            std::env::temp_dir().join(format!("monoptah-delete-late-{}", uuid::Uuid::new_v4()));
+        let _turn = audit::test_log(&log);
+        host.set_mono_reset_ticket_verifier(|_, _, _| TicketCheck::Accepted);
+        for (call, answer, expected) in [
+            (
+                delete_call(json!({"monoId": "m1", "ticket": "fake-ticket"})),
+                Ok(Value::Null),
+                None,
+            ),
+            (
+                delete_call(json!({"monoId": "m1", "ticket": "fake-ticket"})),
+                Err(Failure::from("Mono is no longer available")),
+                Some("revoked"),
+            ),
+            (
+                reset_call(json!({"monoId": "m1", "ticket": "fake-ticket"})),
+                Ok(Value::Null),
+                Some("revoked"),
+            ),
+        ] {
+            let mut control = web_row("wc", "web-control");
+            control.permission = Permission::Control;
+            host.add_device_for_test(control);
+            let (app, revoker) = (events.clone(), host.clone());
+            let answering = tokio::spawn(async move {
+                let Ok(Event::Request(request)) = app.recv().await else {
+                    panic!("expected a request");
+                };
+                revoker
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .config
+                    .devices
+                    .retain(|device| device.id != "wc");
+                request.reply(answer);
+            });
+            let told = host.handle_web("web-control", call).await;
+            answering.await.unwrap();
+            assert_eq!(
+                told.err().map(|failure| failure.code.unwrap_or_default()),
+                expected.map(str::to_owned)
+            );
+        }
+        let outcomes: Vec<_> = audit::read_recent(&log, 100)
+            .into_iter()
+            .filter(|line| line["method"] == "mono.delete")
+            .map(|line| line["outcome"].clone())
+            .collect();
+        assert_eq!(outcomes, ["denied:revoked", "ok"], "newest first");
+        drop(_turn);
+        let _ = std::fs::remove_dir_all(&log);
         std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
     }
 
