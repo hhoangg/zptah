@@ -4,7 +4,8 @@
 //! token lacks. The Messages API does accept it and reports the subscription
 //! windows in `anthropic-ratelimit-unified-*` headers, so a manual refresh
 //! sends one tiny message and reads them. That spends a little quota, so it
-//! runs only when the user asks; every other refresh returns the last reading.
+//! runs only when the user asks (the refresh button, or Refresh on a paired
+//! device with Control); every other refresh returns the last reading.
 use super::{now_ms, FetchError, Snapshot, Window};
 use crate::{accounts::Profile, provider::Kind};
 use std::{path::Path, time::Duration};

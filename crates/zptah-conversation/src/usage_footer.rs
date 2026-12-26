@@ -214,7 +214,8 @@ impl UsageFooter {
             cx.notify();
         }
     }
-    /// The refresh button: the only caller allowed to run the setup-token check.
+    /// The refresh button. Only it and Refresh on a paired device (`Accounts::refresh_manual`) may
+    /// run the setup-token check.
     fn refresh_manual(&mut self, cx: &mut Context<Self>) {
         if let Some(center) = crate::accounts::get(cx) {
             let key = self.key.clone();

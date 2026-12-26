@@ -294,7 +294,7 @@ Permission: R = read-only device allowed; C = control device only; T = class `te
 | `conversation.read` | F-32, fallback poll | read | R | MVP | |
 | `conversation.older` | F-32 | read | R | MVP | |
 | `models.list` | F-51, F-52, F-56, F-57 | read | R | MVP | Reply must drop `full-access` from `runtimeModes` for every remote device. |
-| `accounts.usage` | F-54 | read (cached usage); `refresh` is control | R without `refresh`, C with `refresh` | P1 | |
+| `accounts.usage` | F-54 | read (cached usage); `refresh` is control | R without `refresh`, C with `refresh` | P1 | `refresh: true` does what the desktop's refresh button does, for every account of the provider. For a Claude setup-token account that sends one tiny message, which spends a little quota: at most once a minute per account, shared with the desktop's button; within the minute the last reading is answered. It answers within about 17 s; an account still being checked then has `stale: true` (also set when the last check failed) and its new reading is in the next call without `refresh`, which never spends quota. Clients must send `refresh: true` only when the user presses Refresh. |
 | `session.configure` | F-51..F-53 | mutate | C | MVP | Rejects `runtimeMode: "full-access"` from every remote device, except on a Mono's chat from a Control web device with `confirmFullAccess` and a passkey ticket. |
 | `project.changes` | F-64, F-68 | read | R | P1 | Diff content subject to the deny-list. |
 | `project.worktrees` | F-19 | read | R | P1 | |
