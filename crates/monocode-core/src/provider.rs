@@ -3802,9 +3802,12 @@ mod tests {
     fn approvals_carry_the_risk_of_what_they_ask() {
         // A folder that exists on every platform.
         let dir = tempfile::tempdir().unwrap();
+        // The temporary folder's own name starts with a dot, as no project's does.
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
         let at = |kind| {
             let mut protocol = protocol(kind);
-            protocol.request.cwd = dir.path().into();
+            protocol.request.cwd = project.clone();
             protocol
         };
         let mut out = Vec::new();

@@ -4,9 +4,11 @@
 //! The level comes from structured data (the tool's name, its paths, the parsed command), never
 //! from text the agent wrote about itself. What can not be judged is [`Risk::High`].
 //!
-//! * [`Risk::Low`]: editing an ordinary file inside the working directory.
+//! * [`Risk::Low`]: editing a source file or a document, told by its extension, inside the
+//!   working directory, with no dot-file, dot-folder or `node_modules` in its path.
 //! * [`Risk::Medium`]: a command on the short list (see the `command` module), reading inside
-//!   the working directory, or editing a file that decides what a later command runs.
+//!   the working directory, or editing any other file there, such as one that decides what a
+//!   later command runs.
 //! * [`Risk::High`]: agent instructions, hooks, CI, IDE tasks and credentials, anything outside
 //!   the working directory, every edit when that is the home folder or a filesystem root, and
 //!   every command that is not on the list.
@@ -77,6 +79,13 @@ fn secret(name: &str) -> bool {
             | ".htpasswd"
             | ".pgpass"
             | ".vault-token"
+            | ".bash_history"
+            | ".claude.json"
+            | ".zsh_history"
+            | "application_default_credentials.json"
+            | "id_ecdsa_sk"
+            | "id_ed25519_sk"
+            | "token.json"
             | ".kube"
             | ".mcp.json"
             | ".netrc"
@@ -107,7 +116,7 @@ fn secret(name: &str) -> bool {
         .trim_start_matches('.')
         .split_once('.')
         .unwrap_or((name.trim_start_matches('.'), ""));
-    if matches!(stem, "credentials" | "secrets")
+    if matches!(stem, "credentials" | "secret" | "secrets")
         && matches!(
             ext,
             "" | "conf" | "env" | "ini" | "json" | "toml" | "txt" | "yaml" | "yml"
@@ -143,6 +152,35 @@ fn control(name: &str) -> bool {
         name,
         ".agent"
             | ".agents"
+            | ".appveyor.yml"
+            | ".cirrus.yml"
+            | ".devcontainer.json"
+            | ".git-hooks"
+            | ".goosehints"
+            | ".hooks"
+            | ".junie"
+            | ".roo"
+            | ".roorules"
+            | ".tekton"
+            | ".bash_login"
+            | ".bash_logout"
+            | ".bash_profile"
+            | ".bashrc"
+            | ".profile"
+            | ".zlogin"
+            | ".zprofile"
+            | ".zshenv"
+            | ".zshrc"
+            | "bashrc"
+            | "zshenv"
+            | "zshrc"
+            | "action.yaml"
+            | "action.yml"
+            | "githooks"
+            | "hermes.md"
+            | "mcp.json"
+            | "qwen.md"
+            | "skill.md"
             | ".aider.conf.yml"
             | ".claude-plugin"
             | ".devin"
@@ -202,79 +240,34 @@ fn control(name: &str) -> bool {
             | "jenkinsfile"
             | "opencode.json"
     ) || name.trim_start_matches('.').starts_with("lefthook")
+        || name.ends_with(".code-workspace")
 }
 
-/// Decides what a later command runs.
+/// A source file that decides what a later command runs. Other files that do are not
+/// [`ordinary`] in the first place.
 fn run_by_a_command(name: &str) -> bool {
     if matches!(
         name,
-        ".babelrc"
-            | ".justfile"
-            | "deno.jsonc"
-            | "nextest.toml"
-            | ".mise.toml"
-            | ".tool-versions"
-            | "bin"
-            | "build.gradle"
-            | "build.gradle.kts"
+        "bin"
             | "build.rs"
-            | "bun.lock"
-            | "cargo.lock"
-            | "cargo.toml"
+            | "conanfile.py"
+            | "conanfile.txt"
+            | "magefile.go"
+            | "package.swift"
             | "cmakelists.txt"
-            | "composer.json"
             | "conftest.py"
-            | "containerfile"
-            | "deno.json"
-            | "gemfile"
-            | "gnumakefile"
-            | "go.mod"
-            | "justfile"
-            | "makefile"
-            | "mise.toml"
             | "noxfile.py"
-            | "package-lock.json"
-            | "package.json"
-            | "pnpm-lock.yaml"
-            | "pnpm-workspace.yaml"
-            | "pom.xml"
-            | "pyproject.toml"
-            | "rakefile"
-            | "rust-toolchain"
-            | "rust-toolchain.toml"
             | "scripts"
-            | "setup.cfg"
             | "setup.py"
-            | "tox.ini"
-            | "yarn.lock"
     ) {
         return true;
     }
     let parts: Vec<&str> = name.split('.').collect();
-    let config = matches!(
+    matches!(
         parts[..],
         [_, .., "config", "cjs" | "cts" | "js" | "mjs" | "mts" | "ts"]
-    );
-    config
-        || name.starts_with(".eslintrc")
-        || name.starts_with(".lintstagedrc")
-        || name.starts_with(".prettierrc")
-        || name.starts_with("dockerfile")
-        || name.starts_with("docker-compose")
-        || name.starts_with("compose.")
-        || name.starts_with("tsconfig")
-        || [
-            ".bash",
-            ".bat",
-            ".cmd",
-            ".dockerfile",
-            ".mk",
-            ".ps1",
-            ".sh",
-            ".zsh",
-        ]
-        .iter()
-        .any(|ext| name.ends_with(ext))
+            | ["gulpfile" | "gruntfile", ..]
+    ) || (name.starts_with("requirements") && name.ends_with(".txt"))
 }
 
 /// A network share: looking it up contacts its server, before anyone has approved anything.
@@ -311,37 +304,88 @@ fn name_level(path: &str) -> Risk {
     let names = names(path);
     // Git hooks kept in a `hooks` folder, and not the hooks of a web app.
     let git_hook = names.windows(2).any(|pair| {
-        pair[0] == "hooks"
-            && matches!(
-                pair[1].as_str(),
-                "applypatch-msg"
-                    | "commit-msg"
-                    | "fsmonitor-watchman"
-                    | "post-applypatch"
-                    | "post-index-change"
-                    | "pre-auto-gc"
-                    | "push-to-checkout"
-                    | "sendemail-validate"
-                    | "post-commit"
-                    | "post-rewrite"
-                    | "pre-applypatch"
-                    | "pre-merge-commit"
-                    | "reference-transaction"
-                    | "post-checkout"
-                    | "post-merge"
-                    | "pre-commit"
-                    | "pre-push"
-                    | "pre-rebase"
-                    | "prepare-commit-msg"
-            )
+        matches!(
+            pair[0]
+                .trim_start_matches('.')
+                .replace(['-', '_'], "")
+                .as_str(),
+            "hooks" | "githooks"
+        ) && matches!(
+            pair[1].as_str(),
+            "applypatch-msg"
+                | "commit-msg"
+                | "fsmonitor-watchman"
+                | "post-applypatch"
+                | "post-index-change"
+                | "pre-auto-gc"
+                | "push-to-checkout"
+                | "sendemail-validate"
+                | "post-commit"
+                | "post-rewrite"
+                | "pre-applypatch"
+                | "pre-merge-commit"
+                | "reference-transaction"
+                | "post-checkout"
+                | "post-merge"
+                | "pre-commit"
+                | "pre-push"
+                | "pre-rebase"
+                | "prepare-commit-msg"
+        )
     });
     if git_hook || holds_secret(path) || names.iter().any(|name| control(name)) {
         Risk::High
-    } else if names.iter().any(|name| run_by_a_command(name)) {
-        Risk::Medium
-    } else {
+    } else if ordinary(&names) {
         Risk::Low
+    } else {
+        Risk::Medium
     }
+}
+
+/// Extensions of documents and of source that runs only once it is built or asked for.
+const ORDINARY: [&str; 50] = [
+    "adoc", "astro", "c", "cc", "cjs", "cpp", "cs", "css", "csv", "cts", "cxx", "dart", "ex",
+    "exs", "go", "graphql", "h", "hh", "hpp", "htm", "html", "ipynb", "java", "js", "jsx", "kt",
+    "less", "lua", "m", "md", "mdx", "mjs", "mm", "mts", "php", "proto", "py", "rb", "rs", "rst",
+    "sass", "scala", "scss", "sql", "svelte", "swift", "ts", "tsx", "txt", "vue",
+];
+
+/// Whether the names of a path are those of a source file or a document. Anything not known
+/// to be one is not, so that a file nobody listed is never `low`.
+fn ordinary(names: &[String]) -> bool {
+    let known = names
+        .last()
+        .and_then(|name| name.rsplit_once('.'))
+        .is_some_and(|(_, ext)| ORDINARY.contains(&ext));
+    known
+        && !names.iter().any(|name| {
+            (name.starts_with('.') && name != "..")
+                || name == "node_modules"
+                || run_by_a_command(name)
+        })
+}
+
+/// A filesystem root, the home folder or above it, or a folder of settings: what is written
+/// there is not kept inside a project. Projects kept deeper in `~/Library`, such as cloud
+/// drives, stay projects.
+fn broad_root(root: &Path, home: Option<&Path>) -> bool {
+    root.parent().is_none()
+        || ["/etc", "/private/etc"]
+            .iter()
+            .any(|settings| root.starts_with(settings))
+        || home.is_some_and(|home| {
+            let library = home.join("Library");
+            home.starts_with(root)
+                || root.starts_with(home.join(".config"))
+                || root.starts_with(library.join("LaunchAgents"))
+                || [
+                    library.join("Application Support"),
+                    library.join("Preferences"),
+                    library,
+                ]
+                .iter()
+                .any(|folder| root == folder)
+        })
 }
 
 impl Scope {
@@ -354,9 +398,7 @@ impl Scope {
             (secret(name) || control(name))
                 && parts.get(at + 1).is_none_or(|next| next != "worktrees")
         });
-        let broad = root.parent().is_none()
-            || home.is_some_and(|home| home.starts_with(&root))
-            || sensitive;
+        let broad = sensitive || broad_root(&root, home.as_deref());
         let raw = cwd.to_path_buf();
         let search_budget = Cell::new(5_000);
         Some(Self {
@@ -477,7 +519,14 @@ impl Scope {
             .any(|part| matches!(part, Component::Normal(n) if n.to_string_lossy().contains(':')));
         match self.below(&target) {
             Some(below) if !self.broad && !stream && !below.is_empty() => {
-                name_level(&self.asked(text)).max(name_level(&self.with_folder(&below)))
+                // Started inside a dependency or a dot-folder, nothing there is `low`.
+                let parts = names(&self.root.to_string_lossy());
+                let hidden = parts.iter().any(|name| name == "node_modules")
+                    || parts.last().is_some_and(|name| name.starts_with('.'));
+                let least = if hidden { Risk::Medium } else { Risk::Low };
+                name_level(&self.asked(text))
+                    .max(name_level(&self.with_folder(&below)))
+                    .max(least)
             }
             _ => Risk::High,
         }
@@ -669,7 +718,7 @@ fn strings(value: &Value) -> Option<Vec<&str>> {
 }
 
 /// The keys of a tool's arguments that name a file or folder.
-const PATH_KEYS: [&str; 14] = [
+const PATH_KEYS: [&str; 16] = [
     "path",
     "paths",
     "file_path",
@@ -684,6 +733,8 @@ const PATH_KEYS: [&str; 14] = [
     "destination",
     "directory",
     "cwd",
+    "abs_path",
+    "absolute_path",
 ];
 
 /// Adds what a tool's arguments name. False when a name is not text.
@@ -704,6 +755,78 @@ fn input_paths<'a>(input: &'a Value, paths: &mut Vec<&'a str>) -> bool {
     })
 }
 
+/// Arguments of an ACP command that are understood, besides paths and folders.
+const RUN_KEYS: [&str; 8] = [
+    "args",
+    "command",
+    "description",
+    "explanation",
+    "is_background",
+    "run_in_background",
+    "timeout",
+    "timeout_ms",
+];
+
+/// Arguments of other ACP tools that are understood, besides paths: text to put in a file or
+/// to look for, and where in it. None of them names a file.
+const TEXT_KEYS: [&str; 30] = [
+    "allow_multiple",
+    "case_sensitive",
+    "content",
+    "contents",
+    "context",
+    "description",
+    "expected_replacements",
+    "explanation",
+    "file_text",
+    "glob",
+    "head_limit",
+    "include",
+    "insert_line",
+    "instruction",
+    "limit",
+    "line",
+    "newString",
+    "newText",
+    "new_str",
+    "new_string",
+    "new_text",
+    "offset",
+    "oldString",
+    "oldText",
+    "old_str",
+    "old_string",
+    "old_text",
+    "pattern",
+    "query",
+    "replace_all",
+];
+
+/// Reads the arguments of an ACP tool, adding the files they name. False when there is one
+/// that is not understood: it may name a file, or change what a command does.
+fn understood<'a>(input: &'a Value, run: bool, paths: &mut Vec<&'a str>) -> bool {
+    let Some(arguments) = input.as_object() else {
+        return input.is_null();
+    };
+    input_paths(input, paths)
+        && arguments.iter().all(|(key, value)| {
+            let key = key.as_str();
+            if value.is_null() || PATH_KEYS.contains(&key) {
+                true
+            } else if run {
+                RUN_KEYS.contains(&key) || WORKING_DIR_KEYS.contains(&key)
+            } else if key == "edits" {
+                value.as_array().is_some_and(|edits| {
+                    edits
+                        .iter()
+                        .all(|edit| edit.is_object() && understood(edit, false, paths))
+                })
+            } else {
+                TEXT_KEYS.contains(&key) && !value.is_object() && !value.is_array()
+            }
+        })
+}
+
 /// An ACP permission request: `kind` is the tool's kind, `tool` the request's tool call, and
 /// `known_input` and `known_display` what was recorded for that call before.
 pub fn acp(
@@ -713,17 +836,33 @@ pub fn acp(
     known_display: Option<&Value>,
     cwd: &Path,
 ) -> Risk {
-    let known: Option<Value> = known_input.and_then(|raw| serde_json::from_str(raw).ok());
+    // Recorded arguments that are not JSON can not be read.
+    let known: Option<Value> = match known_input.filter(|raw| !raw.is_empty()) {
+        None => None,
+        Some(raw) => match serde_json::from_str(raw) {
+            Ok(value) => Some(value),
+            Err(_) => return Risk::High,
+        },
+    };
     let raw = tool.get("rawInput").or_else(|| tool.get("raw_input"));
     let inputs: Vec<&Value> = raw.into_iter().chain(known.as_ref()).collect();
     let mut paths = Vec::new();
-    if !inputs.iter().all(|input| input_paths(input, &mut paths)) {
+    let run = kind == Some("execute");
+    if !inputs
+        .iter()
+        .all(|input| understood(input, run, &mut paths))
+    {
         return Risk::High;
     }
     for source in [Some(tool), known_display].into_iter().flatten() {
         for key in ["locations", "content"] {
             for row in source[key].as_array().into_iter().flatten() {
-                paths.extend(row["path"].as_str());
+                match &row["path"] {
+                    Value::String(path) => paths.push(path),
+                    // A location or a diff that does not say which file.
+                    Value::Null if key == "content" && row["type"] != "diff" => {}
+                    _ => return Risk::High,
+                }
             }
         }
     }
@@ -791,22 +930,24 @@ pub fn acp(
     }
 }
 
+const WORKING_DIR_KEYS: [&str; 8] = [
+    "workdir",
+    "working_dir",
+    "working_directory",
+    "workingDirectory",
+    "cwd",
+    "dir",
+    "dir_path",
+    "directory",
+];
+
 /// The folders a tool's arguments say it runs in; `None` for one that is not text.
 fn working_dirs(input: &Value) -> impl Iterator<Item = Option<&str>> {
-    [
-        "workdir",
-        "working_dir",
-        "working_directory",
-        "workingDirectory",
-        "cwd",
-        "dir",
-        "dir_path",
-        "directory",
-    ]
-    .iter()
-    .filter_map(|key| input.get(*key))
-    .filter(|value| !value.is_null())
-    .map(Value::as_str)
+    WORKING_DIR_KEYS
+        .iter()
+        .filter_map(|key| input.get(*key))
+        .filter(|value| !value.is_null())
+        .map(Value::as_str)
 }
 
 /// An OpenCode permission request. `call` is the recorded arguments of the tool call that asks,

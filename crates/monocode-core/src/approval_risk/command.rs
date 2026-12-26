@@ -204,7 +204,7 @@ fn safe_script(script: &str) -> bool {
     ];
     let refused = [
         "reset", "drop", "deploy", "release", "publish", "push", "clean", "wipe", "destroy",
-        "purge",
+        "purge", "delete", "remove", "migrate", "seed", "upload", "ship",
     ];
     script
         .split([':', '-', '_', '.'])
@@ -265,7 +265,8 @@ impl Scope {
     fn bare_repository(&self, dir: &Path) -> bool {
         dir.ancestors()
             .take_while(|folder| folder.starts_with(&self.root))
-            .any(|folder| folder.join("HEAD").is_file())
+            // Git also takes a `HEAD` that is a link to a branch not there yet.
+            .any(|folder| folder.join("HEAD").symlink_metadata().is_ok())
     }
 
     /// A folder under the one `dir` names, to run commands in.

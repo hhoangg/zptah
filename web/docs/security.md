@@ -400,12 +400,14 @@ read and change the browser under these rules, decided on the desktop by compari
   who may allow what is decided as above, whatever the level. A missing or unknown value is read as `high`.
   The desktop takes it from structured data (tool name, paths, the parsed command; for browser cards the
   typed facts), never from text the agent wrote about itself, and picks `high` for what it can not judge
-  (`crates/monocode-core/src/approval_risk.rs`). `low` is an edit of an ordinary file inside the working directory. `medium` is a command on a short list
+  (`crates/monocode-core/src/approval_risk.rs`). `low` is an edit of a source file or a document, told by its extension, inside the working directory, with
+  no dot-file, dot-folder or `node_modules` in its path. `medium` is a command on a short list
   (reads, tests, builds, lint, read-only `gh` and Git, a plain commit), a read inside the directory, or an
-  edit of a file that decides what a later command runs (`package.json`, `build.rs`, `Makefile`,
-  `Dockerfile`, scripts and the like). `high` covers agent instructions, hooks, CI, IDE tasks and
+  edit of any other file there, such as one that decides what a later command runs (`package.json`,
+  `build.rs`, lock files, scripts and the like). `high` covers agent instructions, hooks, CI, IDE tasks and
   credentials, anything outside the directory (links and `..` followed), every edit when the directory is
-  the home folder or a filesystem root, and every command not on the list: there is no shell parser, so
+  the home folder, a filesystem root or a folder of settings (`/etc`, `~/.config`, `~/Library`), an ACP
+  tool call with an argument that is not understood, and every command not on the list: there is no shell parser, so
   quotes, expansions, patterns and redirects are `high` apart from a few exact forms. `payment` is a
   browser payment, bank, wallet or crypto step. Limits: a `medium` command still runs the project's own
   code (tests, build scripts, commit hooks), an ordinary source file runs too once the project is built,

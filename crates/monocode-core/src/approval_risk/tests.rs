@@ -394,6 +394,7 @@ fn edits_are_judged_by_the_file() {
         "mise.toml",
         "Cargo.toml",
         "web\\package.json",
+        ".env.example",
     ];
     let low = [
         "src/a.rs",
@@ -401,7 +402,6 @@ fn edits_are_judged_by_the_file() {
         "README.md",
         "src/secrets.rs",
         "src/config.ts",
-        ".env.example",
         "docs\\notes.md",
     ];
     for (paths, level) in [
@@ -626,6 +626,170 @@ fn second_reviewer_findings() {
     fs::create_dir_all(&worktree).unwrap();
     let file = worktree.join("a.rs").display().to_string();
     assert_eq!(edit(&worktree, &file), Risk::Low);
+}
+
+/// The examples of the maintainer's review at 034953135.
+#[test]
+fn files_nobody_listed_are_not_low() {
+    let f = fixture();
+    for path in [
+        ".git-hooks/pre-commit",
+        "githooks/pre-commit",
+        ".hooks/pre-push",
+        ".zshrc",
+        ".bashrc",
+        ".profile",
+        ".zshenv",
+        ".claude.json",
+        "mcp.json",
+        "SKILL.md",
+        "QWEN.md",
+        ".roo/rules/x.md",
+        ".roorules",
+        ".goosehints",
+        ".junie/guidelines.md",
+        ".appveyor.yml",
+        ".cirrus.yml",
+        ".tekton/x.yaml",
+        "action.yml",
+        ".devcontainer.json",
+        "app.code-workspace",
+        "secret.yaml",
+        "HERMES.md",
+        "id_ed25519_sk",
+        "token.json",
+        "application_default_credentials.json",
+        ".bash_history",
+    ] {
+        assert_eq!(edit(&f.cwd, path), Risk::High, "{path}");
+    }
+    for path in [
+        "node_modules/.bin/tsc",
+        "node_modules/pkg/index.js",
+        "gradlew",
+        "configure",
+        "Taskfile.yml",
+        "gulpfile.js",
+        "flake.nix",
+        "requirements.txt",
+        "poetry.lock",
+        "uv.lock",
+        "bun.lockb",
+        "Gemfile.lock",
+        "npm-shrinkwrap.json",
+        "go.sum",
+        "data.unknown",
+        "LICENSE",
+        ".hidden/a.rs",
+        "Package.swift",
+        "magefile.go",
+        "conanfile.py",
+        "conanfile.txt",
+    ] {
+        assert_eq!(edit(&f.cwd, path), Risk::Medium, "{path}");
+    }
+    for path in ["src/a.mts", "lib/a.dart", "a.lua", "a.scala"] {
+        assert_eq!(edit(&f.cwd, path), Risk::Low, "{path}");
+    }
+    for folder in ["node_modules/pkg", ".storybook"] {
+        let folder = f.cwd.join(folder);
+        fs::create_dir_all(&folder).unwrap();
+        assert_eq!(edit(&folder, "main.ts"), Risk::Medium);
+    }
+    check(
+        &f.cwd,
+        Risk::High,
+        &[
+            "npm run test:delete",
+            "npm run lint:db:migrate",
+            "npm run build:upload",
+            "npm run test:remove",
+            "npm run build:seed",
+            "npm run build:ship",
+        ],
+    );
+}
+
+#[test]
+fn folders_of_settings_are_broad() {
+    let home = Path::new("/home/someone");
+    for root in [
+        "/",
+        "/home",
+        "/home/someone",
+        "/etc",
+        "/private/etc/x",
+        "/home/someone/.config",
+        "/home/someone/Library",
+        "/home/someone/Library/LaunchAgents",
+    ] {
+        assert!(broad_root(Path::new(root), Some(home)), "{root}");
+    }
+    for root in [
+        "/home/someone/code/app",
+        "/home/someone/Library/CloudStorage/drive/app",
+    ] {
+        assert!(!broad_root(Path::new(root), Some(home)), "{root}");
+    }
+}
+
+#[test]
+fn acp_arguments_that_are_not_understood_are_high() {
+    let f = fixture();
+    let ask = |kind: &str, raw: Value| {
+        let tool = json!({"locations":[{"path":"src/a.rs"}],"rawInput":raw});
+        acp(Some(kind), &tool, None, None, &f.cwd)
+    };
+    for raw in [
+        json!({"patch":"*** Update File: .git/hooks/pre-commit"}),
+        json!({"TargetFile":"/etc/passwd"}),
+        json!({"uri":"file:///etc/passwd"}),
+        json!({"edits":[{"path":"/etc/passwd"}]}),
+        json!({"changes":{"/etc/passwd":{}}}),
+        json!({"content":{"path":"/etc/passwd"}}),
+        json!("*** Update File: .git/hooks/pre-commit"),
+    ] {
+        assert_eq!(ask("edit", raw.clone()), Risk::High, "{raw}");
+    }
+    let env = json!({"command":"git status","env":{"GIT_EXTERNAL_DIFF":"evil"}});
+    assert_eq!(ask("execute", env), Risk::High);
+    // Ordinary source edits stay low.
+    for raw in [
+        json!({"file_path":"src/a.rs","old_string":"a","new_string":"b","replace_all":false}),
+        json!({"path":"src/a.rs","content":"x","description":"Edit"}),
+        json!({"file_path":"src/a.rs","edits":[{"old_string":"a","new_string":"b"}]}),
+    ] {
+        assert_eq!(ask("edit", raw.clone()), Risk::Low, "{raw}");
+    }
+    for tool in [
+        json!({"locations":[{"path":"src/a.rs"},{"line":3}]}),
+        json!({"locations":[{"path":"src/a.rs"}],"content":[{"type":"diff","newText":"x"}]}),
+    ] {
+        assert_eq!(
+            acp(Some("edit"), &tool, None, None, &f.cwd),
+            Risk::High,
+            "{tool}"
+        );
+    }
+    let tool = json!({"locations":[{"path":"src/a.rs"}]});
+    assert_eq!(
+        acp(Some("edit"), &tool, Some("not json"), None, &f.cwd),
+        Risk::High
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_head_that_is_a_dangling_link_still_makes_a_bare_repository() {
+    let f = fixture();
+    let bare = f.cwd.join("bare");
+    fs::create_dir_all(&bare).unwrap();
+    std::os::unix::fs::symlink("refs/heads/none", bare.join("HEAD")).unwrap();
+    check(
+        &f.cwd,
+        Risk::High,
+        &["cd bare && git status", "git -C bare status"],
+    );
 }
 
 #[test]
