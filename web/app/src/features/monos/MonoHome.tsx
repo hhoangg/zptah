@@ -1,7 +1,7 @@
 // F-13: the messaging-style Mono home, shown when "Monos only" is on (and at `/d/:desktopId/monos`): the Monos
 // newest first with their last reply, an unread dot (F-17) and a context menu (mark read or unread, details,
-// hide, and Reset conversation for a Control device whose desktop advertises `monoReset`). "Delete" is denied for web
-// (security.md section 7) and not offered. Hiding is
+// hide, and Reset conversation for a Control device whose desktop advertises `monoReset`). "Delete" is
+// not offered here (security.md "Mono delete"). Hiding is
 // device-local and can be undone from the "Hidden" line at the foot.
 import { Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";

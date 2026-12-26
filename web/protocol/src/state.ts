@@ -24,6 +24,8 @@ export const KNOWN_CAPABILITIES = [
   "monoEmoji",
   /** The desktop accepts `mono.reset` from a web device: advertised only to Control devices. */
   "monoReset",
+  /** The desktop accepts `mono.delete` with a passkey ticket of its own: advertised only to Control devices. */
+  "monoDelete",
   /** The desktop answers `mono.browserSettings` and accepts a lowering `mono.browserUpdate`: Control devices. */
   "monoBrowser",
   /** A Control device may raise a Mono's browser (on, profile, higher level, sites), each time with a passkey ticket. */

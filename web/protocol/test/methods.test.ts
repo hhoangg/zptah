@@ -215,7 +215,7 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
       fullAutoWarning: "w",
     },
   },
-  "mono.delete": { params: { monoId: "m1" }, result: null },
+  "mono.delete": { params: { monoId: "m1", ticket: "t1" }, result: null },
   "chief.profile": {
     params: {},
     result: { enabled: true, name: "Chief", mascot: "owl", color: "#aabbcc", status: "idle", openCount: 1, allowWebSend: false, notifyOnDelivery: true, harness: { id: "claude", ok: true, line: "Claude Code" } },
@@ -680,7 +680,7 @@ describe("classify (architecture.md 7.1)", () => {
     expect(classify("cloud.stop", { sessionId: "s" })).toBe("control");
     expect(classify("mono.saveFile", {})).toBe("denied");
     expect(classify("mono.reset", {})).toBe("control");
-    expect(classify("mono.delete", {})).toBe("denied");
+    expect(classify("mono.delete", {})).toBe("control");
     expect(classify("device.push", {})).toBe("unsupportedWeb");
     expect(classify("project.fileHighlight", {})).toBe("unsupportedWeb");
   });

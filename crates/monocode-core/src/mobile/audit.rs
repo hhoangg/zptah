@@ -220,6 +220,11 @@ pub enum Lifecycle {
     ApproveTicketRefused,
     /// A web Mono reset was refused for its ticket. The ticket is never logged.
     MonoResetTicketRefused,
+    /// A web Mono delete was refused for its ticket. The ticket is never logged.
+    MonoDeleteTicketRefused,
+    /// A web device deleted a Mono. Written by the app once it is done, so it is on record even when
+    /// the call itself ends as an error (a late answer, a device revoked meanwhile).
+    MonoDeleted,
     /// A web Mono browser setup was refused: for its ticket (never logged), or because the rules
     /// (the desktop's toggle, the ticket, the Full auto warning) did not allow the raise.
     MonoBrowserTicketRefused,
@@ -254,6 +259,8 @@ impl Lifecycle {
             Lifecycle::TerminalToggle => "terminal_toggle",
             Lifecycle::ApproveTicketRefused => "approve_ticket_refused",
             Lifecycle::MonoResetTicketRefused => "mono_reset_ticket_refused",
+            Lifecycle::MonoDeleteTicketRefused => "mono_delete_ticket_refused",
+            Lifecycle::MonoDeleted => "mono_deleted",
             Lifecycle::MonoBrowserTicketRefused => "mono_browser_ticket_refused",
             Lifecycle::MonoBrowserChanged => "mono_browser_changed",
             Lifecycle::MonoAccessChanged => "mono_access_changed",

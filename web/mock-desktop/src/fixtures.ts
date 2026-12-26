@@ -1626,7 +1626,11 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
     if (p.ticket === undefined || p.ticket === "") throw new FixtureError("Confirm with your passkey to reset the conversation", "fresh_required");
     return {};
   },
-  "mono.delete": () => ({}),
+  // The mock keeps its Monos: it only answers like a desktop, which needs a ticket.
+  "mono.delete": (p) => {
+    if (p.ticket === undefined || p.ticket === "") throw new FixtureError("Confirm with your passkey to delete the Mono", "fresh_required");
+    return {};
+  },
   // The mock keeps no browser setting: it answers like a desktop whose browser is off, and a raise without a ticket
   // is refused like the desktop's (`fresh_required`).
   "mono.browserSettings": (p) => mockBrowserSettings(p.monoId),
