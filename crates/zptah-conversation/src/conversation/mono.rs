@@ -1766,6 +1766,17 @@ pub struct MonoRoute {
     pub account: String,
 }
 
+/// Where a queued follow-up message stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FollowUpStatus {
+    /// Still in the queue (or the saved draft).
+    Queued,
+    /// The provider accepted it.
+    Delivered,
+    /// Neither: the owner removed it, or the app restarted since it was delivered.
+    Gone,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1850,15 +1861,4 @@ mod tests {
             });
         }
     }
-}
-
-/// Where a queued follow-up message stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FollowUpStatus {
-    /// Still in the queue (or the saved draft).
-    Queued,
-    /// The provider accepted it.
-    Delivered,
-    /// Neither: the owner removed it, or the app restarted since it was delivered.
-    Gone,
 }

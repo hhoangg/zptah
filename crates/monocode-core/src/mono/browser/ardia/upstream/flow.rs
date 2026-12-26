@@ -39,7 +39,9 @@ use crate::mono::browser::risk::signals::{
 use crate::mono::browser::risk::Category;
 use crate::mono::browser::soul_rules::FactKind;
 use crate::mono::browser::trust::audit::AuditDecision;
-use crate::mono::browser::trust::{Answer, Evaluation, HandAction, HandSignals, Tier};
+use crate::mono::browser::trust::{
+    on_sensitive_site, Answer, Evaluation, HandAction, HandSignals, Tier,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The longest a flow may run.
@@ -504,6 +506,8 @@ impl ArdiaUpstream {
             categories: c.categories.clone(),
             site: c.site.clone(),
             reason: reason.to_owned(),
+            sensitive_site: false,
+            sends_to: Vec::new(),
         });
         let user_tab = self.conv(id, |c| c.bound.is_some() && c.user_tab == c.bound);
         self.row(
@@ -714,14 +718,39 @@ impl ArdiaUpstream {
                 card: None,
             });
         }
+        // Every address the flow names, as written and with the parameters filled in: it is
+        // trusted only when all of them are, and a grant covers it only when none is a banking,
+        // payment or government site.
+        let urls: Vec<String> = model::urls_of(&cls.flow)
+            .into_iter()
+            .flat_map(|(url, _)| {
+                let filled = model::substitute(&url, &req.params);
+                let filled = (filled != url).then_some(filled);
+                std::iter::once(url).chain(filled)
+            })
+            .collect();
+        // A host still holding a placeholder (a parameter the call leaves out) is not known, so
+        // it is treated like one of those sites.
+        let unfilled = |url: &String| {
+            let filled = model::substitute(url, &req.params);
+            let after = filled.split_once("://").map_or("", |(_, rest)| rest);
+            after
+                .split(['/', '?', '#'])
+                .next()
+                .is_some_and(|host| host.contains("{{"))
+        };
+        let sensitive_site = on_sensitive_site(
+            std::iter::once(cls.flow.start_url.as_str()).chain(urls.iter().map(String::as_str)),
+        ) || urls.iter().any(unfilled);
         let key = grant_key(&req.name, &req.site, &cls.hash);
         let covered = self
             .with_trust(id, |state, _| state.grants().covered(&key))
             .unwrap_or_default();
-        if cls
-            .categories
-            .iter()
-            .all(|c| covered.contains(c) && !never_granted(*c))
+        if !sensitive_site
+            && cls
+                .categories
+                .iter()
+                .all(|c| covered.contains(c) && !never_granted(*c))
         {
             self.note_flow_sites(id, cls);
             return Ok(Approval {
@@ -736,6 +765,8 @@ impl ArdiaUpstream {
             categories: cls.categories.clone(),
             site: cls.site.clone(),
             reason: "the flow has steps that need the user's OK".into(),
+            sensitive_site,
+            sends_to: Vec::new(),
         };
         let mut facts = CardFacts::new(
             &act.mono_label,
@@ -753,11 +784,7 @@ impl ArdiaUpstream {
             categories,
         );
         facts.url = cls.flow.start_url.clone();
-        // Every address the flow names: it is trusted only when all of them are.
-        facts.touched_urls = model::urls_of(&cls.flow)
-            .into_iter()
-            .map(|(url, _)| url)
-            .collect();
+        facts.touched_urls = urls;
         facts.site_kind = site_category(&cls.flow.start_url);
         facts.purpose = req.purpose.clone();
         let summary = Self::run_summary(req, cls);
@@ -1485,6 +1512,8 @@ impl ArdiaUpstream {
                 Some(rule) => format!("soul rule: {rule}"),
                 None => "a save writes into the flow store the user shares".into(),
             },
+            sensitive_site: on_sensitive_site([page.as_str()]),
+            sends_to: Vec::new(),
         };
         let mut facts = CardFacts::new(
             &act.mono_label,

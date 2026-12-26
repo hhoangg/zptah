@@ -15,7 +15,9 @@ use crate::mono::browser::copy::{ActionDesc, Lang};
 use crate::mono::browser::gate::{Gate, Origins, Policy, Upstream, Verdict};
 use crate::mono::browser::risk::Category;
 use crate::mono::browser::trust::approval::UserAnswer;
-use crate::mono::browser::BrowserLevel;
+use crate::mono::browser::trust::grants::GrantBook;
+use crate::mono::browser::trust::remote::answerable_remotely;
+use crate::mono::browser::{BrowserLevel, MonoBrowserStore};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -1367,6 +1369,98 @@ fn a_value_never_becomes_an_option() {
 
 fn recorded_steps(a: &Act) {
     a.r.runner.lock().flow_steps = None;
+}
+
+/// The flow that deletes the account, with one more step on a banking site.
+fn banking_flow() -> Value {
+    with_step(
+        risky_flow(),
+        step(
+            14,
+            &["find", "role", "link", "click", "--name", "Home", "--exact"],
+            "https://www.chase.com/",
+            "click Home",
+            "Home",
+            "link",
+        ),
+    )
+}
+
+#[test]
+fn a_flow_that_reaches_a_banking_site_is_never_covered_by_a_grant() {
+    let a = flow_act_with(BrowserLevel::Act, no_limits(), banking_flow());
+    a.answer(Some(UserAnswer::AllowConversation));
+    for _ in 0..2 {
+        let (error, text) = run(&a, json!({"name": NAME}));
+        assert!(!error, "{text}");
+    }
+    assert_eq!(a.cards().len(), 2);
+    assert!(a.cards().iter().all(|c| !c.offer_conversation));
+    let store = MonoBrowserStore::at(a.db.clone());
+    assert!(store.list_grants(&a.mono, None).is_empty());
+}
+
+#[test]
+fn a_stored_flow_grant_is_used_only_off_banking_sites() {
+    for (flow, cards) in [(risky_flow(), 0), (banking_flow(), 1)] {
+        let a = flow_act_with(BrowserLevel::Act, no_limits(), flow.clone());
+        let site = flow["site"].as_str().unwrap();
+        let hash = model::flow_hash(&flow, site, &BTreeMap::new());
+        let store = MonoBrowserStore::at(a.db.clone());
+        let granted = GrantBook::stored(store, &a.mono, 0).grant(
+            &format!("flow:{NAME}@{site}:{}", &hash[..32]),
+            &[Category::Destructive].into_iter().collect(),
+        );
+        assert!(!granted.is_empty());
+        let (error, text) = run(&a, json!({"name": NAME}));
+        assert!(!error, "{text}");
+        assert_eq!(a.cards().len(), cards);
+    }
+}
+
+#[test]
+fn at_full_auto_a_flow_with_a_banking_step_asks() {
+    for (flow, cards) in [(risky_flow(), 0), (banking_flow(), 1)] {
+        let a = flow_act_with(BrowserLevel::FullAuto, no_limits(), flow);
+        let (error, text) = run(&a, json!({"name": NAME}));
+        assert!(!error, "{text}");
+        assert_eq!(a.cards().len(), cards);
+    }
+}
+
+#[test]
+fn a_parameter_that_fills_in_a_payment_host_is_checked_like_a_written_one() {
+    // The step types the parameter, so it is a known one, on a page whose host it also names.
+    let mut flow = with_step(
+        risky_flow(),
+        step(
+            14,
+            &[
+                "find", "role", "textbox", "fill", "{{sub}}", "--name", "Search", "--exact",
+            ],
+            "https://{{sub}}.google.com/",
+            "type into Search",
+            "Search",
+            "textbox",
+        ),
+    );
+    flow["params"] = params_of(&["sub"]);
+    // A parameter left out leaves the host unknown: no grant covers it either.
+    for (sub, cards) in [(Some("docs"), 1), (Some("payments"), 2), (None, 2)] {
+        let a = flow_act_with(BrowserLevel::Act, no_limits(), flow.clone());
+        a.answer(Some(UserAnswer::AllowConversation));
+        let params = sub.map_or(json!({}), |sub| json!({"sub": sub}));
+        for _ in 0..2 {
+            let (error, text) = run(&a, json!({"name": NAME, "params": params}));
+            assert!(!error, "{sub:?}: {text}");
+        }
+        assert_eq!(a.cards().len(), cards, "{sub:?}");
+        let card = &a.cards()[0];
+        assert_eq!(card.offer_conversation, sub == Some("docs"), "{sub:?}");
+        if sub.is_some() {
+            assert_eq!(answerable_remotely(card), sub == Some("docs"), "{sub:?}");
+        }
+    }
 }
 
 #[test]

@@ -47,9 +47,10 @@ use crate::mono::browser::trust::approval::{
     offers_conversation, NoticeKind, Outcome, Request, UserAnswer,
 };
 use crate::mono::browser::trust::audit::{typed_summary, AuditDecision, DecisionAudit};
+use crate::mono::browser::trust::remote::computer_only;
 use crate::mono::browser::trust::{
-    Action as TrustAction, Answer, BrowserLevel, Config as TrustConfig, Evaluation, HandAction,
-    Tier,
+    on_sensitive_site, Action as TrustAction, Answer, BrowserLevel, Config as TrustConfig,
+    Evaluation, HandAction, Tier,
 };
 use crate::mono::browser::trusted_sites;
 use std::collections::BTreeSet;
@@ -660,11 +661,18 @@ impl ArdiaUpstream {
         let judged = self.evaluate(id, &plan, &read, files.as_deref())?;
         let (approval_id, decision) =
             match self.decide(id, &act, &plan, &read, &judged.ev, files.as_deref())? {
-                Decided::Go(how) => (None, how),
+                Decided::Go(how) => {
+                    // A grant was judged on where the page led when it was read: read it again.
+                    if matches!(judged.ev.decision, Decision::AllowByGrant(_)) {
+                        self.recheck(id, &tab, &plan, &read, &judged, None, files.as_deref())?;
+                    }
+                    (None, how)
+                }
                 Decided::Asked { card, answer } => {
                     // The card may have waited minutes: the page can have changed meanwhile.
                     self.hold(id)?;
-                    self.after_card(id, &tab, &plan, &read, &judged, &card, files.as_deref())?;
+                    let shown = Some(card.as_str());
+                    self.recheck(id, &tab, &plan, &read, &judged, shown, files.as_deref())?;
                     let granted = self
                         .with_trust(id, |state, _| state.commit(&judged.ev, answer))
                         .unwrap_or_default();
@@ -740,19 +748,25 @@ impl ArdiaUpstream {
         }
     }
 
-    /// After a card: the fresh read and the decision once more. The same destinations and
-    /// categories and no new refusal, or the call fails as changed.
+    /// After a card (`card`), or before a step a grant covers (`None`): the fresh read and the
+    /// decision once more. The same destinations and categories and no new refusal, or the call
+    /// fails as changed.
     #[allow(clippy::too_many_arguments)]
-    fn after_card(
+    fn recheck(
         &self,
         id: i64,
         tab: &str,
         plan: &Plan,
         read: &Read,
         judged: &Judged,
-        card: &str,
+        card: Option<&str>,
         files: Option<&[uploads::UploadFile]>,
     ) -> Result<(), String> {
+        let during = if card.is_some() {
+            "while the user was asked"
+        } else {
+            "before the step a grant covers"
+        };
         let row = |why: &str| {
             self.row(
                 id,
@@ -762,21 +776,20 @@ impl ArdiaUpstream {
                 self.is_user_tab(id, tab),
                 Some(&judged.ev),
                 AuditDecision::Blocked,
-                why,
-                Some(card.to_owned()).filter(|c| !c.is_empty()),
+                &format!("{why} {during}"),
+                card.map(str::to_owned).filter(|c| !c.is_empty()),
             )
         };
-        self.not_stopped(id)
-            .inspect_err(|_| row("stopped while the user was asked"))?;
+        self.not_stopped(id).inspect_err(|_| row("stopped"))?;
         // The level may have been lowered while the card was open.
         if self
             .config()
             .act
             .is_none_or(|act| !self.level_now(&act).acts())
         {
-            row("the browser level was changed to read only while the user was asked");
+            row("the browser level was changed to read only");
             return Err(format!(
-                "{} is not available any more: the browser level was changed to read only while the user was asked, so nothing was done.",
+                "{} is not available any more: the browser level was changed to read only {during}, so nothing was done.",
                 plan.tool
             ));
         }
@@ -785,25 +798,25 @@ impl ArdiaUpstream {
         let again = self
             .fresh_read_rows(id, tab, plan, false)
             .inspect_err(|_| {
-                row("the page could not be read again after the user answered");
+                row("the page could not be read again");
             })?;
         // A vault fill still needs a secret field on the page read again (a fill on another site
         // went through the CredentialEntry card).
         if plan.vault_origin.is_some() {
             if let Err(why) = vault_target_allowed(&again) {
-                row("the page changed while the user was asked");
+                row("the page changed");
                 return Err(why);
             }
         }
         let second = match self.evaluate_rows(id, plan, &again, files, false) {
             Ok(second) => second,
             Err(_) => {
-                row("a new refusal appeared while the user was asked");
+                row("a new refusal appeared");
                 return Err(CHANGED.to_owned());
             }
         };
         if second.sig != judged.sig {
-            row("the page changed while the user was asked");
+            row("the page changed");
             return Err(CHANGED.to_owned());
         }
         Ok(())
@@ -1022,7 +1035,7 @@ impl ArdiaUpstream {
         act: &ActConfig,
         id: i64,
         tool: &str,
-        facts: CardFacts,
+        mut facts: CardFacts,
         ev: &Evaluation,
     ) -> Result<(Answer, String), (String, AuditDecision, String)> {
         if self.not_stopped(id).is_err() {
@@ -1041,8 +1054,14 @@ impl ArdiaUpstream {
         } else {
             ev.tier
         };
+        // A link or a form that leads to a banking, payment or government site: the card carries
+        // that address, so a trusted site answers only when it is trusted too and a paired device
+        // can not allow it. Other destinations are left out, so a trusted site asks no more.
+        let sensitive = ev.sends_to.iter().filter(|u| site_category(u).is_some());
+        facts.touched_urls.extend(sensitive.cloned());
         let level = self.level_now(act);
-        if level.answers_itself(&ev.categories, &facts, tier) {
+        // Only steps already found risky get here, so this adds no card to ordinary browsing.
+        if !ev.sensitive_site && level.answers_itself(&ev.categories, &facts, tier) {
             return Ok((Answer::AutoAllowed, String::new()));
         }
         // A trusted site answers every step itself (see `trusted_sites`, owner decision on #329),
@@ -1064,6 +1083,7 @@ impl ArdiaUpstream {
         // A card was shown in this call: a call that lost Ardia is not repeated (see `call_tool`).
         self.conv(id, |c| c.carded = true);
         let categories: Vec<Category> = ev.categories.iter().copied().collect();
+        let offer_conversation = !ev.sensitive_site && computer_only(&facts).is_none();
         let request = Request {
             mono_id: self.mono_id.clone(),
             session_id: id,
@@ -1071,7 +1091,11 @@ impl ArdiaUpstream {
             tab: None,
             facts,
             screenshot: None,
-            offer_conversation: offers_conversation(&categories, ev.tier == Tier::Always),
+            // The one place every card passes: a card that does not offer "Allow in this
+            // conversation" stores no grant, whatever answers it. `computer_only` reads the
+            // card's addresses (all of a flow's), `sensitive_site` also where a link would load.
+            offer_conversation: offer_conversation
+                && offers_conversation(&categories, ev.tier == Tier::Always),
         };
         // All the cards of one call share one wait (`approval_timeout`): a call that shows
         // several must still end before the harness gives up.
@@ -1641,6 +1665,8 @@ impl ArdiaUpstream {
                 categories: BTreeSet::new(),
                 site: registrable_domain_of(&url).unwrap_or_default(),
                 reason: "take over the user's tab".into(),
+                sensitive_site: on_sensitive_site([url.as_str()]),
+                sends_to: Vec::new(),
             };
             let mut facts = CardFacts::new(
                 &act.mono_label,
@@ -2052,6 +2078,8 @@ impl ArdiaUpstream {
                 "{going} {} may send the form again (that page was the answer to a form sent with POST)",
                 audit_url(&target)
             ),
+            sensitive_site: on_sensitive_site([page.as_str(), target.as_str()]),
+            sends_to: Vec::new(),
         };
         let mut facts = CardFacts::new(
             &act.mono_label,
