@@ -438,8 +438,11 @@ pub struct Evaluation {
     /// A short plain reason for the audit row.
     pub reason: String,
     /// The step touches a banking, payment or government site ([`on_sensitive_site`]): no grant
-    /// covers it and none is made from it.
+    /// covers it and none is made from it, and no level answers its card.
     pub sensitive_site: bool,
+    /// Where the step sends the page (a link's address, a form's action): the card carries the
+    /// banking, payment and government ones, so a trusted site and a paired device judge them.
+    pub sends_to: Vec<String>,
 }
 
 /// Whether one of the addresses a step touches is on a banking, payment or government site
@@ -758,6 +761,7 @@ impl TrustState {
                 .chain(a.target_url)
                 .chain(a.sends_to.iter().copied()),
         );
+        let sends_to: Vec<String> = a.sends_to.iter().map(|u| (*u).to_owned()).collect();
         if tier == Tier::Refused {
             return Evaluation {
                 decision: Decision::Deny(format!("{} is not available in this browser.", a.tool)),
@@ -766,6 +770,7 @@ impl TrustState {
                 site,
                 reason: "tool refused".into(),
                 sensitive_site,
+                sends_to,
             };
         }
 
@@ -906,6 +911,7 @@ impl TrustState {
             site,
             reason,
             sensitive_site,
+            sends_to,
         }
     }
 

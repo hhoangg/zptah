@@ -452,6 +452,7 @@ fn combine(a: Evaluation, b: Evaluation) -> Evaluation {
         site: a.site,
         reason,
         sensitive_site: a.sensitive_site || b.sensitive_site,
+        sends_to: a.sends_to.into_iter().chain(b.sends_to).collect(),
     }
 }
 

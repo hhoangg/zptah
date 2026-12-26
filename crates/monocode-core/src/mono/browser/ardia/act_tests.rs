@@ -11,6 +11,7 @@ use crate::mono::browser::trust::approval::{
     ApprovalQueue, PendingApproval, Subscription, UserAnswer,
 };
 use crate::mono::browser::trust::grants::GrantBook;
+use crate::mono::browser::trust::remote::answerable_remotely;
 use crate::mono::browser::{BrowserLevel, MonoBrowserStore};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -904,6 +905,130 @@ fn a_grant_does_not_reach_a_link_or_a_form_that_leads_to_a_payment_site() {
         assert_eq!(a.cards().len(), 2);
         assert!(!a.cards()[1].offer_conversation);
     }
+}
+
+/// A page with one "Delete file" control that leads to `to`: a link, or a submit button whose
+/// form posts there.
+fn delete_leading_to(to: &str, link: bool) -> Page {
+    let mut page = delete_page();
+    if link {
+        page.elements = vec![El::new("e1", "link", "Delete file").attr("href", to)];
+    } else {
+        page.elements = vec![El::new("e1", "button", "Delete file").attr("type", "submit")];
+        page.forms = vec![Some(to.into())];
+    }
+    page
+}
+
+const DRIVE: &str = "https://drive.google.com/drive";
+const PAYMENTS: &str = "https://payments.google.com/remove";
+
+#[test]
+fn at_full_auto_a_risky_step_that_leads_to_a_payment_site_asks() {
+    for link in [true, false] {
+        for (to, cards) in [(PAYMENTS, 1), ("https://docs.google.com/remove", 0)] {
+            let a = act_with(BrowserLevel::FullAuto, no_limits());
+            a.on_at(delete_leading_to(to, link), DRIVE);
+            let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+            assert!(!error, "{text}");
+            assert_eq!(a.cards().len(), cards, "{to} link={link}");
+        }
+    }
+}
+
+#[test]
+fn a_trusted_page_does_not_answer_a_step_that_leads_to_an_untrusted_payment_site() {
+    for link in [true, false] {
+        for (to, cards) in [(PAYMENTS, 1), ("https://drive.google.com/remove", 0)] {
+            let a = act();
+            a.up.set_trusted_origins(&["https://drive.google.com".to_owned()]);
+            a.on_at(delete_leading_to(to, link), DRIVE);
+            let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+            assert!(!error, "{text}");
+            assert_eq!(a.cards().len(), cards, "{to} link={link}");
+            // A paired device may not allow it either.
+            assert!(a.cards().iter().all(|c| !answerable_remotely(c)));
+        }
+    }
+}
+
+#[test]
+fn a_trusted_page_asks_no_more_for_an_ordinary_form_to_another_host() {
+    let a = act();
+    a.up.set_trusted_origins(&["https://drive.google.com".to_owned()]);
+    let mut page = delete_page();
+    // A button with no type counts as a possible submit of the one form, a newsletter's.
+    page.elements = vec![El::new("e1", "button", "Delete file")];
+    page.forms = vec![Some("https://news.example/subscribe".into())];
+    a.on_at(page, DRIVE);
+    let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
+}
+
+/// A field whose Enter presses the form's "Delete file" button, which may name its own address.
+fn delete_by_enter(formaction: Option<&str>) -> Page {
+    let mut button = El::new("e2", "button", "Delete file").attr("type", "submit");
+    if let Some(to) = formaction {
+        button = button.attr("formaction", to);
+    }
+    Page {
+        title: "Files".into(),
+        elements: vec![
+            El::new("e1", "textbox", "Note").attr("type", "text"),
+            button,
+        ],
+        forms: vec![Some("/files".into())],
+        form: Some(
+            json!({"url": DRIVE, "count": 1, "more": false, "stopped": null,
+            "fields": [{"ref": "e1", "role": "textbox", "label": "Note", "type": "text", "name": "note", "value": ""}],
+            "submits": [{"ref": "e2", "label": "Delete file", "disabled": false}]}),
+        ),
+        ..Page::default()
+    }
+}
+
+#[test]
+fn a_grant_does_not_reach_an_enter_whose_default_button_posts_to_a_payment_site() {
+    for (formaction, cards) in [(None, 1), (Some(PAYMENTS), 2)] {
+        let a = act();
+        a.answer(Some(UserAnswer::AllowConversation));
+        a.on_at(delete_page(), DRIVE);
+        let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+        assert!(!error, "{text}");
+        a.on_at(delete_by_enter(formaction), DRIVE);
+        let (error, text) = a.call("browser_press", json!({"ref": "e1", "key": "Enter"}));
+        assert!(!error, "{text}");
+        assert_eq!(a.cards().len(), cards, "{formaction:?}");
+    }
+}
+
+#[test]
+fn a_page_that_changed_before_a_granted_step_is_not_acted_on() {
+    let a = act();
+    a.answer(Some(UserAnswer::AllowConversation));
+    a.on_at(delete_leading_to("/files/delete", false), DRIVE);
+    let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+    assert!(!error, "{text}");
+    a.snapshot();
+    // The form is sent elsewhere between the read the grant was judged on and the next one.
+    a.r.runner.lock().on_cmd = Some((
+        "form".into(),
+        Box::new(|st| {
+            st.on_cmd = Some((
+                "form".into(),
+                Box::new(|st| st.page.forms = vec![Some(PAYMENTS.into())]),
+            ));
+        }),
+    ));
+    let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+    assert!(error && text == CHANGED, "{text}");
+    assert_eq!(a.cards().len(), 1);
+    assert_eq!(a.sent().len(), 1, "only the first click was sent");
+    assert!(a
+        .rows_of("browser_click")
+        .iter()
+        .any(|r| r.reason.contains("before the step a grant covers")));
 }
 
 #[test]

@@ -507,6 +507,7 @@ impl ArdiaUpstream {
             site: c.site.clone(),
             reason: reason.to_owned(),
             sensitive_site: false,
+            sends_to: Vec::new(),
         });
         let user_tab = self.conv(id, |c| c.bound.is_some() && c.user_tab == c.bound);
         self.row(
@@ -717,15 +718,30 @@ impl ArdiaUpstream {
                 card: None,
             });
         }
-        // Every address the flow names: it is trusted only when all of them are, and a grant
-        // covers it only when none is a banking, payment or government site.
+        // Every address the flow names, as written and with the parameters filled in: it is
+        // trusted only when all of them are, and a grant covers it only when none is a banking,
+        // payment or government site.
         let urls: Vec<String> = model::urls_of(&cls.flow)
             .into_iter()
-            .map(|(url, _)| url)
+            .flat_map(|(url, _)| {
+                let filled = model::substitute(&url, &req.params);
+                let filled = (filled != url).then_some(filled);
+                std::iter::once(url).chain(filled)
+            })
             .collect();
+        // A host still holding a placeholder (a parameter the call leaves out) is not known, so
+        // it is treated like one of those sites.
+        let unfilled = |url: &String| {
+            let filled = model::substitute(url, &req.params);
+            let after = filled.split_once("://").map_or("", |(_, rest)| rest);
+            after
+                .split(['/', '?', '#'])
+                .next()
+                .is_some_and(|host| host.contains("{{"))
+        };
         let sensitive_site = on_sensitive_site(
             std::iter::once(cls.flow.start_url.as_str()).chain(urls.iter().map(String::as_str)),
-        );
+        ) || urls.iter().any(unfilled);
         let key = grant_key(&req.name, &req.site, &cls.hash);
         let covered = self
             .with_trust(id, |state, _| state.grants().covered(&key))
@@ -750,6 +766,7 @@ impl ArdiaUpstream {
             site: cls.site.clone(),
             reason: "the flow has steps that need the user's OK".into(),
             sensitive_site,
+            sends_to: Vec::new(),
         };
         let mut facts = CardFacts::new(
             &act.mono_label,
@@ -1496,6 +1513,7 @@ impl ArdiaUpstream {
                 None => "a save writes into the flow store the user shares".into(),
             },
             sensitive_site: on_sensitive_site([page.as_str()]),
+            sends_to: Vec::new(),
         };
         let mut facts = CardFacts::new(
             &act.mono_label,
