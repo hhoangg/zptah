@@ -35,6 +35,7 @@ describe("FEATURES", () => {
       monoFiles: "Mono files",
       monoEmoji: "Mono emoji",
       monoReset: "Resetting a Mono's conversation",
+      monoDelete: "Deleting a Mono",
       monoBrowser: "A Mono's browser settings",
       monoBrowserSetup: "Browser setup from the web",
       mentionedFiles: "File previews",
