@@ -141,6 +141,22 @@ describe("POST /api/desktop/grants/:deviceId/mono-reset-ticket", () => {
     expect(consumed.results[0]?.meta).not.toContain(ticket);
   });
 
+  it("a delete ticket (bound to `delete:<monoId>`) and a reset ticket of the same Mono are never accepted for each other", async () => {
+    const s = await setup();
+    const minted = await mintWith(s, s.mine.session, `delete:${MONO}`);
+    expect(minted.status).toBe(200);
+    const forDelete = ((await minted.json()) as { ticket: string }).ticket;
+    const forReset = (await mint(s)).ticket;
+    const check = async (ticket: string, monoId: string) => (await verify(s, ticket, s.device.deviceId, s.desktop.token, monoId)).status;
+    expect(await check(forDelete, MONO)).toBe(404);
+    expect(await check(forDelete, "delete:mono-2")).toBe(404);
+    expect(await check(forReset, `delete:${MONO}`)).toBe(404);
+    // Each still works, once, for what it was minted for.
+    const twice = await Promise.all([check(forDelete, `delete:${MONO}`), check(forDelete, `delete:${MONO}`)]);
+    expect(twice.sort()).toEqual([200, 404]);
+    expect(await check(forReset, MONO)).toBe(200);
+  });
+
   it("refuses a ticket once the grant is revoked or lowered to read after it was minted", async () => {
     for (const change of [{ state: "revoked" }, { state: "confirmed", permission: "read" }] as const) {
       const s = await setup();

@@ -1,6 +1,7 @@
 //! Native provider transports, ported from Monocode's TS adapters.
 //! Blocking work belongs to a worker; never call `run` from a render/input handler.
 use crate::agent::{AccessMode, Approval, Control, Decision, Settings, TurnMetrics};
+use crate::approval_risk::Risk;
 use crate::tool::{ToolCall, ToolState};
 use crate::{process, transcript::snapshot_remainder};
 use serde_json::{json, Value};
@@ -17,7 +18,6 @@ use std::time::{Duration, Instant};
 
 mod acp;
 pub(crate) use acp::is_legacy_antigravity_server;
-mod browser_gate;
 mod claude_permissions;
 mod commands;
 pub use commands::{
@@ -438,8 +438,6 @@ struct Protocol {
     claude_tools: HashMap<u64, (String, String)>,
     text_key: Option<String>,
     approvals: HashMap<String, (Value, String, Value)>,
-    /// Open approval requests of the Mono's browser gate, by card id.
-    gate_asks: HashMap<String, browser_gate::Open>,
     metrics: TurnMetrics,
     usage_total: u64,
     acp: acp::State,
@@ -498,7 +496,6 @@ impl Protocol {
             claude_tools: HashMap::new(),
             text_key: None,
             approvals: HashMap::new(),
-            gate_asks: HashMap::new(),
             metrics: TurnMetrics::default(),
             usage_total: 0,
             acp: Default::default(),
@@ -1352,12 +1349,27 @@ impl Protocol {
         } else {
             self.request.kind != Kind::Codex && !file_change
         };
+        let risk = self
+            .approvals
+            .get(&id)
+            .map_or(Risk::High, |(_, kind, request)| {
+                if kind == "claude" {
+                    crate::approval_risk::claude(request, &self.request.cwd)
+                } else {
+                    let item = request["itemId"]
+                        .as_str()
+                        .and_then(|item| self.tools.get(item))
+                        .map(|tool| tool.input.as_str());
+                    crate::approval_risk::codex(kind, request, item, &self.request.cwd)
+                }
+            });
         events.push(Event::Approval(Approval {
             id,
             title,
             detail,
             can_remember,
             can_allow_once: true,
+            risk,
         }));
         Ok(())
     }
@@ -1397,9 +1409,6 @@ impl Protocol {
                 return Ok(());
             }
             return questions::respond(stdin, wire, &kind, &request, &question, control.decision);
-        }
-        if self.gate_respond(&control.id, &control.decision) {
-            return Ok(());
         }
         let Some((wire, kind, request)) = self.approvals.remove(&control.id) else {
             return Ok(());
@@ -1530,6 +1539,18 @@ impl Protocol {
             tool.input = json!({
                 "path": changes.first().and_then(|c| c["path"].as_str()).unwrap_or("Files"),
                 "paths": changes.iter().filter_map(|c| c["path"].as_str()).collect::<Vec<_>>(),
+                // Read by `approval_risk::codex`.
+                "movePaths": changes.iter().filter_map(|c| {
+                    c["kind"]["move_path"].as_str().or(c["kind"]["movePath"].as_str())
+                }).collect::<Vec<_>>(),
+                "unnamed": changes.iter().any(|c| {
+                    let moved = [&c["kind"]["move_path"], &c["kind"]["movePath"]];
+                    !c["path"].is_string()
+                        || moved.iter().any(|to| !to.is_null() && !to.is_string())
+                }),
+                "deletes": changes.iter().any(|c| {
+                    c["kind"] == "delete" || c["kind"]["type"] == "delete"
+                }),
             })
             .to_string();
             tool.output = changes
@@ -1765,6 +1786,13 @@ const CLAUDE_READ_ONLY_ALLOWED: &str = "Read,Glob,Grep,Bash(git status *),Bash(g
 const CLAUDE_READ_ONLY_DENIED: &str =
     "Bash(rg *--pre*),Bash(rg *--hostname-bin*),Bash(git *--out*),Bash(git *--ext-diff*),Bash(git *--textconv*)";
 
+/// Whether a person can answer a Mono's browser card in this run: not in a plan run, at read-only
+/// access or without controls. Auto and Full Access can: the cards exist because those modes never
+/// ask on their own.
+fn can_answer_browser_cards(has_controls: bool, settings: &Settings) -> bool {
+    has_controls && !settings.plan && settings.access != AccessMode::ReadOnly
+}
+
 /// The Claude rule that keeps a Mono's shell from running `ardia`, for a launch whose browser
 /// is not attached (an attached one carries it in `Runtime::claude_disallowed`).
 pub(crate) fn unattached_shell_deny(settings: &Settings, attached: bool) -> Option<&'static str> {
@@ -1870,10 +1898,10 @@ fn run_operation(
     let browser = apply_browser(&mut request.settings, |mono| {
         crate::mono::browser::resolve(mono)
     });
-    // The gate's approval cards for this run. Held until the run ends: dropping it detaches the run.
-    let gate_asks = browser
+    // Held until the run ends: dropping it tells the gate the run is over.
+    let _browser_run = browser
         .as_ref()
-        .and_then(crate::mono::browser::Runtime::attach_approver);
+        .and_then(crate::mono::browser::Runtime::attach_run);
     // A run is one agent turn: the gate starts its taint and intent tracking from the user's own
     // request text, never from anything a page returns.
     if let Some(runtime) = &browser {
@@ -1887,11 +1915,10 @@ fn run_operation(
         );
         // The extension backend asks through its own cards (`mono::browser::trust::approval`):
         // nobody can answer one in a plan run, at read-only access or without controls.
-        runtime.set_can_answer(
-            controls.is_some()
-                && !request.settings.plan
-                && request.settings.access != AccessMode::ReadOnly,
-        );
+        runtime.set_can_answer(can_answer_browser_cards(
+            controls.is_some(),
+            &request.settings,
+        ));
     }
     let mut command = Command::new(&request.binary);
     // Holds the Claude MCP config file (it carries the gate's bearer token) until the run ends.
@@ -2049,15 +2076,6 @@ fn run_operation(
         let mut interrupted = false;
         let mut waiting: Option<Waiting> = None;
         loop {
-            // A gate request is answered by this run: shown as a card while a user can answer it,
-            // denied otherwise.
-            if let Some(asks) = &gate_asks {
-                while let Ok(ask) = asks.try_recv() {
-                    let can_answer = controls.is_some() && !interrupted;
-                    pending.extend(protocol.gate_ask(ask, can_answer));
-                }
-                pending.extend(protocol.gate_expire());
-            }
             if cancel.load(Ordering::Relaxed) && !interrupted {
                 interrupted = true;
                 if !protocol.interrupt(&mut stdin)? {
@@ -2319,8 +2337,6 @@ fn run_operation(
         }
         other => other,
     };
-    // A card still open when the turn ends can no longer be answered.
-    protocol.gate_clear();
     // Cancellation can arrive while publishing an event batch. Its callback
     // then returns Stopped before the next receive-loop iteration can interrupt.
     if cancel.load(Ordering::Relaxed) && protocol.interrupt_id.is_none() {
@@ -3451,132 +3467,26 @@ mod tests {
             .unwrap_err()
             .contains("Resume failed"));
     }
-    fn gate_ask(
-        p: &mut Protocol,
-        can_answer: bool,
-    ) -> (
-        Vec<Event>,
-        mpsc::Receiver<bool>,
-        Arc<std::sync::atomic::AtomicBool>,
-    ) {
-        use crate::mono::browser::gate::{ApprovalRequest, Ask, Category};
-        let (reply, answer) = mpsc::channel();
-        let abandoned = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let events = p.gate_ask(
-            Ask {
-                request: ApprovalRequest {
-                    category: Category::Payment,
-                    action: "Pay 20 USD".into(),
-                    url: "https://shop.example".into(),
-                    details: "Visa ending 4242".into(),
-                },
-                reply,
-                abandoned: abandoned.clone(),
-            },
-            can_answer,
-        );
-        (events, answer, abandoned)
-    }
     #[test]
-    fn browser_gate_cards_are_shown_in_every_access_mode_including_auto_and_full_access() {
+    fn browser_cards_can_be_answered_in_every_access_mode_but_plan_read_only_and_unattended() {
         for kind in [Kind::Claude, Kind::Codex] {
+            let mut settings = protocol(kind).request.settings;
             for access in [
                 AccessMode::Supervised,
                 AccessMode::AutoAcceptEdits,
                 AccessMode::Auto,
                 AccessMode::FullAccess,
             ] {
-                let mut p = protocol(kind);
-                p.request.settings.access = access;
-                let (events, answer, _) = gate_ask(&mut p, true);
-                let [Event::Approval(card)] = events.as_slice() else {
-                    panic!("{kind:?} {access:?}: expected one approval card, got {events:?}")
-                };
-                // Nothing was answered for the user.
-                assert!(answer.try_recv().is_err(), "{access:?}");
-                assert!(card.id.starts_with("browser-gate-"));
-                assert_eq!(card.title, "Allow the browser to make a payment?");
-                for needle in [
-                    "Money: payment, purchase, subscription or transfer",
-                    "https://shop.example",
-                    "Action: Pay 20 USD",
-                    "Details: Visa ending 4242",
-                ] {
-                    assert!(card.detail.contains(needle), "{needle}");
-                }
-                assert!(card.can_allow_once && !card.can_remember);
-                // The user's decision reaches the gate; the provider's stdin is not touched.
-                let mut sink = Vec::new();
-                p.respond(
-                    Control {
-                        id: card.id.clone(),
-                        decision: Decision::Allow,
-                    },
-                    &mut sink,
-                )
-                .unwrap();
-                assert!(sink.is_empty());
-                assert!(answer.recv().unwrap());
-                assert!(p.gate_asks.is_empty());
+                settings.access = access;
+                assert!(can_answer_browser_cards(true, &settings), "{access:?}");
+                assert!(!can_answer_browser_cards(false, &settings), "{access:?}");
             }
+            settings.access = AccessMode::ReadOnly;
+            assert!(!can_answer_browser_cards(true, &settings));
+            settings.access = AccessMode::FullAccess;
+            settings.plan = true;
+            assert!(!can_answer_browser_cards(true, &settings));
         }
-    }
-    #[test]
-    fn browser_gate_cards_are_denied_when_nobody_can_answer_and_when_the_user_denies() {
-        // A planning turn, a read-only session, and a run without controls or being stopped.
-        for edit in [
-            (|p: &mut Protocol| p.request.settings.plan = true) as fn(&mut Protocol),
-            |p| p.request.settings.access = AccessMode::ReadOnly,
-        ] {
-            let mut p = protocol(Kind::Claude);
-            edit(&mut p);
-            let (events, answer, _) = gate_ask(&mut p, true);
-            assert!(events.is_empty());
-            assert!(!answer.recv().unwrap());
-        }
-        let mut p = protocol(Kind::Claude);
-        let (events, answer, _) = gate_ask(&mut p, false);
-        assert!(events.is_empty());
-        assert!(!answer.recv().unwrap());
-
-        // Deny, and Stop, and the end of the turn.
-        for end in 0..3 {
-            let mut p = protocol(Kind::Claude);
-            let (events, answer, _) = gate_ask(&mut p, true);
-            let Event::Approval(card) = &events[0] else {
-                panic!("card")
-            };
-            let mut sink = Vec::new();
-            match end {
-                0 => p
-                    .respond(
-                        Control {
-                            id: card.id.clone(),
-                            decision: Decision::Deny,
-                        },
-                        &mut sink,
-                    )
-                    .unwrap(),
-                1 => {
-                    p.interrupt(&mut sink).unwrap();
-                }
-                _ => p.gate_clear(),
-            }
-            assert!(!answer.recv().unwrap(), "{end}");
-        }
-    }
-    #[test]
-    fn a_gate_card_whose_request_timed_out_is_withdrawn() {
-        let mut p = protocol(Kind::Claude);
-        let (events, _answer, abandoned) = gate_ask(&mut p, true);
-        let Event::Approval(card) = &events[0] else {
-            panic!("card")
-        };
-        assert!(p.gate_expire().is_empty());
-        abandoned.store(true, std::sync::atomic::Ordering::SeqCst);
-        let withdrawn = p.gate_expire();
-        assert!(matches!(withdrawn.as_slice(), [Event::ApprovalResolved(id)] if id == &card.id));
-        assert!(p.gate_asks.is_empty());
     }
     #[test]
     fn a_warm_process_is_reused_only_at_the_same_browser_level() {
@@ -3774,6 +3684,106 @@ mod tests {
             .unwrap();
         let reply: Value = serde_json::from_slice(&out).unwrap();
         (card.clone(), reply["response"]["response"].clone())
+    }
+    #[test]
+    fn approvals_carry_the_risk_of_what_they_ask() {
+        // A folder that exists on every platform.
+        let dir = tempfile::tempdir().unwrap();
+        // The temporary folder's own name starts with a dot, as no project's does.
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let at = |kind| {
+            let mut protocol = protocol(kind);
+            protocol.request.cwd = project.clone();
+            protocol
+        };
+        let mut out = Vec::new();
+        let events = at(Kind::Claude)
+            .frame(
+                json!({"type":"control_request","request_id":"p","request":{
+                    "subtype":"can_use_tool","tool_name":"Bash","input":{"command":"touch a"}}}),
+                &mut out,
+            )
+            .unwrap();
+        let [Event::Approval(card)] = events.as_slice() else {
+            panic!("expected an approval, got {events:?}")
+        };
+        assert_eq!(card.risk, Risk::Medium);
+
+        let mut codex = at(Kind::Codex);
+        codex.codex_tool(
+            &json!({"type":"fileChange","id":"edit","status":"inProgress",
+                    "changes":[{"path":"a.rs","diff":"x","kind":{"type":"update"}}]}),
+            false,
+            &mut Vec::new(),
+        );
+        for (request, expected) in [
+            (
+                json!({"id":"a","method":"item/fileChange/requestApproval","params":{"itemId":"edit"}}),
+                Risk::Low,
+            ),
+            (
+                json!({"id":"b","method":"item/commandExecution/requestApproval","params":{"command":"git push","itemId":"c"}}),
+                Risk::High,
+            ),
+        ] {
+            let events = codex.frame(request, &mut out).unwrap();
+            let Some(Event::Approval(card)) = events.first() else {
+                panic!("expected an approval, got {events:?}")
+            };
+            assert_eq!(card.risk, expected);
+        }
+    }
+    #[test]
+    fn a_codex_change_without_a_path_is_high() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        for nameless in [
+            json!({"diff":"x","kind":{"type":"update"}}),
+            json!({"path":7,"diff":"x","kind":{"type":"update"}}),
+            json!({"path":"b.rs","diff":"x","kind":{"type":"update","move_path":7}}),
+        ] {
+            let mut codex = protocol(Kind::Codex);
+            codex.request.cwd = project.clone();
+            codex.codex_tool(
+                &json!({"type":"fileChange","id":"edit","status":"inProgress","changes":[
+                    {"path":"a.rs","diff":"x","kind":{"type":"update"}},
+                    nameless.clone()]}),
+                false,
+                &mut Vec::new(),
+            );
+            let request = json!({"id":"a","method":"item/fileChange/requestApproval","params":{"itemId":"edit"}});
+            let events = codex.frame(request, &mut Vec::new()).unwrap();
+            let Some(Event::Approval(card)) = events.first() else {
+                panic!("expected an approval, got {events:?}")
+            };
+            assert_eq!(card.risk, Risk::High, "{nameless}");
+        }
+    }
+    #[test]
+    fn claude_question_headers_are_kept() {
+        let mut claude = protocol(Kind::Claude);
+        let events = claude
+            .frame(
+                json!({"type":"control_request","request_id":"q","request":{
+                "subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[
+                    {"header":"Format","question":"Which format?","options":[{"label":"A"}]},
+                    {"header":"Only a header","options":[{"label":"B"}]},
+                ]}}}),
+                &mut Vec::new(),
+            )
+            .unwrap();
+        let question = events
+            .iter()
+            .find_map(|event| match event {
+                Event::Question(question) => Some(question),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(question.items[0].header, "Format");
+        // It already stands in for the question, so it is not said twice.
+        assert_eq!(question.items[1].header, "");
     }
     #[test]
     fn claude_session_approval_never_names_a_settings_file() {

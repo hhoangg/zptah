@@ -95,12 +95,14 @@ impl Pending {
                     .map(
                         |QuestionItem {
                              id,
+                             header,
                              prompt,
                              multiple,
                              allow_custom,
                              options,
                          }| QuestionItem {
                             id: id.clone(),
+                            header: safe(header, LABEL_MAX),
                             prompt: safe(prompt, PROMPT_MAX),
                             multiple: *multiple,
                             allow_custom: *allow_custom,
@@ -129,12 +131,14 @@ impl Pending {
                 detail,
                 can_remember,
                 can_allow_once,
+                risk,
             }) => Pending::Approval(Approval {
                 id: id.clone(),
                 title: safe(title, TITLE_MAX),
                 detail: safe(detail, DETAIL_MAX),
                 can_remember: *can_remember,
                 can_allow_once: *can_allow_once,
+                risk: *risk,
             }),
         }
     }
@@ -500,6 +504,7 @@ mod tests {
             auto_resolve_at: None,
             items: vec![QuestionItem {
                 id: "q".into(),
+                header: String::new(),
                 prompt: "How should the branch catch up?".into(),
                 multiple,
                 allow_custom,
@@ -517,6 +522,7 @@ mod tests {
             detail: "git push origin feat/x".into(),
             can_remember: true,
             can_allow_once,
+            risk: crate::approval_risk::Risk::High,
         })
     }
     fn waiting(session: i64, request: &str) -> Waiting {
@@ -731,6 +737,7 @@ mod tests {
             auto_resolve_at: None,
             items: vec![QuestionItem {
                 id: "q".into(),
+                header: String::new(),
                 prompt: "ok".into(),
                 multiple: false,
                 allow_custom: true,
@@ -745,6 +752,7 @@ mod tests {
             detail: "ok".into(),
             can_remember: false,
             can_allow_once: true,
+            risk: crate::approval_risk::Risk::High,
         }
     }
 

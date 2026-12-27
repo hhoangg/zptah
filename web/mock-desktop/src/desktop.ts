@@ -126,11 +126,13 @@ function requiredCapability(method: MethodName): string | undefined {
   if (method.startsWith("commands.")) return "slashCommands";
   if (method === "mono.emoji") return "monoEmoji";
   if (method === "mono.reset") return "monoReset";
+  if (method === "mono.delete") return "monoDelete";
   if (method === "device.confirm" || method === "device.deny") return "deviceApproval";
   if (method === "mono.browserSettings" || method === "mono.browserUpdate") return "monoBrowser";
   if (method === "visual.dispatch") return "visualControls";
   if (method.startsWith("workflows.")) return "workflows";
   if (method === "host.health") return "hostHealth";
+  if (method === "conversation.attachment") return "messageAttachments";
   return undefined;
 }
 
@@ -393,9 +395,9 @@ export class MockDesktop {
 
   #stateMessage(device: MockDevice): StateMessage {
     if (device.status !== "confirmed") return { type: "state", state: device.status };
-    // `terminal` needs Control and the toggle; `monoReset` needs Control.
+    // `terminal` needs Control and the toggle; `monoReset` and `monoDelete` need Control.
     const capabilities = this.#capabilities.filter(
-      (name) => (name !== "terminal" || this.#terminalAllowed(device)) && (name !== "monoReset" || device.permission === "control"),
+      (name) => (name !== "terminal" || this.#terminalAllowed(device)) && ((name !== "monoReset" && name !== "monoDelete") || device.permission === "control"),
     );
     return {
       type: "state",

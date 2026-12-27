@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PrecacheStrategy } from "workbox-precaching/PrecacheStrategy.js";
 import { generateURLVariations } from "workbox-precaching/utils/generateURLVariations.js";
+import { LANDING_WINDOW_ROUTES } from "../../../worker/src/landingRoutes.ts";
 import { NAVIGATION_DENYLIST, NAVIGATION_FALLBACK, RUNTIME_CACHE_ROUTES, isNeverCached, isShellNavigation, precacheShellUnderFallback, rejectRedirectedPrecache } from "./routing";
 
 const swSource = readFileSync(path.resolve(import.meta.dirname, "../sw.ts"), "utf8");
@@ -99,6 +100,17 @@ describe("service worker routing config", () => {
 
   it.each(["/app", "/app?x=1", "/desktops", "/homework", "/landingpage", "/privacyx", "/d/dk1/s/s9", "/settings", "/settings/notifications", "/apiary", "/relayed"])("serves the shell for %s", (pathname) => {
     expect(isShellNavigation(pathname)).toBe(true);
+  });
+
+  // The landing's window pages are Worker pages: a visitor who once opened the app must still get them, not the shell.
+  it.each(LANDING_WINDOW_ROUTES.flatMap((route) => [`/${route}`, `/${route}/`, `/${route}/?mono=sunny`, `/${route}?utm=x`]))("never answers the landing window %s with the shell", (target) => {
+    const [pathname = "", search = ""] = target.split(/(?=\?)/);
+    expect(isShellNavigation(pathname, search)).toBe(false);
+  });
+
+  it("covers every window route of the Worker, and only those paths (deeper ones stay app routes)", () => {
+    expect(LANDING_WINDOW_ROUTES).toEqual(expect.arrayContaining(["product", "download", "docs", "changelog", "about", "terminal", "chat", "adopt", "trash"]));
+    for (const pathname of ["/docs/x", "/chat/abc/def", "/terminal/s1", "/products", "/downloads", "/chatty"]) expect(isShellNavigation(pathname), pathname).toBe(true);
   });
 
   it.each(["/api", "/api/me", "/relay", "/relay/x"])("never caches %s", (pathname) => {

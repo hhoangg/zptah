@@ -8,26 +8,22 @@
 //!
 //! * Mechanical, whatever the agent does: tools outside the trust level are neither listed nor
 //!   run; `browser_route`, `browser_unroute` and `browser_resize` never run. Anything the user
-//!   does not answer, or that cannot be asked (no channel, plan or read-only session, timeout),
-//!   is denied: the gate fails closed. The Ardia upstream classifies every act tool call itself
+//!   does not answer, or that cannot be asked (plan or read-only session, timeout), is denied:
+//!   it fails closed. The Ardia upstream classifies every act tool call itself
 //!   and asks through the approval queue.
 //! * By the agent's cooperation: the actions the classifier can not recognise from a click.
 //!   The gate offers the agent `browser_request_approval` for them and the Mono's rules require
 //!   it, but nothing stops an agent that skips it.
-//! * One gate serves all sessions of a Mono and they share one browser. Cards, denials and the
-//!   remembered page are kept per route (one per app session): a session's cards show only in
-//!   that session, and one session ending does not deny another's.
-//!
-//! An approval is shown through the app's approval card: the gate sends an [`Ask`] to the run
-//! that is attached ([`Gate::attach`]), the provider loop turns it into an `Event::Approval` and
-//! answers it from the user's decision.
+//! * One gate serves all sessions of a Mono and they share one browser. The remembered page is
+//!   shared; routes (one per app session) keep what each run read and declared apart, and a run
+//!   holds [`Gate::attach`] so the upstream learns when it ends.
 use super::sites::SiteRules;
 use super::ALWAYS_BLOCKED_TOOLS;
 use super::{ardia, defense, output, AuditEntry, BrowserLevel, MonoBrowserStore};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 mod guard;
@@ -95,82 +91,8 @@ pub(crate) const BROWSER_BUSY: &str =
 
 // ---- What needs approval ----
 
-/// What the user is asked to allow.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Category {
-    /// A payment, purchase, subscription, transfer, or card or bank details. Agent-chosen.
-    Payment,
-    /// Sending a message, email or content to someone. Agent-chosen.
-    SendMessage,
-    /// Posting, commenting, reviewing or publishing. Agent-chosen.
-    PostPublish,
-    /// Any other risky action. Agent-chosen.
-    Other,
-    /// An action that follows untrusted page content and was not declared before it was read.
-    /// Chosen by the gate, asked at every trust level.
-    Untrusted,
-    /// A page held a prompt injection pattern: the user decides whether the Mono sees it.
-    Injection,
-}
-impl Category {
-    /// The values `browser_request_approval` accepts.
-    pub const AGENT_CHOICES: [&'static str; 4] =
-        ["payment", "send_message", "post_publish", "other"];
-    pub fn parse(name: &str) -> Option<Self> {
-        Some(match name {
-            "payment" => Self::Payment,
-            "send_message" => Self::SendMessage,
-            "post_publish" => Self::PostPublish,
-            "other" => Self::Other,
-            _ => return None,
-        })
-    }
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Payment => "Money: payment, purchase, subscription or transfer",
-            Self::SendMessage => "Sending a message",
-            Self::PostPublish => "Posting, commenting or publishing",
-            Self::Other => "Risky action",
-            Self::Untrusted => "Action after reading untrusted content",
-            Self::Injection => "Possible prompt injection in a page",
-        }
-    }
-}
-
-/// One approval the user is asked for. Everything the user needs to decide is in it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ApprovalRequest {
-    pub category: Category,
-    /// What the browser is about to do, in a sentence.
-    pub action: String,
-    pub url: String,
-    pub details: String,
-}
-impl ApprovalRequest {
-    /// The title of the approval card.
-    pub fn title(&self) -> String {
-        match self.category {
-            Category::Payment => "Allow the browser to make a payment?",
-            Category::SendMessage => "Allow the browser to send this?",
-            Category::PostPublish => "Allow the browser to post this?",
-            Category::Other => "Allow this risky browser action?",
-            Category::Untrusted => "Allow this action? It follows untrusted web content",
-            Category::Injection => "This page looks like a prompt injection. Let the Mono read it?",
-        }
-        .to_owned()
-    }
-    /// The body of the approval card: category, action, page and details.
-    pub fn detail(&self) -> String {
-        let mut out = format!("{}\nAction: {}", self.category.label(), self.action);
-        if !self.url.is_empty() {
-            out.push_str(&format!("\nPage: {}", self.url));
-        }
-        if !self.details.is_empty() {
-            out.push_str(&format!("\nDetails: {}", self.details));
-        }
-        out
-    }
-}
+/// The values `browser_request_approval` accepts as its `category`.
+const APPROVAL_CHOICES: [&str; 4] = ["payment", "send_message", "post_publish", "other"];
 
 /// What the gate does with one tool call.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,7 +100,6 @@ pub enum Verdict {
     Allow,
     /// Refused, with the sentence the agent is told.
     Deny(String),
-    Ask(ApprovalRequest),
 }
 
 /// The rules of one Mono's gate. Plain data: tests build it directly.
@@ -423,54 +344,26 @@ fn luhn(digits: &str) -> bool {
     sum.is_multiple_of(10)
 }
 
-// ---- Asking the user ----
+// ---- Runs ----
 
-/// One approval request on its way to the run that shows the card.
-pub struct Ask {
-    pub request: ApprovalRequest,
-    /// `true` is Allow. A dropped sender is a deny.
-    pub reply: mpsc::Sender<bool>,
-    /// Set by the gate when it stopped waiting (timeout): the card should be withdrawn.
-    pub abandoned: Arc<AtomicBool>,
-}
-
-/// A run's end of the approval channel. Dropping it detaches the run from the gate.
+/// A run's hold on its route. Dropping the newest one of a route ends the run for the upstream.
 pub struct Attached {
-    pub receiver: mpsc::Receiver<Ask>,
     gate: Arc<Inner>,
     route: String,
     generation: u64,
 }
-impl Attached {
-    pub fn try_recv(&self) -> Result<Ask, mpsc::TryRecvError> {
-        self.receiver.try_recv()
-    }
-}
 impl Drop for Attached {
     fn drop(&mut self) {
-        let mut map = self
-            .gate
-            .approvers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let mine = map
-            .get(&self.route)
-            .is_some_and(|a| a.generation == self.generation);
+        let mut runs = self.gate.runs.lock().unwrap_or_else(|e| e.into_inner());
+        let mine = runs.get(&self.route) == Some(&self.generation);
         if mine {
-            map.remove(&self.route);
+            runs.remove(&self.route);
         }
-        drop(map);
+        drop(runs);
         if mine {
             self.gate.run_ended(&self.route);
         }
     }
-}
-/// The route's end of the approval channel. Nothing on an Ardia gate asks through the channel
-/// (the Ardia upstream shows its cards through the approval queue); it stays for [`Gate::attach`].
-struct Approver {
-    #[cfg_attr(not(test), allow(dead_code))]
-    sender: mpsc::Sender<Ask>,
-    generation: u64,
 }
 
 // ---- The upstream server ----
@@ -574,7 +467,8 @@ struct State {
 struct Inner {
     state: Mutex<State>,
     init: Mutex<()>,
-    approvers: Mutex<std::collections::HashMap<String, Approver>>,
+    /// The generation of the newest [`Attached`] of each route.
+    runs: Mutex<std::collections::HashMap<String, u64>>,
     /// Held by an agent call while it is forwarded, so calls are never interleaved in the same tab.
     run: Mutex<()>,
     /// How long a call waits for `run` when no card is pending, in milliseconds.
@@ -590,9 +484,6 @@ struct Inner {
     /// The Mono's browser was turned off or changed ([`Gate::shut_down`]): the turn that still
     /// holds this gate's address gets a refusal for every further call.
     stopped: AtomicBool,
-    /// How long [`Inner::ask`] waits for the user.
-    #[cfg_attr(not(test), allow(dead_code))]
-    timeout: Duration,
 }
 
 /// What the gate needs to confine the files the browser writes and to audit. Without it (some
@@ -642,14 +533,6 @@ impl Gate {
         policy: Policy,
         upstream_key: &str,
     ) -> Result<Arc<Self>, String> {
-        Self::start_with_timeout(upstream, policy, upstream_key, APPROVAL_TIMEOUT)
-    }
-    pub fn start_with_timeout(
-        upstream: Arc<dyn Upstream>,
-        policy: Policy,
-        upstream_key: &str,
-        timeout: Duration,
-    ) -> Result<Arc<Self>, String> {
         let inner = Arc::new(Inner {
             turns: Mutex::new(Default::default()),
             state: Mutex::new(State {
@@ -661,7 +544,7 @@ impl Gate {
                 routes: Default::default(),
             }),
             init: Mutex::new(()),
-            approvers: Mutex::new(Default::default()),
+            runs: Mutex::new(Default::default()),
             run: Mutex::new(()),
             run_wait_ms: AtomicU64::new(RUN_WAIT.as_millis() as u64),
             approvals: Mutex::new(None),
@@ -669,7 +552,6 @@ impl Gate {
             generation: AtomicU64::new(0),
             next_id: AtomicU64::new(100),
             stopped: AtomicBool::new(false),
-            timeout,
         });
         let secret = format!("{:032x}", rand::random::<u128>());
         let server = http::HttpServer::start(inner.clone(), secret.clone())?;
@@ -784,18 +666,16 @@ impl Gate {
         current.policy_changed(&policy);
     }
 
-    /// Routes the approval requests of `route` to the calling run until the result is dropped.
-    /// A later attach to the same route replaces this one; other routes are untouched.
+    /// Marks the calling run as the one on `route` until the result is dropped. A later attach
+    /// to the same route replaces this one; other routes are untouched.
     pub fn attach(&self, route: &str) -> Attached {
-        let (sender, receiver) = mpsc::channel();
         let generation = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.inner
-            .approvers
+            .runs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(route.to_owned(), Approver { sender, generation });
+            .insert(route.to_owned(), generation);
         Attached {
-            receiver,
             gate: Arc::clone(&self.inner),
             route: route.to_owned(),
             generation,
@@ -914,17 +794,9 @@ impl Inner {
     fn authorize(&self, name: &str, args: &Value) -> Result<(), Value> {
         let policy = self.lock_state().policy.clone();
         match policy.evaluate(name, args) {
-            Verdict::Deny(reason) => return Err(tool_text(reason, true)),
-            // The policy never asks any more; a verdict that would is a refusal, not a prompt.
-            Verdict::Ask(_) => {
-                return Err(tool_text(
-                    "This action needs an approval the gate can not ask for.",
-                    true,
-                ))
-            }
-            Verdict::Allow => {}
+            Verdict::Deny(reason) => Err(tool_text(reason, true)),
+            Verdict::Allow => Ok(()),
         }
-        Ok(())
     }
 
     /// Sweeps the output folder; the pictures of audit rows stay.
@@ -1070,44 +942,6 @@ impl Inner {
         let _ = MonoBrowserStore::at(workspace.database.clone()).record(&workspace.mono_id, &entry);
     }
 
-    /// Shows the card and waits. Everything but an explicit Allow is an error text for the agent.
-    #[cfg_attr(not(test), allow(dead_code))]
-    fn ask(&self, route: &str, request: ApprovalRequest) -> Result<(), String> {
-        let sender = self
-            .approvers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(route)
-            .map(|a| a.sender.clone());
-        let Some(sender) = sender else {
-            return Err(guard::NO_CHANNEL.into());
-        };
-        let (reply, answer) = mpsc::channel();
-        let abandoned = Arc::new(AtomicBool::new(false));
-        let ask = Ask {
-            request,
-            reply,
-            abandoned: abandoned.clone(),
-        };
-        if sender.send(ask).is_err() {
-            return Err(guard::NO_CHANNEL.into());
-        }
-        match answer.recv_timeout(self.timeout) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(
-                "Denied by the user. Do not do this action, and do not try another way to do it."
-                    .into(),
-            ),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                abandoned.store(true, Ordering::SeqCst);
-                Err("Denied: the user did not answer in time.".into())
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                Err("Denied: the request was not answered (the run ended or was stopped).".into())
-            }
-        }
-    }
-
     /// One request to the backend, starting a session first when there is none. A
     /// refused request (HTTP 400 or 404: a stale session) is repeated once on a new session;
     /// any other failure is not, because the call may have run.
@@ -1224,7 +1058,7 @@ fn approval_tool_definition() -> Value {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "category": {"type": "string", "enum": Category::AGENT_CHOICES, "description": "payment, send_message, post_publish or other"},
+                "category": {"type": "string", "enum": APPROVAL_CHOICES, "description": "payment, send_message, post_publish or other"},
                 "action": {"type": "string", "description": "What you are about to do, in one sentence."},
                 "url": {"type": "string", "description": "The page the action happens on."},
                 "details": {"type": "string", "description": "Exactly what will be sent, posted or paid: the text, the recipient, the amount."},

@@ -3,6 +3,7 @@ pub mod accounts;
 pub mod agent;
 pub mod app_access;
 pub mod app_update;
+pub mod approval_risk;
 pub mod attachment;
 pub mod brand;
 pub mod bug_report;

@@ -134,6 +134,12 @@ impl Protocol {
             };
             items.push(QuestionItem {
                 id,
+                // Not repeated when it already stands in for the question.
+                header: row["header"]
+                    .as_str()
+                    .filter(|header| *header != prompt)
+                    .unwrap_or("")
+                    .into(),
                 prompt: prompt.into(),
                 multiple: row["multiSelect"] == true
                     || row["multiple"] == true

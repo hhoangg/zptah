@@ -1,7 +1,7 @@
 // F-13: the messaging-style Mono home, shown when "Monos only" is on (and at `/d/:desktopId/monos`): the Monos
 // newest first with their last reply, an unread dot (F-17) and a context menu (mark read or unread, details,
-// hide, and Reset conversation for a Control device whose desktop advertises `monoReset`). "Delete" is denied for web
-// (security.md section 7) and not offered. Hiding is
+// hide, and Reset conversation for a Control device whose desktop advertises `monoReset`). "Delete" is
+// not offered here (security.md "Mono delete"). Hiding is
 // device-local and can be undone from the "Hidden" line at the foot.
 import { Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
@@ -26,6 +26,7 @@ import { CreateMonoDialog } from "./CreateMonoDialog";
 import { clearCreateMonoRequest, useCreateMonoRequest } from "./createRequest";
 import { MonoAvatar } from "./MonoAvatar";
 import { useMonoPrefs } from "./monoPrefs";
+import { monoAttention } from "./needsYou";
 
 export function MonoHome({ desktopId, titleAs: Title = "h2" }: { desktopId: string; /** The heading element: "h1" when the list is a page of its own. */ titleAs?: "h1" | "h2" }) {
   const catalog = useCatalog();
@@ -140,7 +141,7 @@ export function MonoHome({ desktopId, titleAs: Title = "h2" }: { desktopId: stri
 
 function MonoRow({ desktopId, mono, unread, onHide }: { desktopId: string; mono: CatalogMono; unread: boolean; onHide: () => void }) {
   const working = mono.status === "working";
-  const needsYou = mono.status === "needs-you";
+  const attention = monoAttention(mono);
   const preview = mono.lastMessage ? oneLine(stripEmoTokens(mono.lastMessage)) : "";
   const canReset = useCanResetMono();
   const [resetting, setResetting] = useState(false);
@@ -161,7 +162,7 @@ function MonoRow({ desktopId, mono, unread, onHide }: { desktopId: string; mono:
               <span className={cn("min-w-0 flex-1 truncate text-row", unread ? "font-semibold" : "font-medium")}>{mono.name}</span>
               {mono.lastActiveAt ? <span className="shrink-0 text-meta text-muted-text">{chatListTime(mono.lastActiveAt)}</span> : null}
             </span>
-            <span className={cn("block truncate text-small text-muted-text", needsYou && "text-caution")}>{working ? "Working..." : needsYou ? "Needs you" : preview || "No messages yet"}</span>
+            <span className={cn("block truncate text-small text-muted-text", attention?.needsUser && "text-caution")}>{working ? "Working..." : attention?.line ?? (preview || "No messages yet")}</span>
             {(mono.projectIds ?? []).length === 0 ? <span className="block truncate text-meta text-caution" data-testid="mono-row-no-project">No project</span> : null}
           </span>
           {unread ? <span role="img" aria-label="Unread" className="size-2.5 shrink-0 rounded-pill bg-[var(--accent-color)]" /> : null}

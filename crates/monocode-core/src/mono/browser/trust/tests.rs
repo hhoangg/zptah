@@ -468,6 +468,21 @@ fn a_card_number_in_a_typed_value_asks_and_is_never_kept() {
 }
 
 #[test]
+fn a_link_into_a_payment_site_is_not_covered_by_a_grant_and_makes_none() {
+    let mut s = state();
+    s.grants_mut()
+        .grant("google.com", &set(&[Category::Destructive]));
+    let args = json!({});
+    let mut a = click(&args, "https://drive.google.com/drive", "Delete");
+    let covered = s.evaluate(&act(), &a);
+    assert!(matches!(covered.decision, Decision::AllowByGrant(_)));
+    a.target_url = Some("https://payments.google.com/remove");
+    let ev = s.evaluate(&act(), &a);
+    assert!(matches!(ev.decision, Decision::Ask(_)), "{ev:?}");
+    assert!(s.commit(&ev, Answer::AllowedTask).is_empty());
+}
+
+#[test]
 fn a_k_tier_tool_ignores_grants() {
     let mut s = state();
     s.grants_mut()
@@ -1353,6 +1368,8 @@ fn always_evaluation(reason: &str, categories: &[Category]) -> Evaluation {
         categories: set(categories),
         site: "shop.example".into(),
         reason: reason.into(),
+        sensitive_site: false,
+        sends_to: Vec::new(),
     }
 }
 
@@ -1539,6 +1556,8 @@ fn resubmit(url: &str) -> (Evaluation, super::super::copy::CardFacts) {
         categories,
         site: "shop.example".into(),
         reason: "reloading may send the form again".into(),
+        sensitive_site: site_category(url).is_some(),
+        sends_to: Vec::new(),
     };
     let mut facts = CardFacts::new("Mono", "shop.example", ActionDesc::Reload, Vec::new());
     facts.url = url.into();

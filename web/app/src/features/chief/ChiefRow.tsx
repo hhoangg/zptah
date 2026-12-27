@@ -3,6 +3,7 @@
 import { Link } from "@tanstack/react-router";
 import type { ChiefCatalog } from "@monoptah/protocol";
 import { MonoAvatar } from "@/features/monos/MonoAvatar";
+import { monoAttention } from "@/features/monos/needsYou";
 import { cn } from "@/lib/utils";
 import { BetaBadge } from "@/ui/BetaBadge";
 import { CHIEF_ID, chiefName, waitingLabel } from "./chief";
@@ -21,7 +22,7 @@ function OpenDot({ count }: { count: number }) {
 
 function detailOf(chief: ChiefCatalog): string {
   if (chief.openCount > 0) return waitingLabel(chief.openCount);
-  return chief.status === "working" ? "Working..." : "Nothing waiting for you";
+  return chief.status === "working" ? "Working..." : monoAttention(chief)?.line ?? "Nothing waiting for you";
 }
 
 export function ChiefHomeRow({ desktopId, chief }: { desktopId: string; chief: ChiefCatalog }) {

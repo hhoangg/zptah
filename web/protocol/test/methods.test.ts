@@ -61,6 +61,10 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
     result: { id: "s1", messages: [], turns: [turn], busy: false, usageLimit: null, older: true, question: null, cloud, approvals: [{ requestId: "3", label: "Run npm test", detail: "npm test" }] },
   },
   "conversation.older": { params: { conversationId: "s1", before: "t1", limit: 20 }, result: { turns: [turn], older: false } },
+  "conversation.attachment": {
+    params: { conversationId: "s1", turnId: "t1", itemId: "r1", index: 0, maxSide: 288 },
+    result: { name: "a.png", mime: "image/jpeg", encoding: "base64", width: 288, height: 120, data: "AAAA" },
+  },
   "conversation.watch": {
     params: { conversationId: "s1", tail: 3, from: "t1", incremental: true },
     result: { usageLimit: null, busy: true, older: false, order: ["t1"], turns: [turn] },
@@ -215,7 +219,7 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
       fullAutoWarning: "w",
     },
   },
-  "mono.delete": { params: { monoId: "m1" }, result: null },
+  "mono.delete": { params: { monoId: "m1", ticket: "t1" }, result: null },
   "chief.profile": {
     params: {},
     result: { enabled: true, name: "Chief", mascot: "owl", color: "#aabbcc", status: "idle", openCount: 1, allowWebSend: false, notifyOnDelivery: true, harness: { id: "claude", ok: true, line: "Claude Code" } },
@@ -680,7 +684,7 @@ describe("classify (architecture.md 7.1)", () => {
     expect(classify("cloud.stop", { sessionId: "s" })).toBe("control");
     expect(classify("mono.saveFile", {})).toBe("denied");
     expect(classify("mono.reset", {})).toBe("control");
-    expect(classify("mono.delete", {})).toBe("denied");
+    expect(classify("mono.delete", {})).toBe("control");
     expect(classify("device.push", {})).toBe("unsupportedWeb");
     expect(classify("project.fileHighlight", {})).toBe("unsupportedWeb");
   });

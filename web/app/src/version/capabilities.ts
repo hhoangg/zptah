@@ -14,6 +14,7 @@ export const FEATURES: Readonly<Record<KnownCapability, string>> = {
   monoFiles: "Mono files",
   monoEmoji: "Mono emoji",
   monoReset: "Resetting a Mono's conversation",
+  monoDelete: "Deleting a Mono",
   monoBrowser: "A Mono's browser settings",
   monoBrowserSetup: "Browser setup from the web",
   mentionedFiles: "File previews",
@@ -24,6 +25,7 @@ export const FEATURES: Readonly<Record<KnownCapability, string>> = {
   visualControls: "Controls in visuals",
   workflows: "Workflows",
   hostHealth: "The desktop's health",
+  messageAttachments: "Pictures of sent files",
   deviceApproval: "Confirming a new device from the web",
   monoFullAccess: "Full access for a Mono from the web",
 };

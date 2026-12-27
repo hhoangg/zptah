@@ -243,6 +243,7 @@ fn user_items(rows: &[Row], run: Run, out: &mut Vec<Value>, by_row: &mut HashMap
         }
         let raw = joined(&rows[at..end]);
         let (shown, files) = attachments::message(rows, end, &raw);
+        let stored = shown.is_none();
         let text = shown.unwrap_or(raw).trim_end().to_owned();
         if text.trim().is_empty() && files.is_empty() {
             continue;
@@ -254,10 +255,22 @@ fn user_items(rows: &[Row], run: Run, out: &mut Vec<Value>, by_row: &mut HashMap
         }
         if !files.is_empty() {
             item.insert("attachments".into(), files.len().into());
+            let named = files.iter().map(|file| file.for_device(stored)).collect();
+            item.insert("files".into(), Value::Array(named));
         }
         by_row.insert(at, out.len());
         out.push(Value::Object(item));
     }
+}
+
+/// The attachment list stored with the user message a device knows as item `r{at}`. `None` when
+/// that row does not start a user message, or the message has no stored list: a path written in
+/// the message text is never one, because a device can write it.
+pub(crate) fn attachment_list(rows: &[Row], at: usize) -> Option<String> {
+    rows.get(at).filter(|row| row.first && row.role == "user")?;
+    let end = message_end(rows, at);
+    let list = rows.get(end).filter(|row| row.role == ATTACHMENTS)?;
+    Some(list.text.clone())
 }
 
 /// The commands the Chief relayed in a prompt block, as the owner's own words: a user item whose
@@ -1494,6 +1507,54 @@ mod tests {
         assert_eq!(items[0]["compact"], true);
         assert_eq!(items[1]["emojiOnly"], true);
         assert_eq!(items[1]["attachments"], 2);
+        assert_eq!(attachment_list(&rows, 1), Some(files.to_string()));
+        // No list, not a user message, the list itself, no such row.
+        for at in [0, 2, 3, 9] {
+            assert_eq!(attachment_list(&rows, at), None, "{at}");
+        }
+    }
+
+    #[test]
+    fn a_message_names_its_files_without_a_path() {
+        let folder = std::env::temp_dir().join("private-folder");
+        let files = json!([
+            {"name": "shot.png", "path": folder.join("shot.png"), "kind": "image"},
+            {"name": folder.join("notes.pdf"), "path": folder.join("notes.pdf"), "kind": "file"},
+            {"name": "far.png", "kind": "image", "mimeType": "image/png", "path": "remote-attachment://h/s/i?size=3"},
+        ]);
+        let rows = [row("user", "Look"), row(ATTACHMENTS, &files.to_string())];
+        let infos = HashMap::new();
+        let turns = all(&source(&rows, &infos, false));
+        let item = &turns[0]["items"][0];
+        assert_eq!(item["attachments"], 3);
+        assert_eq!(
+            item["files"],
+            json!([
+                {"name": "shot.png", "kind": "image"},
+                {"name": "notes.pdf", "kind": "file"},
+                // Its pixels are on a remote Host, not here.
+                {"name": "far.png", "kind": "file"},
+            ])
+        );
+        assert!(!turns[0].to_string().contains("private-folder"));
+    }
+
+    /// A device can send any text. A link to a local file in it is shown as an old attachment is,
+    /// but it is never a list a picture is read from.
+    #[test]
+    fn a_path_typed_in_a_message_is_not_an_attachment_list() {
+        let path = std::env::temp_dir().join("secret.png");
+        let text = format!("Hi\n\n[secret.png](<{}>)", path.display());
+        let rows = [row("user", &text), row("assistant", "Ok")];
+        let infos = HashMap::new();
+        let turns = all(&source(&rows, &infos, false));
+        let item = &turns[0]["items"][0];
+        assert_eq!(item["attachments"], 1);
+        assert_eq!(
+            item["files"],
+            json!([{"name": "secret.png", "kind": "file"}])
+        );
+        assert_eq!(attachment_list(&rows, 0), None);
     }
 
     #[test]
