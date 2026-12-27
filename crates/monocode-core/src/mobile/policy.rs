@@ -445,6 +445,9 @@ const fn host(name: &'static str, class: Class) -> Entry {
 pub const METHODS: &[Entry] = &[
     app("conversation.read", Class::Read),
     app("conversation.older", Class::Read),
+    // A scaled-down picture of an attachment of a user message (`mobile::attachment`), under the
+    // access of `conversation.read`. The device never names a path.
+    app("conversation.attachment", Class::Read),
     app("models.list", Class::Read),
     app("commands.list", Class::Read),
     app("commands.run", Class::Control),
@@ -1341,6 +1344,8 @@ fn capabilities_with(flags: &PolicyFlags, approvals_gate: bool) -> Vec<String> {
     list.push("workflows".to_owned());
     // `host.health` (a read): CPU, memory and the heavy processes, for the status chip of the footer.
     list.push("hostHealth".to_owned());
+    // `conversation.attachment` (a read) and `files` on user messages: names and small pictures.
+    list.push("messageAttachments".to_owned());
     list
 }
 
@@ -1477,6 +1482,27 @@ mod tests {
     }
 
     #[test]
+    fn a_message_attachment_follows_the_access_of_reading_the_conversation() {
+        for conversation in ["mono:m1", "mono:m2", "chief", "s1"] {
+            let params =
+                json!({"conversationId": conversation, "turnId": "t0", "itemId": "r0", "index": 0});
+            for kind in [DeviceKind::Phone, DeviceKind::Web, DeviceKind::Peer] {
+                for monos in [None, Some(vec!["m1".to_owned()])] {
+                    let mut reader = ctx(kind, Permission::Read);
+                    reader.monos = monos.clone();
+                    let answer = call(&reader, "conversation.attachment", params.clone(), &ON);
+                    let read = call(&reader, "conversation.read", params.clone(), &ON);
+                    assert_eq!(answer, read, "{kind:?} {conversation} {monos:?}");
+                    if kind != DeviceKind::Peer {
+                        let hidden = monos.is_some() && matches!(conversation, "mono:m2" | "chief");
+                        assert_eq!(answer, hidden.then_some(Code::NotSelected));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_mentioned_file_read_is_an_app_read_for_every_device_and_follows_the_mono_selection() {
         let entry = entry("chat.mentionedFile").unwrap();
         assert_eq!(
@@ -1573,7 +1599,11 @@ mod tests {
             }
             // A read-only device may read the Chief's chat but not write to it, or act on a card.
             let chat = json!({"conversationId": "chief"});
-            for method in ["conversation.read", "conversation.older"] {
+            for method in [
+                "conversation.read",
+                "conversation.older",
+                "conversation.attachment",
+            ] {
                 assert_eq!(call(&reader, method, chat.clone(), &ON), None, "{method}");
             }
             for method in [
@@ -1612,6 +1642,7 @@ mod tests {
             device.projects = Some(vec!["p1".into()]);
             for (method, params) in [
                 ("conversation.read", chat.clone()),
+                ("conversation.attachment", chat.clone()),
                 ("conversation.send", chat.clone()),
                 ("chief.proposals", json!({})),
                 ("chief.profile", json!({})),
@@ -2296,7 +2327,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageAttachments"
             ]
         );
         assert_eq!(
@@ -2308,7 +2340,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageAttachments"
             ]
         );
         assert_eq!(
@@ -2323,7 +2356,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageAttachments"
             ]
         );
         // The gate alone does not list approvals: the desktop toggle is needed too.
@@ -2336,7 +2370,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageAttachments"
             ]
         );
         let toggle = PolicyFlags {
@@ -2352,7 +2387,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageAttachments"
             ]
         );
         assert_eq!(
@@ -2365,7 +2401,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageAttachments"
             ]
         );
         assert_eq!(
@@ -2381,7 +2418,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageAttachments"
             ]
         );
     }
@@ -2406,7 +2444,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageAttachments"
             ]
         );
         assert_eq!(
@@ -2419,7 +2458,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageAttachments"
             ]
         );
         assert_eq!(
@@ -2434,7 +2474,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageAttachments"
             ]
         );
         assert_eq!(
@@ -2446,7 +2487,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageAttachments"
             ]
         );
     }
@@ -2529,7 +2571,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageAttachments"
             ]
         );
         assert_eq!(
@@ -2544,7 +2587,8 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
-                "hostHealth"
+                "hostHealth",
+                "messageAttachments"
             ]
         );
     }

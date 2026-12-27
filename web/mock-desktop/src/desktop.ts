@@ -132,6 +132,7 @@ function requiredCapability(method: MethodName): string | undefined {
   if (method === "visual.dispatch") return "visualControls";
   if (method.startsWith("workflows.")) return "workflows";
   if (method === "host.health") return "hostHealth";
+  if (method === "conversation.attachment") return "messageAttachments";
   return undefined;
 }
 

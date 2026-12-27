@@ -330,6 +330,10 @@ const PROJECTS = [
   { id: "proj-beta", name: "Example Beta", path: "/example/beta", machine: "example-machine", branch: "main", color: "#e0894a", defaultHarness: "claude", defaultModel: "example-model-1" },
 ] as const;
 
+/** An 8 x 8 JPEG. */
+const ATTACHMENT_JPEG_BASE64 =
+  "/9j/4AAQSkZJRgABAQAASABIAAD/wAARCAAIAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9sAQwAWFhYWFhYmFhYmNiYmJjZJNjY2NklcSUlJSUlcb1xcXFxcXG9vb29vb29vhoaGhoaGnJycnJyvr6+vr6+vr6+v/9sAQwEbHR0tKS1MKSlMt3xmfLe3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3/90ABAAB/9oADAMBAAIRAxEAPwDnd9ubfbtAYDr3zVOiigD/2Q==";
+
 /** A real 1x1 PNG a browser renders; the Mono emoji fixture. */
 const MONO_EMOJI_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 /**
@@ -1401,6 +1405,12 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
   "conversation.older": (p, { world }) => {
     world.session(p.conversationId);
     return { turns: [], older: false };
+  },
+  // Every message of the mock has one tiny picture; the size asked for is ignored.
+  "conversation.attachment": (p, { world }) => {
+    world.session(p.conversationId);
+    if (p.index > 0) throw new FixtureError("This message has no such attachment", "not_found");
+    return { name: "example.png", mime: "image/jpeg", encoding: "base64", width: 8, height: 8, data: ATTACHMENT_JPEG_BASE64 };
   },
   "conversation.watch": (p, { world }) => {
     const frame = world.nextFrame(p.conversationId, world.newCursor());

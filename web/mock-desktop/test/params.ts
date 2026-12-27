@@ -5,6 +5,7 @@ import { MONO_EMOJI_FIXTURE_HASH } from "../src/fixtures.ts";
 
 export const SAMPLE_PARAMS: Record<MethodName, Record<string, unknown>> = {
   "conversation.read": { conversationId: "sess-local-1" },
+  "conversation.attachment": { conversationId: "sess-local-1", turnId: "t0", itemId: "r0", index: 0 },
   "conversation.older": { conversationId: "sess-local-1", before: "sess-local-1-t2" },
   "conversation.watch": { conversationId: "sess-codespace-1" },
   "conversation.send": { conversationId: "sess-local-1", text: "Hello from a test" },

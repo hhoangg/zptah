@@ -821,6 +821,7 @@ mod tests {
             items: vec![
                 QuestionItem {
                     id: "one".into(),
+                    header: String::new(),
                     prompt: "Choose one".into(),
                     multiple: false,
                     allow_custom: true,
@@ -828,6 +829,7 @@ mod tests {
                 },
                 QuestionItem {
                     id: "many".into(),
+                    header: String::new(),
                     prompt: "Choose several".into(),
                     multiple: true,
                     allow_custom: true,

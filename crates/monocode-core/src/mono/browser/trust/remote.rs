@@ -85,6 +85,7 @@ pub fn card_json(card: &PendingApproval, lang: Lang) -> Value {
         "deny": text.deny,
         "answerable": computer_only.is_none(),
         "readOnlyReason": computer_only,
+        "risk": crate::approval_risk::browser_card(&card.facts).as_str(),
     })
 }
 

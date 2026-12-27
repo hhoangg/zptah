@@ -39,6 +39,12 @@ const READ_TURNS: usize = 30;
 /// How long a Git action is waited for before answering `pending`; the phone then asks again with the same
 /// ID. It ends well before the host gives up, or a slow action reads as "Desktop did not answer".
 const GIT_ACTION_WAIT: Duration = Duration::from_secs(REPLY_WAIT.as_secs() - 5);
+/// How long `accounts.usage` waits for readings in flight before it answers with the last ones.
+const USAGE_WAIT: Duration = Duration::from_secs(10);
+/// The same for Refresh: a setup-token check may take 15 s, and the answer must still leave before
+/// the host gives up. A slower check goes on, and its reading is in the next plain `accounts.usage`.
+const USAGE_REFRESH_WAIT: Duration = Duration::from_secs(REPLY_WAIT.as_secs() - 3);
+const USAGE_POLL: Duration = Duration::from_millis(200);
 const MAX_RECEIPTS: usize = 1000;
 const MAX_GIT_JOBS: usize = 100;
 /// How many answered approval requests are remembered (H-08).
@@ -1146,6 +1152,7 @@ impl Shell {
                             let last = turns::messages(rows).pop();
                             json!({
                                 "status": chat.mono_status(),
+                                "needsYou": chat.mono_needs_you(),
                                 "busy": chat.busy,
                                 "harness": chat.summary.provider,
                                 "model": mobile_catalog::model_id(Kind::from_id(&chat.summary.provider), chat.mobile_model()),
@@ -1574,6 +1581,7 @@ impl Shell {
         let method = request.method.clone();
         match method.as_str() {
             "conversation.read" | "conversation.older" => self.mobile_read(request, cx),
+            "conversation.attachment" => self.mobile_attachment(request, cx),
             "models.list" => self.mobile_models(request, cx),
             "commands.list" => self.mobile_commands_list(request, cx),
             "accounts.usage" => self.mobile_usage(request, cx),
@@ -4575,7 +4583,9 @@ impl Shell {
     }
 
     /// The desktop footer's usage windows for a provider's accounts, from the
-    /// same cache; only an explicit refresh probes again.
+    /// same cache; only an explicit refresh probes again, as the desktop's refresh button does
+    /// (for a setup token that spends a little quota, at most once a minute per account). An
+    /// account still being checked when the wait ends answers its last reading with `stale: true`.
     fn mobile_usage(&mut self, request: Request, cx: &mut Context<Self>) {
         let kind = match request.params["provider"].as_str() {
             Some("claude") => Kind::Claude,
@@ -4600,13 +4610,22 @@ impl Shell {
         center.update(cx, |center, cx| {
             for id in &accounts {
                 let key = crate::accounts::Key::new(kind, center.profile(id), None);
-                center.refresh(key, refresh, cx);
+                if refresh {
+                    center.refresh_manual(key, cx);
+                } else {
+                    center.refresh(key, false, cx);
+                }
             }
         });
+        let wait = if refresh {
+            USAGE_REFRESH_WAIT
+        } else {
+            USAGE_WAIT
+        };
         let show_remaining = self.workspace.preferences.show_remaining_usage;
         cx.spawn(async move |_, cx| {
             // Wait briefly for probes in flight, as the footer would.
-            for _ in 0..50 {
+            for _ in 0..wait.as_millis() / USAGE_POLL.as_millis() {
                 let fetching = cx
                     .update(|cx| {
                         let center = center.read(cx);
@@ -4618,7 +4637,7 @@ impl Shell {
                 if !fetching {
                     break;
                 }
-                cx.background_executor().timer(Duration::from_millis(200)).await;
+                cx.background_executor().timer(USAGE_POLL).await;
             }
             let result = cx.update(|cx| {
                 let center = center.read(cx);
@@ -5055,6 +5074,9 @@ fn hidden_providers(prefs: &crate::settings::Preferences, cwd: &str) -> Vec<Stri
     prefs.hidden_for(cwd)
 }
 
+mod attachment;
+#[cfg(test)]
+mod attachment_tests;
 mod browser_setup;
 mod chief_start;
 #[cfg(test)]
@@ -7017,6 +7039,118 @@ mod tests {
             assert!(kept, "{what}: the Mono is still there");
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// Asks for the usage of the Claude accounts and returns the answer and how long it took on the
+    /// test's clock.
+    fn ask_usage(
+        window: &gpui::WindowHandle<Shell>,
+        cx: &mut gpui::TestAppContext,
+        params: Value,
+    ) -> (Value, std::time::Duration) {
+        let (request, mut answer) =
+            Request::with_receiver("c-usage", "accounts.usage", params, web(None, None));
+        window
+            .update(cx, |shell, window, cx| {
+                shell.handle_mobile_request(request, window, cx)
+            })
+            .unwrap();
+        let step = std::time::Duration::from_millis(100);
+        let mut waited = std::time::Duration::ZERO;
+        loop {
+            cx.run_until_parked();
+            if let Ok(answer) = answer.try_recv() {
+                return (answer.expect("usage"), waited);
+            }
+            cx.executor().advance_clock(step);
+            waited += step;
+            assert!(waited < REPLY_WAIT, "the host has given up by now");
+        }
+    }
+
+    #[gpui::test]
+    fn a_remote_usage_refresh_asks_for_the_same_check_as_the_button_once_a_minute(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (window, _, _) = super::super::tests::window(cx);
+        let center = cx.update(|cx| crate::accounts::get(cx).unwrap());
+        let keys = cx.update(|cx| {
+            center.update(cx, |center, _| {
+                ["One", "Two"].map(|label| {
+                    let id = center.book.add(Kind::Claude, label).unwrap().id;
+                    crate::accounts::Key::new(Kind::Claude, center.profile(&id), None)
+                })
+            })
+        });
+        // Whether each account's next fetch may spend a message. A test build starts no fetch, so
+        // the mark stays; taking it here is what the fetch would do.
+        let marked = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                center.update(cx, |center, _| {
+                    keys.each_ref().map(|key| {
+                        center
+                            .usage
+                            .get_mut(key)
+                            .is_some_and(|state| std::mem::take(&mut state.manual))
+                    })
+                })
+            })
+        };
+        // A plain poll never asks for it, however often.
+        for params in [
+            json!({"provider": "claude"}),
+            json!({"provider": "claude", "refresh": false}),
+            json!({"provider": "claude", "refresh": "true"}),
+        ] {
+            ask_usage(&window, cx, params);
+            assert_eq!(marked(cx), [false, false]);
+        }
+        // Refresh does, for every account of the provider, and not again within the minute.
+        let refresh = json!({"provider": "claude", "refresh": true});
+        ask_usage(&window, cx, refresh.clone());
+        assert_eq!(marked(cx), [true, true]);
+        for _ in 0..3 {
+            ask_usage(&window, cx, refresh.clone());
+            assert_eq!(marked(cx), [false, false]);
+        }
+        // The limit is per account: only the one whose minute has passed is checked again.
+        cx.update(|cx| {
+            center.update(cx, |center, _| {
+                center.usage.get_mut(&keys[0]).unwrap().probed = None;
+            })
+        });
+        ask_usage(&window, cx, refresh);
+        assert_eq!(marked(cx), [true, false]);
+    }
+
+    #[gpui::test]
+    fn a_remote_usage_refresh_waits_for_a_slow_check_and_answers_before_the_host_gives_up(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (window, _, _) = super::super::tests::window(cx);
+        let center = cx.update(|cx| crate::accounts::get(cx).unwrap());
+        let key = cx.update(|cx| {
+            center.update(cx, |center, _| {
+                let id = center.book.add(Kind::Claude, "Slow").unwrap().id;
+                let key = crate::accounts::Key::new(Kind::Claude, center.profile(&id), None);
+                center.usage.entry(key.clone()).or_default().fetching = true;
+                key
+            })
+        });
+        let secs = std::time::Duration::from_secs;
+        // A check that never ends: the last reading is answered, marked stale, in time.
+        let (answer, waited) =
+            ask_usage(&window, cx, json!({"provider": "claude", "refresh": true}));
+        assert!(waited > secs(15) && waited < REPLY_WAIT, "{waited:?}");
+        assert_eq!(answer["accounts"][&key.profile.id]["stale"], true);
+        // Pressed while a check was in flight, it queued no second one.
+        cx.update(|cx| {
+            let state = &center.read(cx).usage[&key];
+            assert!(!state.manual && !state.queued && state.probed.is_none());
+        });
+        // A plain poll keeps its shorter wait.
+        let (_, waited) = ask_usage(&window, cx, json!({"provider": "claude"}));
+        assert!(waited <= secs(11), "{waited:?}");
     }
 
     /// Sends a `mono.browser*` call as `device` and returns the answer once it settled.

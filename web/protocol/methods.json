@@ -122,6 +122,11 @@
       "transport": "app"
     },
     {
+      "name": "conversation.attachment",
+      "class": "read",
+      "transport": "app"
+    },
+    {
       "name": "conversation.older",
       "class": "read",
       "transport": "app"

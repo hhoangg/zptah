@@ -57,6 +57,7 @@ pub(super) const HOST_METHODS: &[&str] = &[
 pub(super) const APP_METHODS: &[&str] = &[
     "conversation.read",
     "conversation.older",
+    "conversation.attachment",
     "models.list",
     "commands.list",
     "commands.run",
@@ -6676,6 +6677,12 @@ mod tests {
                 "not_selected",
             ),
             ("unknown-web-device", "workspace.list", json!({}), "revoked"),
+            (
+                "unknown-web-device",
+                "conversation.attachment",
+                json!({}),
+                "revoked",
+            ),
         ];
         for (peer, method, params, code) in cases {
             let failure = host

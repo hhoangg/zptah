@@ -84,6 +84,18 @@ export const CloudFieldSchema = z.looseObject({
 });
 export type CloudField = z.infer<typeof CloudFieldSchema>;
 
+// --- Approval risk (crates/monocode-core/src/approval_risk.rs) ---
+
+export const RISK_LEVELS = ["low", "medium", "high", "payment"] as const;
+export type RiskLevel = (typeof RISK_LEVELS)[number];
+/** Information only: it never widens what a device may answer. Read it with {@link approvalRisk}. */
+export const RiskSchema = z.enum(RISK_LEVELS).optional().catch("high");
+
+/** A missing (an older desktop) or unknown level is `high`. */
+export function approvalRisk(approval: { risk?: unknown }): RiskLevel {
+  return RISK_LEVELS.find((level) => level === approval.risk) ?? "high";
+}
+
 /**
  * `approvals` field (sent on change only; an empty array clears). `label` is
  * `Approval.title`, `detail` is `Approval.detail`: provider text, untrusted. Only
@@ -96,6 +108,8 @@ export const ApprovalSchema = z.looseObject({
   detail: z.string(),
   /** The desktop cut the label or detail: the whole request cannot be shown, so allowing it is refused. */
   truncated: z.boolean().optional(),
+  /** Describes the request; not a reason to approve it without asking. */
+  risk: RiskSchema,
 });
 export type Approval = z.infer<typeof ApprovalSchema>;
 export const ApprovalsFieldSchema = z.array(ApprovalSchema);

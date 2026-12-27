@@ -28,6 +28,9 @@ export interface LaunchedSession {
   state: LaunchedSessionState;
 }
 
+/** A file of a user message: its name and whether the desktop can show it as a picture. Never a path. */
+export type MessageFile = { name: string; kind: "image" | "file" };
+
 export type UserItem = {
   type: "user";
   id: string;
@@ -36,6 +39,8 @@ export type UserItem = {
   reaction?: string;
   emojiOnly?: boolean;
   attachments?: number;
+  /** The names behind `attachments`, in order (absent from an older desktop). */
+  files?: MessageFile[];
   compact?: boolean;
   /** A command the Chief relayed through this Mono: the text is the instruction the owner confirmed. */
   chiefRelay?: { proposalId: string; instruction: string; chiefName: string };
@@ -156,6 +161,17 @@ function readChiefRelay(value: unknown): UserItem["chiefRelay"] | undefined {
   return { proposalId: value.proposalId, instruction: value.instruction, chiefName: value.chiefName };
 }
 
+/** The `files` of a user item; anything but a list of names with a known kind reads as absent. */
+function readFiles(value: unknown): MessageFile[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const files: MessageFile[] = [];
+  for (const file of value as unknown[]) {
+    if (!isRecord(file) || typeof file.name !== "string" || (file.kind !== "image" && file.kind !== "file")) return undefined;
+    files.push({ name: file.name, kind: file.kind });
+  }
+  return files;
+}
+
 /** Narrows one wire item, or null for an unknown type or an item without an id. */
 export function readItem(raw: unknown): TurnItem | null {
   if (!isRecord(raw) || typeof raw.type !== "string" || !KNOWN.has(raw.type) || typeof raw.id !== "string") return null;
@@ -170,6 +186,7 @@ export function readItem(raw: unknown): TurnItem | null {
         ...(typeof raw.reaction === "string" ? { reaction: raw.reaction } : {}),
         ...(raw.emojiOnly === true ? { emojiOnly: true } : {}),
         ...(num(raw.attachments) ? { attachments: num(raw.attachments) } : {}),
+        ...(readFiles(raw.files) ? { files: readFiles(raw.files) } : {}),
         ...(raw.compact === true ? { compact: true } : {}),
         ...(readChiefRelay(raw.chiefRelay) ? { chiefRelay: readChiefRelay(raw.chiefRelay) } : {}),
       };

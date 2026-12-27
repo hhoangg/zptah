@@ -321,6 +321,8 @@ pub struct Approval {
     /// no one-time option, so an allow would fall back to "always"; a remote
     /// device never answers such a request (U-13).
     pub can_allow_once: bool,
+    /// Told to remote devices; it never decides what one may answer.
+    pub risk: crate::approval_risk::Risk,
 }
 #[derive(Clone, Debug)]
 pub enum Decision {
@@ -340,6 +342,8 @@ pub struct QuestionOption {
 #[derive(Clone, Debug, PartialEq)]
 pub struct QuestionItem {
     pub id: String,
+    /// The provider's short label for the question, empty when it sent none.
+    pub header: String,
     pub prompt: String,
     pub multiple: bool,
     pub allow_custom: bool,
