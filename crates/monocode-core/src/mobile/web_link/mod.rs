@@ -101,6 +101,9 @@ pub struct PermissionRequest {
     pub name: String,
     pub current: Permission,
     pub requested: Permission,
+    /// Which request this is: when the device asked, as the server counts it. `None` from a
+    /// server that does not tell.
+    pub requested_at: Option<u64>,
 }
 
 /// The pairing a user can start from Settings.
@@ -210,14 +213,41 @@ struct Shared {
     commands: Mutex<Option<(u64, UnboundedSender<LinkCommand>)>>,
     requests: Mutex<Vec<PermissionRequest>>,
     access_changes: Mutex<Vec<AccessChange>>,
-    /// Requests the user denied, by device row id, with the permission that
-    /// was asked: they stay hidden until the server asks for something else.
-    hidden: Mutex<HashMap<String, Permission>>,
+    /// Requests the user denied, by device row id: they stay hidden until the
+    /// server lists another one.
+    hidden: Mutex<HashMap<String, Denied>>,
+    /// The permission of each device's last denied request, by device row id:
+    /// its `state` message says so until it asks again or its access changes.
+    denied: Mutex<HashMap<String, Permission>>,
     sync: grants::SyncGate,
     /// What each connected web tab shows (memory only).
     presence: Mutex<presence::PresenceTable>,
     /// Which peer desktops are joined to the room (memory only, a hint, never authorization).
     peer_presence: PeerPresence,
+}
+
+/// A request the user denied that the server may still list.
+struct Denied {
+    asked: Permission,
+    /// `PermissionRequest::requested_at`.
+    asked_at: Option<u64>,
+    /// The server took the report that it was denied.
+    reported: bool,
+}
+
+impl Denied {
+    fn is(&self, request: &PermissionRequest) -> bool {
+        self.asked == request.requested && self.asked_at == request.requested_at
+    }
+}
+
+/// What a grant sync leaves to do about the requests it listed.
+#[derive(Default)]
+pub(crate) struct RequestChanges {
+    /// Device rows that asked again after a denial: their `state` changed.
+    pub(crate) asked_again: Vec<String>,
+    /// Denied requests the server has not been told about.
+    pub(crate) unreported: Vec<PermissionRequest>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -300,6 +330,7 @@ impl WebLink {
         lock(&self.shared.requests).clear();
         lock(&self.shared.access_changes).clear();
         lock(&self.shared.hidden).clear();
+        lock(&self.shared.denied).clear();
         self.shared.pending.clear();
         self.shared.pending_peers.clear();
     }
@@ -446,21 +477,36 @@ impl WebLink {
         }
     }
 
-    pub(crate) fn set_requests(&self, requests: Vec<PermissionRequest>) {
-        // A denied request stays hidden while the server asks for the same;
-        // once it asks for something else (or nothing) the hiding ends.
+    /// Takes the requests of a grant list.
+    pub(crate) fn set_requests(&self, requests: Vec<PermissionRequest>) -> RequestChanges {
+        // A denied request stays hidden while the server lists that very request; a newer one
+        // (for the same permission too) or none ends the hiding. A server that does not tell
+        // requests apart ends it only by asking for something else.
         let mut hidden = lock(&self.shared.hidden);
-        hidden.retain(|id, asked| {
+        hidden.retain(|id, denied| {
             requests
                 .iter()
-                .any(|r| &r.device_id == id && r.requested == *asked)
+                .any(|request| &request.device_id == id && denied.is(request))
         });
-        let still: Vec<PermissionRequest> = requests
-            .into_iter()
-            .filter(|request| hidden.get(&request.device_id) != Some(&request.requested))
-            .collect();
+        let mut changes = RequestChanges::default();
+        let mut still = Vec::new();
+        for request in requests {
+            match hidden.get(&request.device_id) {
+                Some(denied) if denied.reported => {}
+                Some(_) => changes.unreported.push(request),
+                None => still.push(request),
+            }
+        }
         drop(hidden);
+        let mut denied = lock(&self.shared.denied);
+        for request in &still {
+            if denied.remove(&request.device_id).is_some() {
+                changes.asked_again.push(request.device_id.clone());
+            }
+        }
+        drop(denied);
         *lock(&self.shared.requests) = still;
+        changes
     }
 
     pub(crate) fn request_for(&self, device_id: &str) -> Option<PermissionRequest> {
@@ -470,13 +516,36 @@ impl WebLink {
             .cloned()
     }
 
-    /// Hides `request` until the server's `requestedPermission` changes.
+    /// Hides `request` until the server lists another one.
     pub(crate) fn hide_request(&self, request: &PermissionRequest) {
-        lock(&self.shared.hidden).insert(request.device_id.clone(), request.requested);
+        let denied = Denied {
+            asked: request.requested,
+            asked_at: request.requested_at,
+            reported: false,
+        };
+        lock(&self.shared.hidden).insert(request.device_id.clone(), denied);
+        lock(&self.shared.denied).insert(request.device_id.clone(), request.requested);
         lock(&self.shared.requests).retain(|r| r.device_id != request.device_id);
     }
 
+    /// The server knows that `request` was denied.
+    pub(crate) fn denial_reported(&self, request: &PermissionRequest) {
+        let mut hidden = lock(&self.shared.hidden);
+        if let Some(denied) = hidden
+            .get_mut(&request.device_id)
+            .filter(|denied| denied.is(request))
+        {
+            denied.reported = true;
+        }
+    }
+
+    /// The permission `device_id` asked for last, when the user denied it.
+    pub(crate) fn denied_request(&self, device_id: &str) -> Option<Permission> {
+        lock(&self.shared.denied).get(device_id).copied()
+    }
+
     pub(crate) fn drop_request(&self, device_id: &str) {
+        lock(&self.shared.denied).remove(device_id);
         lock(&self.shared.requests).retain(|r| r.device_id != device_id);
     }
 

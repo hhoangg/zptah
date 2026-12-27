@@ -342,7 +342,7 @@ impl CloudProvider for CodespaceProvider {
         Ok(binding)
     }
 
-    fn wake(&self, session: &RemoteSession) -> Result<(), String> {
-        ensure_before_send(&*self.host, session, &AtomicBool::new(false), &mut |_| {})
+    fn wake(&self, session: &RemoteSession, cancel: &AtomicBool) -> Result<(), String> {
+        ensure_before_send(&*self.host, session, cancel, &mut |_| {})
     }
 }

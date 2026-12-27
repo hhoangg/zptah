@@ -876,6 +876,7 @@
       "disabled",
       "forbidden",
       "fresh_required",
+      "in_progress",
       "instance_busy",
       "needs_desktop",
       "not_found",

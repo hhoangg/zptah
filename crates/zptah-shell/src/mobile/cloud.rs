@@ -40,6 +40,8 @@ mod view;
 pub(crate) use instances::instance_listed_project;
 pub(crate) use lifecycle::Archive;
 #[cfg(test)]
+pub(crate) use lifecycle::{StopEnd, answer_stop};
+#[cfg(test)]
 pub(crate) use moves::STEP_IDS as MOVE_STEP_IDS;
 pub(crate) use moves::{move_to_local, step_id as move_step_id};
 pub(crate) use send::SendPlan;
@@ -349,14 +351,15 @@ pub(crate) fn before_send_again(shell: &Shell, session: i64, cx: &App) -> Result
     Ok(())
 }
 
-/// Starts the wake of a consented send (see `send::start_wake_send`).
+/// Starts the wake of the consented send `command` (see `send::start_wake_send`).
 pub(crate) fn start_wake_send(
     shell: &mut Shell,
     device: &DeviceContext,
+    command: &str,
     session: i64,
     cx: &mut Context<Shell>,
 ) -> Result<(), Failure> {
-    send::start_wake_send(shell, device, session, cx)
+    send::start_wake_send(shell, device, command, session, cx)
 }
 
 /// Checks the `target` of a session start once its project (`cwd`) is
@@ -372,18 +375,24 @@ pub(crate) fn start_target(
     start::start_target(shell, device, cwd, params, cx)
 }
 
-/// The `cloud` field of a conversation read for a session. Web devices only;
-/// reads use cached state and never wake an instance.
+/// The `cloud`, `move` and `unsent` fields of a conversation read for a session.
+/// Web devices only; reads use cached state and never wake an instance. A read
+/// always says how a move stands, `move: null` for none: a device whose
+/// `cloud.moveToCloud` got no answer asks here whether the move runs.
 pub(crate) fn read_fields(
     shell: &Shell,
     session: i64,
     device: &DeviceContext,
     cx: &App,
 ) -> Map<String, Value> {
-    session_fields(shell, session, device, cx)
+    let mut fields = session_fields(shell, session, device, cx);
+    if device.kind == DeviceKind::Web {
+        fields.entry("move").or_insert(Value::Null);
+    }
+    fields
 }
 
-/// The `cloud` field of a watch frame for a session; the watch sends it only
+/// The same fields of a watch frame for a session; the watch sends it only
 /// when it changed (`watch::update`'s `extra`).
 pub(crate) fn frame_fields(
     shell: &Shell,
@@ -415,6 +424,13 @@ fn session_fields(
     // are loaded the field is left out and the web keeps what it has.
     if !fields.contains_key("cloud") && shell.mobile_cloud_marks_loaded() {
         fields.insert("cloud".into(), Value::Null);
+    }
+    // Beside `cloud`, which a session that is still (or again) local does not have.
+    if let Some(report) = shell.mobile_move_report(session) {
+        fields.insert("move".into(), report);
+    }
+    if let Some(unsent) = shell.mobile_unsent(session, &device.id) {
+        fields.insert("unsent".into(), unsent);
     }
     fields
 }

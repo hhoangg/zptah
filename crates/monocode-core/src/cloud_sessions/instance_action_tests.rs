@@ -41,6 +41,8 @@ struct Fake {
     calls: Mutex<Vec<String>>,
     stop_error: Mutex<Option<String>>,
     delete_error: Mutex<Option<String>>,
+    /// What the backend says about the instance: "" is a running one.
+    raw_state: Mutex<&'static str>,
 }
 impl Fake {
     fn calls(&self) -> Vec<String> {
@@ -51,8 +53,11 @@ impl CloudBackend for Fake {
     fn kind(&self) -> CloudBackendKind {
         CloudBackendKind::DockerSandbox
     }
-    fn display_state(&self, _: &str) -> CloudState {
-        CloudState::Available
+    fn display_state(&self, raw: &str) -> CloudState {
+        match raw {
+            "stopped" => CloudState::Stopped,
+            _ => CloudState::Available,
+        }
     }
     fn is_stopped(&self, _: &str) -> bool {
         false
@@ -64,7 +69,10 @@ impl CloudBackend for Fake {
         error.contains("no such sandbox")
     }
     fn state(&self, _: &str) -> Result<String, String> {
-        Ok("Available".into())
+        match *self.raw_state.lock().unwrap() {
+            "unreadable" => Err("offline".into()),
+            raw => Ok(raw.into()),
+        }
     }
     fn exists(&self, _: &str) -> Result<bool, String> {
         Ok(true)
@@ -225,6 +233,39 @@ fn stop_leaves_the_instance_running_under_a_busy_session_and_says_so() {
         InstanceOutcome::LeftRunning(note) => assert!(note.contains("left running"), "{note}"),
         other => panic!("{other:?}"),
     }
+    assert!(fake.calls().is_empty());
+}
+
+/// The flags of a session outlive a stop. Only an instance known to be down makes them old: one
+/// that cannot be read may still run.
+#[test]
+fn flags_of_a_stopped_instance_do_not_hold_back_a_stop() {
+    for (raw, stops) in [("stopped", true), ("unreadable", false), ("", false)] {
+        let (svc, fake) = world();
+        *fake.raw_state.lock().unwrap() = raw;
+        let first = add_session(&svc, false);
+        add_session(&svc, true);
+        let outcome = svc
+            .apply_instance_action(&cloud(), InstanceAction::Stop, &[first])
+            .unwrap();
+        assert_eq!(matches!(outcome, InstanceOutcome::Stopped), stops, "{raw}");
+        assert_eq!(fake.calls().is_empty(), !stops, "{raw}");
+    }
+}
+
+/// The instance was woken after the state was cached, and the other session works on it.
+#[test]
+fn a_cached_stopped_state_never_stops_an_instance_that_runs_again() {
+    let (svc, fake) = world();
+    *fake.raw_state.lock().unwrap() = "stopped";
+    assert_eq!(svc.cloud_state_of(&cloud()), CloudState::Stopped);
+    *fake.raw_state.lock().unwrap() = "running";
+    let first = add_session(&svc, false);
+    add_session(&svc, true);
+    let outcome = svc
+        .apply_instance_action(&cloud(), InstanceAction::Stop, &[first])
+        .unwrap();
+    assert!(matches!(outcome, InstanceOutcome::LeftRunning(_)));
     assert!(fake.calls().is_empty());
 }
 

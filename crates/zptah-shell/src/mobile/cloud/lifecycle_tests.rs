@@ -8,6 +8,7 @@ use monocode_core::cloud_sessions::workspaces::{
 };
 use monocode_core::cloud_sessions::{CloudBackendKind, CloudRef};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 const NOW: u64 = 10_000_000_000;
 
@@ -94,7 +95,7 @@ fn rows() -> Vec<WorkspaceRow> {
 
 #[test]
 fn an_all_projects_device_names_every_instance_including_failed_and_orphan_ones() {
-    let reply = assemble(true, &[overview(rows())], NOW, &mut uses);
+    let reply = assemble(true, &[overview(rows())], &BTreeSet::new(), NOW, &mut uses);
     assert_eq!(
         names(&reply),
         ["idle-orphan", "mine", "failed", "orphan", "theirs"]
@@ -118,7 +119,7 @@ fn an_all_projects_device_names_every_instance_including_failed_and_orphan_ones(
 
 #[test]
 fn a_device_with_a_selection_sees_only_its_sessions_and_a_count_of_the_billing_rest() {
-    let reply = assemble(false, &[overview(rows())], NOW, &mut uses);
+    let reply = assemble(false, &[overview(rows())], &BTreeSet::new(), NOW, &mut uses);
     // "theirs" is used by an unselected project only; it is neither named nor counted.
     assert_eq!(names(&reply), ["mine"]);
     // The failed and the running orphan bill and are not its own: a count, no names.
@@ -143,7 +144,7 @@ fn a_session_the_desktop_does_not_know_is_never_shown_to_a_device_with_a_selecti
         WorkspaceState::Running,
         &[99],
     )]);
-    let reply = assemble(false, &[one], NOW, &mut uses);
+    let reply = assemble(false, &[one], &BTreeSet::new(), NOW, &mut uses);
     assert_eq!(names(&reply), Vec::<&str>::new());
 }
 
@@ -165,6 +166,7 @@ fn rows_carry_state_cost_last_use_and_the_stop_report_and_no_extra_data() {
     let reply = assemble(
         true,
         &[overview(vec![stopping, slow, again, done, free])],
+        &BTreeSet::new(),
         NOW,
         &mut uses,
     );
@@ -215,7 +217,7 @@ fn an_instance_listed_by_two_projects_is_one_row_with_every_session() {
         WorkspaceState::Running,
         &[1, 2],
     )]);
-    let reply = assemble(true, &[first, second], NOW, &mut uses);
+    let reply = assemble(true, &[first, second], &BTreeSet::new(), NOW, &mut uses);
     assert_eq!(names(&reply), ["shared"]);
     assert_eq!(
         reply["instances"][0]["sessions"].as_array().unwrap().len(),
@@ -227,7 +229,7 @@ fn an_instance_listed_by_two_projects_is_one_row_with_every_session() {
 fn a_busy_session_is_busy_whichever_side_knows_it() {
     use CloudBackendKind::Codespaces;
     let one = overview(vec![row(Codespaces, "x", WorkspaceState::Running, &[1])]);
-    let reply = assemble(true, &[one], NOW, &mut |id| {
+    let reply = assemble(true, &[one], &BTreeSet::new(), NOW, &mut |id| {
         Some((format!("c{id}"), true, true))
     });
     assert_eq!(reply["instances"][0]["sessions"][0]["busy"], true);

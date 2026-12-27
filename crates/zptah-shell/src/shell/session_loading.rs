@@ -6,7 +6,7 @@ pub(super) struct Metadata<'a> {
     pub busy: bool,
     live: Option<&'a Conversation>,
     draft: bool,
-    remote_waiting: bool,
+    pub(super) remote_waiting: bool,
 }
 impl Metadata<'_> {
     pub(super) fn display_title(&self) -> String {

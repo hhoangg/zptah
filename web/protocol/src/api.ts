@@ -323,6 +323,8 @@ export const DesktopGrantSchema = z.object({
   fingerprint: z.string(),
   state: GrantState,
   requestedPermission: Permission.nullable(),
+  /** Which request this is: a later one of the device has a higher value. Null without a request; absent from an older server. */
+  requestedAt: z.number().nullable().optional(),
   permission: Permission.nullable(),
 });
 export const DesktopGrantsResponse = z.object({ grants: z.array(DesktopGrantSchema) });
@@ -359,8 +361,12 @@ export const ApproveTicketBody = z.object({ targetDeviceId: Id, decision: Approv
 export const ApproveTicketResponse = SelectionTicketResponse;
 /** `POST /api/desktop/grants/:deviceId/approve-ticket`: the desktop verifies (and consumes) a ticket the web sent over E2E with `device.confirm` or `device.deny`. */
 export const DesktopApproveTicketBody = z.object({ ticket: z.string().min(1).max(256), targetDeviceId: Id, decision: ApproveDecision });
-/** The desktop reports what it applied. `revoked` calls `room.revoke` for the device. */
-export const DesktopGrantStateBody = z.object({ state: GrantState, permission: Permission.optional() });
+/**
+ * The desktop reports what it applied. `revoked` calls `room.revoke` for the device. `deniedPermission` (with
+ * `confirmed`): the user denied the device's request for it. That request ends when it is still the one listed with
+ * `requestedAt` = `deniedRequestAt`; a newer one, or a report without `deniedRequestAt`, changes no request.
+ */
+export const DesktopGrantStateBody = z.object({ state: GrantState, permission: Permission.optional(), deniedPermission: Permission.optional(), deniedRequestAt: z.number().optional() });
 
 // --- Desktop peers (a primary desktop reading an executor desktop of the same account) ---
 

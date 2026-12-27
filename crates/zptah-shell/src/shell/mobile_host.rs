@@ -93,6 +93,8 @@ pub(super) struct Mobile {
     cloud_plans: Arc<Mutex<monocode_core::mobile::cloud_settings::PendingPlans>>,
     /// `host.health`: the sustained-usage count, the last reading and the calls waiting on one.
     health: HostHealth,
+    /// How moves, stops and wake-sends ended after their call was answered.
+    outcomes: outcomes::Outcomes,
 }
 
 #[derive(Default)]
@@ -2816,7 +2818,7 @@ impl Shell {
                 return;
             }
             Some(Receipt::Pending(_)) => {
-                return request.reply(Err("Desktop is still working on this; try again".into()));
+                return request.reply(Err(policy::Code::InProgress.failure()));
             }
             None => {}
         }
@@ -3202,16 +3204,18 @@ impl Shell {
         let (device, params) = (request.device.clone(), request.params.clone());
         self.mobile_send_for(
             device,
+            request.command_id.clone(),
             params,
             move |this, result| finish(this, request, result),
             cx,
         );
     }
 
-    /// `conversation.send` for `device`: `finish` gets the reply.
+    /// `conversation.send` for `device` under `command`: `finish` gets the reply.
     pub(super) fn mobile_send_for(
         &mut self,
         device: DeviceContext,
+        command: String,
         params: Value,
         finish: impl FnOnce(&mut Shell, Result<Value, Failure>) + 'static,
         cx: &mut Context<Self>,
@@ -3248,7 +3252,7 @@ impl Shell {
                                 if plan.wake {
                                     // Only now: the text is valid, the files are staged and the
                                     // submit is queued right below; a failure holds nothing.
-                                    cloud::start_wake_send(this, &device, *id, cx)?;
+                                    cloud::start_wake_send(this, &device, &command, *id, cx)?;
                                     view.update(cx, |v, cx| {
                                         v.mobile_wake_submit(text, attachments, cx)
                                     });
@@ -3257,6 +3261,7 @@ impl Shell {
                                     cloud::before_send_again(this, *id, cx)?;
                                     view.update(cx, |v, cx| v.mobile_submit(text, attachments, cx));
                                 }
+                                this.mobile_forget_unsent(*id, &device.id);
                                 this.mobile.started.insert(*id);
                                 Ok(())
                             }
@@ -5111,6 +5116,7 @@ mod cloud_start;
 mod cloud_start_tests;
 #[cfg(test)]
 mod cloud_tests;
+pub(super) mod outcomes;
 mod slash;
 mod vault;
 mod workflows;
@@ -7470,6 +7476,68 @@ mod tests {
         let again =
             send_command(&window, cx, "phone:v1", "vault.add", add("Shop"))(cx).expect("an answer");
         assert_eq!(again, Ok(first));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A change of an entry whose answer was lost: the repeat gets that answer, and the receipt
+    /// never holds the value.
+    #[gpui::test]
+    fn a_repeated_vault_update_or_remove_gets_the_first_answer(cx: &mut gpui::TestAppContext) {
+        const FAKE: &str = "fake-vault-value-456";
+        let (window, _, _) = super::super::tests::window(cx);
+        let dir = vault_store(&window, cx);
+        let web = web(None, None);
+        let send = |cx: &mut gpui::TestAppContext, id: &str, method: &str, params: Value| {
+            let (request, mut answer) = Request::with_receiver(id, method, params, web.clone());
+            window
+                .update(cx, |shell, window, cx| {
+                    shell.handle_mobile_request(request, window, cx)
+                })
+                .unwrap();
+            cx.run_until_parked();
+            answer.try_recv().expect("answered")
+        };
+        let add = json!({"name": "Shop", "value": "fake-vault-value-123"});
+        send(cx, "web:1", "vault.add", add).unwrap();
+        let update = json!({"name": "Shop", "newName": "Store", "value": FAKE,
+            "ticketVerified": true});
+        let first = send(cx, "web:2", "vault.update", update.clone()).unwrap();
+        // Run again it would not find "Shop".
+        assert_eq!(send(cx, "web:2", "vault.update", update.clone()), Ok(first));
+        // The repeat needs its own ticket, and another value is another change.
+        let mut bare = update.clone();
+        bare.as_object_mut().unwrap().remove("ticketVerified");
+        let refused = send(cx, "web:2", "vault.update", bare).unwrap_err();
+        assert_eq!(refused.code.as_deref(), Some("fresh_required"));
+        let mut other = update;
+        other["value"] = json!("fake-vault-value-789");
+        assert!(send(cx, "web:2", "vault.update", other).is_err());
+        let remove = json!({"name": "Store", "ticketVerified": true});
+        let first = send(cx, "web:3", "vault.remove", remove.clone()).unwrap();
+        assert_eq!(send(cx, "web:3", "vault.remove", remove), Ok(first));
+        window
+            .update(cx, |shell, _, cx| {
+                assert_eq!(shell.mobile.receipts.len(), 3);
+                for receipt in shell.mobile.receipts.values() {
+                    let (Receipt::Pending(kept) | Receipt::Done(kept, _)) = receipt;
+                    assert!(!kept.contains("fake-vault-value"), "{kept}");
+                }
+                // A change that still runs says so with a code.
+                let params = json!({"name": "Bank", "value": FAKE});
+                let mut answers = Vec::new();
+                for _ in 0..2 {
+                    let (request, answer) =
+                        Request::with_receiver("web:4", "vault.add", params.clone(), web.clone());
+                    answers.push(answer);
+                    shell.mobile_vault(request, cx);
+                }
+                let again = answers[1]
+                    .try_recv()
+                    .expect("answered at once")
+                    .unwrap_err();
+                assert_eq!(again.code.as_deref(), Some("in_progress"));
+            })
+            .unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 

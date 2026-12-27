@@ -513,6 +513,7 @@ impl CloudSessions {
             self.forget_stop(&cloud);
         }
         self.invalidate_ref(&cloud);
+        self.forget_workspace_views();
 
         let machine = self
             .host
@@ -730,6 +731,7 @@ impl CloudSessions {
             }
         }
         self.invalidate_ref(&cloud);
+        self.forget_workspace_views();
         match outcome {
             Ok(()) => Ok(()),
             Err(Stop::Aborted) => Err(START_ABORTED.into()),

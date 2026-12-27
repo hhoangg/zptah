@@ -560,6 +560,12 @@ describe("disabled states", () => {
     // The user is never stuck: asking again re-sends the request.
     await user.click(screen.getByRole("button", { name: "Ask again" }));
     expect(request).toHaveBeenCalledTimes(2);
+    // Denied on the desktop: it says so instead of waiting, and the user may ask again.
+    rerender(<Composer onSubmit={vi.fn()} readOnly requestControl={{ state: "denied", request }} />);
+    expect(screen.getByText("Control was denied on the desktop.")).toBeInTheDocument();
+    expect(screen.queryByText("Requested, confirm on the desktop.")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Ask again" }));
+    expect(request).toHaveBeenCalledTimes(3);
   });
 });
 

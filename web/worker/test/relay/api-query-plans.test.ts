@@ -126,7 +126,7 @@ const CASES: PlanCase[] = [
   { name: "grants: revoke", sql: REVOKE_GRANT_SQL, bind: [1, s, s] },
   { name: "desktop/grants: list", sql: DESKTOP_GRANTS_SQL, bind: [s] },
   { name: "desktop/grants: state of one", sql: DESKTOP_GRANT_STATE_SQL, bind: [s, s] },
-  { name: "desktop/grants: confirm", sql: CONFIRM_GRANT_SQL, bind: ["read", 1, s, s] },
+  { name: "desktop/grants: confirm", sql: CONFIRM_GRANT_SQL, bind: ["read", 1, s, s, "control", 1] },
   { name: "desktop/grants: pending", sql: PENDING_GRANT_SQL, bind: [1, s, s] },
   { name: "grants: control grant of own device", sql: CONTROL_GRANT_SQL, bind: [s, s, s] },
   { name: "grants: insert selection ticket", sql: INSERT_SELECTION_TICKET_SQL, bind: [s, s, s, s, 1, 2] },

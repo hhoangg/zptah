@@ -1,7 +1,7 @@
 // Copied from mobile/src/features/workspace/watchUpdates.ts at 5e188b47, adapted to the protocol
 // types of @monoptah/protocol and extended with the `cloud` and `approvals` fields of frames
 // (architecture.md 6.6: a frame carries a field only on change, absent means unchanged).
-import type { Approval, ChiefExtra, CloudField, QuestionPrompt, Turn, UsageLimit, WatchFrame as ProtocolWatchFrame } from "@monoptah/protocol";
+import type { Approval, ChiefExtra, CloudField, QuestionPrompt, Turn, UnsentField, UsageLimit, WatchFrame as ProtocolWatchFrame } from "@monoptah/protocol";
 
 /**
  * A frame of a watched conversation, from the desktop's watch update. Every field is optional here:
@@ -69,6 +69,8 @@ export interface AppliedFrames {
   approvals?: Approval[];
   /** The last `chief` a frame carried (the Chief conversation only); undefined when unchanged. */
   chief?: ChiefExtra;
+  /** The last `unsent` a frame carried: a message of this device that never went out. */
+  unsent?: UnsentField | null;
 }
 
 /**
@@ -87,6 +89,7 @@ export function applyFrames(previous: Turn[], frames: WatchFrameInput[]): Applie
   let cloud: CloudField | null | undefined;
   let approvals: Approval[] | undefined;
   let chief: ChiefExtra | undefined;
+  let unsent: UnsentField | null | undefined;
   for (const frame of frames) {
     if (frame.error) {
       error = frame.error;
@@ -100,6 +103,7 @@ export function applyFrames(previous: Turn[], frames: WatchFrameInput[]): Applie
     if (frame.cloud !== undefined) cloud = frame.cloud;
     if (frame.approvals !== undefined) approvals = frame.approvals;
     if (frame.chief !== undefined) chief = frame.chief;
+    if (frame.unsent !== undefined) unsent = frame.unsent;
     if (!frame.order) continue;
     const known = new Map(turns.map((turn) => [turn.id, turn]));
     for (const turn of frame.turns ?? []) known.set(turn.id, turn);
@@ -132,5 +136,6 @@ export function applyFrames(previous: Turn[], frames: WatchFrameInput[]): Applie
     ...(cloud !== undefined ? { cloud } : {}),
     ...(approvals !== undefined ? { approvals } : {}),
     ...(chief !== undefined ? { chief } : {}),
+    ...(unsent !== undefined ? { unsent } : {}),
   };
 }

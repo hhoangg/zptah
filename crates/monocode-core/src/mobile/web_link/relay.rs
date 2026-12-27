@@ -419,6 +419,7 @@ impl GrantSync {
                 &device_id,
                 state,
                 permission,
+                None,
             );
             // The server says the grant is gone or revoked: go round once
             // more, which drops the row it still has here.
@@ -473,7 +474,11 @@ async fn serve_socket(
         link.desktop_name(),
         env!("CARGO_PKG_VERSION"),
         directory,
-    );
+    )
+    .with_denied_requests({
+        let link = link.clone();
+        Box::new(move |device_id| link.denied_request(device_id))
+    });
     let (out_tx, mut out_rx) = mpsc::channel::<Out>(256);
     let mut requests = Requests::new(host.clone(), out_tx);
     let mut commands = link.install_commands(sync.generation);
@@ -770,6 +775,13 @@ fn confirmed_state(device: &crate::mobile::host::Device, name: &str) -> Value {
     })
 }
 
+/// [`confirmed_state`], with the denial of the device's last permission request.
+fn current_state(device: &crate::mobile::host::Device, link: &WebLink) -> Value {
+    let mut state = confirmed_state(device, &link.desktop_name());
+    super::session::note_denied(&mut state, link.denied_request(&device.id));
+    state
+}
+
 /// Ends every session of the relay devices behind `fingerprint` with a BYE,
 /// after telling each ready one `state: revoked` so the browser shows "Access
 /// revoked" and wipes its cache even when the server report is late.
@@ -866,7 +878,7 @@ fn run_command(
                 let Lookup::Confirmed { device } = host.web_lookup(&fingerprint) else {
                     continue;
                 };
-                match table.send(key, &confirmed_state(&device, &link.desktop_name()), now) {
+                match table.send(key, &current_state(&device, link), now) {
                     Ok(sent) => frames.extend(sent),
                     Err(SendError::Encrypt) => {
                         frames.push(SessionTable::bye_frame(key));
@@ -880,7 +892,7 @@ fn run_command(
             let Lookup::Confirmed { device } = host.web_lookup(&fingerprint) else {
                 return;
             };
-            let state = confirmed_state(&device, &link.desktop_name());
+            let state = current_state(&device, link);
             for key in table.live_channels(&fingerprint) {
                 match table.send(key, &state, now) {
                     Ok(sent) => frames.extend(sent),

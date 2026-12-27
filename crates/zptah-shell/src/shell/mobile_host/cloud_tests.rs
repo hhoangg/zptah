@@ -690,8 +690,13 @@ fn reads_and_frames_carry_the_cloud_field_for_web_only_and_never_call_out(cx: &m
             }
             for local in [w.local, w.other] {
                 // A local session says so explicitly once the marks are loaded.
+                // A read also answers that no move runs; a frame carries nothing for it.
                 assert_eq!(
                     cloud::read_fields(shell, local, &web, cx),
+                    *json!({"cloud": null, "move": null}).as_object().unwrap()
+                );
+                assert_eq!(
+                    cloud::frame_fields(shell, local, &web, cx),
                     *json!({"cloud": null}).as_object().unwrap()
                 );
             }

@@ -143,6 +143,8 @@ test.describe("layout switch, desktop avatar and Mono avatar", () => {
 
     await page.goto(`/settings/desktops/${desktopId}`);
     await page.getByRole("button", { name: "Use initials" }).click();
+    // The preview changes once the server has saved it: leaving the page earlier would cancel the request.
+    await expect(page.getByTestId("avatar-preview")).toHaveText("AH");
     await page.goto(`/d/${desktopId}`);
     await expect(page.getByTestId("activity-rail").getByRole("link", { name: new RegExp(`^${MACHINE}`) })).toHaveText("AH", { timeout: 30_000 });
   });

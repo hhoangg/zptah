@@ -765,21 +765,32 @@ fn ticket_scope<'a>(method: &str, params: &'a Value) -> &'a str {
     if vault_ticket_method(method) {
         VAULT_TICKET_SCOPE
     } else {
-        ticket_mono(params)
+        ticket_mono(method, params)
     }
 }
 
-/// The Mono a raise ticket is spent on: `monoId` of a browser update, or the
-/// id in `conversationId: mono:<id>` of a Full access `session.configure`.
-fn ticket_mono(params: &Value) -> &str {
-    params["monoId"]
-        .as_str()
-        .or_else(|| {
-            params["conversationId"]
-                .as_str()
-                .and_then(|id| id.strip_prefix("mono:"))
-        })
-        .unwrap_or_default()
+/// The Mono a raise ticket is spent on, which is always the Mono the call changes: the id in
+/// `conversationId: mono:<id>` of a Full access `session.configure`, `monoId` of a browser update.
+fn ticket_mono<'a>(method: &str, params: &'a Value) -> &'a str {
+    if method == "session.configure" {
+        chat_mono(params)
+    } else {
+        params["monoId"].as_str()
+    }
+    .unwrap_or_default()
+}
+
+fn chat_mono(params: &Value) -> Option<&str> {
+    params["conversationId"].as_str()?.strip_prefix("mono:")
+}
+
+/// Whether the call names two different Monos, so the one shown to the user may not be the one
+/// it changes. No ticket is spent on such a call.
+fn names_two_monos(params: &Value) -> bool {
+    match (params.get("monoId"), chat_mono(params)) {
+        (Some(id), Some(chat)) => id.as_str() != Some(chat),
+        _ => false,
+    }
 }
 
 /// Says whether the server accepted a selection ticket: `(server device id,
@@ -2417,6 +2428,10 @@ impl MobileHost {
             );
             policy::Code::FreshRequired.failure()
         };
+        if names_two_monos(params) {
+            refuse("two monos");
+            return Err(policy::Code::Forbidden.failure());
+        }
         let ticket = params["ticket"]
             .as_str()
             .filter(|ticket| !ticket.is_empty() && ticket.len() <= 4096)
@@ -3036,6 +3051,27 @@ impl MobileHost {
         let Some(server_device_id) = server_device_id else {
             return;
         };
+        self.report_on_thread(server_device_id, state, permission, None);
+    }
+
+    /// Tells the server that the user denied `request`, so the device stops waiting. A report
+    /// that fails is repeated by the next grant sync that still lists the request.
+    fn report_denied(&self, request: PermissionRequest) {
+        self.report_on_thread(
+            request.server_device_id.clone(),
+            "confirmed",
+            Some(request.current),
+            Some(request),
+        );
+    }
+
+    fn report_on_thread(
+        &self,
+        server_device_id: String,
+        state: &'static str,
+        permission: Option<Permission>,
+        denied: Option<PermissionRequest>,
+    ) {
         let host = self.clone();
         let _ = std::thread::Builder::new()
             .name("monocode-web-report".into())
@@ -3061,7 +3097,11 @@ impl MobileHost {
                     &server_device_id,
                     state,
                     permission,
+                    denied.as_ref(),
                 );
+                if let (Some(request), Ok(desktop_api::Reported::Accepted)) = (&denied, &answer) {
+                    host.web.denial_reported(request);
+                }
                 // The server revoked or deleted this grant: the next sync
                 // drops the row instead of leaving it to report again.
                 if answer == Ok(desktop_api::Reported::Gone) {
@@ -3341,9 +3381,27 @@ impl MobileHost {
         Ok(device)
     }
 
+    #[cfg(test)]
+    pub(crate) fn web_link_for_test(&self) -> &super::web_link::WebLink {
+        &self.web
+    }
+
+    /// Sends the web device with this row id a fresh `state`.
+    fn resend_state(&self, device_id: &str) {
+        let fingerprint = self.inner.lock().ok().and_then(|inner| {
+            let mut rows = inner.config.devices.iter();
+            rows.find(|device| device.id == device_id)
+                .map(|device| device.fingerprint.clone())
+        });
+        if let Some(fingerprint) = fingerprint {
+            self.web.command(LinkCommand::Resend { fingerprint });
+        }
+    }
+
     /// Answers a confirmed device's request for another permission. Approving
-    /// applies it; denying keeps the permission and hides the request until
-    /// the server's `requestedPermission` changes.
+    /// applies it; denying keeps the permission, tells the device and the
+    /// server, and hides the request until the server
+    /// lists another one.
     pub fn web_answer_request(&self, device_id: &str, approve: bool) -> Result<(), String> {
         let request = self
             .web
@@ -3351,6 +3409,8 @@ impl MobileHost {
             .ok_or("There is no such permission request")?;
         if !approve {
             self.web.hide_request(&request);
+            self.resend_state(device_id);
+            self.report_denied(request);
             return Ok(());
         }
         let (projects, monos) = {
@@ -3472,6 +3532,7 @@ impl MobileHost {
         // shells end once the lock is released.
         let mut gone: Vec<Device> = Vec::new();
         let mut demoted: Vec<String> = Vec::new();
+        let request_changes;
         // `(moment, device id, fingerprint, detail)`, written once the lock is
         // released.
         let mut audits: Vec<(audit::Lifecycle, String, String, &'static str)> = Vec::new();
@@ -3557,10 +3618,14 @@ impl MobileHost {
                         name: row.name.clone(),
                         current: row.permission,
                         requested: *requested,
+                        requested_at: grants
+                            .iter()
+                            .find(|grant| &grant.device_id == server_id)
+                            .and_then(|grant| grant.requested_at),
                     })
                 })
                 .collect();
-            self.web.set_requests(requests);
+            request_changes = self.web.set_requests(requests);
             // The server chooses these ids: only real UUIDs are written, and
             // only a few per sync, so a flood cannot rotate the log away.
             let mut new_pending = 0;
@@ -3605,6 +3670,12 @@ impl MobileHost {
         }
         for command in commands {
             self.web.command(command);
+        }
+        for device_id in &request_changes.asked_again {
+            self.resend_state(device_id);
+        }
+        for request in request_changes.unreported {
+            self.report_denied(request);
         }
         reports
     }
@@ -6015,6 +6086,24 @@ mod tests {
         .unwrap();
         answering.await.unwrap();
         assert_eq!(*seen.lock().unwrap(), ["m1"]);
+        // A call that names one Mono and changes another is refused before its ticket is spent.
+        for (method, params) in [
+            (
+                "session.configure",
+                json!({"monoId": "m1", "conversationId": "mono:m2", "runtimeMode": "full-access",
+                    "confirmFullAccess": true, "ticket": "t"}),
+            ),
+            (
+                "mono.browserUpdate",
+                json!({"monoId": "m2", "conversationId": "mono:m1", "enabled": true,
+                    "ticket": "t"}),
+            ),
+        ] {
+            let call = json!({"version":VERSION,"id":"c2","method":method,"params":params});
+            let failure = host.handle_web("web-control", call).await.unwrap_err();
+            assert_eq!(failure.code.as_deref(), Some("forbidden"), "{method}");
+        }
+        assert_eq!(*seen.lock().unwrap(), ["m1"], "no ticket was spent");
         std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
     }
 

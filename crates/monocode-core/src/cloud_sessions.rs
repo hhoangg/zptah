@@ -2349,6 +2349,19 @@ impl InstanceSession {
     pub fn busy(&self) -> bool {
         self.running || self.needs_input || self.starting
     }
+
+    /// The session as it is on an instance in `state`; `working` when a live view says that it
+    /// works now. The stored flags outlive a stop, so nothing runs or waits on an instance that
+    /// is stopped or unavailable, whatever they say.
+    pub fn on_instance(mut self, state: Option<&CloudState>, working: bool) -> Self {
+        if matches!(state, Some(CloudState::Stopped | CloudState::Unavailable)) {
+            self.running = false;
+            self.needs_input = false;
+        } else if working {
+            self.running = true;
+        }
+        self
+    }
 }
 
 /// A session's codespace and its (cached) state.

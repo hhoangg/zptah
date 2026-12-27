@@ -31,9 +31,8 @@ import {
   TerminalWriteParamsSchema,
 } from "./terminal.ts";
 import {
-  ApprovalsFieldSchema,
   CatalogStartupSchema,
-  CloudFieldSchema,
+  CloudApprovalFields,
   CloudStateSchema,
   SessionTargetSchema,
   WatchFrameSchema,
@@ -378,6 +377,10 @@ export const CloudInstanceSchema = z.looseObject({
   sessions: z.array(z.looseObject({ sessionId: z.string(), title: z.string(), busy: z.boolean() })),
   costEstimatePerHour: z.number().optional(),
   stopReport: z.enum(STOP_REPORTS).optional(),
+  /** The last stop failed after it was answered: why, sanitized. */
+  stopError: z.string().optional(),
+  /** The last stop was accepted, but something may start the instance again (it came after the answer), sanitized. */
+  stopWarning: z.string().optional(),
 });
 
 export const CloudInstancesResultSchema = z.looseObject({
@@ -768,8 +771,7 @@ export const METHODS = {
       usageLimit: UsageLimitSchema.nullable().optional(),
       older: z.boolean(),
       question: QuestionPromptSchema.nullable().optional(),
-      cloud: CloudFieldSchema.nullable().optional(),
-      approvals: ApprovalsFieldSchema.optional(),
+      ...CloudApprovalFields,
       /** Only on the `chief` conversation. */
       chief: ChiefExtraSchema.optional(),
     }),
@@ -1479,8 +1481,11 @@ export const METHODS = {
     class: "control",
     transport: "app",
     params: CloudStopParamsSchema,
-    /** `stopped: true` only means requested; progress is `stopReport`. `warning` names interrupted busy sessions. */
-    result: z.looseObject({ stopped: z.boolean(), warning: z.string().optional() }),
+    /**
+     * `stopped: true` only means requested. `state` is what is known: `stopped`, or `stopping` while it goes on (then
+     * `stopReport` and `stopError` of `cloud.instances` follow it). `warning` names interrupted busy sessions.
+     */
+    result: z.looseObject({ stopped: z.boolean(), state: z.string().optional(), warning: z.string().optional() }),
   }),
   "cloud.resume": method({
     class: "control",

@@ -49,20 +49,26 @@ export const LIST_GRANTS_SQL = `SELECT ${GRANT_COLUMNS} FROM device_grants g JOI
 export const INSERT_GRANT_SQL = `INSERT INTO device_grants (device_id, desktop_id, state, updated_at)
   SELECT ?, ?, 'pending', ? WHERE EXISTS (SELECT 1 FROM devices WHERE id = ? AND user_id = ? AND revoked_at IS NULL)
   AND EXISTS (SELECT 1 FROM desktops WHERE id = ? AND user_id = ? AND revoked_at IS NULL) ON CONFLICT DO NOTHING`;
-export const REQUEST_PERMISSION_SQL = "UPDATE device_grants SET requested_permission = ?, updated_at = ? WHERE device_id = ? AND desktop_id = ? AND state != 'revoked'";
+/**
+ * While `requested_permission` is set, `updated_at` tells one request from the next (`requestedAt` for the desktop): every
+ * request raises it, also a second one within the same second, and no other write lowers it.
+ */
+export const REQUEST_PERMISSION_SQL = "UPDATE device_grants SET requested_permission = ?, updated_at = max(?, updated_at + 1) WHERE device_id = ? AND desktop_id = ? AND state != 'revoked'";
 export const REVOKE_GRANT_SQL = "UPDATE device_grants SET state = 'revoked', updated_at = ? WHERE device_id = ? AND desktop_id = ? AND state != 'revoked'";
 /** Every grant of this desktop; a grant of a forgotten device reads as `revoked`. */
 export const DESKTOP_GRANTS_SQL =
-  "SELECT g.device_id, dv.name, dv.public_key, dv.fingerprint, CASE WHEN dv.revoked_at IS NULL THEN g.state ELSE 'revoked' END AS state, g.requested_permission, g.permission FROM device_grants g JOIN devices dv ON dv.id = g.device_id WHERE g.desktop_id = ?";
+  "SELECT g.device_id, dv.name, dv.public_key, dv.fingerprint, CASE WHEN dv.revoked_at IS NULL THEN g.state ELSE 'revoked' END AS state, g.requested_permission, CASE WHEN g.requested_permission IS NULL THEN NULL ELSE g.updated_at END AS requested_at, g.permission FROM device_grants g JOIN devices dv ON dv.id = g.device_id WHERE g.desktop_id = ?";
 /** What the desktop reports about one of its grants: effective state (a forgotten device is revoked). */
 export const DESKTOP_GRANT_STATE_SQL =
-  "SELECT CASE WHEN dv.revoked_at IS NULL THEN g.state ELSE 'revoked' END AS state, g.permission, g.requested_permission FROM device_grants g JOIN devices dv ON dv.id = g.device_id WHERE g.desktop_id = ? AND g.device_id = ?";
-/** Desktop report `confirmed`: sets permission and `confirmed_at`; a matching request is fulfilled. */
-export const CONFIRM_GRANT_SQL = `UPDATE device_grants SET state = 'confirmed', permission = ?1, confirmed_at = coalesce(confirmed_at, ?2), updated_at = ?2,
-  requested_permission = CASE WHEN requested_permission = ?1 THEN NULL ELSE requested_permission END
+  "SELECT CASE WHEN dv.revoked_at IS NULL THEN g.state ELSE 'revoked' END AS state, g.permission, g.requested_permission, g.updated_at FROM device_grants g JOIN devices dv ON dv.id = g.device_id WHERE g.desktop_id = ? AND g.device_id = ?";
+const REQUEST_ENDS = "(requested_permission = ?1 OR (requested_permission = ?5 AND updated_at = ?6))";
+/** Desktop report `confirmed`: sets permission and `confirmed_at`; a matching request is fulfilled, and the one that was denied (?5 at ?6) ends. A request that stays keeps its `updated_at`. */
+export const CONFIRM_GRANT_SQL = `UPDATE device_grants SET state = 'confirmed', permission = ?1, confirmed_at = coalesce(confirmed_at, ?2),
+  updated_at = CASE WHEN requested_permission IS NULL OR ${REQUEST_ENDS} THEN max(?2, updated_at) ELSE updated_at END,
+  requested_permission = CASE WHEN ${REQUEST_ENDS} THEN NULL ELSE requested_permission END
   WHERE device_id = ?3 AND desktop_id = ?4 AND state != 'revoked'`;
 /** Desktop report `pending`: back to waiting, permission cleared. */
-export const PENDING_GRANT_SQL = "UPDATE device_grants SET state = 'pending', permission = NULL, confirmed_at = NULL, updated_at = ? WHERE device_id = ? AND desktop_id = ? AND state != 'revoked'";
+export const PENDING_GRANT_SQL = "UPDATE device_grants SET state = 'pending', permission = NULL, confirmed_at = NULL, updated_at = max(?, updated_at) WHERE device_id = ? AND desktop_id = ? AND state != 'revoked'";
 
 interface GrantRow {
   device_id: string;
@@ -181,6 +187,7 @@ export const desktopGrants: Handler<AppEnv> = async (c) => {
     fingerprint: string;
     state: "pending" | "confirmed" | "revoked";
     requested_permission: "read" | "control" | null;
+    requested_at: number | null;
     permission: "read" | "control" | null;
   }>();
   return respond(c, DesktopGrantsResponse, {
@@ -191,6 +198,7 @@ export const desktopGrants: Handler<AppEnv> = async (c) => {
       fingerprint: r.fingerprint,
       state: r.state,
       requestedPermission: r.requested_permission,
+      requestedAt: r.requested_at,
       permission: r.permission,
     })),
   });
@@ -207,10 +215,10 @@ export const desktopGrantState: Handler<AppEnv> = async (c) => {
   const deviceId = c.req.param("deviceId") ?? "";
   const body = DesktopGrantStateBody.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return apiError(c, 400, "invalid", "Invalid grant state");
-  const { state, permission } = body.data;
+  const { state, permission, deniedPermission, deniedRequestAt } = body.data;
   if (state === "confirmed" && permission === undefined) return apiError(c, 400, "invalid", "permission is required for confirmed");
 
-  const current = await c.env.DB.prepare(DESKTOP_GRANT_STATE_SQL).bind(auth.desktopId, deviceId).first<{ state: string; permission: string | null; requested_permission: string | null }>();
+  const current = await c.env.DB.prepare(DESKTOP_GRANT_STATE_SQL).bind(auth.desktopId, deviceId).first<{ state: string; permission: string | null; requested_permission: string | null; updated_at: number }>();
   if (!current) return notFound(c, "Grant");
   if (current.state === "revoked") {
     // Idempotent: make sure the room has closed that device, no D1 write.
@@ -221,14 +229,17 @@ export const desktopGrantState: Handler<AppEnv> = async (c) => {
     return apiError(c, 409, "conflict", "Grant is revoked on the server");
   }
   // Unchanged report: no UPDATE, no audit row (a desktop re-reporting every grant would burn the write budget),
-  // unless a `confirmed` report would clear a stale request for the permission already held.
-  const clearsRequest = state === "confirmed" && current.requested_permission === permission;
+  // unless a `confirmed` report would clear a stale request for the permission already held, or one the user denied.
+  const requested = current.requested_permission;
+  // Only the very request the user saw: the device may have asked again since.
+  const denied = requested === deniedPermission && current.updated_at === deniedRequestAt;
+  const clearsRequest = state === "confirmed" && requested !== null && (requested === permission || denied);
   if (state === current.state && (state !== "confirmed" || permission === current.permission) && !clearsRequest) return c.json({ ok: true as const });
 
   const now = nowSeconds();
   const update =
     state === "confirmed"
-      ? c.env.DB.prepare(CONFIRM_GRANT_SQL).bind(permission, now, deviceId, auth.desktopId)
+      ? c.env.DB.prepare(CONFIRM_GRANT_SQL).bind(permission, now, deviceId, auth.desktopId, deniedPermission ?? null, deniedRequestAt ?? null)
       : state === "pending"
         ? c.env.DB.prepare(PENDING_GRANT_SQL).bind(now, deviceId, auth.desktopId)
         : c.env.DB.prepare(REVOKE_GRANT_SQL).bind(now, deviceId, auth.desktopId);
