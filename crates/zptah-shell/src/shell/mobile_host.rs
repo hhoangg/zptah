@@ -1150,6 +1150,7 @@ impl Shell {
                             let last = turns::messages(rows).pop();
                             json!({
                                 "status": chat.mono_status(),
+                                "needsYou": chat.mono_needs_you(),
                                 "busy": chat.busy,
                                 "harness": chat.summary.provider,
                                 "model": mobile_catalog::model_id(Kind::from_id(&chat.summary.provider), chat.mobile_model()),

@@ -746,6 +746,27 @@ impl Conversation {
     pub fn dock_last_turn(&self) -> Option<crate::conversation::status::LastTurn> {
         self.last_turn.clone()
     }
+    /// Why `mono_status` says "needs-you", sent to paired devices as `needsYou` beside it.
+    /// `reason` is "question", "approval", "browser" or "usageLimit"; the last one has
+    /// `resetsAt` (milliseconds, null when unknown) and `resumeAtReset`, which says the chat
+    /// goes on by itself then. What asks something of the user comes before the limit.
+    pub fn mono_needs_you(&self) -> Option<serde_json::Value> {
+        let reason = if !self.questions.is_empty() {
+            "question"
+        } else if !self.approvals.is_empty() {
+            "approval"
+        } else if self.browser_needs_attention() {
+            "browser"
+        } else {
+            let limit = self.settings.usage_limit.as_ref()?;
+            return Some(serde_json::json!({
+                "reason": "usageLimit",
+                "resetsAt": limit.resets_at,
+                "resumeAtReset": limit.resume_at_reset,
+            }));
+        };
+        Some(serde_json::json!({ "reason": reason }))
+    }
     pub fn mono_status(&self) -> &str {
         if self.needs_approval() || self.settings.usage_limit.is_some() {
             "needs-you"

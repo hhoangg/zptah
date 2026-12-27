@@ -23,6 +23,7 @@ import { Icon } from "@/ui/Icon";
 import { Input } from "@/ui/input";
 import { Notice } from "@/ui/Notice";
 import { CHIEF_ID, useChiefCatalog } from "./chief";
+import { monoAttention } from "@/features/monos/needsYou";
 import { useChiefMachines } from "./machines";
 
 const STATUS_TEXT: Record<string, string> = { idle: "Idle", working: "Working", "needs-you": "Needs you" };
@@ -203,7 +204,7 @@ export function ChiefProfileScreen({ desktopId }: { desktopId: string }) {
           <section aria-label="Identity" className="flex flex-col items-center gap-2 py-2 text-center">
             <MonoAvatar monoId={CHIEF_ID} name={profile.name} mascot={profile.mascot} emoji={profile.emoji} color={profile.color} working={profile.status === "working"} size={88} />
             <h2 className="max-w-full truncate text-headline font-semibold">{profile.name}</h2>
-            <p className="text-small text-muted-text">{STATUS_TEXT[profile.status] ?? profile.status}</p>
+            <p className="text-small text-muted-text">{monoAttention(profile)?.line ?? STATUS_TEXT[profile.status] ?? profile.status}</p>
           </section>
           {profile.enabled ? null : <Notice variant="info">The Chief is off on the desktop.</Notice>}
           <Group title="Details">

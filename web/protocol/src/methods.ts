@@ -9,6 +9,7 @@
 import "./zod-config.ts";
 import { z } from "zod";
 import { MAX_MESSAGE_CHARS } from "./limits.ts";
+import { MonoNeedsYouSchema } from "./needs-you.ts";
 import { ChiefCatalogSchema, ChiefExtraSchema, ChiefMachinesResultSchema, ChiefProfileResultSchema, ChiefProposalResultSchema, ChiefProposalsResultSchema } from "./chief.ts";
 import {
   AttachmentsSchema,
@@ -178,6 +179,7 @@ export const MonoCardSchema = z.looseObject({
   projectIds: z.array(z.string()).optional(),
   unread: z.number().optional(),
   status: z.string().optional(),
+  needsYou: MonoNeedsYouSchema.optional().catch(undefined),
   /** While Compact now runs on this Mono: `checkpoint` (it saves CHECKPOINT.md first) or `compacting`. */
   compactPhase: z.string().optional(),
   lastMessage: z.string().optional(),
@@ -565,6 +567,7 @@ export const MonoProfileResultSchema = z.looseObject({
   browser: MonoBrowserStatusSchema.optional().catch(undefined),
   // The hard rules the browser enforces. Absent on an older desktop.
   hardRules: z.array(MonoHardRuleSchema).optional().catch(undefined),
+  needsYou: MonoNeedsYouSchema.optional().catch(undefined),
 });
 export type MonoProfileResult = z.infer<typeof MonoProfileResultSchema>;
 const MonoSubsessions = z.object({

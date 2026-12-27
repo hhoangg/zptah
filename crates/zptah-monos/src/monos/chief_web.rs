@@ -149,13 +149,24 @@ impl Monos {
         }
     }
 
+    /// Adds `needsYou` to an entry of the Chief while its chat's status says "needs-you".
+    fn with_chief_needs_you(&self, mut entry: Value, cx: &gpui::App) -> Value {
+        if let Some(why) = self
+            .chief_chat()
+            .and_then(|chat| chat.read(cx).mono_needs_you())
+        {
+            entry["needsYou"] = why;
+        }
+        entry
+    }
+
     /// The Chief's entry of `workspace.list`: the identity and what waits for the owner. Never
     /// reads the shell.
     pub fn chief_catalog_entry(&self, cx: &gpui::App) -> Value {
         let Some(chief) = self.roster.chief.as_ref().filter(|_| self.chief_enabled()) else {
             return json!({"enabled": false, "openCount": 0});
         };
-        json!({
+        let entry = json!({
             "enabled": true,
             "name": chief.label(),
             "mascot": chief.mascot,
@@ -163,7 +174,8 @@ impl Monos {
             "color": hex(chief.color),
             "status": self.chief_chat_status(cx),
             "openCount": self.chief_open_count(),
-        })
+        });
+        self.with_chief_needs_you(entry, cx)
     }
 
     /// `chief.profile`: the Chief's identity, status and read-only settings summary.
@@ -187,7 +199,7 @@ impl Monos {
         if let Some(effort) = &chief.effort {
             harness["effort"] = json!(effort);
         }
-        json!({
+        let profile = json!({
             "enabled": true,
             "name": chief.label(),
             "mascot": chief.mascot,
@@ -198,6 +210,7 @@ impl Monos {
             "allowWebSend": chief.allow_web_send,
             "notifyOnDelivery": chief.notify_on_delivery,
             "harness": harness,
-        })
+        });
+        self.with_chief_needs_you(profile, cx)
     }
 }

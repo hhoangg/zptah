@@ -26,6 +26,7 @@ import { MonosOnlySection } from "./MonosOnlySection";
 import { REACTIONS_DB, REACTIONS_STORE, REACTION_EMOJIS, loadReactions, resetReactions, setReaction } from "./reactions";
 import { MONOS_ONLY_KEY, reloadMonoPrefs, useMonoPrefs } from "./monoPrefs";
 import { MONO_ACCENTS_KEY, reloadMonoAccents, setMonoAccent } from "./monoAccent";
+import { outOfUsage } from "./needsYou";
 
 beforeAll(() => {
   window.matchMedia = ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as never;
@@ -559,6 +560,24 @@ describe("Mono chat cards", () => {
 });
 
 describe("Mono home status", () => {
+  it("says when a Mono out of usage goes on, and asks for nothing when it does so by itself", async () => {
+    const resetsAt = Date.now() + 3_600_000;
+    mount("/monos", {
+      seed: (desktop) => {
+        const monos = desktop.world.monos() as unknown as Array<Record<string, unknown>>;
+        monos[0]!.status = "needs-you";
+        monos[0]!.needsYou = { reason: "usageLimit", resetsAt, resumeAtReset: true };
+        monos[1]!.status = "needs-you";
+        monos[1]!.needsYou = { reason: "usageLimit", resetsAt: null, resumeAtReset: false };
+      },
+    });
+    const rows = await screen.findAllByTestId("mono-row");
+    const resumes = rows.find((row) => row.textContent?.includes("Example Mono"))!;
+    const stops = rows.find((row) => row.textContent?.includes("Research Mono"))!;
+    expect(within(resumes).getByText(outOfUsage(resetsAt))).not.toHaveClass("text-caution");
+    expect(within(stops).getByText("Out of usage")).toHaveClass("text-caution");
+  });
+
   it("shows Needs you in the caution colour, and only a working Mono as working", async () => {
     mount("/monos", {
       seed: (desktop) => {
