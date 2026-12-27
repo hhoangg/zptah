@@ -349,6 +349,8 @@ const MONOS = [{ id: "mono-example", name: "Example Mono", mascot: "frog", color
 
 export class MockWorld {
   readonly now: () => number;
+  /** The time of the seeded sessions; unset once seeding is done. */
+  #seedAt: number | undefined;
   /** The desktop's shared vault (`vault.*`): one example entry (`MOCK_VAULT_ENTRY_NAME`). */
   readonly vault = new MockVault();
   capabilities: WorldCapabilities;
@@ -438,12 +440,15 @@ export class MockWorld {
       ],
     };
     this.#seed();
+    this.#seedAt = undefined;
   }
 
   // --- Seed ---
 
   #seed(): void {
     const at = this.now();
+    // One time for every seeded session: lists sort by `updatedAt`, so their order must not depend on how fast this runs.
+    this.#seedAt = at;
     this.#instance("codespace", "fake-codespace-one", "Fake codespace one", "available", "Available", 0.18);
     this.#instance("sandbox", "fake-sandbox-one", "Fake sandbox one", "stopped", "stopped", 0.05, at - 3_600_000);
     this.#instance("codespace", "fake-codespace-two", "Fake codespace two", "starting", "Provisioning", 0.18);
@@ -585,7 +590,7 @@ export class MockWorld {
   }
 
   #addSession(init: { id: string; projectId: string; title: string; target: Target; busy?: boolean; cloudState?: CloudField["state"] }): SessionRecord {
-    const at = this.now();
+    const at = this.#seedAt ?? this.now();
     const record: SessionRecord = {
       id: init.id,
       projectId: init.projectId,
