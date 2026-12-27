@@ -1578,6 +1578,7 @@ impl Shell {
         let method = request.method.clone();
         match method.as_str() {
             "conversation.read" | "conversation.older" => self.mobile_read(request, cx),
+            "conversation.attachment" => self.mobile_attachment(request, cx),
             "models.list" => self.mobile_models(request, cx),
             "commands.list" => self.mobile_commands_list(request, cx),
             "accounts.usage" => self.mobile_usage(request, cx),
@@ -5067,6 +5068,9 @@ fn hidden_providers(prefs: &crate::settings::Preferences, cwd: &str) -> Vec<Stri
     prefs.hidden_for(cwd)
 }
 
+mod attachment;
+#[cfg(test)]
+mod attachment_tests;
 mod browser_setup;
 mod chief_start;
 #[cfg(test)]

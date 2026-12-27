@@ -264,6 +264,7 @@ export function MonoScreen({ desktopId, monoId, chief = false }: { desktopId: st
         >
           <ModelNamesProvider>
             <Transcript
+              conversationId={conversationId}
               turns={older.turns}
               optimistic={state?.optimistic ?? []}
               loading={!state}

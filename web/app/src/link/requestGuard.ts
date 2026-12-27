@@ -18,6 +18,8 @@ export const GUARDED_READS: Readonly<Record<string, number>> = {
   "models.list": 60_000,
   "commands.list": 30_000,
   "mono.emoji": 24 * 60 * 60_000,
+  // Not cached here (the picture lives in the query cache): only deduped and limited, so a long chat cannot fill the desktop's queue.
+  "conversation.attachment": 0,
   // Not cached: the Refresh button and the reset dialog re-read it on purpose. Dedupe and the limit still apply.
   "mono.profile": 0,
   "mono.browserApprovals": 0,

@@ -46,6 +46,16 @@ impl Attachment {
         }
     }
 
+    /// Name and kind for a paired device, never the path. `stored`: the file comes from the
+    /// message's own attachment list; one read out of old message text is never a picture the
+    /// device may ask for, because a device can write such text.
+    pub fn for_device(&self, stored: bool) -> serde_json::Value {
+        use monocode_core::mobile::attachment;
+        let picture = stored
+            && attachment::is_picture(self.path.as_deref(), &self.mime, self.data.as_deref());
+        attachment::entry(&self.name, picture)
+    }
+
     /// Everything a chip's size depends on. Embedded image data is skipped:
     /// it can be large, and chips have a fixed size.
     pub(super) fn hash_layout(&self, state: &mut impl std::hash::Hasher) {

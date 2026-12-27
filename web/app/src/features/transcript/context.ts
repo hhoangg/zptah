@@ -20,6 +20,8 @@ export interface TranscriptAgent {
 }
 
 export interface TranscriptActions {
+  /** The conversation shown: what a picture of a message is asked for by. */
+  conversationId?: string;
   /** A notice row with `error` was pressed: the host shows the error dialog. */
   onError?: (notice: NoticeItem) => void;
   onOpenFile?: (path: string, line?: number) => void;

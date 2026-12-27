@@ -47,6 +47,8 @@ interface Row {
 
 export interface TranscriptProps {
   turns: Turn[];
+  /** The conversation shown; absent: the pictures of messages are not loaded. */
+  conversationId?: string;
   /** Messages the user sent that the desktop transcript does not hold yet. */
   optimistic?: readonly OptimisticTurn[];
   /** The conversation has not delivered anything yet: a spinner shows after 250 ms. */
@@ -83,6 +85,7 @@ function prefersReducedMotion(): boolean {
 
 export function Transcript({
   turns,
+  conversationId,
   optimistic = [],
   loading = false,
   hasOlder = false,
@@ -373,7 +376,7 @@ export function Transcript({
     setSelectedError(notice);
     setErrorOpen(true);
   }, []);
-  const hostActions = useMemo<TranscriptActions>(() => ({ ...actions, onError: showError }), [actions, showError]);
+  const hostActions = useMemo<TranscriptActions>(() => ({ ...actions, ...(conversationId ? { conversationId } : {}), onError: showError }), [actions, conversationId, showError]);
 
   const items = virtualizer.getVirtualItems();
   const empty = !loading && rows.length === 0;
