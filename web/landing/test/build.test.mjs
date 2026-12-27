@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from '../build.mjs';
+import { build, starsWanted } from '../build.mjs';
+import { ROUTES, fmtStars, renderPage } from '../src/html/page.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const src = path.join(here, '..', 'src');
@@ -17,7 +18,8 @@ before(async () => {
   for (const target of ['prod', 'beta']) {
     const dir = mkdtempSync(path.join(tmpdir(), `landing-${target}-`));
     dirs.push(dir);
-    await build({ target, out: dir });
+    // A fixed star count: the tests never call GitHub.
+    await build({ target, out: dir, stars: 1234 });
     out[target] = dir;
   }
 });
@@ -97,51 +99,88 @@ describe('targets', () => {
   it('has OG and Twitter meta with an image that exists', () => {
     const html = page('prod');
     for (const name of ['og:title', 'og:description', 'og:image', 'og:url', 'twitter:card', 'twitter:image']) assert.ok(html.includes(`"${name}"`), name);
+    assert.ok(existsSync(path.join(out.prod, 'landing', 'og.jpg')));
     assert.ok(existsSync(path.join(out.prod, 'landing', 'og.png')));
-  });
-
-  it('uses the Hugeicons the web app uses for the phone', () => {
-    assert.match(page('prod'), /<symbol id="i-hg-sidebar-right"/);
-    assert.match(page('prod'), /<symbol id="i-hg-mic"/);
   });
 });
 
-describe('remote control, reveal and hero layout', () => {
-  const css = () => readFileSync(path.join(out.prod, 'landing', 'landing.css'), 'utf8');
-  it('has the remote-anywhere feature row and the hero line', () => {
-    const html = page('prod');
-    assert.match(html, /<article class="frow2[^"]*" id="remote">/);
-    assert.match(html, /same LAN or Wi-Fi/);
-    assert.match(html, /no VPN or port forwarding/);
-    assert.match(html, /passkey/);
-    assert.match(html, /end-to-end encrypted/);
-    assert.match(html, /class="mock any"/);
-    assert.match(html, /class="sub remote-line">[^<]*over the internet/);
-    assert.ok(html.indexOf('remote-line') < html.indexOf('class="cta"'));
+describe('web font and GitHub stars', () => {
+  it('self-hosts the OFL font with its licence, preloads it and declares it in os.css', () => {
+    const font = path.join(out.prod, 'landing', 'fonts', 'nunito-latin.woff2');
+    assert.ok(existsSync(font));
+    assert.ok(readFileSync(font).length < 60_000, 'the subset stays small');
+    assert.match(readFileSync(path.join(out.prod, 'landing', 'fonts', 'OFL.txt'), 'utf8'), /SIL Open Font License/);
+    assert.match(page('prod'), /<link rel="preload" href="\/landing\/fonts\/nunito-latin\.woff2" as="font" type="font\/woff2" crossorigin>/);
+    const css = readFileSync(path.join(out.prod, 'landing', 'os.css'), 'utf8');
+    assert.match(css, /@font-face \{ font-family: "Nunito"; src: url\("\/landing\/fonts\/nunito-latin\.woff2"\)/);
+    assert.doesNotMatch(css + page('prod'), /fonts\.googleapis|fonts\.gstatic/, 'no third-party font host');
   });
-  it('marks reveal targets and ships the reveal script', () => {
-    const html = page('prod');
-    assert.match(html, /<h2 class="reveal">/);
-    assert.ok((html.match(/class="frow2 reveal-grp/g) ?? []).length >= 6);
-    assert.ok(existsSync(path.join(out.prod, 'landing', 'js', 'reveal.js')));
-    assert.match(readFileSync(path.join(out.prod, 'landing', 'js', 'main.js'), 'utf8'), /initReveal\(\)/);
-    assert.match(readFileSync(path.join(out.prod, 'landing', 'js', 'boot.js'), 'utf8'), /reveal-on/);
-    const boot = readFileSync(path.join(out.prod, 'landing', 'js', 'boot.js'), 'utf8');
-    assert.match(boot, /classList\.add\('js'\)/);
-    assert.match(boot, /location\.replace\('\/app'\)/);
+  it('shows the star count read at build time, and no number without one', () => {
+    assert.match(page('prod'), /Star · <b class="st-n" title="1,234 stars on GitHub">1\.2k<\/b>/);
+    assert.doesNotMatch(page('prod'), /api\.github\.com/, 'the page never calls GitHub');
+    assert.match(renderPage('prod', 'https://zptah.app', '/', { stars: null }), />Star on GitHub<\/a>/);
+    assert.deepEqual([0, 987, 1000, 1234, 9950, 12345].map(fmtStars), ['0', '987', '1k', '1.2k', '9.9k', '12k']);
   });
-  it('hides content only under .reveal-on and has a reduced-motion rule', () => {
-    const c = css();
-    assert.match(c, /\.reveal-on \.reveal[^{]*\{opacity:0/);
-    assert.doesNotMatch(c.replace(/\.reveal-on[^{]*\{[^}]*\}/g, ''), /\.reveal[^{]*\{[^}]*opacity:0/);
-    assert.match(c, /@media\(prefers-reduced-motion:reduce\)\{\s*\.reveal-on \.reveal[^}]*opacity:1!important[^}]*transition:none!important/);
+});
+
+describe('window pages on the production site', () => {
+  const windowRoutes = ROUTES.filter((r) => r !== '/');
+  it('prod writes landing/<route>/index.html with that window open, and canonical to its own URL', () => {
+    for (const route of windowRoutes) {
+      const html = readFileSync(path.join(out.prod, 'landing', route, 'index.html'), 'utf8');
+      assert.match(html, new RegExp(`<meta name="zptah-window" content="${route.replaceAll('/', '')}">`), route);
+      assert.match(html, new RegExp(`<link rel="canonical" href="https://zptah\\.app${route}">`), route);
+    }
   });
-  it('puts the brew box after the buttons in the hero', () => {
+  it('the sitemap lists the Workshop, every window page and the privacy policy', () => {
+    const xml = readFileSync(path.join(out.prod, 'sitemap.xml'), 'utf8');
+    const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
+    assert.deepEqual(locs, [...ROUTES, '/privacy'].map((r) => `https://zptah.app${r}`));
+  });
+  it('the Worker routes exactly these windows (worker/src/landingRoutes.ts LANDING_WINDOW_ROUTES)', () => {
+    const ts = readFileSync(path.join(here, '..', '..', 'worker', 'src', 'landingRoutes.ts'), 'utf8');
+    const list = [...ts.match(/LANDING_WINDOW_ROUTES = \[([^\]]*)\]/)[1].matchAll(/"([a-z-]+)"/g)].map((m) => m[1]);
+    assert.deepEqual([...list].sort(), windowRoutes.map((r) => r.replaceAll('/', '')).sort());
+  });
+});
+
+describe('zptah OS page', () => {
+  it('has the menu bar, desktop icons, a dock and a window per route, with the route open', () => {
     const html = page('prod');
-    const cta = html.slice(html.indexOf('<div class="cta">'), html.indexOf('<div class="wrap wide">'));
-    assert.ok(cta.indexOf('class="cta-btns"') < cta.indexOf('class="brew'));
-    assert.ok(cta.indexOf('Open web app') < cta.indexOf('class="brew'));
-    assert.match(css(), /\.cta\{display:flex;flex-direction:column;align-items:center/);
+    for (const label of ['Product', 'Docs', 'Pricing', 'Changelog', 'More']) assert.match(html, new RegExp(`>${label}</`));
+    for (const [id, p] of [['product', '/product/'], ['docs', '/docs/'], ['pricing', '/download/'], ['changelog', '/changelog/'], ['terminal', '/terminal/'], ['trash', '/trash/']]) assert.match(html, new RegExp(`class="dicon" href="${p}" data-open="${id}"`));
+    assert.match(html, /<nav class="dock" aria-label="Dock">/);
+    for (const route of ROUTES) assert.match(html, new RegExp(`data-path="${route.replace(/\//g, '\\/')}"`));
+    assert.match(html, /id="win-home"[^>]*role="dialog"[^>]*>/);
+    assert.doesNotMatch(html.match(/<section class="win" id="win-home"[^>]*>/)[0], / hidden/);
+    assert.match(html.match(/<section class="win dark" id="win-terminal"[^>]*>/)[0], / hidden/);
+    const term = renderPage('prod', 'https://zptah.app', '/terminal/');
+    assert.doesNotMatch(term.match(/<section class="win dark" id="win-terminal"[^>]*>/)[0], / hidden/);
+    assert.match(term, /<title>Terminal - zptah<\/title>/);
+    assert.match(term, /<link rel="canonical" href="https:\/\/zptah\.app\/terminal\/">/);
+    assert.match(html, /Download for Mac/);
+  });
+  it('beta writes a page per route; the app demos are in the page, with no frame', () => {
+    for (const route of ROUTES.filter((r) => r !== '/')) assert.ok(existsSync(path.join(out.beta, route, 'index.html')), route);
+    const html = renderPage('beta');
+    assert.doesNotMatch(html, /<iframe|\/demo\//);
+    assert.match(html, /<div class="za" data-za>/);
+    assert.doesNotMatch(html, /data-ios|iPhone/, 'the unreleased iPhone app is not shown');
+    for (const label of ['Read-only', 'Supervised', 'Auto-accept edits', 'Auto', 'Full access', 'Allow once', 'Sign in with passkey']) assert.ok(html.includes(label) || readFileSync(path.join(here, '..', 'src', 'js', 'demo.js'), 'utf8').includes(label), label);
+  });
+  it('ships every image it references, as WebP, with sizes and lazy loading below the fold', () => {
+    const html = page('prod');
+    for (const m of html.matchAll(/src="\/landing\/(v3\/[^"]+)"/g)) assert.ok(existsSync(path.join(out.prod, 'landing', m[1])), m[1]);
+    for (const m of html.matchAll(/<img [^>]*>/g)) assert.match(m[0], /width="\d+" height="\d+"/, m[0]);
+    assert.ok((html.match(/loading="lazy"/g) ?? []).length > 20);
+    const css = readFileSync(path.join(out.prod, 'landing', 'os.css'), 'utf8');
+    assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
+    assert.match(css, /@media \(max-width: 759px\)/);
+  });
+  it('every Mono on the desktop is a button with a name', () => {
+    const monos = page('prod').match(/<button class="mono (hero|crew)[^>]*>/g) ?? [];
+    assert.equal(monos.length, 6);
+    for (const m of monos) assert.match(m, /aria-label="[^"]+"/);
   });
 });
 
@@ -213,5 +252,66 @@ describe('sources', () => {
     for (const file of walk(root).filter((f) => !f.includes(`${path.sep}dist`) && /\.(mjs|js|css|jsonc|svg)$/.test(f))) {
       assert.doesNotMatch(readFileSync(file, 'utf8'), DASHES, file);
     }
+  });
+});
+
+describe('the contract of the landing (sign-up, boot, motion, the companion story)', () => {
+  it('puts Get started (/register) and the web app sign-in on the page, and Get started in the hero', () => {
+    const html = page('prod');
+    const hero = html.slice(html.indexOf('<section class="hero">'), html.indexOf('</section>', html.indexOf('<section class="hero">')));
+    assert.match(hero, /<a class="btn lg" href="\/register">Get started<\/a>/);
+    assert.match(html, /<a class="btn" href="\/register">Get started<\/a> <a class="btn ghost" href="\/login">Sign in<\/a>/);
+  });
+  it('the boot script marks the page as scripted and sends an installed app at / to /app', () => {
+    const boot = readFileSync(path.join(out.prod, 'landing', 'js', 'boot.js'), 'utf8');
+    assert.match(boot, /classList\.add\('js'\)/);
+    assert.match(boot, /location\.replace\('\/app'\)/);
+  });
+  it('has a reduced-motion rule', () => {
+    assert.match(readFileSync(path.join(out.prod, 'landing', 'os.css'), 'utf8'), /@media \(prefers-reduced-motion: ?reduce\)/);
+  });
+  it('tells the web companion story: end-to-end encrypted, passkey sign-in', () => {
+    const html = page('prod');
+    assert.match(html, /end-to-end encrypted/i);
+    assert.match(html, /passkey/i);
+  });
+});
+
+describe('review fixes: links, copy, network, iPhone', () => {
+  it('links no upstream repository and no MonoCode branding (scripts/check-web-isolation.mjs)', () => {
+    for (const route of ROUTES) {
+      const html = renderPage('prod', 'https://zptah.app', route);
+      assert.doesNotMatch(html, /hardbeat920|MonoCode/i, route);
+    }
+  });
+  it('downloads link the releases page, never releases/latest (native releases are never "latest")', () => {
+    const html = page('prod') + renderPage('prod', 'https://zptah.app', '/download/');
+    assert.match(html, /href="https:\/\/github\.com\/hhoangg\/zptah\/releases"/);
+    assert.doesNotMatch(html, /releases\/latest/);
+  });
+  it('describes the macOS signing as it is', () => {
+    const html = renderPage('prod', 'https://zptah.app', '/download/');
+    assert.match(html, /signed with a stable self-signed certificate, not notarized/);
+    assert.doesNotMatch(html, /ad-hoc/);
+  });
+  it('hardcodes no release version or release notes: the changelog window links GitHub Releases', () => {
+    const html = renderPage('prod', 'https://zptah.app', '/changelog/');
+    assert.match(html, /Read the release notes on GitHub/);
+    assert.doesNotMatch(html, /zptah \d+\.\d+\.\d+/);
+  });
+  it('asks GitHub for stars only on an opt-in build outside CI', () => {
+    assert.equal(starsWanted({}), false);
+    assert.equal(starsWanted({ ZPTAH_LANDING_STARS: '1' }), true);
+    assert.equal(starsWanted({ ZPTAH_LANDING_STARS: '1', CI: 'true' }), false);
+    assert.equal(starsWanted({ CI: 'true' }), false);
+  });
+  it('does not show the unreleased iPhone app anywhere (SHOW_IPHONE off), nor an Apple logo', () => {
+    assert.ok(!ROUTES.includes('/iphone/'));
+    for (const route of ROUTES) {
+      const html = renderPage('prod', 'https://zptah.app', route);
+      assert.doesNotMatch(html, /iPhone|data-ios|icon-phone|coming soon/i, route);
+      assert.doesNotMatch(html, /M16\.4 12\.6c0-2\.6/, `${route}: the Apple logo path`);
+    }
+    assert.match(page('prod'), /<svg[^>]*><path d="M12 4v11m-5-5l5 5 5-5M5 20h14"\/><\/svg>Download for Mac/);
   });
 });
