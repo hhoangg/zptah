@@ -85,6 +85,63 @@ pub fn resolve(data_dir: &Path, file: &str) -> Option<PathBuf> {
     Some(data_dir.join(file))
 }
 
+/// The folder under the app data directory with the copies of queued messages' files:
+/// `composer-messages/<session>/<message>/<index>/<name>`.
+pub const QUEUE_DIR: &str = "composer-messages";
+const QUEUED_NOTE: &str = "today-";
+
+/// The folder, inside a queued file's own, that keeps the task a note's file belongs to: the
+/// copy outlives the note, and who may see it still depends on the task.
+pub fn queued_dir(source: &Path) -> Option<String> {
+    task_of(source).map(|task| format!("{QUEUED_NOTE}{task}"))
+}
+
+/// The last `N` parts of `path`, the file name last. `None` for a shorter path.
+fn tail<const N: usize>(path: &Path) -> Option<[&str; N]> {
+    let mut parts = [""; N];
+    let mut from_end = path.components().rev();
+    for part in parts.iter_mut().rev() {
+        *part = from_end.next()?.as_os_str().to_str()?;
+    }
+    Some(parts)
+}
+
+/// The id of the Today task whose note `path` was attached to: a note's stored file, or the copy
+/// a queued message kept of it.
+pub fn task_of(path: &Path) -> Option<String> {
+    if let Some([DIR, task, _, _]) = tail(path) {
+        return Some(task.to_owned());
+    }
+    match tail(path)? {
+        [QUEUE_DIR, _, _, _, note, _] => note.strip_prefix(QUEUED_NOTE).map(str::to_owned),
+        _ => None,
+    }
+}
+
+/// The tasks (ids or keys) a file sent with the message `text` may come from; empty for a file
+/// that is no note's. Copies queued before they kept their task are told by the unique name the
+/// app gave the file, and then any task the message mentions may be the one.
+pub fn tasks_behind(path: &Path, text: &str) -> Vec<String> {
+    if let Some(task) = task_of(path) {
+        return vec![task];
+    }
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    match tail(path) {
+        Some([QUEUE_DIR, _, _, _, name]) => {
+            // `<pid>-<nanoseconds>-<name>`, as `write_attachment_into` names a stored file.
+            let mut parts = name.splitn(3, '-');
+            let pid = parts.next().is_some_and(digits);
+            let stamp = parts.next().is_some_and(|p| p.len() >= 19 && digits(p));
+            if pid && stamp && parts.next().is_some() {
+                super::mention::keys_in_text(text)
+            } else {
+                Vec::new()
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// The size of `path` when it can be attached to a note: a regular file of at
 /// most [`MAX_FILE_BYTES`]. The error names the file and says why.
 pub fn check_file(path: &Path) -> Result<u64, String> {
@@ -240,6 +297,36 @@ pub fn turn_images(notes: &[super::Note], max_count: usize, max_bytes: u64) -> V
 mod tests {
     use super::*;
     use crate::today::Note;
+
+    #[test]
+    fn a_sent_file_names_the_task_of_its_note() {
+        let of = |path: &str, text: &str| tasks_behind(Path::new(path), text);
+        let note = "/data/today-attachments/task-1/note-2/1-2-shot.png";
+        assert_eq!(of(note, "no mention"), ["task-1"]);
+        let queue = "/data/composer-messages/7/ab/0";
+        assert_eq!(
+            of(&format!("{queue}/today-task-1/1-2-shot.png"), ""),
+            ["task-1"]
+        );
+        // An older copy: whatever the message mentions.
+        let old = format!("{queue}/12-1800000000000000000-shot.png");
+        assert_eq!(
+            of(&old, "See @today/gh:1 and @today/gh:2"),
+            ["gh:1", "gh:2"]
+        );
+        assert!(of(&old, "See this").is_empty());
+        // The user's own files.
+        for own in [
+            "/tmp/shot.png".to_owned(),
+            "/tmp/1-2-shot.png".to_owned(),
+            format!("{queue}/shot.png"),
+            format!("{queue}/2026-01-05.png"),
+            format!("{queue}/2026-01-05-shot.png"),
+            format!("{queue}/mobile-0a-shot.png"),
+        ] {
+            assert!(of(&own, "See @today/gh:1").is_empty(), "{own}");
+        }
+    }
 
     #[test]
     fn a_note_folder_is_task_then_note_under_the_root() {

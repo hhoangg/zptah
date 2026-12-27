@@ -273,6 +273,11 @@ pub(crate) fn attachment_list(rows: &[Row], at: usize) -> Option<String> {
     Some(list.text.clone())
 }
 
+/// The text of the message that starts at row `at`, as it was sent.
+pub(crate) fn message_text(rows: &[Row], at: usize) -> String {
+    joined(rows.get(at..message_end(rows, at)).unwrap_or_default())
+}
+
 /// The commands the Chief relayed in a prompt block, as the owner's own words: a user item whose
 /// text is the stored instruction and that carries `chiefRelay`, so the web draws "From you, via
 /// <name>". Keyed on a stored proposal id, never on the message text alone.
