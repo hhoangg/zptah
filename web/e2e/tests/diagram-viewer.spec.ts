@@ -82,7 +82,10 @@ test.describe("diagram viewer and native visuals", () => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: base }).catch(() => {});
     page = await context.newPage();
     await page.goto(`${base}${SESSION(theme)}`);
-    await expect(page.getByTestId("mermaid-diagram").first()).toBeVisible({ timeout: 60_000 });
+    // Each block of the reply is source until it is drawn, and they finish in any order. Wait for all of them (two
+    // diagrams and the one that does not parse), or `.first()` can change and the board can move under the pointer.
+    await expect(page.getByTestId("mermaid-diagram")).toHaveCount(2, { timeout: 60_000 });
+    await expect(page.getByTestId("mermaid-fallback")).toHaveCount(1, { timeout: 60_000 });
     await expect(page.getByTestId("visual-flow")).toBeVisible();
   }
   async function shot(name: string): Promise<void> {

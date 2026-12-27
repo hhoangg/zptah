@@ -134,29 +134,22 @@ fn concurrent_claims_have_exactly_one_winner() {
             let barrier = barrier.clone();
             std::thread::spawn(move || {
                 let store = Store::open_monocode(&path).unwrap();
-                barrier.wait();
-                let mut wins = 0;
-                for key in 0..50 {
-                    // SQLite does not queue the writers, so on a slow disk one of them can wait
-                    // past the busy timeout. It asks again; the winner must still be one.
-                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-                    let won = loop {
-                        match store.claim_workflow_item("w1", &format!("t{n}"), &format!("k{key}"))
-                        {
-                            Err(error)
-                                if error == "database is locked"
-                                    && std::time::Instant::now() < deadline => {}
-                            result => break result.unwrap(),
-                        }
-                    };
-                    if won {
-                        wins += 1;
-                    }
-                }
-                wins
+                // Both claim the same key at the same time, then meet again, so neither can hold
+                // the other off for longer than one transaction: "database is locked" here is a
+                // fault. The results are read after the threads end, so a failed claim cannot
+                // leave the other thread waiting at the barrier.
+                (0..50)
+                    .map(|key| {
+                        barrier.wait();
+                        store.claim_workflow_item("w1", &format!("t{n}"), &format!("k{key}"))
+                    })
+                    .collect::<Vec<_>>()
             })
         })
         .collect();
-    let total: i32 = handles.into_iter().map(|h| h.join().unwrap()).sum();
-    assert_eq!(total, 50);
+    let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    for (key, (first, second)) in results[0].iter().zip(&results[1]).enumerate() {
+        let (first, second) = (first.clone().unwrap(), second.clone().unwrap());
+        assert!(first != second, "key {key}: exactly one winner");
+    }
 }
