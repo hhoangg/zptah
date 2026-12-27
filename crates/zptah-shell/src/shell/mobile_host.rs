@@ -4187,12 +4187,12 @@ impl Shell {
             }
             result
         } else if request.method == "mono.delete" {
-            let result = monos.update(cx, |monos, cx| monos.mobile_delete(&id, cx));
-            if result.is_ok() {
-                self.publish_mobile_catalog(cx);
-                self.push_mobile_watches(cx);
+            // The device was already told it failed: nothing is deleted behind its back.
+            if request.is_abandoned() {
+                return;
             }
-            result
+            let result = self.mobile_mono_delete(&request, &id, cx);
+            return request.reply(result);
         } else if request.method == "mono.update" {
             // Projects come as the phone's IDs; the roster keeps paths.
             let mut params = request.params.clone();
@@ -4259,6 +4259,50 @@ impl Shell {
             return;
         };
         request.reply(result.map_err(Failure::from));
+    }
+
+    /// `mono.delete`: decided again here, with nothing awaited between the decision and the delete.
+    /// A finished delete is recorded and announced before it is answered, so it is on record
+    /// however the call itself ends.
+    fn mobile_mono_delete(
+        &mut self,
+        request: &Request,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, Failure> {
+        // Only the host sets this, once the server accepted a passkey ticket for this delete.
+        if request.params[policy::TICKET_VERIFIED] != true {
+            return Err(policy::Code::FreshRequired.failure());
+        }
+        let (Some(monos), Some(host)) = (self.monos.clone(), self.mobile.host.clone()) else {
+            return Err("Mono is no longer available".into());
+        };
+        // The device may have been revoked, lowered or narrowed while the call waited here.
+        let device = host.authorize_again(&request.device, &request.method, &request.params)?;
+        // Read before the delete: the notice names the Mono as it was.
+        let name = monos.read(cx).mono_label(id);
+        let answer = monos.update(cx, |monos, cx| monos.mobile_delete(id, cx))?;
+        audit::record_lifecycle(
+            audit::Lifecycle::MonoDeleted,
+            &device.id,
+            &device.fingerprint,
+            audit::Transport::Web,
+            Some(&format!("mono={id}")),
+        );
+        // The person at this computer is always told that a device deleted a Mono.
+        let who = match device.name.trim() {
+            "" => "A remote device",
+            name => name,
+        };
+        self.remote_notice(
+            "monocode-remote-delete",
+            "Remote delete",
+            &format!("{who} deleted {}.", name.as_deref().unwrap_or("a Mono")),
+            cx,
+        );
+        self.publish_mobile_catalog(cx);
+        self.push_mobile_watches(cx);
+        Ok(answer)
     }
 
     /// Writes what a device set of a Mono's heartbeat or peer-message switch to the audit log
@@ -6709,6 +6753,264 @@ mod tests {
         let answer = reset_mono(&window, cx, &web(None, None), json!({"monoId": "gone"}));
         assert!(matches!(answer, Some(Err(_))));
         assert_eq!(notices(cx).len(), before + 1);
+    }
+
+    #[gpui::test]
+    fn a_remote_mono_delete_needs_the_hosts_word_and_deletes_only_that_mono(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (window, _, _) = super::super::tests::window(cx);
+        let (id, name) = new_mono(&window, cx);
+        let (kept, _) = new_mono(&window, cx);
+        let mut turn = 0;
+        let mut delete = |cx: &mut gpui::TestAppContext, params: Value| {
+            turn += 1;
+            let command = format!("c-delete-{turn}");
+            let (request, mut answer) =
+                Request::with_receiver(&command, "mono.delete", params, web(None, None));
+            window
+                .update(cx, |shell, window, cx| {
+                    shell.handle_mobile_request(request, window, cx)
+                })
+                .unwrap();
+            cx.run_until_parked();
+            answer.try_recv().expect("answered")
+        };
+        let roster = |cx: &mut gpui::TestAppContext| -> Vec<String> {
+            window
+                .update(cx, |shell, _, cx| {
+                    let monos = shell.monos.clone().unwrap();
+                    let monos = monos.read(cx);
+                    monos.roster.monos.iter().map(|m| m.id.clone()).collect()
+                })
+                .unwrap()
+        };
+        let notices = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                cx.default_global::<super::super::remote_update::State>()
+                    .notices
+                    .clone()
+            })
+        };
+        let log = std::env::temp_dir().join(format!("zptah-delete-audit-{id}"));
+        let _turn = audit::test_log(&log);
+        let recorded = || {
+            audit::read_recent(&log, 100)
+                .into_iter()
+                .filter(|line| line["event"] == "mono_deleted")
+                .map(|line| (line["detail"].clone(), line["fingerprint"].clone()))
+                .collect::<Vec<_>>()
+        };
+        let (host, dir) = web_host(&window, cx);
+        let (all, before) = (roster(cx), notices(cx).len());
+        // A request the host did not mark is refused, whatever ticket it carries.
+        for params in [
+            json!({"monoId": id}),
+            json!({"monoId": id, "ticket": "fake-ticket"}),
+        ] {
+            let failure = delete(cx, params).unwrap_err();
+            assert_eq!(failure.code.as_deref(), Some("fresh_required"));
+        }
+        // The Chief is not a Mono of the roster: it is never deleted, nor is an unknown one.
+        for other in [policy::CHIEF_CONVERSATION, "gone", ""] {
+            assert!(delete(cx, json!({"monoId": other, "ticketVerified": true})).is_err());
+        }
+        // Nor is one whose caller was already told the desktop did not answer.
+        let (request, answer) = Request::with_receiver(
+            "c-late",
+            "mono.delete",
+            json!({"monoId": id, "ticketVerified": true}),
+            web(None, None),
+        );
+        drop(answer);
+        window
+            .update(cx, |shell, window, cx| {
+                shell.handle_mobile_request(request, window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        // Nor one that is being reset, as on the desktop.
+        let resetting = |on: bool, cx: &mut gpui::TestAppContext| {
+            window
+                .update(cx, |shell, _, cx| {
+                    shell.monos.clone().unwrap().update(cx, |monos, _| {
+                        if on {
+                            monos.phone_resets.insert(id.clone());
+                        } else {
+                            monos.phone_resets.remove(&id);
+                        }
+                    })
+                })
+                .unwrap()
+        };
+        resetting(true, cx);
+        assert_eq!(
+            delete(cx, json!({"monoId": id, "ticketVerified": true})),
+            Err(Failure::from(
+                "This Mono is being reset. Try again in a moment."
+            ))
+        );
+        resetting(false, cx);
+        assert_eq!(roster(cx), all);
+        assert_eq!(notices(cx).len(), before, "a refusal announces nothing");
+        assert!(recorded().is_empty());
+        // The verified call deletes that Mono only, and the person at the computer is told.
+        let verified = json!({"monoId": id, "ticketVerified": true});
+        assert_eq!(delete(cx, verified.clone()), Ok(Value::Null));
+        let left = roster(cx);
+        assert!(!left.contains(&id) && left.contains(&kept));
+        assert_eq!(left.len(), all.len() - 1);
+        assert_eq!(
+            notices(cx).last().unwrap(),
+            &format!("Test phone deleted {name}.")
+        );
+        assert!(delete(cx, verified).is_err(), "it is gone");
+        assert_eq!(notices(cx).len(), before + 1);
+        let line = recorded();
+        assert_eq!(line.len(), 1);
+        assert_eq!(line[0].0, format!("mono={id}"));
+        assert!(
+            line[0].1.as_str().is_some_and(|print| !print.is_empty()),
+            "the record names the device: {line:?}"
+        );
+        // The call itself ends in an error (the caller is gone by the time it is answered): the
+        // finished delete is on record all the same.
+        let (request, answer) = Request::with_receiver(
+            "c-lost",
+            "mono.delete",
+            json!({"monoId": kept, "ticketVerified": true}),
+            web(None, None),
+        );
+        let result = window
+            .update(cx, |shell, _, cx| {
+                shell.mobile_mono_delete(&request, &kept, cx)
+            })
+            .unwrap();
+        drop(answer);
+        assert!(request.is_abandoned());
+        request.reply(result);
+        assert!(!roster(cx).contains(&kept));
+        assert!(
+            recorded()
+                .iter()
+                .any(|(detail, _)| *detail == format!("mono={kept}"))
+        );
+        drop(host);
+        drop(_turn);
+        let _ = std::fs::remove_dir_all(&log);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Gives the shell a host that knows the device of [`web`], with Control and every Mono. It
+    /// serves nobody: no link is started. Returns it with its folder.
+    fn web_host(
+        window: &gpui::WindowHandle<Shell>,
+        cx: &mut gpui::TestAppContext,
+    ) -> (MobileHost, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("zptah-web-host-{}", monocode_core::mono::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (host, _events) = MobileHost::open(dir.join("mobile-access.json")).unwrap();
+        host.set_flags_for_test(false, true);
+        host.add_device_for_test(
+            serde_json::from_value(json!({
+                "id": "web", "name": "Test phone", "fingerprint": "fake-fingerprint",
+                "kind": "web", "permission": "control",
+            }))
+            .unwrap(),
+        );
+        window
+            .update(cx, |shell, _, _| shell.mobile.host = Some(host.clone()))
+            .unwrap();
+        (host, dir)
+    }
+
+    /// A verified delete can wait in the app's queue after the host's last look at the device.
+    #[gpui::test]
+    fn a_queued_remote_mono_delete_is_refused_when_the_device_changed_while_it_waited(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use policy::Permission;
+        let (window, _, _) = super::super::tests::window(cx);
+        let (id, _) = new_mono(&window, cx);
+        type Change = fn(&MobileHost, &str);
+        let changes: [(&str, Change, &str); 5] = [
+            (
+                "revoked",
+                |host, _| host.web_revoke("web").unwrap(),
+                "revoked",
+            ),
+            (
+                "lowered",
+                |host, _| {
+                    host.set_device_access("web", DeviceKind::Web, Permission::Read, None, None)
+                        .unwrap();
+                },
+                "read_only",
+            ),
+            (
+                "narrowed",
+                |host, _| {
+                    let monos = Some(vec!["other".to_owned()]);
+                    host.set_device_access(
+                        "web",
+                        DeviceKind::Web,
+                        Permission::Control,
+                        None,
+                        monos,
+                    )
+                    .unwrap();
+                },
+                "not_selected",
+            ),
+            (
+                "changed, but it still may",
+                |host, id| {
+                    let monos = Some(vec![id.to_owned()]);
+                    host.set_device_access(
+                        "web",
+                        DeviceKind::Web,
+                        Permission::Control,
+                        None,
+                        monos,
+                    )
+                    .unwrap();
+                },
+                "fresh_required",
+            ),
+            (
+                "web access off",
+                |host, _| host.set_flags_for_test(false, false),
+                "",
+            ),
+        ];
+        for (what, change, code) in changes {
+            let (host, dir) = web_host(&window, cx);
+            // Forwarded by the host while the device could still delete.
+            let (request, mut answer) = Request::with_receiver(
+                &format!("c-{what}"),
+                "mono.delete",
+                json!({"monoId": id, "ticketVerified": true}),
+                web(None, None),
+            );
+            change(&host, &id);
+            window
+                .update(cx, |shell, window, cx| {
+                    shell.handle_mobile_request(request, window, cx)
+                })
+                .unwrap();
+            cx.run_until_parked();
+            let failure = answer.try_recv().expect("answered").expect_err(what);
+            assert_eq!(failure.code.as_deref().unwrap_or_default(), code, "{what}");
+            let kept = window
+                .update(cx, |shell, _, cx| {
+                    let monos = shell.monos.clone().unwrap();
+                    monos.read(cx).roster.get(&id).is_some()
+                })
+                .unwrap();
+            assert!(kept, "{what}: the Mono is still there");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// Sends a `mono.browser*` call as `device` and returns the answer once it settled.

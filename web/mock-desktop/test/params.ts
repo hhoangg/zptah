@@ -62,7 +62,7 @@ export const SAMPLE_PARAMS: Record<MethodName, Record<string, unknown>> = {
   "mono.reset": { monoId: "mono-example", ticket: "ticket-1" },
   "mono.browserSettings": { monoId: "mono-example" },
   "mono.browserUpdate": { monoId: "mono-example", enabled: false },
-  "mono.delete": { monoId: "mono-example" },
+  "mono.delete": { monoId: "mono-example", ticket: "ticket-1" },
   "workspace.list": {},
   "sessions.list": { projectId: "proj-alpha" },
   "device.leave": {},

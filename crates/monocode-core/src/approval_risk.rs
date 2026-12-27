@@ -243,31 +243,63 @@ fn control(name: &str) -> bool {
         || name.ends_with(".code-workspace")
 }
 
-/// A source file that decides what a later command runs. Other files that do are not
-/// [`ordinary`] in the first place.
+/// A source file that decides what a later command runs, or a folder of installed code. Other
+/// files that do are not [`ordinary`] in the first place. `name` is as [`folded`] gives it.
 fn run_by_a_command(name: &str) -> bool {
     if matches!(
         name,
-        "bin"
+        "__pypackages__"
+            | "bin"
+            | "bower_components"
+            | "brunch-config.js"
             | "build.rs"
+            | "cmakelists.txt"
             | "conanfile.py"
             | "conanfile.txt"
-            | "magefile.go"
-            | "package.swift"
-            | "cmakelists.txt"
+            | "conf.py"
             | "conftest.py"
+            | "dangerfile.js"
+            | "dangerfile.ts"
+            | "dodo.py"
+            | "ember-cli-build.js"
+            | "fabfile.py"
+            | "gatsby-config.js"
+            | "gatsby-config.ts"
+            | "gatsby-node.js"
+            | "gatsby-node.ts"
+            | "magefile.go"
+            | "mix.exs"
             | "noxfile.py"
+            | "package.swift"
+            | "rails_helper.rb"
             | "scripts"
             | "setup.py"
-    ) {
+            | "sitecustomize.py"
+            | "spec_helper.rb"
+            | "tasks.py"
+            | "test_helper.exs"
+            | "test_helper.rb"
+            | "testem.js"
+            | "usercustomize.py"
+            | "venv"
+            | "virtualenv"
+            | "wallaby.js"
+    ) || name.starts_with("package@swift")
+        || (name.starts_with("requirements") && name.ends_with(".txt"))
+    {
         return true;
     }
     let parts: Vec<&str> = name.split('.').collect();
-    matches!(
-        parts[..],
-        [_, .., "config", "cjs" | "cts" | "js" | "mjs" | "mts" | "ts"]
-            | ["gulpfile" | "gruntfile", ..]
-    ) || (name.starts_with("requirements") && name.ends_with(".txt"))
+    let code = matches!(
+        parts.last(),
+        Some(&("cjs" | "cts" | "js" | "mjs" | "mts" | "py" | "rb" | "ts"))
+    );
+    // `vite.config.ts`, `karma.conf.js`, `jest.config.e2e.js`.
+    let configures = parts.len() > 2
+        && parts[1..parts.len() - 1]
+            .iter()
+            .any(|part| matches!(*part, "conf" | "config" | "setup" | "workspace"));
+    code && (configures || matches!(parts[0], "gulpfile" | "gruntfile" | "jakefile" | "webpack"))
 }
 
 /// A network share: looking it up contacts its server, before anyone has approved anything.
@@ -357,7 +389,12 @@ fn ordinary(names: &[String]) -> bool {
         .last()
         .and_then(|name| name.rsplit_once('.'))
         .is_some_and(|(_, ext)| ORDINARY.contains(&ext));
+    // Elixir runs `config/*.exs` when it builds.
+    let settings = names
+        .windows(2)
+        .any(|pair| pair[0] == "config" && pair[1].ends_with(".exs"));
     known
+        && !settings
         && !names.iter().any(|name| {
             (name.starts_with('.') && name != "..")
                 || name == "node_modules"
@@ -616,12 +653,19 @@ pub fn claude(request: &Value, cwd: &Path) -> Risk {
     }
 }
 
+/// A pattern that leads outside the folder or names a credential. An ACP `pattern` may be a
+/// glob or a regular expression, so no more than this is read from it.
+fn reaches_out(pattern: &str) -> bool {
+    pattern.starts_with(['/', '~'])
+        || pattern.split(['/', '\\']).any(|part| part == "..")
+        || holds_secret(pattern)
+}
+
 /// A search pattern that can reach outside the folder or a credential. `.e*` matches `.env`.
 fn risky_pattern(pattern: &str) -> bool {
-    pattern.starts_with(['/', '~'])
+    reaches_out(pattern)
         || pattern.contains("..")
         || pattern.contains('{')
-        || holds_secret(pattern)
         || pattern
             .split(['/', '\\'])
             .any(|part| part.starts_with(['.', '?', '[']) && part.contains(['*', '?', '[']))
@@ -685,6 +729,10 @@ pub fn codex(method: &str, params: &Value, item: Option<&str>, cwd: &Path) -> Ri
                 return Risk::High;
             };
             paths.extend(strings(&input["movePaths"]).unwrap_or_default());
+            // A change that did not say which file.
+            if input["unnamed"] == true {
+                return Risk::High;
+            }
             let level = if input["deletes"] == true {
                 Risk::Medium
             } else {
@@ -920,7 +968,11 @@ pub fn acp(
                     .filter_map(|key| input.get(*key))
                     .any(|filter| filter.as_str().is_none_or(risky_filter))
             });
-            if filtered {
+            let reaching = inputs
+                .iter()
+                .filter_map(|input| input["pattern"].as_str())
+                .any(reaches_out);
+            if filtered || reaching {
                 Risk::High
             } else {
                 reads(&paths, cwd)
@@ -1049,19 +1101,6 @@ pub fn browser_card(facts: &CardFacts) -> Risk {
         || urls.clone().any(|url| money_site(url))
         || (unread && urls.any(|url| is_checkout_path(url)));
     if money {
-        Risk::Payment
-    } else {
-        Risk::High
-    }
-}
-
-/// A browser gate request of a conversation. Its category is the agent's own choice, so it can
-/// only raise the level.
-pub fn browser_request(request: &crate::mono::browser::gate::ApprovalRequest) -> Risk {
-    if request.category == crate::mono::browser::gate::Category::Payment
-        || money_site(&request.url)
-        || is_checkout_path(&request.url)
-    {
         Risk::Payment
     } else {
         Risk::High

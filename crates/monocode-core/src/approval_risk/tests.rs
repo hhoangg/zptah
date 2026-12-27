@@ -1,6 +1,5 @@
 use super::*;
 use crate::mono::browser::copy::ActionDesc;
-use crate::mono::browser::gate;
 use crate::mono::browser::risk::signals::FieldKind;
 use serde_json::json;
 use std::fs;
@@ -793,6 +792,67 @@ fn a_head_that_is_a_dangling_link_still_makes_a_bare_repository() {
 }
 
 #[test]
+fn an_acp_pattern_that_reaches_out_is_high() {
+    let f = fixture();
+    let ask = |kind: &str, pattern: &str| {
+        let tool = json!({"rawInput":{"path":".","pattern":pattern}});
+        acp(Some(kind), &tool, None, None, &f.cwd)
+    };
+    for kind in ["read", "search"] {
+        for pattern in [
+            "../../**/*",
+            "/etc/*",
+            "~/*",
+            "src/../../x",
+            "a\\..\\b",
+            "**/.env*",
+        ] {
+            assert_eq!(ask(kind, pattern), Risk::High, "{kind} {pattern}");
+        }
+        for pattern in ["**/*.rs", "fn main", "a..b", "struct Foo \\{"] {
+            assert_eq!(ask(kind, pattern), Risk::Medium, "{kind} {pattern}");
+        }
+    }
+}
+
+#[test]
+fn build_and_test_configuration_is_not_low() {
+    let f = fixture();
+    for path in [
+        "mix.exs",
+        "config/runtime.exs",
+        "test/test_helper.exs",
+        "karma.conf.js",
+        "wdio.conf.js",
+        "protractor.conf.ts",
+        "gunicorn.conf.py",
+        "docs/conf.py",
+        "jest.config.e2e.js",
+        "jest.setup.ts",
+        "vitest.workspace.ts",
+        "webpack.common.js",
+        "Jakefile.js",
+        "gatsby-node.js",
+        "tasks.py",
+        "fabfile.py",
+        "spec/spec_helper.rb",
+        "Package@swift-5.9.swift",
+        "venv/lib/site.py",
+        "bower_components/a/a.js",
+    ] {
+        assert_eq!(edit(&f.cwd, path), Risk::Medium, "{path}");
+    }
+    for path in [
+        "lib/app.ex",
+        "test/app_test.exs",
+        "src/config.ts",
+        "src/setup.ts",
+    ] {
+        assert_eq!(edit(&f.cwd, path), Risk::Low, "{path}");
+    }
+}
+
+#[test]
 fn a_folder_that_does_not_exist_can_not_be_judged() {
     let f = fixture();
     assert_eq!(command("ls", &f.cwd.join("gone")), Risk::High);
@@ -1068,7 +1128,7 @@ fn opencode_requests() {
 }
 
 #[test]
-fn browser_cards_and_requests() {
+fn browser_cards() {
     let facts = |categories: Vec<Category>, url: &str| {
         let mut facts = CardFacts::new("Mira", "example.test", ActionDesc::Other, categories);
         facts.url = url.into();
@@ -1104,17 +1164,4 @@ fn browser_cards_and_requests() {
     let mut card_number = facts(vec![Category::CredentialEntry], shop);
     card_number.field = Some(FieldKind::CardNumber);
     assert_eq!(browser_card(&card_number), Risk::Payment);
-
-    let request = |category, url: &str| {
-        browser_request(&gate::ApprovalRequest {
-            category,
-            action: "Send".into(),
-            url: url.into(),
-            details: String::new(),
-        })
-    };
-    assert_eq!(request(gate::Category::Payment, shop), Risk::Payment);
-    assert_eq!(request(gate::Category::Other, bank), Risk::Payment);
-    assert_eq!(request(gate::Category::Other, shop), Risk::High);
-    assert_eq!(request(gate::Category::Other, checkout), Risk::Payment);
 }
