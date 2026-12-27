@@ -1457,10 +1457,25 @@ fn a_parameter_that_fills_in_a_payment_host_is_checked_like_a_written_one() {
         assert_eq!(a.cards().len(), cards, "{sub:?}");
         let card = &a.cards()[0];
         assert_eq!(card.offer_conversation, sub == Some("docs"), "{sub:?}");
-        if sub.is_some() {
-            assert_eq!(answerable_remotely(card), sub == Some("docs"), "{sub:?}");
-        }
+        assert_eq!(answerable_remotely(card), sub == Some("docs"), "{sub:?}");
     }
+}
+
+#[test]
+fn a_flow_whose_grant_ended_while_its_start_page_opened_asks_again() {
+    let a = flow_act_with(BrowserLevel::Act, no_limits(), risky_flow());
+    a.answer(Some(UserAnswer::AllowConversation));
+    let (error, text) = run(&a, json!({"name": NAME}));
+    assert!(!error, "{text}");
+    assert_eq!(a.cards().len(), 1);
+    // The second read of the next run comes after the grant was looked up and the page opened.
+    let shows = a.r.runner.lock().flow_shows;
+    let end = a.end_grants();
+    a.r.runner.lock().on_flow_show = Some((shows + 2, Box::new(move |_| end())));
+    let (error, text) = run(&a, json!({"name": NAME}));
+    assert!(!error, "{text}");
+    assert_eq!(a.cards().len(), 2, "without the grant the user is asked");
+    assert_eq!(runs(&a).len(), 2);
 }
 
 #[test]

@@ -25,7 +25,7 @@
 //!
 //! A pointer call is never repeated: when Ardia goes away after a command was sent the Mono is told
 //! the outcome is unknown.
-use super::act::{classifier_name, is_field_role, Op, Plan, NEVER_SEEN};
+use super::act::{classifier_name, is_field_role, Op, Plan, GRANT_ENDED, NEVER_SEEN};
 use super::fresh::{self, Attrs, FormActions, CHANGED};
 use super::read::Read;
 use super::*;
@@ -453,6 +453,7 @@ fn combine(a: Evaluation, b: Evaluation) -> Evaluation {
         reason,
         sensitive_site: a.sensitive_site || b.sensitive_site,
         sends_to: a.sends_to.into_iter().chain(b.sends_to).collect(),
+        destination_unknown: a.destination_unknown || b.destination_unknown,
     }
 }
 
@@ -1071,6 +1072,27 @@ impl ArdiaUpstream {
                 &resolved_line,
                 "the page changed while the user was asked, nothing was sent",
             ));
+        }
+
+        // A grant that allowed the step must still be there (the user may have ended it since),
+        // unless the site is trusted.
+        if let Decision::AllowByGrant(granted) = &ev.decision {
+            let covered = self
+                .with_trust(id, |state, _| state.grants().covered(&ev.site))
+                .unwrap_or_default();
+            if !granted.iter().all(|c| covered.contains(c)) && !self.trust_allows(&read.url, &ev) {
+                self.changed(
+                    id,
+                    call,
+                    &ctx,
+                    &ev,
+                    AuditDecision::Blocked,
+                    &approval_id,
+                    &resolved_line,
+                    "the grant ended before the step, nothing was sent",
+                );
+                return Err(GRANT_ENDED.to_owned());
+            }
         }
 
         // 5. Move alone, then verify. A drag verifies the target first, then the source, so the
@@ -1862,12 +1884,16 @@ impl ArdiaUpstream {
         args: &Value,
         page: &str,
         extra: &[Category],
+        in_frame: bool,
     ) -> Result<Evaluation, String> {
         let args = args_with(args, extra);
         let legacy = classifier_name(tool);
         self.with_trust(id, |state, cfg| {
             let mut action = TrustAction::new(legacy, &args, page);
             action.ext.insert(Category::BlindPointer);
+            // What is in a frame or a shadow root may lead anywhere (a payment form of another
+            // site): as for Enter with the focus in one.
+            action.destination_unknown = in_frame;
             state.evaluate(
                 &TrustConfig {
                     level: self.level_now(cfg),
@@ -1949,10 +1975,19 @@ impl ArdiaUpstream {
         if frame_crossing {
             extra.push(Category::Tainted);
         }
-        let Ok(res) = &aim.res else {
-            return Ok(Judgement {
-                ev: self.blind_eval(id, name, args, page, &extra)?,
-            });
+        let res = match &aim.res {
+            Ok(res) => res,
+            Err(why) => {
+                // Read from the point too: another reason (the view was zoomed) can come first.
+                let flags = &aim.info.flags;
+                let in_frame = (matches!(why, Unresolved::Frame | Unresolved::Shadow)
+                    || flags.iframe
+                    || flags.shadow)
+                    && !matches!(role, EndRole::Only(Gesture::Move));
+                return Ok(Judgement {
+                    ev: self.blind_eval(id, name, args, page, &extra, in_frame)?,
+                });
+            }
         };
         let el = res.effective();
         let element_role = role_of(el);

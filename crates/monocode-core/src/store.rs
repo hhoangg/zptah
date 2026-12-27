@@ -310,6 +310,11 @@ impl Store {
     pub fn database_path(&self) -> &Path {
         &self.path
     }
+    /// Runs `sql` on this store's own connection, so a test can make a write fail (a trigger).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn batch_for_test(&self, sql: &str) {
+        self.conn.execute_batch(sql).expect("test SQL");
+    }
     pub fn data_dir(&self) -> Option<&Path> {
         (self.path != Path::new(":memory:"))
             .then(|| self.path.parent())

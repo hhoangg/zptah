@@ -70,6 +70,9 @@ const MAX_ADDED: usize = 20;
 /// What the Mono is told for a ref it never got from a snapshot.
 pub(super) const NEVER_SEEN: &str = "That ref was not in any snapshot you took of this page, so it is not used. Take a new snapshot and use a ref from it (the element changed, take a new snapshot).";
 
+/// What the Mono is told when the grant that allowed a step ended right before it.
+pub(super) const GRANT_ENDED: &str = "Not done: the user ended the permission that allowed this step just before it ran. Call it again if the task still needs it: the user is asked.";
+
 /// The tool name the shared classifier knows (its tier table, the soul rules and the deny list
 /// use the extension backend's names). The audit and the Mono keep the Ardia names.
 pub(super) fn classifier_name(tool: &str) -> &'static str {
@@ -385,6 +388,23 @@ impl ArdiaUpstream {
             return false;
         }
         trusted_sites::answers(categories)
+    }
+    /// Whether `page` is on a site the user trusts: what the gate could not read there is no reason
+    /// to ask or to stop (see [`trusted_sites`]).
+    pub(super) fn on_trusted_site(&self, page: &str) -> bool {
+        trusted_sites::covers(&self.trusted_origins(), page)
+    }
+    /// Whether the user's trust alone allows the step `ev` on `page`, as [`Self::ask_card`] would
+    /// answer it: for a step whose grant ended meanwhile.
+    pub(super) fn trust_allows(&self, page: &str, ev: &Evaluation) -> bool {
+        self.on_trusted_site(page)
+            && ev.tier != Tier::Always
+            && ev
+                .sends_to
+                .iter()
+                .filter(|url| site_category(url).is_some())
+                .all(|url| self.on_trusted_site(url))
+            && trusted_sites::answers(&ev.categories)
     }
     pub(super) fn flag_injection(&self, session: i64, page: &str) {
         self.with_trust(session, |state, _| state.flag_injection_from(page));
@@ -819,6 +839,15 @@ impl ArdiaUpstream {
             row("the page changed");
             return Err(CHANGED.to_owned());
         }
+        // With no card only a grant allows the step, so it must still be there (the user may have
+        // ended it between the two reads), unless the site is trusted.
+        if card.is_none()
+            && !matches!(second.ev.decision, Decision::AllowByGrant(_))
+            && !self.trust_allows(&again.url, &second.ev)
+        {
+            row("the grant ended");
+            return Err(GRANT_ENDED.to_owned());
+        }
         Ok(())
     }
 
@@ -1059,6 +1088,9 @@ impl ArdiaUpstream {
         // can not allow it. Other destinations are left out, so a trusted site asks no more.
         let sensitive = ev.sends_to.iter().filter(|u| site_category(u).is_some());
         facts.touched_urls.extend(sensitive.cloned());
+        // The gate's own word goes on the card, for what no address on it can say.
+        facts.sensitive_site = ev.sensitive_site;
+        facts.destination_unknown = ev.destination_unknown;
         let level = self.level_now(act);
         // Only steps already found risky get here, so this adds no card to ordinary browsing.
         if !ev.sensitive_site && level.answers_itself(&ev.categories, &facts, tier) {
@@ -1067,7 +1099,8 @@ impl ArdiaUpstream {
         // A trusted site answers every step itself (see `trusted_sites`, owner decision on #329),
         // except a payment or a rule of the user, the Mono's own approval request, a flow save
         // (it writes into the store all Monos share), a tab takeover, and a step that also acts on
-        // an untrusted site (every address of a flow). An always-ask card is answered only for an
+        // an untrusted site (every address of a flow). An address that could not be read is no
+        // reason to ask here: only a known payment is. An always-ask card is answered only for an
         // upload (the file chooser), whose file checks run regardless.
         if level != BrowserLevel::ReadOnly
             && (ev.tier != Tier::Always || ev.categories.contains(&Category::Upload))
@@ -1667,6 +1700,7 @@ impl ArdiaUpstream {
                 reason: "take over the user's tab".into(),
                 sensitive_site: on_sensitive_site([url.as_str()]),
                 sends_to: Vec::new(),
+                destination_unknown: false,
             };
             let mut facts = CardFacts::new(
                 &act.mono_label,
@@ -2080,6 +2114,7 @@ impl ArdiaUpstream {
             ),
             sensitive_site: on_sensitive_site([page.as_str(), target.as_str()]),
             sends_to: Vec::new(),
+            destination_unknown: false,
         };
         let mut facts = CardFacts::new(
             &act.mono_label,

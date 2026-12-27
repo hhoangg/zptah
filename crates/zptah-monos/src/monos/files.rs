@@ -274,13 +274,20 @@ impl Monos {
                     this.changed(cx);
                     return;
                 }
-                this.remove_mono(&id, cx)
+                let _ = this.remove_mono(&id, cx);
             });
         })
         .detach();
     }
-    /// Takes the Mono off the roster, once confirmed here or on the phone.
-    pub fn remove_mono(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// Takes the Mono off the roster, once confirmed here or on the phone. The receiver gets the
+    /// outcome once the roster is on disk: only then do the commands queued at it fail and are its
+    /// browser data and log rows deleted. When the write fails the Mono is put back in its place
+    /// (its running turn stays stopped and the tabs it had in Ardia closed).
+    pub fn remove_mono(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<(), String>> {
         if let Some(view) = self.chats.remove(id) {
             view.update(cx, |v, cx| v.mono_stop(cx));
         }
@@ -292,19 +299,47 @@ impl Monos {
         if self.reset.as_ref().is_some_and(|d| d.mono == id && !d.busy) {
             self.reset = None;
         }
-        self.chief_mono_lost(id, false, "The Mono was deleted", cx);
-        self.roster.monos.retain(|m| m.id != id);
-        self.browser_forget(id);
-        // Its audit rows can hold prompt and terminal text: they go with it.
-        let (store, gone) = (self.store.clone(), id.to_owned());
-        cx.background_executor()
-            .spawn(async move {
-                let _ = locked(&store).and_then(|s| s.mono_actions_forget(&gone));
-            })
-            .detach();
+        let at = self.roster.monos.iter().position(|m| m.id == id);
+        let removed = at.map(|at| (at, self.roster.monos.remove(at)));
+        // Its browser ends now; what is stored of it goes once the roster is written.
+        super::browser_ui::stop_server(id, true);
         if self.active.as_deref() == Some(id) {
             self.active = None;
         }
-        self.save(cx);
+        let written = self.save_reporting(cx);
+        let (done, outcome) = async_channel::bounded(1);
+        let id = id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let result = written
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("The roster was not written".into()));
+            let _ = this.update(cx, |this, cx| {
+                // Only for the call that took it away, and only while it is gone: another delete may
+                // have failed and put it back meanwhile.
+                let (Some((at, mono)), None) = (removed, this.roster.get(&id)) else {
+                    return;
+                };
+                if result.is_ok() {
+                    this.chief_mono_lost(&id, false, "The Mono was deleted", cx);
+                    this.browser_forget(&id);
+                    // Its audit rows can hold prompt and terminal text: they go with it.
+                    let store = this.store.clone();
+                    cx.background_executor()
+                        .spawn(async move {
+                            let _ = locked(&store).and_then(|s| s.mono_actions_forget(&id));
+                        })
+                        .detach();
+                } else {
+                    let at = at.min(this.roster.monos.len());
+                    this.roster.monos.insert(at, mono);
+                    // A later write may have gone through without it.
+                    this.save(cx);
+                }
+            });
+            let _ = done.send(result).await;
+        })
+        .detach();
+        outcome
     }
 }

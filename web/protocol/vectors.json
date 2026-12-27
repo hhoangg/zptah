@@ -820,6 +820,7 @@
       "hostHealth",
       "messageQueue",
       "messageAttachments",
+      "monoSessions",
       "deviceApproval",
       "monoFullAccess"
     ],
@@ -856,6 +857,7 @@
           "hostHealth",
           "messageQueue",
           "messageAttachments",
+          "monoSessions",
           "deviceApproval",
           "monoFullAccess"
         ],

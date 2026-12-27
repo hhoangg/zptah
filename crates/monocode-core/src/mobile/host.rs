@@ -2,7 +2,7 @@
 //! host pairs devices, serves the link and checks every request; the app
 //! answers them from its own state. No arbitrary app commands are exposed.
 use super::audit::{self, AuditEvent, Outcome, Transport};
-use super::catalog::{recent_sessions, session_page};
+use super::catalog::{merged_sessions, recent_mono_sessions, recent_sessions, session_page};
 use super::cloud_policy;
 use super::folders;
 use super::identity_store::{self, IdentityKeychain, SystemKeychain};
@@ -1593,9 +1593,17 @@ impl MobileHost {
                         catalog["addresses"] = json!(addresses(&inner));
                     }
                     policy::filter_reply(&context, method, &mut catalog);
+                    // Cut after the selection, so another Mono's never take their place.
+                    if let Some(cards) = catalog
+                        .get_mut("monoSessions")
+                        .and_then(Value::as_array_mut)
+                    {
+                        recent_mono_sessions(cards);
+                    }
                     return Ok(catalog);
                 }
-                "sessions.list" => {
+                // With `includeMonoSessions` the app answers first, see `mono_session_page`.
+                "sessions.list" if params["includeMonoSessions"] != true => {
                     // Scoped before paging: a phone's offsets and `hasMore`
                     // must not count sessions it never sees.
                     let mut scoped = json!({"sessions": inner.catalog["sessions"].clone()});
@@ -1664,7 +1672,7 @@ impl MobileHost {
                 }
                 _ => {}
             }
-            if !APP_METHODS.contains(&method) {
+            if !APP_METHODS.contains(&method) && method != "sessions.list" {
                 return Err(unsupported());
             }
             Locked::Forward(context)
@@ -1750,6 +1758,7 @@ impl MobileHost {
         } else {
             None
         };
+        let page = (method == "sessions.list").then(|| params.clone());
         let (reply, receive) = oneshot::channel();
         let sent = self
             .events
@@ -1793,7 +1802,38 @@ impl MobileHost {
         if !admitted && !deleted {
             return Err(revoked("Device revoked"));
         }
+        if let Some(params) = page {
+            return self.mono_session_page(via, peer, &params, response?);
+        }
         response
+    }
+
+    /// The page of `sessions.list` with `includeMonoSessions`: the published list and the hidden
+    /// sessions the app read for the project, scoped to what the device may see now (it may have
+    /// been narrowed while the app answered), then merged and paged.
+    fn mono_session_page(
+        &self,
+        via: DeviceKind,
+        peer: &str,
+        params: &Value,
+        started: Value,
+    ) -> Result<Value, Failure> {
+        const METHOD: &str = "sessions.list";
+        let inner = self.inner.lock().map_err(unavailable)?;
+        let context = device_context(&find_device(&inner, via, peer)?);
+        policy::authorize(&context, METHOD, params)?;
+        let mut scoped = json!({
+            "sessions": inner.catalog["sessions"].clone(),
+            "monoSessions": started["monoSessions"].clone(),
+        });
+        drop(inner);
+        policy::filter_reply(&context, METHOD, &mut scoped);
+        let started = match scoped["monoSessions"].take() {
+            Value::Array(cards) => cards,
+            _ => Vec::new(),
+        };
+        let all = merged_sessions(&scoped["sessions"], started);
+        Ok(session_page(&all, params))
     }
 
     /// A phone starts watching a conversation. The app sends its state, then
@@ -4931,6 +4971,146 @@ mod tests {
         assert_eq!(page["hasMore"], true);
         assert!(!page.to_string().contains("webOnly"));
         assert!(!page.to_string().contains("target"));
+        std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn mono_sessions_are_cut_and_paged_for_what_the_device_selected() {
+        let (host, events, phone) = paired();
+        host.set_flags_for_test(true, true);
+        host.add_device_for_test(web_row("wa", "web-all"));
+        let mut narrowed = web_row("wn", "web-narrowed");
+        narrowed.projects = Some(vec!["p".into()]);
+        narrowed.monos = Some(vec!["m1".into()]);
+        host.add_device_for_test(narrowed);
+        let card = |id: String, mono: &str, at: usize| json!({"id": id, "projectId": "p", "monoId": mono, "title": "t", "model": "x", "branch": "", "updatedAt": at});
+        // 30 of another Mono, all newer than the 25 of the selected one, whose oldest runs.
+        let mut hidden: Vec<Value> = (0..30)
+            .map(|i| card(format!("other{i}"), "m2", 1000 - i))
+            .chain((0..25).map(|i| card(format!("own{i}"), "m1", 500 - i)))
+            .collect();
+        hidden.last_mut().unwrap()["busy"] = json!(true);
+        host.publish(json!({
+            "projects": [{"id": "p"}],
+            "monos": [{"id": "m1"}, {"id": "m2"}],
+            "sessions": [
+                {"id": "a", "projectId": "p", "title": "t", "model": "x", "branch": "", "updatedAt": 999},
+                {"id": "own1", "projectId": "p", "title": "t", "model": "x", "branch": "", "updatedAt": 499},
+            ],
+            "monoSessions": hidden.clone(),
+        }))
+        .unwrap();
+        let call = |method: &str, params: Value| json!({"version":VERSION,"id":"x","method":method,"params":params});
+        let ids = |reply: &Value, key: &str| -> Vec<String> {
+            let cards = reply[key].as_array().unwrap();
+            cards
+                .iter()
+                .map(|card| card["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let poll = host
+            .handle_web("web-narrowed", call("workspace.list", json!({})))
+            .await
+            .unwrap();
+        let mut expected: Vec<String> = (0..20).map(|i| format!("own{i}")).collect();
+        expected.push("own24".into());
+        assert_eq!(ids(&poll, "monoSessions"), expected);
+        assert_eq!(ids(&poll, "sessions"), ["a", "own1"]);
+
+        // Without the flag the host answers alone, as before, and the app is not asked.
+        for params in [
+            json!({"projectId": "p"}),
+            json!({"projectId": "p", "includeMonoSessions": false}),
+        ] {
+            let page = host
+                .handle_web("web-narrowed", call("sessions.list", params))
+                .await
+                .unwrap();
+            assert_eq!(ids(&page, "sessions"), ["a", "own1"]);
+        }
+        assert!(events.is_empty());
+
+        let answering = tokio::spawn(async move {
+            for _ in 0..3 {
+                let Ok(Event::Request(request)) = events.recv().await else {
+                    panic!("expected a request");
+                };
+                assert_eq!(request.method, "sessions.list");
+                request.reply(Ok(json!({"monoSessions": hidden.clone()})));
+            }
+            // A cloud session only web devices see.
+            let Ok(Event::Request(request)) = events.recv().await else {
+                panic!("expected a request");
+            };
+            let mut cloud = hidden[0].clone();
+            cloud["webOnly"] = json!(true);
+            request.reply(Ok(json!({"monoSessions": [cloud, hidden[1]]})));
+            (events, hidden)
+        });
+        let page = |peer: &'static str, offset: usize, limit: usize| {
+            let params = json!({"projectId": "p", "includeMonoSessions": true, "offset": offset, "limit": limit});
+            host.handle_web(peer, call("sessions.list", params))
+        };
+        let first = page("web-narrowed", 0, 3).await.unwrap();
+        // One order by time, `own1` once and as the normal list has it, nothing of `m2`.
+        assert_eq!(ids(&first, "sessions"), ["a", "own0", "own1"]);
+        assert_eq!(first["sessions"][1]["monoId"], "m1");
+        assert!(first["sessions"][2].get("monoId").is_none());
+        assert_eq!(first["hasMore"], true);
+        assert!(first.get("monoSessions").is_none());
+        let rest = page("web-narrowed", 3, 100).await.unwrap();
+        assert_eq!(rest["sessions"].as_array().unwrap().len(), 23);
+        assert_eq!(rest["hasMore"], false);
+        assert!(!rest.to_string().contains("other"));
+        let all = page("web-all", 0, 100).await.unwrap();
+        assert_eq!(all["sessions"].as_array().unwrap().len(), 56);
+        let params = json!({"projectId": "p", "includeMonoSessions": true});
+        let page = host
+            .handle(&phone, call("sessions.list", params))
+            .await
+            .unwrap();
+        assert_eq!(ids(&page, "sessions"), ["a", "other1", "own1"]);
+        let (events, hidden) = answering.await.unwrap();
+
+        // What the device may see is read again after the app answered.
+        for revoked in [false, true] {
+            let params = json!({"projectId": "p", "includeMonoSessions": true});
+            let asked = host.handle_web("web-all", call("sessions.list", params));
+            let answered = async {
+                let Ok(Event::Request(request)) = events.recv().await else {
+                    panic!("expected a request");
+                };
+                {
+                    let mut inner = host.inner.lock().unwrap();
+                    let devices = &mut inner.config.devices;
+                    if revoked {
+                        devices.retain(|device| device.id != "wa");
+                    } else {
+                        let device = devices.iter_mut().find(|device| device.id == "wa");
+                        device.unwrap().monos = Some(vec!["m1".into()]);
+                    }
+                }
+                request.reply(Ok(json!({"monoSessions": hidden.clone()})));
+            };
+            let (page, ()) = tokio::join!(asked, answered);
+            if revoked {
+                assert!(page.is_err());
+            } else {
+                assert!(!page.unwrap().to_string().contains("other"));
+            }
+        }
+
+        // Another project is refused before the app is asked.
+        let refused = host
+            .handle_web(
+                "web-narrowed",
+                call(
+                    "sessions.list",
+                    json!({"projectId": "q", "includeMonoSessions": true}),
+                ),
+            )
+            .await;
+        assert_eq!(refused, Err(policy::Code::NotSelected.failure()));
         std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
     }
 

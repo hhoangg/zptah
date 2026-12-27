@@ -21,7 +21,7 @@
 //!   turn: risky acts and typing) and the read-only domains. There is no per-turn intent guard: `browser_declare_intent` never makes a card here.
 use super::act::{classifier_name, is_checkable_role, is_field_role, Op, Plan};
 use super::focus::Focus;
-use super::fresh::{self, Attrs, ElementInput};
+use super::fresh::{self, Attrs, ElementInput, MAX_FORMS};
 use super::page::PageContext;
 use super::read::{press_effect, PressEffect, Read};
 use super::uploads;
@@ -52,6 +52,7 @@ pub(super) struct Sig {
     per_form: Vec<Option<String>>,
     complete: bool,
     implicit_actions: Vec<String>,
+    destination_unknown: bool,
     dialog: (bool, String),
     focus: Option<Focus>,
     /// What the page said around the submit buttons an Enter presses, by label.
@@ -81,6 +82,38 @@ fn scope_of(read: &Read) -> Scope {
         _ if read.actions.per_form.len() == 1 => Scope::Own(0),
         _ => Scope::Any,
     }
+}
+
+/// Whether the step may lead to an address that could not be read, so to a banking or payment site
+/// for all the gate knows. It never makes a step ask by itself: a step that asks or needs a grant
+/// anyway then counts as one on such a site.
+///
+/// Only an address that exists and was not read counts: the link or button being clicked, a form
+/// this submit may reach, a submit button Enter may press, or whatever has the focus in a frame or
+/// a shadow root. A page with no form, a cut list of fields and a content-editable field do not:
+/// what a page's script does is not known on any page.
+fn destination_unknown(read: &Read, clicks: bool, submit_like: bool, by_key: bool) -> bool {
+    // On a page with more forms than are read (a long list), a control the page does not list as a
+    // submit button is not taken for one, or every such click there would ask.
+    let may_submit = || {
+        by_key
+            || !read.form.known
+            || read.form.more
+            || matches!(read.attrs.input_type.as_deref(), Some("submit" | "image"))
+            || read.attrs.type_unreadable
+            || read.ref_.as_deref().is_some_and(|r| read.form.is_submit(r))
+    };
+    let form = || match scope_of(read) {
+        Scope::Own(i) => !matches!(read.actions.per_form.get(i), Some(Some(_))),
+        Scope::Any => {
+            read.actions.address_unread() || (read.actions.past_the_limit() && may_submit())
+        }
+    };
+    (clicks && read.attrs.href_unreadable)
+        || (clicks && submit_like && read.attrs.formaction_unreadable)
+        || (submit_like && form())
+        || (by_key && (read.implicit_unreadable || read.form.submits.len() > MAX_FORMS))
+        || (by_key && read.focus == Some(Focus::Unknown))
 }
 
 /// The labels of the submit buttons an Enter (or a line break in typed text) presses: the focused
@@ -319,14 +352,15 @@ impl ArdiaUpstream {
                 }
             }
             // A link whose address could not be read, and whether it opens a new window, are a GET
-            // navigation: they never ask. A `formaction` that could not be read matters only for
-            // a submit (below).
+            // navigation: they never ask by themselves (see `destination_unknown`). A
+            // `formaction` that could not be read matters only for a submit (below).
             if let Some(url) = &element.form_action {
                 if submit_like {
                     destinations.push(("the button", url.clone()));
                 }
             }
         }
+        let trusted = self.on_trusted_site(&read.url);
         // A search or filter form only reads (GET): what could not be read about it never asks.
         let reads_only = is_search_like(read, &name);
         if submit_like {
@@ -344,6 +378,9 @@ impl ArdiaUpstream {
                 if clicks && read.attrs.formaction_unreadable {
                     unclear.get_or_insert("the address of the control could not be read");
                 }
+                if submits_labels && read.implicit_unreadable && !trusted {
+                    unclear.get_or_insert("the address of a submit button could not be read");
+                }
                 if !complete {
                     unclear.get_or_insert("where the form sends its data could not be read");
                 }
@@ -355,6 +392,7 @@ impl ArdiaUpstream {
                 }
             }
         }
+        let destination_unknown = destination_unknown(read, clicks, submit_like, submits_labels);
         for (what, url) in &destinations {
             if let Err(refusal) = origins.check(url) {
                 let shown = audit_url(url);
@@ -568,6 +606,7 @@ impl ArdiaUpstream {
                     .map(|(_, url)| url.as_str())
                     .chain(read.implicit_actions.iter().map(String::as_str))
                     .collect();
+                action.destination_unknown = destination_unknown;
                 action.form = read.form.signals();
                 action.element = cand.element.clone();
                 action.page_title = &read.title;
@@ -658,6 +697,8 @@ impl ArdiaUpstream {
             per_form: read.actions.per_form.clone(),
             complete: read.actions.complete,
             implicit_actions: read.implicit_actions.clone(),
+            // On a trusted site it decides nothing, so a change of it stops nothing either.
+            destination_unknown: destination_unknown && !trusted,
             dialog: (element.in_dialog, ctx.dialog_text.clone()),
             focus: read.focus.clone(),
             submit_ctx: {

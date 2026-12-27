@@ -1,6 +1,6 @@
 // Public API of the data layer over the desktop link (W-05). Screens import from "@/data".
 export type { LinkClient } from "./client.ts";
-export { LINK_GC_TIME_MS, LINK_QUERY_DEFAULTS, catalogKey, conversationKey, desktopKey, linkKey, linkQueryOptions, useCatalog, useLinkQuery } from "./queries.ts";
+export { LINK_GC_TIME_MS, LINK_QUERY_DEFAULTS, catalogKey, conversationKey, desktopKey, findSessionCard, linkKey, linkQueryOptions, useCatalog, useLinkQuery } from "./queries.ts";
 export { MAX_PENDING_COMMAND_IDS, Mutator, commandKey, commandSignature, getMutator, makeCommandId, stableStringify, useLinkMutation } from "./mutations.ts";
 export {
   ConversationWatcher,

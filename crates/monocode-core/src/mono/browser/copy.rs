@@ -215,6 +215,11 @@ pub struct CardFacts {
     /// Every other address the step acts on besides `url` (each step of a flow). A trusted site
     /// answers the card only when all of them are trusted too ([`super::trusted_sites`]).
     pub touched_urls: Vec<String>,
+    /// The gate counts the step as one on a banking, payment or government site
+    /// (`Evaluation::sensitive_site`): a paired device never allows it.
+    pub sensitive_site: bool,
+    /// The step may lead to an address the gate could not read (`Evaluation::destination_unknown`).
+    pub destination_unknown: bool,
 }
 
 impl CardFacts {
@@ -236,6 +241,8 @@ impl CardFacts {
             agent_details: None,
             purpose: None,
             touched_urls: Vec::new(),
+            sensitive_site: false,
+            destination_unknown: false,
         }
     }
 }

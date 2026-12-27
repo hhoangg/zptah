@@ -17,12 +17,17 @@ export function useReadOnly(): boolean {
   return useLinkState((state) => state.permission === "read");
 }
 
-/** Feeds the catalog's sessions to the activity tracker (F-27) for as long as a workspace screen is up. */
+/**
+ * Feeds the catalog's sessions to the activity tracker (F-27) for as long as a workspace screen is up. With them go the
+ * sessions a Mono started that the desktop's sidebar hides: the "Now working" pill shows those at work, the list does not.
+ */
 export function useActivityTracking(desktopId: string): void {
-  const sessions = useCatalog().data?.sessions;
+  const catalog = useCatalog().data;
+  const sessions = catalog?.sessions;
+  const monoSessions = catalog?.monoSessions;
   useEffect(() => {
-    if (sessions) trackSessions(desktopId, sessions);
-  }, [desktopId, sessions]);
+    if (sessions) trackSessions(desktopId, monoSessions ? [...sessions, ...monoSessions] : sessions);
+  }, [desktopId, sessions, monoSessions]);
 }
 
 export const WIDE_QUERY = "(min-width: 640px)";

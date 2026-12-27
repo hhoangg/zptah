@@ -987,6 +987,22 @@ impl Monos {
             mono::chief::Owners::None
         )
     }
+    /// Every session a Mono started or was given to follow, with the Monos that list it: those
+    /// that have not dismissed it first, then the roster's order.
+    pub fn started_sessions(&self) -> HashMap<i64, Vec<&str>> {
+        let mut started: HashMap<i64, Vec<&str>> = HashMap::new();
+        for dismissed in [false, true] {
+            for mono in &self.roster.monos {
+                for launch in mono.launches.iter().filter(|l| l.dismissed == dismissed) {
+                    let owners = started.entry(launch.session_id).or_default();
+                    if !owners.contains(&mono.id.as_str()) {
+                        owners.push(&mono.id);
+                    }
+                }
+            }
+        }
+        started
+    }
     pub fn hidden_session(&self, id: i64) -> bool {
         self.is_mono_session(id)
             || self.roster.monos.iter().any(|m| {

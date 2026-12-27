@@ -97,6 +97,7 @@ impl State {
         session: i64,
         directory: Option<&std::path::Path>,
     ) -> Result<(), String> {
+        use crate::today::attachments as note_files;
         use std::hash::{Hash, Hasher};
         let Some(directory) = directory else {
             return Ok(());
@@ -105,12 +106,16 @@ impl State {
             let mut hash = std::collections::hash_map::DefaultHasher::new();
             message.id.hash(&mut hash);
             let root = directory
-                .join("composer-messages")
+                .join(note_files::QUEUE_DIR)
                 .join(session.to_string())
                 .join(format!("{:016x}", hash.finish()));
             for (index, source) in message.attachments.iter_mut().enumerate() {
                 let name = source.file_name().ok_or("An attachment has no file name")?;
-                let parent = root.join(index.to_string());
+                let mut parent = root.join(index.to_string());
+                // A Today note's picture stays known as one.
+                if let Some(note) = note_files::queued_dir(source) {
+                    parent.push(note);
+                }
                 let target = parent.join(name);
                 if *source == target {
                     continue;
@@ -280,6 +285,34 @@ mod tests {
         // A queue saved before the field existed still loads.
         let old: State = serde_json::from_str(r#"{"revision":3,"messages":[]}"#).unwrap();
         assert!(old.delivered.is_empty());
+    }
+
+    #[test]
+    fn a_queued_copy_of_a_note_picture_keeps_its_task() {
+        let temp = tempfile::tempdir().unwrap();
+        let note = temp.path().join("today-attachments/task-1/note-2");
+        std::fs::create_dir_all(&note).unwrap();
+        let file = note.join("1-2-shot.png");
+        std::fs::write(&file, "picture").unwrap();
+        let mut state = State {
+            messages: vec![Message {
+                id: "message".into(),
+                attachments: vec![file.clone()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        state.retain_attachments(1, Some(temp.path())).unwrap();
+        let copy = state.messages[0].attachments[0].clone();
+        assert_ne!(copy, file);
+        assert_eq!(copy.file_name(), file.file_name());
+        let task = crate::today::attachments::task_of(&copy);
+        assert_eq!(task.as_deref(), Some("task-1"));
+        // Saved again, it stays where it is, also without the note.
+        std::fs::remove_file(&file).unwrap();
+        state.retain_attachments(1, Some(temp.path())).unwrap();
+        assert_eq!(state.messages[0].attachments[0], copy);
+        assert!(copy.is_file());
     }
 
     #[test]

@@ -4,7 +4,7 @@ import { BACKGROUND_CONTAINER_CLASS, ChatBackground } from "@/features/backgroun
 import { ModelNamesProvider } from "@/features/transcript/modelNames";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
-import { useCatalog, useConversation } from "@/data";
+import { findSessionCard, useCatalog, useConversation } from "@/data";
 import { MessageQueue } from "@/features/composer/MessageQueue";
 import { useGuardedReplies } from "@/features/composer/useSendGuard";
 import { SessionComposer, SessionQuestionCard, SessionUsageCard } from "@/features/composer/SessionComposer";
@@ -35,7 +35,7 @@ export function SessionScreen({ desktopId, sessionId }: { desktopId: string; ses
   const readOnly = useReadOnly();
   const catalogQuery = useCatalog();
   const catalog = catalogQuery.data;
-  const session = catalog?.sessions.find((candidate) => candidate.id === sessionId);
+  const session = findSessionCard(catalog, sessionId);
   const conversation = useConversation(sessionId);
   const state = conversation.state;
   const older = useOlderTurns(sessionId, state?.turns ?? [], state?.older ?? false);

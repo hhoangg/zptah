@@ -103,7 +103,7 @@ pub fn trust_label(trust: BrowserLevel, lang: copy::Lang) -> &'static str {
 ///
 /// `end_sessions` also closes the tabs the Mono opened in Ardia: for a browser turned off, a new
 /// profile or a removed Mono, never for an edit of the origin lists.
-fn stop_server(id: &str, end_sessions: bool) {
+pub(super) fn stop_server(id: &str, end_sessions: bool) {
     let id = id.to_owned();
     std::thread::spawn(move || {
         let servers = browser::server::servers();
@@ -864,9 +864,8 @@ impl Monos {
             .into_any_element()
     }
 
-    /// A deleted Mono leaves no token and no audit rows.
+    /// A deleted Mono leaves no token and no audit rows (its browser was stopped before).
     pub(super) fn browser_forget(&mut self, id: &str) {
-        stop_server(id, true);
         if let Ok(store) = self.browser_store() {
             let _ = store.delete_mono(id);
         }

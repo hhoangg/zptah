@@ -86,6 +86,8 @@ enum Looked {
 struct Approval {
     decision: AuditDecision,
     card: Option<String>,
+    /// A grant on this content allowed it: it must still be there when the flow runs.
+    by_grant: bool,
 }
 
 /// The key a conversation grant for one flow content is stored under (the grant book keys by
@@ -508,6 +510,7 @@ impl ArdiaUpstream {
             reason: reason.to_owned(),
             sensitive_site: false,
             sends_to: Vec::new(),
+            destination_unknown: false,
         });
         let user_tab = self.conv(id, |c| c.bound.is_some() && c.user_tab == c.bound);
         self.row(
@@ -677,6 +680,11 @@ impl ArdiaUpstream {
             // Right before the run: only the content that was checked (and approved) runs.
             let again = self.check_flow(id, &req, None)?;
             if again.hash == cls.hash {
+                if approval.by_grant && !self.flow_granted(id, &req, &again) {
+                    // The grant ended while the start page was opened: the user is asked.
+                    cls = again;
+                    continue;
+                }
                 return self.execute_flow(id, &req, &again, approval);
             }
             self.flow_row(
@@ -704,6 +712,17 @@ impl ArdiaUpstream {
         Err("Not run: the flow changed again and again while zptah was checking it. Read it with flow_show and try again.".into())
     }
 
+    /// Whether this conversation holds a grant for this very content that covers all its risks.
+    fn flow_granted(&self, id: i64, req: &RunRequest, cls: &Classified) -> bool {
+        let key = grant_key(&req.name, &req.site, &cls.hash);
+        let covered = self
+            .with_trust(id, |state, _| state.grants().covered(&key))
+            .unwrap_or_default();
+        cls.categories
+            .iter()
+            .all(|c| covered.contains(c) && !never_granted(*c))
+    }
+
     /// Allow, allow by a grant on this content, or ask once for the whole run.
     fn approve_flow(
         &self,
@@ -716,6 +735,7 @@ impl ArdiaUpstream {
             return Ok(Approval {
                 decision: AuditDecision::Auto,
                 card: None,
+                by_grant: false,
             });
         }
         // Every address the flow names, as written and with the parameters filled in: it is
@@ -731,31 +751,24 @@ impl ArdiaUpstream {
             .collect();
         // A host still holding a placeholder (a parameter the call leaves out) is not known, so
         // it is treated like one of those sites.
-        let unfilled = |url: &String| {
+        let unfilled = urls.iter().any(|url| {
             let filled = model::substitute(url, &req.params);
             let after = filled.split_once("://").map_or("", |(_, rest)| rest);
             after
                 .split(['/', '?', '#'])
                 .next()
                 .is_some_and(|host| host.contains("{{"))
-        };
+        });
         let sensitive_site = on_sensitive_site(
             std::iter::once(cls.flow.start_url.as_str()).chain(urls.iter().map(String::as_str)),
-        ) || urls.iter().any(unfilled);
+        ) || unfilled;
         let key = grant_key(&req.name, &req.site, &cls.hash);
-        let covered = self
-            .with_trust(id, |state, _| state.grants().covered(&key))
-            .unwrap_or_default();
-        if !sensitive_site
-            && cls
-                .categories
-                .iter()
-                .all(|c| covered.contains(c) && !never_granted(*c))
-        {
+        if !sensitive_site && self.flow_granted(id, req, cls) {
             self.note_flow_sites(id, cls);
             return Ok(Approval {
                 decision: AuditDecision::Auto,
                 card: None,
+                by_grant: true,
             });
         }
         let categories: Vec<Category> = cls.categories.iter().copied().collect();
@@ -767,6 +780,7 @@ impl ArdiaUpstream {
             reason: "the flow has steps that need the user's OK".into(),
             sensitive_site,
             sends_to: Vec::new(),
+            destination_unknown: unfilled,
         };
         let mut facts = CardFacts::new(
             &act.mono_label,
@@ -840,6 +854,7 @@ impl ArdiaUpstream {
                 Ok(Approval {
                     decision: AuditDecision::for_answer(answer, !granted.is_empty()),
                     card: Some(card).filter(|c| !c.is_empty()),
+                    by_grant: false,
                 })
             }
         }
@@ -1514,6 +1529,7 @@ impl ArdiaUpstream {
             },
             sensitive_site: on_sensitive_site([page.as_str()]),
             sends_to: Vec::new(),
+            destination_unknown: false,
         };
         let mut facts = CardFacts::new(
             &act.mono_label,

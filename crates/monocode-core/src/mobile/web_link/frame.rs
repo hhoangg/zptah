@@ -534,6 +534,7 @@ pub const KNOWN_CAPABILITIES: &[&str] = &[
     "hostHealth",
     "messageQueue",
     "messageAttachments",
+    "monoSessions",
     "deviceApproval",
     "monoFullAccess",
 ];

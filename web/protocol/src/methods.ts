@@ -223,6 +223,12 @@ export const WorkspaceListResultSchema = z.looseObject({
   projects: z.array(ProjectCardSchema),
   monos: z.array(MonoCardSchema),
   sessions: z.array(SessionCardSchema),
+  /**
+   * Sessions a Mono started that the desktop's sidebar hides, so `sessions` leaves them out; each has its `monoId`. Every one that
+   * runs or waits for the user, and the 20 most recent others, newest first (`sessions.list` with `includeMonoSessions` has them
+   * all). Absent on older desktops (capability `monoSessions`).
+   */
+  monoSessions: z.array(SessionCardSchema).optional(),
   /** Session folders, in the desktop's order, per project (absent on older desktops). */
   folders: z.array(FolderCardSchema).optional(),
   /** Capability flags the catalog has always carried (absent on older desktops). */
@@ -241,6 +247,8 @@ export const SessionsListParamsSchema = z.object({
   limit: z.number().int().min(1).max(100).optional(),
   since: z.number().optional(),
   hiddenHarnesses: z.array(z.string()).optional(),
+  /** Also list the project's sessions a Mono started that the sidebar hides, each with its `monoId` (capability `monoSessions`). */
+  includeMonoSessions: z.boolean().optional(),
 });
 
 // --- Session start / configure params ---

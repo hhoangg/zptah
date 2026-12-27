@@ -1152,7 +1152,27 @@ fn narrow_catalog(device: &DeviceContext, reply: &mut Value) {
             selected(&device.projects, s["projectId"].as_str()) && mono_ok && !hidden
         });
     }
+    // Sessions a Mono started: both the project and that Mono must be selected. Of several
+    // Monos the card names one the device selected, and never the others.
+    if let Some(list) = reply.get_mut("monoSessions").and_then(Value::as_array_mut) {
+        list.retain_mut(|s| {
+            let owners = s.as_object_mut().and_then(|card| card.remove(MONO_IDS));
+            if let Some(owner) = owners.as_ref().and_then(Value::as_array).and_then(|ids| {
+                ids.iter()
+                    .find(|id| selected(&device.monos, id.as_str()))
+                    .cloned()
+            }) {
+                s["monoId"] = owner;
+            }
+            selected(&device.projects, s["projectId"].as_str())
+                && selected(&device.monos, s["monoId"].as_str())
+        });
+    }
 }
+
+/// On a published `monoSessions` card, every Mono that lists the session when there are several.
+/// [`filter_reply`] takes it off before a device gets the card.
+pub const MONO_IDS: &str = "monoIds";
 
 /// A validated selection a device narrowed itself to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1353,6 +1373,9 @@ fn capabilities_with(flags: &PolicyFlags, approvals_gate: bool) -> Vec<String> {
     list.push("messageQueue".to_owned());
     // `conversation.attachment` (a read) and `files` on user messages: names and small pictures.
     list.push("messageAttachments".to_owned());
+    // `monoSessions` in `workspace.list` and `includeMonoSessions` of `sessions.list`: the
+    // sessions a Mono started that the sidebar hides.
+    list.push("monoSessions".to_owned());
     list
 }
 
@@ -2247,6 +2270,60 @@ mod tests {
     }
 
     #[test]
+    fn a_mono_session_card_needs_both_its_project_and_its_mono_selected() {
+        let ids = |projects: Option<&[&str]>, monos: Option<&[&str]>| {
+            let list = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+            let mut device = ctx(DeviceKind::Web, Permission::Read);
+            device.projects = projects.map(list);
+            device.monos = monos.map(list);
+            let mut reply = json!({"projects": [], "monos": [], "sessions": [], "monoSessions": [
+                {"id": "a", "projectId": "p1", "monoId": "m1"},
+                {"id": "b", "projectId": "p2", "monoId": "m1"},
+                {"id": "c", "projectId": "p1", "monoId": "m2"},
+                {"id": "d", "projectId": "p1"},
+            ]});
+            filter_reply(&device, "workspace.list", &mut reply);
+            reply["monoSessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(None, None), ["a", "b", "c", "d"]);
+        assert_eq!(ids(Some(&["p1"]), None), ["a", "c", "d"]);
+        // A card that names no Mono is not for a device limited to some.
+        assert_eq!(ids(None, Some(&["m1"])), ["a", "b"]);
+        assert_eq!(ids(Some(&["p1"]), Some(&["m1"])), ["a"]);
+        assert!(ids(Some(&["p2"]), Some(&["m2"])).is_empty());
+        assert!(ids(Some(&[]), None).is_empty());
+        assert!(ids(None, Some(&[])).is_empty());
+    }
+
+    #[test]
+    fn a_session_of_two_monos_names_only_one_the_device_selected() {
+        for (monos, expected) in [
+            (None, Some("m1")),
+            (Some(vec!["m2".to_owned()]), Some("m2")),
+            (Some(vec!["m3".to_owned()]), None),
+        ] {
+            let mut device = ctx(DeviceKind::Web, Permission::Read);
+            device.monos = monos;
+            for method in ["workspace.list", "sessions.list"] {
+                let mut reply = json!({"monoSessions": [
+                    {"id": "a", "projectId": "p", "monoId": "m1", "monoIds": ["m1", "m2"]}
+                ]});
+                filter_reply(&device, method, &mut reply);
+                let left: Vec<Value> = expected
+                    .iter()
+                    .map(|mono| json!({"id": "a", "projectId": "p", "monoId": mono}))
+                    .collect();
+                assert_eq!(reply["monoSessions"], json!(left));
+            }
+        }
+    }
+
+    #[test]
     fn filter_reply_hides_unselected_projects_and_monos() {
         let all = ctx(DeviceKind::Web, Permission::Read);
         let mut reply = catalog();
@@ -2369,7 +2446,8 @@ mod tests {
                 "workflows",
                 "hostHealth",
                 "messageQueue",
-                "messageAttachments"
+                "messageAttachments",
+                "monoSessions"
             ]
         );
         assert_eq!(
@@ -2383,7 +2461,8 @@ mod tests {
                 "workflows",
                 "hostHealth",
                 "messageQueue",
-                "messageAttachments"
+                "messageAttachments",
+                "monoSessions"
             ]
         );
         assert_eq!(
@@ -2400,7 +2479,8 @@ mod tests {
                 "workflows",
                 "hostHealth",
                 "messageQueue",
-                "messageAttachments"
+                "messageAttachments",
+                "monoSessions"
             ]
         );
         // The gate alone does not list approvals: the desktop toggle is needed too.
@@ -2415,7 +2495,8 @@ mod tests {
                 "workflows",
                 "hostHealth",
                 "messageQueue",
-                "messageAttachments"
+                "messageAttachments",
+                "monoSessions"
             ]
         );
         let toggle = PolicyFlags {
@@ -2433,7 +2514,8 @@ mod tests {
                 "workflows",
                 "hostHealth",
                 "messageQueue",
-                "messageAttachments"
+                "messageAttachments",
+                "monoSessions"
             ]
         );
         assert_eq!(
@@ -2448,7 +2530,8 @@ mod tests {
                 "workflows",
                 "hostHealth",
                 "messageQueue",
-                "messageAttachments"
+                "messageAttachments",
+                "monoSessions"
             ]
         );
         assert_eq!(
@@ -2466,7 +2549,8 @@ mod tests {
                 "workflows",
                 "hostHealth",
                 "messageQueue",
-                "messageAttachments"
+                "messageAttachments",
+                "monoSessions"
             ]
         );
     }
@@ -2493,7 +2577,8 @@ mod tests {
                 "workflows",
                 "hostHealth",
                 "messageQueue",
-                "messageAttachments"
+                "messageAttachments",
+                "monoSessions"
             ]
         );
         assert_eq!(
@@ -2508,7 +2593,8 @@ mod tests {
                 "workflows",
                 "hostHealth",
                 "messageQueue",
-                "messageAttachments"
+                "messageAttachments",
+                "monoSessions"
             ]
         );
         assert_eq!(
@@ -2525,7 +2611,8 @@ mod tests {
                 "workflows",
                 "hostHealth",
                 "messageQueue",
-                "messageAttachments"
+                "messageAttachments",
+                "monoSessions"
             ]
         );
         assert_eq!(
@@ -2539,7 +2626,8 @@ mod tests {
                 "workflows",
                 "hostHealth",
                 "messageQueue",
-                "messageAttachments"
+                "messageAttachments",
+                "monoSessions"
             ]
         );
     }
@@ -2624,7 +2712,8 @@ mod tests {
                 "workflows",
                 "hostHealth",
                 "messageQueue",
-                "messageAttachments"
+                "messageAttachments",
+                "monoSessions"
             ]
         );
         assert_eq!(
@@ -2641,7 +2730,8 @@ mod tests {
                 "workflows",
                 "hostHealth",
                 "messageQueue",
-                "messageAttachments"
+                "messageAttachments",
+                "monoSessions"
             ]
         );
     }

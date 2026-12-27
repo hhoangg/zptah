@@ -124,6 +124,14 @@ impl Act {
             staging_dir: Some(self.path("staging")),
         });
     }
+    /// The user ending every grant of this Mono, for a hook that runs in the middle of a call.
+    pub(super) fn end_grants(&self) -> impl FnOnce() + Send + 'static {
+        let (store, mono) = (MonoBrowserStore::at(self.db.clone()), self.mono.clone());
+        move || {
+            assert!(!store.list_grants(&mono, None).is_empty());
+            store.revoke_grants(&mono, None, None).unwrap();
+        }
+    }
     pub(super) fn call(&self, tool: &str, args: Value) -> (bool, String) {
         call(&self.up, tool, args)
     }
@@ -1029,6 +1037,294 @@ fn a_page_that_changed_before_a_granted_step_is_not_acted_on() {
         .rows_of("browser_click")
         .iter()
         .any(|r| r.reason.contains("before the step a grant covers")));
+}
+
+#[test]
+fn a_grant_that_ended_between_the_two_reads_does_not_run_the_step() {
+    let a = act();
+    a.answer(Some(UserAnswer::AllowConversation));
+    a.on_at(delete_page(), DRIVE);
+    let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+    assert!(!error, "{text}");
+    // The first read is judged with the grant; the user ends it while the page is read again.
+    let end = a.end_grants();
+    a.r.runner.lock().on_cmd = Some((
+        "form".into(),
+        Box::new(|st| st.on_cmd = Some(("form".into(), Box::new(move |_| end())))),
+    ));
+    let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+    assert!(error && text.contains("ended the permission"), "{text}");
+    assert_eq!(a.sent().len(), 1, "only the first click was sent");
+    assert!(a
+        .rows_of("browser_click")
+        .iter()
+        .any(|r| r.decision == "blocked" && r.reason.contains("the grant ended")));
+    // Called again, it asks.
+    let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+    assert!(!error, "{text}");
+    assert_eq!(a.cards().len(), 2);
+}
+
+/// Risky steps whose destination can not be read: what is refused, the page and the call.
+fn unread_destinations() -> Vec<(
+    &'static str,
+    Option<&'static str>,
+    Page,
+    &'static str,
+    Value,
+)> {
+    let submit = || delete_leading_to("/files/delete", false);
+    let mut bad_form = submit();
+    bad_form.forms = vec![Some("http://[bad".into())];
+    let mut many_forms = submit();
+    many_forms.forms = vec![Some("/files/delete".into()); 21];
+    let click = json!({"ref": "e1"});
+    let enter = json!({"ref": "e1", "key": "Enter"});
+    vec![
+        (
+            "a link",
+            Some("href"),
+            delete_leading_to("/files/delete", true),
+            "browser_click",
+            click.clone(),
+        ),
+        (
+            "a submit button",
+            Some("formaction"),
+            submit(),
+            "browser_click",
+            click.clone(),
+        ),
+        (
+            "a form",
+            Some("action"),
+            submit(),
+            "browser_click",
+            click.clone(),
+        ),
+        (
+            "an address that is none",
+            None,
+            bad_form,
+            "browser_click",
+            click.clone(),
+        ),
+        (
+            "more forms than are read",
+            None,
+            many_forms,
+            "browser_click",
+            click,
+        ),
+        (
+            "the default button",
+            Some("formaction"),
+            delete_by_enter(None),
+            "browser_press",
+            enter,
+        ),
+    ]
+}
+
+#[test]
+fn a_risky_step_whose_destination_can_not_be_read_counts_as_one_on_a_payment_site() {
+    for level in [BrowserLevel::Act, BrowserLevel::FullAuto] {
+        for (what, refused, page, tool, args) in unread_destinations() {
+            let a = act_with(level, no_limits());
+            // A grant for deleting on this site covers none of them.
+            GrantBook::stored(MonoBrowserStore::at(a.db.clone()), &a.mono, 0)
+                .grant("google.com", &[Category::Destructive].into_iter().collect());
+            a.on_at(page, DRIVE);
+            a.r.runner.lock().attr_fail = refused.iter().map(|r| r.to_string()).collect();
+            let (error, text) = a.call(tool, args);
+            assert!(!error, "{what}: {text}");
+            let cards = a.cards();
+            assert_eq!(cards.len(), 1, "{what} at {level:?}");
+            assert!(!cards[0].offer_conversation, "{what}");
+            assert!(!answerable_remotely(&cards[0]), "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_trusted_page_answers_a_step_whose_destination_can_not_be_read() {
+    // Owner decision on #329: no check overrides the user's trust.
+    for level in [BrowserLevel::Act, BrowserLevel::FullAuto] {
+        for (what, refused, page, tool, args) in unread_destinations() {
+            let a = act_with(level, no_limits());
+            a.up.set_trusted_origins(&["https://drive.google.com".to_owned()]);
+            a.on_at(page, DRIVE);
+            a.r.runner.lock().attr_fail = refused.iter().map(|r| r.to_string()).collect();
+            let (error, text) = a.call(tool, args);
+            assert!(!error, "{what}: {text}");
+            assert!(a.cards().is_empty(), "{what} at {level:?}");
+            assert_eq!(a.sent().len(), 1, "{what} at {level:?}");
+        }
+    }
+}
+
+#[test]
+fn a_known_payment_asks_on_a_trusted_page_also_when_its_destination_can_not_be_read() {
+    for level in [BrowserLevel::Act, BrowserLevel::FullAuto] {
+        for refused in [None, Some("formaction"), Some("action")] {
+            let a = act_with(level, no_limits());
+            a.up.set_trusted_origins(&["https://drive.google.com".to_owned()]);
+            let mut page = delete_leading_to("/pay", false);
+            page.elements = vec![El::new("e1", "button", "Pay now").attr("type", "submit")];
+            a.on_at(page, DRIVE);
+            a.answer(Some(UserAnswer::Deny));
+            a.r.runner.lock().attr_fail = refused.iter().map(|r| r.to_string()).collect();
+            let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+            assert!(error && text.contains("Denied by the user"), "{text}");
+            let cards = a.cards();
+            assert_eq!(cards.len(), 1, "{refused:?} at {level:?}");
+            assert!(cards[0].facts.categories.contains(&Category::Payment));
+            assert!(!cards[0].offer_conversation && !answerable_remotely(&cards[0]));
+            assert!(a.sent().is_empty());
+        }
+    }
+}
+
+/// Runs `hook` when the page's form is read for the second time in a call (the read right before
+/// the step).
+fn before_the_step(a: &Act, hook: impl FnOnce(&mut super::tests::State) + Send + 'static) {
+    a.r.runner.lock().on_cmd = Some((
+        "form".into(),
+        Box::new(|st| st.on_cmd = Some(("form".into(), Box::new(hook)))),
+    ));
+}
+
+#[test]
+fn on_a_trusted_page_an_address_read_only_once_does_not_stop_the_step() {
+    for trusted in [true, false] {
+        let a = act();
+        if trusted {
+            a.up.set_trusted_origins(&["https://drive.google.com".to_owned()]);
+        }
+        a.on_at(delete_by_enter(None), DRIVE);
+        a.r.runner.lock().attr_fail = vec!["formaction".into()];
+        before_the_step(&a, |st| st.attr_fail.clear());
+        let (error, text) = a.call("browser_press", json!({"ref": "e1", "key": "Enter"}));
+        assert_eq!(error, !trusted, "{text}");
+        assert_eq!(a.cards().len(), usize::from(!trusted));
+        assert_eq!(a.sent().len(), usize::from(trusted));
+    }
+}
+
+#[test]
+fn on_a_trusted_page_a_harmless_enter_never_asks_for_an_address_that_can_not_be_read() {
+    for trusted in [true, false] {
+        let a = act();
+        if trusted {
+            a.up.set_trusted_origins(&["https://drive.google.com".to_owned()]);
+        }
+        let mut page = delete_by_enter(None);
+        page.elements[1] = El::new("e2", "button", "Open the reports").attr("type", "submit");
+        page.form.as_mut().unwrap()["submits"][0]["label"] = json!("Open the reports");
+        a.on_at(page, DRIVE);
+        a.r.runner.lock().attr_fail = vec!["formaction".into()];
+        let (error, text) = a.call("browser_press", json!({"ref": "e1", "key": "Enter"}));
+        assert!(!error, "{text}");
+        assert_eq!(a.cards().len(), usize::from(!trusted));
+        // Allowed outright on the trusted page, not answered as a risky step.
+        let row = &a.rows_of("browser_press")[0];
+        assert_eq!(row.decision == "auto", trusted, "{row:?}");
+    }
+}
+
+#[test]
+fn a_grant_that_ended_does_not_stop_the_step_on_a_trusted_page() {
+    let a = act();
+    a.answer(Some(UserAnswer::AllowConversation));
+    a.on_at(delete_page(), DRIVE);
+    let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+    assert!(!error, "{text}");
+    a.up.set_trusted_origins(&["https://drive.google.com".to_owned()]);
+    let end = a.end_grants();
+    before_the_step(&a, move |_| end());
+    let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+    assert!(!error, "{text}");
+    assert_eq!(a.sent().len(), 2);
+    assert_eq!(a.cards().len(), 1);
+}
+
+#[test]
+fn what_leads_nowhere_unknown_asks_no_more_at_full_auto() {
+    // No form at all (a page driven by scripts) and a cut field list: every address there was read.
+    let mut scripted = plain_page();
+    scripted.elements = vec![El::new("e1", "button", "Delete file")];
+    let mut cut = delete_leading_to("/files/delete", false);
+    cut.form = Some(
+        json!({"url": DRIVE, "count": 1, "more": true, "stopped": null, "fields": [],
+        "submits": [{"ref": "e1", "label": "Delete file", "disabled": false}]}),
+    );
+    // A button that is not a submit does not send the form that could not be read.
+    let mut other = delete_page();
+    other.forms = vec![Some("http://[bad".into())];
+    // Nor does one the page does not list as a submit button, on a page with many forms.
+    let mut list = delete_page();
+    list.elements = vec![El::new("e1", "button", "Delete file")];
+    list.forms = vec![Some("/files/delete".into()); 21];
+    list.form = Some(
+        json!({"url": DRIVE, "count": 0, "more": false, "stopped": null,
+        "fields": [], "submits": []}),
+    );
+    for (what, page) in [
+        ("scripted", scripted),
+        ("cut", cut),
+        ("other form", other),
+        ("a long list", list),
+    ] {
+        let a = act_with(BrowserLevel::FullAuto, no_limits());
+        a.on_at(page, DRIVE);
+        let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+        assert!(!error, "{what}: {text}");
+        assert!(a.cards().is_empty(), "{what}: {:?}", a.cards());
+    }
+    // A link that is no risk opens without a card at Act too, whatever could not be read.
+    let a = act();
+    let mut page = delete_page();
+    page.elements = vec![El::new("e1", "link", "Reports").attr("href", "/reports")];
+    a.on_at(page, DRIVE);
+    a.r.runner.lock().attr_fail = vec!["href".into()];
+    let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty());
+}
+
+#[test]
+fn at_full_auto_enter_asks_in_a_frame_but_not_in_an_editable_element() {
+    for (focus, cards) in [
+        (json!({"tag": "IFRAME"}), 1),
+        (json!({"tag": "DIV", "sh": true}), 1),
+        (json!({"tag": "DIV", "ce": true}), 0),
+    ] {
+        let a = act_with(BrowserLevel::FullAuto, no_limits());
+        let mut page = plain_page();
+        page.focus = Some(focus.clone());
+        a.on(page);
+        let (error, text) = a.call("browser_press", json!({"key": "Enter"}));
+        assert!(!error, "{focus}: {text}");
+        assert_eq!(a.cards().len(), cards, "{focus}");
+        assert!(a.cards().iter().all(|card| !answerable_remotely(card)));
+    }
+}
+
+#[test]
+fn on_a_trusted_page_enter_in_a_frame_or_a_shadow_root_runs_without_a_card() {
+    for level in [BrowserLevel::Act, BrowserLevel::FullAuto] {
+        for focus in [json!({"tag": "IFRAME"}), json!({"tag": "DIV", "sh": true})] {
+            let a = act_with(level, no_limits());
+            a.up.set_trusted_origins(&["https://shop.example".to_owned()]);
+            let mut page = plain_page();
+            page.focus = Some(focus.clone());
+            a.on(page);
+            let (error, text) = a.call("browser_press", json!({"key": "Enter"}));
+            assert!(!error, "{focus}: {text}");
+            assert!(a.cards().is_empty(), "{focus} at {level:?}");
+            assert_eq!(a.sent().len(), 1, "{focus} at {level:?}");
+        }
+    }
 }
 
 #[test]

@@ -21,7 +21,7 @@
 // 640px, in the sidebar foot: toggles Files, Changes and Git and opens the background picker) and the background dialog.
 import { useParams, useRouterState } from "@tanstack/react-router";
 import { useEffect, useSyncExternalStore, type ReactNode } from "react";
-import { useCatalog } from "@/data";
+import { findSessionCard, useCatalog } from "@/data";
 import { WorkspaceNav } from "@/features/sessions/WorkspaceNav";
 import { useFooterShown } from "@/features/sessions/useFooterShown";
 import { Icon } from "@/ui/Icon";
@@ -141,7 +141,7 @@ function useCurrentScope(): { projectId: string | null; targetKind: string | nul
   const { projectId, sessionId } = useParams({ strict: false }) as { projectId?: string; sessionId?: string };
   const catalog = useCatalog();
   if (projectId) return { projectId, targetKind: null };
-  const session = sessionId ? catalog.data?.sessions.find((candidate) => candidate.id === sessionId) : undefined;
+  const session = sessionId ? findSessionCard(catalog.data, sessionId) : undefined;
   return { projectId: session?.projectId ?? null, targetKind: session?.target?.kind ?? null };
 }
 

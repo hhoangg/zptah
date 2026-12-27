@@ -352,6 +352,16 @@ fn detail_pages_slide_over_the_overview_and_back_without_recreating_content(
         );
     }
 }
+/// Makes every write of the Mono list fail (`on`), or lets it through again, as a full disk would;
+/// the rest of the store keeps working.
+pub(crate) fn refuse_roster_writes(store: &Database, on: bool) {
+    let sql = if on {
+        "CREATE TRIGGER no_roster BEFORE INSERT ON native_settings WHEN NEW.key='mono-roster' BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
+    } else {
+        "DROP TRIGGER no_roster;"
+    };
+    locked(store).unwrap().batch_for_test(sql);
+}
 pub(crate) fn setup(cx: &mut TestAppContext) -> Setup {
     setup_with(cx, false)
 }
@@ -5130,6 +5140,17 @@ mod reset_flow {
         });
         answer
     }
+    /// The same for a phone's delete of the Mono.
+    fn phone_delete(s: &Setup, cx: &mut TestAppContext) -> Answer {
+        let answer: Answer = Default::default();
+        let slot = answer.clone();
+        cx.update(|cx| {
+            let task = s.manager.update(cx, |m, cx| m.mobile_delete(&s.id, cx));
+            cx.spawn(async move |_| *slot.lock().unwrap() = Some(task.await))
+                .detach();
+        });
+        answer
+    }
     fn answer_of(answer: &Answer) -> Option<Result<Value, String>> {
         answer.lock().unwrap().clone()
     }
@@ -5592,8 +5613,9 @@ mod reset_flow {
         recorder(&s, Vec::new(), cx);
         ask(&s, cx);
         assert!(dialog(&s, cx, |_| ()).is_some());
-        let deleted = cx.update(|cx| s.manager.update(cx, |m, cx| m.mobile_delete(&s.id, cx)));
-        assert_eq!(deleted, Ok(Value::Null));
+        let deleted = phone_delete(&s, cx);
+        cx.run_until_parked();
+        assert_eq!(answer_of(&deleted), Some(Ok(Value::Null)));
         assert!(
             dialog(&s, cx, |_| ()).is_none(),
             "no dialog for a Mono that is gone"
@@ -5657,9 +5679,15 @@ mod reset_flow {
         recorder(&s, Vec::new(), cx);
         let first = phone_reset(&s, cx);
         let second = phone_reset(&s, cx);
-        let delete = cx.update(|cx| s.manager.update(cx, |m, cx| m.mobile_delete(&s.id, cx)));
-        assert!(delete.is_err(), "a Mono being reset is not deleted");
+        let delete = phone_delete(&s, cx);
         cx.run_until_parked();
+        assert_eq!(
+            answer_of(&delete),
+            Some(Err(
+                "This Mono is being reset. Try again in a moment.".to_string()
+            )),
+            "a Mono being reset is not deleted"
+        );
 
         assert_eq!(answer_of(&first), Some(Ok(Value::Null)));
         assert_eq!(
@@ -5669,8 +5697,31 @@ mod reset_flow {
         assert!(cx.update(|cx| s.manager.read(cx).roster.get(&s.id).is_some()));
         assert!(!old_exists(&s));
         // Once it is over, the Mono can be deleted.
-        let delete = cx.update(|cx| s.manager.update(cx, |m, cx| m.mobile_delete(&s.id, cx)));
-        assert_eq!(delete, Ok(Value::Null));
+        let delete = phone_delete(&s, cx);
+        cx.run_until_parked();
+        assert_eq!(answer_of(&delete), Some(Ok(Value::Null)));
+    }
+
+    #[gpui::test]
+    fn a_delete_that_can_not_be_saved_says_so_and_keeps_the_mono(cx: &mut TestAppContext) {
+        let s = setup(cx);
+        let before =
+            cx.update(|cx| serde_json::to_value(&s.manager.read(cx).roster.monos).unwrap());
+        refuse_roster_writes(&s.store, true);
+        let answer = phone_delete(&s, cx);
+        assert_eq!(answer_of(&answer), None, "nothing is said before the write");
+        cx.run_until_parked();
+        let said = answer_of(&answer).unwrap().unwrap_err();
+        assert!(said.contains("was not deleted"), "{said}");
+        let after = cx.update(|cx| serde_json::to_value(&s.manager.read(cx).roster.monos).unwrap());
+        assert_eq!(after, before, "the Mono is back where it was");
+        // Once the store works again the same delete goes through and stays.
+        refuse_roster_writes(&s.store, false);
+        let answer = phone_delete(&s, cx);
+        cx.run_until_parked();
+        assert_eq!(answer_of(&answer), Some(Ok(Value::Null)));
+        let saved = mono::Roster::load(&locked(&s.store).unwrap()).unwrap();
+        assert!(saved.get(&s.id).is_none());
     }
 
     #[gpui::test]
