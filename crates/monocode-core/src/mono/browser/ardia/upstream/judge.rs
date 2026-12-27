@@ -51,6 +51,7 @@ pub(super) struct Sig {
     attrs: Attrs,
     per_form: Vec<Option<String>>,
     complete: bool,
+    implicit_actions: Vec<String>,
     dialog: (bool, String),
     focus: Option<Focus>,
     /// What the page said around the submit buttons an Enter presses, by label.
@@ -562,6 +563,11 @@ impl ArdiaUpstream {
                 // navigation it is too (an address outside the task, a sensitive site, data
                 // read elsewhere carried in the address).
                 action.target_url = new_window_load.as_deref();
+                action.sends_to = destinations
+                    .iter()
+                    .map(|(_, url)| url.as_str())
+                    .chain(read.implicit_actions.iter().map(String::as_str))
+                    .collect();
                 action.form = read.form.signals();
                 action.element = cand.element.clone();
                 action.page_title = &read.title;
@@ -651,6 +657,7 @@ impl ArdiaUpstream {
             attrs: read.attrs.clone(),
             per_form: read.actions.per_form.clone(),
             complete: read.actions.complete,
+            implicit_actions: read.implicit_actions.clone(),
             dialog: (element.in_dialog, ctx.dialog_text.clone()),
             focus: read.focus.clone(),
             submit_ctx: {

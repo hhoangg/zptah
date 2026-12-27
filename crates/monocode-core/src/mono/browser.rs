@@ -499,7 +499,7 @@ pub struct Runtime {
     pub endpoint: String,
     /// The bearer token the gate requires in `Authorization`. Never put it in a URL or on argv.
     pub token: String,
-    /// The gate behind `endpoint`; a run attaches its approval channel to it.
+    /// The gate behind `endpoint`; a run attaches to it.
     pub gate: std::sync::Arc<gate::Gate>,
     /// The app session this runtime was resolved for: the gate keeps cards and the remembered
     /// page per route, so two sessions of one Mono never see each other's.
@@ -538,9 +538,8 @@ impl Runtime {
         denied.push(SHELL_DENY.to_owned());
         denied.join(",")
     }
-    /// Starts listening for this run's approval requests (the cards the gate asks for). Dropping
-    /// the result stops the run from receiving them.
-    pub fn attach_approver(&self) -> Option<gate::Attached> {
+    /// Marks this run as the one on its route. Dropping the result ends the run for the gate.
+    pub fn attach_run(&self) -> Option<gate::Attached> {
         Some(self.gate.attach(&self.route))
     }
     /// Whether a person can answer a card in this run (false in plan mode, at read-only access
