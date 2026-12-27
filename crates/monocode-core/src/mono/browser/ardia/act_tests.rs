@@ -1147,16 +1147,105 @@ fn a_risky_step_whose_destination_can_not_be_read_counts_as_one_on_a_payment_sit
 }
 
 #[test]
-fn a_trusted_page_does_not_answer_a_step_whose_destination_can_not_be_read() {
-    for (what, refused, page, tool, args) in unread_destinations() {
-        let a = act();
-        a.up.set_trusted_origins(&["https://drive.google.com".to_owned()]);
-        a.on_at(page, DRIVE);
-        a.r.runner.lock().attr_fail = refused.iter().map(|r| r.to_string()).collect();
-        let (error, text) = a.call(tool, args);
-        assert!(!error, "{what}: {text}");
-        assert_eq!(a.cards().len(), 1, "{what}");
+fn a_trusted_page_answers_a_step_whose_destination_can_not_be_read() {
+    // Owner decision on #329: no check overrides the user's trust.
+    for level in [BrowserLevel::Act, BrowserLevel::FullAuto] {
+        for (what, refused, page, tool, args) in unread_destinations() {
+            let a = act_with(level, no_limits());
+            a.up.set_trusted_origins(&["https://drive.google.com".to_owned()]);
+            a.on_at(page, DRIVE);
+            a.r.runner.lock().attr_fail = refused.iter().map(|r| r.to_string()).collect();
+            let (error, text) = a.call(tool, args);
+            assert!(!error, "{what}: {text}");
+            assert!(a.cards().is_empty(), "{what} at {level:?}");
+            assert_eq!(a.sent().len(), 1, "{what} at {level:?}");
+        }
     }
+}
+
+#[test]
+fn a_known_payment_asks_on_a_trusted_page_also_when_its_destination_can_not_be_read() {
+    for level in [BrowserLevel::Act, BrowserLevel::FullAuto] {
+        for refused in [None, Some("formaction"), Some("action")] {
+            let a = act_with(level, no_limits());
+            a.up.set_trusted_origins(&["https://drive.google.com".to_owned()]);
+            let mut page = delete_leading_to("/pay", false);
+            page.elements = vec![El::new("e1", "button", "Pay now").attr("type", "submit")];
+            a.on_at(page, DRIVE);
+            a.answer(Some(UserAnswer::Deny));
+            a.r.runner.lock().attr_fail = refused.iter().map(|r| r.to_string()).collect();
+            let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+            assert!(error && text.contains("Denied by the user"), "{text}");
+            let cards = a.cards();
+            assert_eq!(cards.len(), 1, "{refused:?} at {level:?}");
+            assert!(cards[0].facts.categories.contains(&Category::Payment));
+            assert!(!cards[0].offer_conversation && !answerable_remotely(&cards[0]));
+            assert!(a.sent().is_empty());
+        }
+    }
+}
+
+/// Runs `hook` when the page's form is read for the second time in a call (the read right before
+/// the step).
+fn before_the_step(a: &Act, hook: impl FnOnce(&mut super::tests::State) + Send + 'static) {
+    a.r.runner.lock().on_cmd = Some((
+        "form".into(),
+        Box::new(|st| st.on_cmd = Some(("form".into(), Box::new(hook)))),
+    ));
+}
+
+#[test]
+fn on_a_trusted_page_an_address_read_only_once_does_not_stop_the_step() {
+    for trusted in [true, false] {
+        let a = act();
+        if trusted {
+            a.up.set_trusted_origins(&["https://drive.google.com".to_owned()]);
+        }
+        a.on_at(delete_by_enter(None), DRIVE);
+        a.r.runner.lock().attr_fail = vec!["formaction".into()];
+        before_the_step(&a, |st| st.attr_fail.clear());
+        let (error, text) = a.call("browser_press", json!({"ref": "e1", "key": "Enter"}));
+        assert_eq!(error, !trusted, "{text}");
+        assert_eq!(a.cards().len(), usize::from(!trusted));
+        assert_eq!(a.sent().len(), usize::from(trusted));
+    }
+}
+
+#[test]
+fn on_a_trusted_page_a_harmless_enter_never_asks_for_an_address_that_can_not_be_read() {
+    for trusted in [true, false] {
+        let a = act();
+        if trusted {
+            a.up.set_trusted_origins(&["https://drive.google.com".to_owned()]);
+        }
+        let mut page = delete_by_enter(None);
+        page.elements[1] = El::new("e2", "button", "Open the reports").attr("type", "submit");
+        page.form.as_mut().unwrap()["submits"][0]["label"] = json!("Open the reports");
+        a.on_at(page, DRIVE);
+        a.r.runner.lock().attr_fail = vec!["formaction".into()];
+        let (error, text) = a.call("browser_press", json!({"ref": "e1", "key": "Enter"}));
+        assert!(!error, "{text}");
+        assert_eq!(a.cards().len(), usize::from(!trusted));
+        // Allowed outright on the trusted page, not answered as a risky step.
+        let row = &a.rows_of("browser_press")[0];
+        assert_eq!(row.decision == "auto", trusted, "{row:?}");
+    }
+}
+
+#[test]
+fn a_grant_that_ended_does_not_stop_the_step_on_a_trusted_page() {
+    let a = act();
+    a.answer(Some(UserAnswer::AllowConversation));
+    a.on_at(delete_page(), DRIVE);
+    let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+    assert!(!error, "{text}");
+    a.up.set_trusted_origins(&["https://drive.google.com".to_owned()]);
+    let end = a.end_grants();
+    before_the_step(&a, move |_| end());
+    let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+    assert!(!error, "{text}");
+    assert_eq!(a.sent().len(), 2);
+    assert_eq!(a.cards().len(), 1);
 }
 
 #[test]
@@ -1217,6 +1306,24 @@ fn at_full_auto_enter_asks_in_a_frame_but_not_in_an_editable_element() {
         let (error, text) = a.call("browser_press", json!({"key": "Enter"}));
         assert!(!error, "{focus}: {text}");
         assert_eq!(a.cards().len(), cards, "{focus}");
+        assert!(a.cards().iter().all(|card| !answerable_remotely(card)));
+    }
+}
+
+#[test]
+fn on_a_trusted_page_enter_in_a_frame_or_a_shadow_root_runs_without_a_card() {
+    for level in [BrowserLevel::Act, BrowserLevel::FullAuto] {
+        for focus in [json!({"tag": "IFRAME"}), json!({"tag": "DIV", "sh": true})] {
+            let a = act_with(level, no_limits());
+            a.up.set_trusted_origins(&["https://shop.example".to_owned()]);
+            let mut page = plain_page();
+            page.focus = Some(focus.clone());
+            a.on(page);
+            let (error, text) = a.call("browser_press", json!({"key": "Enter"}));
+            assert!(!error, "{focus}: {text}");
+            assert!(a.cards().is_empty(), "{focus} at {level:?}");
+            assert_eq!(a.sent().len(), 1, "{focus} at {level:?}");
+        }
     }
 }
 

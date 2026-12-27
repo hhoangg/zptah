@@ -292,23 +292,30 @@ fn the_element_changing_while_the_user_is_asked_stops_the_click() {
 }
 
 #[test]
-fn a_grant_that_ended_during_the_call_does_not_press() {
-    let a = act_page();
-    a.answer(Some(UserAnswer::AllowConversation));
-    let (error, text) = click(&a, 680.0, 220.0);
-    assert!(!error, "{text}");
-    assert_eq!(a.cards().len(), 1);
-    let before = presses(&a);
-    // The second resolve comes after the step was judged with the grant.
-    let end = a.end_grants();
-    {
-        let mut st = a.r.runner.lock();
-        st.pt.point_calls = 0;
-        st.pt.point_hooks.insert(2, Box::new(move |_| end()));
+fn a_grant_that_ended_during_the_call_does_not_press_unless_the_site_is_trusted() {
+    for trusted in [false, true] {
+        let a = act_page();
+        a.answer(Some(UserAnswer::AllowConversation));
+        let (error, text) = click(&a, 680.0, 220.0);
+        assert!(!error, "{text}");
+        assert_eq!(a.cards().len(), 1);
+        if trusted {
+            a.up.set_trusted_origins(&["https://shop.example".to_owned()]);
+        }
+        let before = presses(&a);
+        // The second resolve comes after the step was judged with the grant.
+        let end = a.end_grants();
+        {
+            let mut st = a.r.runner.lock();
+            st.pt.point_calls = 0;
+            st.pt.point_hooks.insert(2, Box::new(move |_| end()));
+        }
+        let (error, text) = click(&a, 680.0, 220.0);
+        assert_eq!(error, !trusted, "{text}");
+        assert_eq!(error, text.contains("ended the permission"), "{text}");
+        assert_eq!(presses(&a) > before, trusted, "{text}");
+        assert_eq!(a.cards().len(), 1);
     }
-    let (error, text) = click(&a, 680.0, 220.0);
-    assert!(error && text.contains("ended the permission"), "{text}");
-    assert_eq!(presses(&a), before, "nothing was pressed");
 }
 
 #[test]
@@ -431,18 +438,26 @@ fn a_drag_with_a_blind_end_asks_once_for_the_whole_drag() {
 }
 
 #[test]
-fn a_click_into_a_frame_or_a_shadow_root_is_allowed_only_on_the_computer() {
-    // Either may hold another site's payment form: a trusted page does not answer for it.
+fn a_click_into_a_frame_or_a_shadow_root_is_allowed_only_on_the_computer_or_by_trust() {
+    // Either may hold another site's payment form, but no check overrides the user's trust.
     let mut root = frame();
     (root.tag, root.frame, root.shadow) = ("PAY-BOX".into(), false, true);
-    for el in [frame(), root] {
-        let a = pa(BrowserLevel::Act, vec![el]);
-        a.up.set_trusted_origins(&["https://shop.example".to_owned()]);
-        let (error, text) = click(&a, 850.0, 150.0);
-        assert!(!error, "{text}");
-        let cards = a.cards();
-        assert_eq!(cards.len(), 1);
-        assert!(!answerable_remotely(&cards[0]) && !cards[0].offer_conversation);
+    for level in [BrowserLevel::Act, BrowserLevel::FullAuto] {
+        for el in [frame(), root.clone()] {
+            for trusted in [false, true] {
+                let a = pa(level, vec![el.clone()]);
+                if trusted {
+                    a.up.set_trusted_origins(&["https://shop.example".to_owned()]);
+                }
+                let (error, text) = click(&a, 850.0, 150.0);
+                assert!(!error, "{text}");
+                let cards = a.cards();
+                assert_eq!(cards.len(), usize::from(!trusted), "{level:?}");
+                assert!(cards
+                    .iter()
+                    .all(|card| !answerable_remotely(card) && !card.offer_conversation));
+            }
+        }
     }
 }
 

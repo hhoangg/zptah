@@ -443,13 +443,13 @@ pub struct Evaluation {
     pub reason: String,
     /// The step touches a banking, payment or government site ([`on_sensitive_site`]), or may
     /// ([`Evaluation::destination_unknown`]): no grant covers it and none is made from it, no
-    /// level answers its card and no paired device allows it.
+    /// level answers its card and no paired device allows it. A trusted site may answer it.
     pub sensitive_site: bool,
     /// Where the step sends the page (a link's address, a form's action): the card carries the
     /// banking, payment and government ones, so a trusted site and a paired device judge them.
     pub sends_to: Vec<String>,
     /// The step may lead to an address that could not be read, so to any site: it counts as a
-    /// `sensitive_site`, and a trusted site does not answer it.
+    /// `sensitive_site`. A trusted site still answers it ([`super::trusted_sites`]).
     pub destination_unknown: bool,
 }
 

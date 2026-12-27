@@ -360,6 +360,7 @@ impl ArdiaUpstream {
                 }
             }
         }
+        let trusted = self.on_trusted_site(&read.url);
         // A search or filter form only reads (GET): what could not be read about it never asks.
         let reads_only = is_search_like(read, &name);
         if submit_like {
@@ -377,7 +378,7 @@ impl ArdiaUpstream {
                 if clicks && read.attrs.formaction_unreadable {
                     unclear.get_or_insert("the address of the control could not be read");
                 }
-                if submits_labels && read.implicit_unreadable {
+                if submits_labels && read.implicit_unreadable && !trusted {
                     unclear.get_or_insert("the address of a submit button could not be read");
                 }
                 if !complete {
@@ -696,7 +697,8 @@ impl ArdiaUpstream {
             per_form: read.actions.per_form.clone(),
             complete: read.actions.complete,
             implicit_actions: read.implicit_actions.clone(),
-            destination_unknown,
+            // On a trusted site it decides nothing, so a change of it stops nothing either.
+            destination_unknown: destination_unknown && !trusted,
             dialog: (element.in_dialog, ctx.dialog_text.clone()),
             focus: read.focus.clone(),
             submit_ctx: {

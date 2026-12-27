@@ -1074,12 +1074,13 @@ impl ArdiaUpstream {
             ));
         }
 
-        // A grant that allowed the step must still be there (the user may have ended it since).
+        // A grant that allowed the step must still be there (the user may have ended it since),
+        // unless the site is trusted.
         if let Decision::AllowByGrant(granted) = &ev.decision {
             let covered = self
                 .with_trust(id, |state, _| state.grants().covered(&ev.site))
                 .unwrap_or_default();
-            if !granted.iter().all(|c| covered.contains(c)) {
+            if !granted.iter().all(|c| covered.contains(c)) && !self.trust_allows(&read.url, &ev) {
                 self.changed(
                     id,
                     call,
