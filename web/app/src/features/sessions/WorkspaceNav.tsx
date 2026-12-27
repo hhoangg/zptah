@@ -21,6 +21,7 @@ import { WorkflowsNavItem } from "@/features/workflows/WorkflowsNavItem";
 import { markMonoSeen, useCatalogUnreadMonos } from "./monoSeen";
 import { projectColor } from "./projectColors";
 import { ProjectMascot } from "./ProjectMascot";
+import { monoAttention } from "@/features/monos/needsYou";
 import { chatListTime } from "./relativeTime";
 import { canCreateMono, monoUnread, sortMonos, useMonoTools, type CatalogMono, type CatalogProject } from "./workspaceFilter";
 
@@ -77,7 +78,8 @@ export function MonoRow({
   onNavigate?: () => void;
 }) {
   const unread = unreadGiven ?? monoUnread(mono);
-  const detail = mono.status === "working" ? "Working…" : mono.status === "needs-you" ? "Needs you" : oneLine(stripEmoTokens(mono.lastMessage ?? "")) || "No messages yet";
+  const attention = monoAttention(mono);
+  const detail = mono.status === "working" ? "Working…" : attention?.line ?? (oneLine(stripEmoTokens(mono.lastMessage ?? "")) || "No messages yet");
   return (
     <Link
       to="/d/$desktopId/monos/$monoId"
@@ -93,7 +95,7 @@ export function MonoRow({
           {mono.lastActiveAt ? <span className={cn("shrink-0 text-small tabular text-muted-text", unread && "text-brand-text")}>{chatListTime(mono.lastActiveAt)}</span> : null}
         </span>
         <span className="flex items-center gap-2">
-          <span className={cn("min-w-0 flex-1 truncate text-label text-muted-text", mono.status === "needs-you" && "text-caution")}>{detail}</span>
+          <span className={cn("min-w-0 flex-1 truncate text-label text-muted-text", attention?.needsUser && "text-caution")}>{detail}</span>
           {unread ? <span aria-label="Unread" className="size-2.5 shrink-0 rounded-pill bg-brand" /> : null}
         </span>
       </span>

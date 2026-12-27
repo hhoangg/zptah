@@ -222,7 +222,7 @@ A Mono is a persistent agent with one conversation id `mono:<id>`.
 | ID | Feature | Mobile source | Desktop method(s) | Web behaviour | Pri |
 |---|---|---|---|---|---|
 | F-91 | Project mascots (10 sprites, rest/talk frames at 300 ms while busy) | the removed Expo app's `src/features/mascots/ProjectMascot.tsx:28`, `src/features/mascots/projectMascots.ts:127` | none | SVG/CSS sprites; animate only when busy and motion allowed. | P1 |
-| F-92 | Pixel mascots with status (idle, working, needs-you) for Monos | the removed Expo app's `src/features/mascots/PixelMascot.tsx:36` | none | Same. | P2 |
+| F-92 | Pixel mascots with status (idle, working, needs-you) for Monos; a Mono out of usage says "Out of usage until <time>" (`needsYou`) and is not marked as needing you when it resumes by itself | the removed Expo app's `src/features/mascots/PixelMascot.tsx:36` | none | Same. | P2 |
 | F-93 | Mascot rain on the connect screen (accelerometer gravity) | the removed Expo app's `src/features/mascots/MascotRain.tsx:67` | none | The accelerometer behaviour is dropped (section 2.17); an optional pointer-driven version may appear on the sign-in page. | P2 |
 | F-94 | ASCII field background | the removed Expo app's `src/features/background/AsciiField.tsx:33` | none | Canvas at 10 fps, still frame under reduced motion; sign-in page only. | P2 |
 | F-95 | Dither loading cover | the removed Expo app's `src/ui/DitherLoading.tsx` | none | Optional route-transition cover; P2. | P2 |
