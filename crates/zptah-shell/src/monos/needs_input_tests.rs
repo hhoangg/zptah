@@ -20,6 +20,7 @@ pub(super) fn question(id: &str) -> Question {
         auto_resolve_at: None,
         items: vec![QuestionItem {
             id: "q".into(),
+            header: String::new(),
             prompt: "The branch is behind main. What now?".into(),
             multiple: false,
             allow_custom: true,
@@ -38,6 +39,7 @@ fn approval(id: &str) -> Approval {
         detail: "git fetch origin main".into(),
         can_remember: true,
         can_allow_once: true,
+        risk: monocode_core::approval_risk::Risk::Medium,
     }
 }
 

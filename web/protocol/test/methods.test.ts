@@ -61,6 +61,10 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
     result: { id: "s1", messages: [], turns: [turn], busy: false, usageLimit: null, older: true, question: null, cloud, approvals: [{ requestId: "3", label: "Run npm test", detail: "npm test" }] },
   },
   "conversation.older": { params: { conversationId: "s1", before: "t1", limit: 20 }, result: { turns: [turn], older: false } },
+  "conversation.attachment": {
+    params: { conversationId: "s1", turnId: "t1", itemId: "r1", index: 0, maxSide: 288 },
+    result: { name: "a.png", mime: "image/jpeg", encoding: "base64", width: 288, height: 120, data: "AAAA" },
+  },
   "conversation.watch": {
     params: { conversationId: "s1", tail: 3, from: "t1", incremental: true },
     result: { usageLimit: null, busy: true, older: false, order: ["t1"], turns: [turn] },

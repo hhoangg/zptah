@@ -11,6 +11,8 @@ import {
   WatchFrameSchema,
   EnvelopeResponseSchema,
   WatchFrameResponseSchema,
+  BrowserApprovalSchema,
+  approvalRisk,
 } from "../src/index.ts";
 
 const turn = { id: "t1", items: [{ type: "text", id: "a", text: "Hi", streaming: true }] };
@@ -138,5 +140,33 @@ describe("cloud enums of architecture.md 6.6", () => {
     expect(CloudFieldSchema.safeParse({ kind: "codespace", instance: "i", state: "available", move: { step: "teleport", status: "running" } }).success).toBe(false);
     expect(CloudFieldSchema.safeParse({ kind: "codespace", instance: "i", state: "weird" }).success).toBe(false);
     expect(CloudFieldSchema.safeParse({ kind: "codespace", instance: "i", state: "available", kept: false }).success).toBe(false);
+  });
+});
+
+describe("approval risk (crates/monocode-core/src/approval_risk.rs)", () => {
+  const approval = { requestId: "ap-1", label: "Run", detail: "x" };
+  const parsed = (extra: object) =>
+    WatchFrameSchema.parse({ usageLimit: null, busy: false, older: false, order: [], turns: [], approvals: [{ ...approval, ...extra }] }).approvals![0]!;
+
+  it("keeps the desktop's level", () => {
+    for (const risk of ["low", "medium", "high", "payment"] as const) {
+      expect(approvalRisk(parsed({ risk }))).toBe(risk);
+    }
+  });
+
+  it("reads a missing or unknown level as high, without refusing the approval", () => {
+    for (const extra of [{}, { risk: "tiny" }, { risk: null }, { risk: 1 }]) {
+      expect(approvalRisk(parsed(extra))).toBe("high");
+    }
+  });
+
+  it("reads a browser card's level the same way", () => {
+    const card = {
+      id: "c1", monoId: "m", tool: "browser_click", site: "example.test", createdMs: 1, expiresMs: 2,
+      headline: "h", lines: [], purpose: null, categories: [], allowOnce: "a", allowConversation: null,
+      deny: "d", answerable: true, readOnlyReason: null,
+    };
+    expect(approvalRisk(BrowserApprovalSchema.parse(card))).toBe("high");
+    expect(approvalRisk(BrowserApprovalSchema.parse({ ...card, risk: "payment" }))).toBe("payment");
   });
 });

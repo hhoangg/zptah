@@ -125,6 +125,7 @@ export function SessionScreen({ desktopId, sessionId }: { desktopId: string; ses
 
       <ModelNamesProvider>
         <Transcript
+          conversationId={sessionId}
           turns={older.turns}
           optimistic={state?.optimistic ?? []}
           loading={!state}

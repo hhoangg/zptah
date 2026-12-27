@@ -61,8 +61,20 @@ impl Monos {
             s => s,
         }
         .to_string();
-        // The dashboard's live line, word for word.
+        let needs_you = self
+            .chats
+            .get(&mono.id)
+            .and_then(|chat| chat.read(cx).mono_needs_you());
+        let out_of_usage = needs_you
+            .as_ref()
+            .filter(|why| why["reason"] == "usageLimit");
+        // The dashboard's live line, word for word, except for a usage limit, which waits
+        // for no input.
         let status = match (state.as_str(), busy.first()) {
+            _ if out_of_usage.is_some_and(|why| why["resumeAtReset"] == true) => {
+                "Out of usage, goes on at the reset".to_string()
+            }
+            _ if out_of_usage.is_some() => "Out of usage".to_string(),
             ("needs-you", _) => "Waiting for your input".to_string(),
             (_, Some(v)) if busy.len() > 1 => {
                 format!("Working on {} +{} more", v.title, busy.len() - 1)
@@ -128,7 +140,7 @@ impl Monos {
             .map(|store| store.recent(id, browser::status::MAX_ACTIVITY))
             .unwrap_or_default();
 
-        Ok(json!({
+        let mut profile = json!({
             "status": status,
             "state": state,
             "contributions": {
@@ -183,7 +195,11 @@ impl Monos {
             "browser": browser::status::remote_status(mono.browser.as_ref(), &audit),
             "colors": monocode_core::mono::COLORS_MONO.iter().map(|c| format!("#{c:06x}")).collect::<Vec<_>>(),
             "mascots": MASCOTS,
-        }))
+        });
+        if let Some(why) = needs_you {
+            profile["needsYou"] = why;
+        }
+        Ok(profile)
     }
 
     /// A Mono's label as a notice names it, or `None` when it is gone.

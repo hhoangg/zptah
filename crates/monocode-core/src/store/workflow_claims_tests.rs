@@ -137,10 +137,19 @@ fn concurrent_claims_have_exactly_one_winner() {
                 barrier.wait();
                 let mut wins = 0;
                 for key in 0..50 {
-                    if store
-                        .claim_workflow_item("w1", &format!("t{n}"), &format!("k{key}"))
-                        .unwrap()
-                    {
+                    // SQLite does not queue the writers, so on a slow disk one of them can wait
+                    // past the busy timeout. It asks again; the winner must still be one.
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                    let won = loop {
+                        match store.claim_workflow_item("w1", &format!("t{n}"), &format!("k{key}"))
+                        {
+                            Err(error)
+                                if error == "database is locked"
+                                    && std::time::Instant::now() < deadline => {}
+                            result => break result.unwrap(),
+                        }
+                    };
+                    if won {
                         wins += 1;
                     }
                 }

@@ -599,3 +599,41 @@ fn the_web_cannot_send_a_command_for_a_mono_of_another_desktop(cx: &mut TestAppC
         );
     });
 }
+
+/// `status` stays "needs-you" for older clients; `needsYou` beside it says why.
+#[gpui::test]
+fn a_mono_out_of_usage_says_why_it_needs_you(cx: &mut TestAppContext) {
+    use monocode_core::usage::Limit;
+    let w = world(cx, "claude");
+    let chat = open_mono_chat(&w, cx);
+    let list = |cx: &mut TestAppContext| {
+        let task = w
+            .window
+            .update(cx, |shell, _, cx| shell.mobile_catalog_for_test(cx))
+            .unwrap();
+        cx.foreground_executor().block_test(task)
+    };
+    assert!(list(cx)["monos"][0].get("needsYou").is_none());
+    chat.update(cx, |chat, _| {
+        chat.settings.usage_limit = Some(Limit {
+            resets_at: Some(1_900_000_000_000),
+            resume_at_reset: true,
+            no_wake: false,
+        });
+    });
+    let expected = serde_json::json!({
+        "reason": "usageLimit",
+        "resetsAt": 1_900_000_000_000_i64,
+        "resumeAtReset": true,
+    });
+    let catalog = list(cx);
+    assert_eq!(catalog["monos"][0]["status"], "needs-you");
+    assert_eq!(catalog["monos"][0]["needsYou"], expected);
+    let profile = w
+        .manager
+        .update(cx, |m, cx| m.mobile_profile(&w.mono, &[], cx))
+        .unwrap();
+    assert_eq!(profile["state"], "needs-you");
+    assert_eq!(profile["needsYou"], expected);
+    assert_eq!(profile["status"], "Out of usage, goes on at the reset");
+}
