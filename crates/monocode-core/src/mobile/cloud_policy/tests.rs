@@ -55,6 +55,25 @@ fn a_web_device_keeps_everything_but_the_marker() {
 }
 
 #[test]
+fn mono_session_cards_get_the_cloud_scope_of_the_session_cards() {
+    let cards = json!({"projects": [], "sessions": [], "monoSessions": [
+        {"id": "a", "projectId": "local", "monoId": "m", "target": {"kind": "codespace"}, "cloudState": "running", "startup": {}},
+        {"id": "b", "projectId": "remote-0", "monoId": "m", "webOnly": true},
+    ]});
+    let mut reply = cards.clone();
+    scope_catalog(&device(DeviceKind::Phone), &mut reply);
+    assert_eq!(
+        reply["monoSessions"],
+        json!([{"id": "a", "projectId": "local", "monoId": "m"}])
+    );
+    let mut reply = cards;
+    scope_catalog(&device(DeviceKind::Web), &mut reply);
+    assert_eq!(reply["monoSessions"].as_array().unwrap().len(), 2);
+    assert_eq!(reply["monoSessions"][0]["cloudState"], "running");
+    assert!(!reply.to_string().contains("webOnly"));
+}
+
+#[test]
 fn scope_leaves_other_replies_alone() {
     // The cloud.stop reply names `sessions` with other keys; a read has none.
     let stop = json!({"sessions": [{"sessionId": "s", "title": "t", "busy": false, "target": 1}]});

@@ -5,7 +5,7 @@
 // The tablist holds only tabs (aria-required-children). The per-tab close button is a mouse and touch affordance that
 // is hidden from assistive technology: a tab closes from the keyboard with Delete (aria-keyshortcuts on the tab).
 import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
-import { useCatalog } from "@/data";
+import { findSessionCard, useCatalog } from "@/data";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 import { Icon } from "@/ui/Icon";
@@ -38,7 +38,7 @@ function useTabTitle() {
       const mono = catalog?.monos.find((candidate) => candidate.id === tab.id);
       return { title: mono?.name ?? "Mono", known: !!mono, mono: true, terminal: null };
     }
-    const session = catalog?.sessions.find((candidate) => candidate.id === tab?.id);
+    const session = tab ? findSessionCard(catalog, tab.id) : undefined;
     return { title: session?.title || "Session", known: !!session, mono: false, terminal: null };
   };
 }

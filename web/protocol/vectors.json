@@ -819,6 +819,7 @@
       "workflows",
       "hostHealth",
       "messageAttachments",
+      "monoSessions",
       "deviceApproval",
       "monoFullAccess"
     ],
@@ -854,6 +855,7 @@
           "workflows",
           "hostHealth",
           "messageAttachments",
+          "monoSessions",
           "deviceApproval",
           "monoFullAccess"
         ],

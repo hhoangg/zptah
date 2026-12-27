@@ -1014,6 +1014,7 @@ mod tests {
                 "workflows",
                 "hostHealth",
                 "messageAttachments",
+                "monoSessions",
                 "monoEmoji",
                 "visualControls",
                 "deviceApproval"
@@ -1037,6 +1038,7 @@ mod tests {
                 "workflows",
                 "hostHealth",
                 "messageAttachments",
+                "monoSessions",
                 "monoEmoji",
                 "visualControls",
                 "deviceApproval"
@@ -1072,7 +1074,8 @@ mod tests {
                 "slashCommands",
                 "workflows",
                 "hostHealth",
-                "messageAttachments"
+                "messageAttachments",
+                "monoSessions"
             ])
         );
         policy::set_flags(PolicyFlags {
@@ -1091,7 +1094,8 @@ mod tests {
                 "slashCommands",
                 "workflows",
                 "hostHealth",
-                "messageAttachments"
+                "messageAttachments",
+                "monoSessions"
             ])
         );
         policy::set_flags(before);
@@ -1113,7 +1117,7 @@ mod tests {
                 "state": "confirmed",
                 "permission": "read",
                 "proto": 1,
-                "capabilities": ["cloud", "gitPush", "mentionedFiles", "mentionedFiles2", "fileTransfer", "slashCommands", "workflows", "hostHealth", "messageAttachments", "monoEmoji", "visualControls", "deviceApproval"],
+                "capabilities": ["cloud", "gitPush", "mentionedFiles", "mentionedFiles2", "fileTransfer", "slashCommands", "workflows", "hostHealth", "messageAttachments", "monoSessions", "monoEmoji", "visualControls", "deviceApproval"],
                 "desktop": {"name": "Test Desktop", "version": "1.2.3"},
             })]
         );
@@ -1157,7 +1161,8 @@ mod tests {
                 "slashCommands",
                 "workflows",
                 "hostHealth",
-                "messageAttachments"
+                "messageAttachments",
+                "monoSessions"
             ])
         );
         assert_eq!(
@@ -1176,7 +1181,8 @@ mod tests {
                 "slashCommands",
                 "workflows",
                 "hostHealth",
-                "messageAttachments"
+                "messageAttachments",
+                "monoSessions"
             ])
         );
     }

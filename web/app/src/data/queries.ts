@@ -3,7 +3,7 @@
 // query client (owned by the Worker API data). Freshness comes from the link: watches, the catalog sync
 // and the resync after a reconnect (sync.ts).
 import { queryOptions, useQuery, type QueryKey, type UseQueryOptions } from "@tanstack/react-query";
-import type { MethodName, ParamsOf, ResultOf } from "@monoptah/protocol";
+import type { MethodName, ParamsOf, ResultOf, SessionCard } from "@monoptah/protocol";
 import { getLinkConnection, useLinkDesktopId, type LinkRequestError } from "@/link";
 import type { LinkClient } from "./client.ts";
 import { useLinkDataSync } from "./sync.ts";
@@ -70,6 +70,11 @@ export function useLinkQuery<M extends MethodName>(
   // The sync refetches this query when the link becomes `ready` after it failed with `not_ready`.
   useLinkDataSync();
   return useQuery({ ...linkQueryOptions(desktopId, method, params), ...options });
+}
+
+/** The card of a session in the catalog, also of one a Mono started that the desktop's sidebar hides. */
+export function findSessionCard(catalog: ResultOf<"workspace.list"> | undefined, id: string): SessionCard | undefined {
+  return catalog?.sessions.find((card) => card.id === id) ?? catalog?.monoSessions?.find((card) => card.id === id);
 }
 
 /** The catalog (`workspace.list`) of the nearest desktop. `useLinkDataSync()` keeps it fresh. */

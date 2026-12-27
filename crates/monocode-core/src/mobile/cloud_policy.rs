@@ -46,7 +46,10 @@ pub fn scope_catalog(device: &DeviceContext, catalog: &mut Value) {
             catalog.remove("folders");
         }
     }
-    if let Some(list) = catalog.get_mut("sessions").and_then(Value::as_array_mut) {
+    for key in ["sessions", "monoSessions"] {
+        let Some(list) = catalog.get_mut(key).and_then(Value::as_array_mut) else {
+            continue;
+        };
         if phone {
             list.retain(|card| card.get(WEB_ONLY).is_none());
         }
