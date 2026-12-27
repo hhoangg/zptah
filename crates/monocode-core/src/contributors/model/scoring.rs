@@ -965,7 +965,7 @@ fn finish_person(
     resolver: &Resolver,
     working_days: &[String],
 ) -> PersonScore {
-    let survival = (a.written > 0).then(|| a.alive as f64 / a.written as f64);
+    let survival = (a.written > 0).then_some(a.alive as f64 / a.written as f64);
     let quality = quality_factor(survival);
     let mut ranked: Vec<(&str, f64)> = a
         .module_eff
