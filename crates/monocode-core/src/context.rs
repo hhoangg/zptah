@@ -74,7 +74,7 @@ impl Meter {
     /// threshold is the window itself, so there is nothing to mark.
     pub fn tick(self) -> Option<f32> {
         (self.threshold < self.max && self.max > 0)
-            .then(|| (self.threshold as f64 / self.max as f64) as f32)
+            .then_some((self.threshold as f64 / self.max as f64) as f32)
     }
     /// "351K / 400K before compact · max 1M", or "351K / 200K tokens" without a separate threshold.
     pub fn detail(self) -> String {
