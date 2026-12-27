@@ -75,6 +75,12 @@ export function InstanceRow({ desktopId, instance, readOnly, pending = false, wa
         </p>
       ) : null}
 
+      {instance.stopWarning ? (
+        <p role="status" data-testid="stop-warning" className="text-small wrap-anywhere text-content">
+          {safeMessage(instance.stopWarning, "The instance may start again.")}
+        </p>
+      ) : null}
+
       {instance.stopReport ? (
         <p role="status" data-testid="stop-report" data-report={instance.stopReport} className="flex items-center gap-2 text-small text-content">
           <Icon name={instance.stopReport === "stopping" ? "spinner" : "alert"} size={16} className="shrink-0" />

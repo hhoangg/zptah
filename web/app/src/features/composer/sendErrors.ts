@@ -27,8 +27,10 @@ const MESSAGES: Readonly<Record<string, string>> = {
   repository_changed: "The repository changed on your desktop. Check the Git status and try again.",
   commit_already_made: "That commit was already made. Check the Git status on your desktop.",
   in_progress: "Your desktop is still working on this. Try again in a moment.",
-  // Not a desktop code: the `unsent` field of the conversation (a wake that failed after the send was accepted).
-  wake_failed: "The cloud instance did not wake up, so this message was not sent.",
+  // Not desktop codes: the `reason` of the `unsent` field (a wake-send that was dropped after it was accepted).
+  wake_failed: "Waking the cloud instance failed, so this message was not sent. The instance may be running and cost money.",
+  not_loaded: "The cloud instance is running and costs money, but its conversation did not load, so this message was not sent.",
+  wake_unfinished: "The cloud instance took too long to wake up, so this message was not sent. It may still start and cost money.",
   nothing_to_retry: "There is nothing to send again.",
 };
 

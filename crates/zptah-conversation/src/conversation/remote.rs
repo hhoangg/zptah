@@ -23,6 +23,8 @@ pub(super) struct State {
     pub(super) app_prompt_waiting: bool,
     app_draft_launched: bool,
     pub(super) waking: bool,
+    /// The last reconnect reached the instance (what the reload after it did is another matter).
+    pub(super) woke: bool,
     /// Set by the shell while it reconnects this session's instance by itself.
     auto_reconnect: Option<AutoReconnect>,
     /// Stops the reconnect that is running (set by the Cancel button).
@@ -549,6 +551,7 @@ impl Conversation {
             return true;
         }
         self.remote_state.waking = true;
+        self.remote_state.woke = false;
         self.remote_state.epoch += 1;
         let noun = self.cloud_noun().unwrap_or("codespace");
         self.status = format!("Reconnecting the {noun}...");
@@ -584,6 +587,7 @@ impl Conversation {
             let _ = this.update(cx, |this, cx| {
                 this.remote_state.waking = false;
                 this.remote_state.wake_cancel = None;
+                this.remote_state.woke = matches!(result, Ok(true));
                 match result {
                     Ok(true) => this.cloud_reconnected(cx),
                     Ok(false) => this.remote_connection_error(

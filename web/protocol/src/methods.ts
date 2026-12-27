@@ -376,6 +376,8 @@ export const CloudInstanceSchema = z.looseObject({
   stopReport: z.enum(STOP_REPORTS).optional(),
   /** The last stop failed after it was answered: why, sanitized. */
   stopError: z.string().optional(),
+  /** The last stop was accepted, but something may start the instance again (it came after the answer), sanitized. */
+  stopWarning: z.string().optional(),
 });
 
 export const CloudInstancesResultSchema = z.looseObject({

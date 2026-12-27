@@ -133,6 +133,8 @@ pub mod fakes {
         "github.com\n  ✓ Logged in to github.com account me (keyring)\n  - Token scopes: 'repo'\n";
     /// A `state` of [`Gh`]: the codespace is available and `gh codespace stop` fails.
     pub const STOP_FAILS: &str = "StopFails";
+    /// A `state` of [`Gh`]: the codespace was deleted elsewhere, so `view` and `stop` find none.
+    pub const GONE: &str = "Gone";
 
     /// `state` is what `gh codespace view` reports (`Shutdown`, `Available`, ...).
     pub struct Gh {
@@ -161,6 +163,15 @@ pub mod fakes {
                 r#"[{{"name":"octo-run","displayName":"run","state":"{listed}","repository":"octo/widgets"}}]"#
             );
             let view = format!(r#"{{"state":"{viewed}"}}"#);
+            if self.state == GONE
+                && (line.contains("codespace stop") || line.contains("codespace view"))
+            {
+                return Ok(GhOutput {
+                    success: false,
+                    stdout: String::new(),
+                    stderr: "HTTP 404: Not Found".into(),
+                });
+            }
             if line.contains("codespace stop") && self.state == STOP_FAILS {
                 return Ok(GhOutput {
                     success: false,

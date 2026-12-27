@@ -188,6 +188,18 @@ impl Conversation {
         self.remote_state.waking
     }
 
+    /// The last wake reached the instance: it runs, whatever became of the conversation.
+    pub fn woke(&self) -> bool {
+        self.remote_state.woke
+    }
+
+    /// Test support: a wake runs (or not).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_waking_for_test(&mut self, waking: bool) {
+        self.remote_state.waking = waking;
+        self.remote_state.woke = false;
+    }
+
     /// The wake ended and left a connection error.
     pub fn wake_failed(&self) -> bool {
         !self.remote_state.waking && self.remote_connection_failed()

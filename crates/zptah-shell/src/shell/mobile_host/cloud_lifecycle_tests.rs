@@ -2,7 +2,9 @@
 //! keep running, wake on send, archive, delete, auto-stop notices) over a
 //! shell with the shared cloud service installed over counting fakes.
 use super::*;
-use crate::cloud_wake::fakes::{AUTH_OK, Dir, FakeHost, Gh, STOP_FAILS, github_project, install};
+use crate::cloud_wake::fakes::{
+    AUTH_OK, Dir, FakeHost, GONE, Gh, STOP_FAILS, github_project, install,
+};
 use crate::shell::cloud::CloudMark;
 use gpui::TestAppContext;
 use monocode_core::{
@@ -519,17 +521,22 @@ type Answer = Rc<RefCell<Option<Result<Value, Failure>>>>;
 fn slow_stop(
     fx: &Fx,
     cx: &mut TestAppContext,
-) -> (Answer, async_channel::Sender<Result<CloudState, String>>) {
+) -> (
+    Answer,
+    async_channel::Sender<Result<cloud::StopEnd, String>>,
+) {
     let (ends, ended) = async_channel::bounded(1);
     let answer: Answer = Rc::default();
     let slot = answer.clone();
     fx.window
-        .update(cx, |_, _, cx| {
+        .update(cx, |shell, _, cx| {
             let work = cx
                 .background_executor()
                 .spawn(async move { ended.recv().await.expect("the test ends it") });
             cloud::answer_stop(
+                shell,
                 CloudRef::codespace(CS),
+                None,
                 json!({"stopped": true, "state": "stopping"}),
                 work,
                 move |_, result| {
@@ -548,20 +555,21 @@ fn slow_stop(
 #[gpui::test]
 fn a_stop_answers_with_how_it_ended(cx: &mut TestAppContext) {
     let fx = fixture(cx, "Available", CloudState::Available);
-    for (state, word) in [
-        (CloudState::Stopped, "stopped"),
-        (CloudState::Stopping, "stopping"),
-        (CloudState::Unknown, "stopping"),
-    ] {
+    for (stopped, word) in [(true, "stopped"), (false, "stopping")] {
         let (answer, ends) = slow_stop(&fx, cx);
         assert!(answer.borrow().is_none(), "nothing is claimed before");
-        ends.try_send(Ok(state)).unwrap();
+        ends.try_send(Ok(cloud::StopEnd {
+            stopped,
+            warning: Some("The connection may wake it again".into()),
+        }))
+        .unwrap();
         cx.run_until_parked();
         let reply = answer.take().expect("answered").unwrap();
         assert_eq!(
             (&reply["stopped"], &reply["state"]),
             (&json!(true), &json!(word))
         );
+        assert_eq!(reply["warning"], "The connection may wake it again");
     }
     let (answer, ends) = slow_stop(&fx, cx);
     ends.try_send(Err("The backend refused at /home/me/secret".into()))
@@ -574,6 +582,181 @@ fn a_stop_answers_with_how_it_ended(cx: &mut TestAppContext) {
     let reply = call(&fx, cx, &fx.web(), "cloud.stop", json!({"sessionId": id})).unwrap();
     assert_eq!(reply["state"], "stopping");
     assert_eq!(count(&fx.gh, "codespace stop"), 1);
+}
+
+/// Only a stopped or deleted instance is reported as stopped: a failed one can still cost money.
+#[gpui::test]
+fn a_stop_says_stopped_only_when_nothing_can_bill(cx: &mut TestAppContext) {
+    for (view, word) in [
+        ("Shutdown", "stopped"),
+        (GONE, "stopped"),
+        ("Failed", "stopping"),
+    ] {
+        let fx = fixture(cx, view, CloudState::Available);
+        let id = persisted(&fx, cx, fx.cs);
+        let reply = call(&fx, cx, &fx.web(), "cloud.stop", json!({"sessionId": id})).unwrap();
+        assert_eq!(reply["state"], word, "{view}");
+    }
+}
+
+/// While a stop has not ended nothing is started that it would take down.
+#[gpui::test]
+fn a_resume_or_a_wake_is_refused_until_the_stop_has_ended(cx: &mut TestAppContext) {
+    let fx = fixture(cx, "Shutdown", CloudState::Stopped);
+    let id = persisted(&fx, cx, fx.cs);
+    let (answer, ends) = slow_stop(&fx, cx);
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    assert_eq!(answer.take().unwrap().unwrap()["state"], "stopping");
+    let resume = |cx: &mut TestAppContext| {
+        call(&fx, cx, &fx.web(), "cloud.resume", json!({"sessionId": id}))
+    };
+    assert_eq!(code_of(&resume(cx).unwrap_err()), Some("instance_busy"));
+    fx.window
+        .update(cx, |shell, _, cx| {
+            // Also when the stop came while the files of the message were staged.
+            let late = cloud::start_wake_send(shell, &fx.web(), "send-1", fx.cs, cx).unwrap_err();
+            assert_eq!(code_of(&late), Some("instance_busy"));
+            // A new session on it would be cut off.
+            let target = monocode_core::mono::cloud_api::target_from_input(
+                &json!({"target": {"kind": "codespace", "instance": CS}}),
+            );
+            let target = target.unwrap().expect("a target");
+            assert!(shell.refuse_new_session_on(&target).is_err());
+        })
+        .unwrap();
+    let refused = before_send(&fx, cx, &fx.web(), json!({"wake": true})).unwrap_err();
+    assert_eq!(code_of(&refused), Some("instance_busy"));
+    ends.try_send(Ok(cloud::StopEnd {
+        stopped: true,
+        warning: None,
+    }))
+    .unwrap();
+    cx.run_until_parked();
+    set_state(&fx, cx, CloudState::Stopped);
+    assert_eq!(resume(cx).unwrap()["accepted"], true);
+}
+
+/// A reconnect that runs would start the instance again after the stop: neither a stop nor an
+/// archive with one goes in between, whichever session it is for.
+#[gpui::test]
+fn a_stop_is_refused_while_a_session_reconnects_to_the_instance(cx: &mut TestAppContext) {
+    let fx = fixture(cx, "Available", CloudState::Available);
+    let (cs, local) = (fx.cs, fx.local);
+    let id = persisted(&fx, cx, cs);
+    let waking = |cx: &mut TestAppContext, on: bool| {
+        fx.window
+            .update(cx, |shell, _, cx| {
+                let mark = shell.cloud_marks[&cs].clone();
+                shell.cloud_marks.insert(local, mark);
+                let view = shell.ensure_session(local, cx).unwrap();
+                view.update(cx, |chat, _| chat.set_waking_for_test(on));
+                assert_eq!(
+                    shell.mobile_archive_refusal(cs, "stop", cx).is_some(),
+                    on,
+                    "an archive that stops"
+                );
+                assert_eq!(shell.mobile_archive_refusal(cs, "keep", cx), None);
+            })
+            .unwrap();
+    };
+    waking(cx, true);
+    let stop =
+        |cx: &mut TestAppContext| call(&fx, cx, &fx.web(), "cloud.stop", json!({"sessionId": id}));
+    assert_eq!(code_of(&stop(cx).unwrap_err()), Some("instance_busy"));
+    assert_eq!(count(&fx.gh, "codespace stop"), 0);
+    waking(cx, false);
+    stop(cx).unwrap();
+}
+
+/// A session that was just deleted can keep its mark until the cloud refresh ends.
+#[gpui::test]
+fn an_archive_survives_the_mark_of_a_deleted_session(cx: &mut TestAppContext) {
+    let fx = fixture(cx, "Available", CloudState::Available);
+    let (cs, local) = (fx.cs, fx.local);
+    fx.window
+        .update(cx, |shell, _, cx| {
+            let mark = shell.cloud_marks[&cs].clone();
+            shell.cloud_marks.insert(987_654, mark.clone());
+            for choice in ["stop", "keep"] {
+                assert_eq!(shell.mobile_archive_refusal(cs, choice, cx), None);
+            }
+            shell.cloud_marks.insert(local, mark);
+            shell.forget_session(local, cx);
+            assert!(!shell.cloud_marks.contains_key(&local));
+        })
+        .unwrap();
+}
+
+/// The last session of a project is archived with "stop" by a device that sees only that
+/// project, and the stop fails: the instance still bills, so the device still finds it.
+#[gpui::test]
+fn an_instance_that_failed_to_stop_is_listed_without_a_session(cx: &mut TestAppContext) {
+    let fx = fixture(cx, STOP_FAILS, CloudState::Available);
+    let cs = fx.cs;
+    let limited = |n: u8, project: &str| {
+        device_of(
+            &format!("{}-{n}", fx.id),
+            DeviceKind::Web,
+            Some(vec![project_id(project)]),
+        )
+    };
+    let device = limited(1, &fx.project());
+    fx.window
+        .update(cx, |shell, window, cx| {
+            shell.cloud = monocode_core::mono::cloud_api::CloudApi::shared(&shell.store)
+                .unwrap()
+                .cloud()
+                .clone();
+            cloud::before_archive(shell, &device, cs, &json!({"cloud": "stop"}), window, cx)
+                .unwrap();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let list = |cx: &mut TestAppContext, device: &DeviceContext| {
+        // The first call may only start the listing.
+        call(&fx, cx, device, "cloud.instances", json!({})).unwrap();
+        call(&fx, cx, device, "cloud.instances", json!({})).unwrap()["instances"].clone()
+    };
+    let listed = list(cx, &device);
+    assert_eq!(listed[0]["instance"], CS, "{listed}");
+    assert_eq!(listed[0]["sessions"], json!([]));
+    assert!(listed[0]["stopError"].is_string());
+    assert_eq!(list(cx, &limited(2, "/work/another-project")), json!([]));
+    // It can stop it from there, by name.
+    let again = call(
+        &fx,
+        cx,
+        &device,
+        "cloud.stop",
+        json!({"kind": "codespace", "instance": CS}),
+    );
+    assert_eq!(code_of(&again.unwrap_err()), None, "the stop itself failed");
+    // That failure was the answer, and the instance is still there to be stopped.
+    let listed = list(cx, &device);
+    assert_eq!(listed[0]["instance"], CS, "{listed}");
+    assert!(listed[0]["stopError"].is_string());
+}
+
+/// What comes too late for the answer of a stop is told with the instance.
+#[gpui::test]
+fn a_late_warning_of_a_stop_is_listed_with_the_instance(cx: &mut TestAppContext) {
+    let fx = fixture(cx, "Available", CloudState::Available);
+    let (answer, ends) = slow_stop(&fx, cx);
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    assert!(answer.take().is_some(), "answered");
+    ends.try_send(Ok(cloud::StopEnd {
+        stopped: false,
+        warning: Some("The connection may wake it again".into()),
+    }))
+    .unwrap();
+    cx.run_until_parked();
+    call(&fx, cx, &fx.web(), "cloud.instances", json!({})).unwrap();
+    let list = call(&fx, cx, &fx.web(), "cloud.instances", json!({})).unwrap();
+    let item = &list["instances"][0];
+    assert_eq!(item["stopWarning"], "The connection may wake it again");
+    assert!(item.get("stopError").is_none());
 }
 
 /// A stop that takes long is answered in time, and its later failure shows on the instance.
@@ -605,7 +788,7 @@ fn a_slow_stop_says_stopping_and_its_late_failure_is_listed(cx: &mut TestAppCont
     // One that somebody stopped on the computer has nothing to tell any more.
     fx.window
         .update(cx, |shell, _, _| {
-            shell.mobile_note_stop_error(&CloudRef::codespace(CS), "refused");
+            shell.mobile_note_stop(&CloudRef::codespace(CS), None, Some("refused"), None);
             let list = |state: &str| json!({"instances": [{"kind": "codespace", "instance": CS, "state": state}]});
             let mut reply = list("available");
             shell.mobile_add_stop_errors(&mut reply);
@@ -1170,13 +1353,45 @@ fn a_wake_send_wakes_once_queues_the_message_and_a_second_send_is_busy(cx: &mut 
             .unwrap()
     };
     assert_eq!(unsent(cx), None, "the reload still has time");
+    // Until then a stop would take the instance down under the accepted message.
+    let params = json!({"kind": "codespace", "instance": CS});
+    let refused = call(&fx, cx, &fx.web(), "cloud.stop", params.clone()).unwrap_err();
+    assert_eq!(code_of(&refused), Some("instance_busy"));
     for _ in 0..65 {
         cx.executor().advance_clock(Duration::from_secs(2));
         cx.run_until_parked();
     }
-    assert_eq!(unsent(cx).expect("told")["commandId"], "send-1");
+    let told = unsent(cx).expect("told");
+    assert_eq!(told["commandId"], "send-1");
+    assert_eq!(told["reason"], "not_loaded", "the instance runs");
+    call(&fx, cx, &fx.web(), "cloud.stop", params).unwrap();
     assert!(!crate::conversation::Conversation::wake_send_pending(cs));
     assert!(launched(&fx, cx).is_empty());
+}
+
+/// A wake that takes too long can still end well, so the device is not told that it failed.
+#[gpui::test]
+fn a_message_dropped_from_an_endless_wake_says_that_the_instance_may_start(
+    cx: &mut TestAppContext,
+) {
+    let fx = fixture(cx, "Shutdown", CloudState::Stopped);
+    let cs = fx.cs;
+    fx.window
+        .update(cx, |shell, _, cx| {
+            shell.sessions[&cs].update(cx, |chat, _| chat.set_waking_for_test(true));
+        })
+        .unwrap();
+    send(&fx, cx, &fx.web(), cs, json!({"wake": true, "text": "hi"})).unwrap();
+    for _ in 0..340 {
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+    }
+    let told = fx
+        .window
+        .update(cx, |shell, _, _| shell.mobile_unsent(cs, &fx.id))
+        .unwrap()
+        .expect("told");
+    assert_eq!(told["reason"], "wake_unfinished");
 }
 
 /// S6: with the history already loaded, submitting the wake-send does not clear the busy
@@ -1273,6 +1488,7 @@ fn a_failed_wake_releases_the_slot_and_drops_only_the_queued_send(cx: &mut TestA
     };
     let told = unsent(cx, fx.web()).expect("told");
     assert_eq!(told["commandId"], "send-1");
+    assert_eq!(told["reason"], "wake_failed");
     assert!(told["at"].is_u64() && told["error"].is_string());
     let other = device_of(&format!("{}-other", fx.id), DeviceKind::Web, None);
     assert_eq!(unsent(cx, other), None);
@@ -2147,6 +2363,24 @@ fn an_archive_that_stops_the_instance_is_refused_while_another_session_runs_on_i
         .update(cx, |shell, window, cx| {
             let mark = shell.cloud_marks[&cs].clone();
             shell.cloud_marks.insert(local, mark);
+            // One that waits for an answer works there as well.
+            shell.remote_marks.insert(local, (false, true));
+            let refused = archive(shell, "stop", window, cx).unwrap_err();
+            assert_eq!(code_of(&refused), Some("instance_busy"));
+            // So does one that starts there.
+            shell.remote_marks.remove(&local);
+            assert_eq!(shell.mobile_archive_refusal(cs, "stop", cx), None);
+            shell.cloud_starts.insert(
+                local,
+                crate::shell::cloud_start::CloudStartView::new(
+                    crate::cloud_start_view::fixtures::record(2),
+                ),
+            );
+            assert!(shell.mobile_archive_refusal(cs, "stop", cx).is_some());
+            // One that has started is idle until it gets a message.
+            shell.cloud_starts.get_mut(&local).unwrap().ready_for_test();
+            assert_eq!(shell.mobile_archive_refusal(cs, "stop", cx), None);
+            shell.cloud_starts.remove(&local);
             shell.remote_marks.insert(local, (true, false));
             let refused = archive(shell, "stop", window, cx).unwrap_err();
             assert_eq!(code_of(&refused), Some("instance_busy"));

@@ -120,9 +120,15 @@ export type MoveField = z.infer<typeof MoveFieldSchema>;
 
 /**
  * `unsent` field: a message of THIS device that was accepted to wake the instance (`queued: true`) and then dropped,
- * because the wake failed. `commandId` is the `id` of its `conversation.send`.
+ * because the wake failed or its conversation did not load. `commandId` is the `id` of its `conversation.send`.
  */
-export const UnsentFieldSchema = z.looseObject({ commandId: z.string(), at: z.number(), error: z.string().optional() });
+export const UnsentFieldSchema = z.looseObject({
+  commandId: z.string(),
+  at: z.number(),
+  /** `wake_failed`, `not_loaded` (the instance runs) or `wake_unfinished` (it may still start); more may come. */
+  reason: z.string().optional(),
+  error: z.string().optional(),
+});
 export type UnsentField = z.infer<typeof UnsentFieldSchema>;
 
 /** Fields added to `conversation.read` results and watch frames for cloud sessions and approvals. */

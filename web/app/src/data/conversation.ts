@@ -52,6 +52,13 @@ export interface SendResult {
   error?: string;
 }
 
+/** The reasons of `unsent` with a text of their own (sendErrors.ts); an older desktop sends none. */
+const UNSENT_REASONS: ReadonlySet<string> = new Set(["wake_failed", "not_loaded", "wake_unfinished"]);
+
+function unsentCode(unsent: UnsentField): string {
+  return unsent.reason !== undefined && UNSENT_REASONS.has(unsent.reason) ? unsent.reason : "wake_failed";
+}
+
 function errorCode(error: unknown): string {
   if (error && typeof error === "object" && "code" in error && typeof (error as { code: unknown }).code === "string") {
     return (error as { code: string }).code;
@@ -252,7 +259,7 @@ export class ConversationWatcher {
   }
 
   /**
-   * The desktop accepted a wake-send of this tab and then dropped it, as the instance did not wake: its turn becomes
+   * The desktop accepted a wake-send of this tab and then dropped it (its `reason` says why): its turn becomes
    * "Not sent" again. It is known not to have gone out, so a retry is a new send that asks for the wake again.
    */
   #dropUnsent(unsent: UnsentField | null | undefined): void {
@@ -261,7 +268,7 @@ export class ConversationWatcher {
     this.#waking.delete(unsent.commandId);
     const held = this.#params.get(id);
     if (held) this.#params.set(id, { ...held, wake: false, fresh: false });
-    this.#update((state) => withOptimisticStatus(state, id, { status: "not_sent", error: "wake_failed" }));
+    this.#update((state) => withOptimisticStatus(state, id, { status: "not_sent", error: unsentCode(unsent) }));
   }
 
   /**
@@ -289,7 +296,7 @@ export class ConversationWatcher {
     if (!turn || turn.status !== "not_sent" || !held) return { sent: false, error: "nothing_to_retry" };
     // The text lives only in this turn, so a refused retry keeps it as "Not sent".
     const wake = options.wake === true;
-    const known = turn.error === "wake_required" || turn.error === "wake_failed";
+    const known = turn.error === "wake_required" || (turn.error !== undefined && UNSENT_REASONS.has(turn.error));
     this.#params.set(id, { ...held, wake: known ? wake : held.wake, fresh: false });
     this.#update((state) => withOptimisticStatus({ ...state, optimistic: state.optimistic.map((o) => (o.id === id ? { ...o, baseline: this.#baseline(state, id) } : o)) }, id, { status: "sending" }));
     const result = await this.#deliver(id);

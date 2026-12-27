@@ -701,7 +701,28 @@ impl CloudApi {
         self.stop_target(&target.cloud, busy)
     }
 
+    /// [`Self::stop_instance`] that answers only what the caller must still tell although the
+    /// stop was accepted: the app's own connection may wake the instance again.
+    pub fn stop_instance_noted(
+        &self,
+        target: &WorkspaceTarget,
+        busy: ExtraBusy,
+    ) -> Result<Option<String>, String> {
+        self.cloud.use_listed_account(target)?;
+        self.stop_target_noted(&target.cloud, busy)
+            .map(|(_, note)| note)
+    }
+
     fn stop_target(&self, cloud: &CloudRef, busy: ExtraBusy) -> Result<Value, String> {
+        self.stop_target_noted(cloud, busy)
+            .map(|(result, _)| result)
+    }
+
+    fn stop_target_noted(
+        &self,
+        cloud: &CloudRef,
+        busy: ExtraBusy,
+    ) -> Result<(Value, Option<String>), String> {
         if busy.working_on(cloud) {
             return Err(format!(
                 "Cannot stop {} {}: the app is archiving or converting a session on it, which would start it again. Try again when that finishes.",
@@ -723,11 +744,11 @@ impl CloudApi {
                 cloud.noun()
             ));
         }
-        warnings.extend(note);
+        warnings.extend(note.clone());
         if !warnings.is_empty() {
             result["warning"] = json!(warnings.join(" "));
         }
-        Ok(result)
+        Ok((result, note))
     }
 
     /// `cloud.resume {sessionId | kind+instance}`: reconnects the instance through a session

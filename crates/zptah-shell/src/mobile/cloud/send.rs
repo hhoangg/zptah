@@ -138,6 +138,13 @@ pub(crate) fn start_wake_send(
     id: i64,
     cx: &mut Context<Shell>,
 ) -> Result<(), Failure> {
+    // Checked before too, but the files of the message were staged since.
+    if let Some(failure) = shell
+        .mobile_cloud_ref_of(id)
+        .and_then(|cloud| lifecycle::busy_failure(shell, &cloud))
+    {
+        return Err(failure);
+    }
     if !crate::conversation::Conversation::begin_wake_send(id) {
         return Err(Code::Busy.failure());
     }

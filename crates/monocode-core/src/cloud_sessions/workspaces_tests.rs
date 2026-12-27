@@ -2279,6 +2279,34 @@ fn a_connection_that_could_not_be_closed_is_told_when_the_stop_is_accepted() {
     assert_eq!(t.fx.svc.stop_cloud_noted(&t.cloud()).unwrap(), None);
 }
 
+/// The answer of a device's stop is built from this note alone.
+#[test]
+fn the_noted_stop_passes_the_note_about_the_open_connection_on() {
+    for (error, noted) in [(Some("tunnel lock poisoned"), true), (None, false)] {
+        let t = stop_fx();
+        *t.host.close_error.lock().unwrap() = error.map(str::to_owned);
+        let api = CloudApi::with_sandboxes(
+            t.fx.gh.clone(),
+            t.host.clone(),
+            t.fx.store.clone(),
+            t.fx.sbx.clone(),
+            Arc::new(NoSsh),
+            Arc::new(StoreSecrets::new(t.fx.store.clone())),
+        );
+        let target = WorkspaceTarget {
+            cloud: t.cloud(),
+            account: None,
+        };
+        let note = api
+            .stop_instance_noted(&target, &|_: &CloudRef| false)
+            .unwrap();
+        assert_eq!(
+            note.is_some_and(|note| note.contains("may wake the sandbox again")),
+            noted
+        );
+    }
+}
+
 #[test]
 fn a_followed_stop_whose_listing_cannot_be_read_says_so_and_comes_back() {
     let t = stop_fx();

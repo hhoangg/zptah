@@ -1,5 +1,5 @@
 // Mutation adapter (architecture.md 3.2, F-09). A command id is kept per `(method, params)` signature
-// until the call succeeds, so a user retry after a lost reply carries the same id and the desktop answers
+// (without the passkey ticket of a vault change) until the call succeeds, so a user retry after a lost reply carries the same id and the desktop answers
 // from its receipt table instead of running it twice (mobile/.../WorkspaceProvider.tsx:418-436).
 // A mutation is NEVER re-sent by this layer: not after a reconnect, not by TanStack Query (`retry: 0`).
 import { useMutation } from "@tanstack/react-query";
@@ -23,8 +23,12 @@ export function stableStringify(value: unknown): string {
   });
 }
 
+/** Calls whose single-use passkey ticket is new on every retry; the receipt of the desktop ignores it too. */
+const TICKET_IS_PROOF: ReadonlySet<string> = new Set(["vault.update", "vault.remove"]);
+
 export function commandSignature(method: string, params: unknown): string {
-  return stableStringify([method, params ?? {}]);
+  if (!TICKET_IS_PROOF.has(method) || !params || typeof params !== "object") return stableStringify([method, params ?? {}]);
+  return stableStringify([method, { ...params, ticket: undefined }]);
 }
 
 /**

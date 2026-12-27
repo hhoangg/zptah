@@ -9,24 +9,61 @@ use monocode_core::mobile::cloud_policy::sanitize_startup_error;
 use monocode_core::time::now_ms;
 use std::time::Instant;
 
-/// How long an ending is told, long enough for a phone that was put away.
-const KEEP: Duration = Duration::from_secs(30 * 60);
+/// How many minutes an ending is told, long enough for a phone that was put away.
+const KEEP: u64 = 30;
+/// The same for a stop: an instance that still runs costs money all that time.
+const KEEP_STOPS: u64 = 24 * 60;
 /// Endings kept per kind; the oldest goes first.
 const MAX: usize = 64;
 
-/// What a device reads about a message that was dropped.
-const UNSENT: &str = "The cloud instance did not wake up, so this message was not sent";
+/// Why the message of a wake never went out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unsent {
+    /// The wake ended with an error (it may have started the instance before that).
+    WakeFailed,
+    /// The instance runs, but the conversation on it did not load.
+    NotLoaded,
+    /// The wake took too long and may still end well.
+    WakeUnfinished,
+}
+
+impl Unsent {
+    /// `reason` on the wire.
+    fn word(self) -> &'static str {
+        match self {
+            Self::WakeFailed => "wake_failed",
+            Self::NotLoaded => "not_loaded",
+            Self::WakeUnfinished => "wake_unfinished",
+        }
+    }
+    /// What a device reads about it. Every one says when the instance can cost money.
+    fn text(self) -> &'static str {
+        match self {
+            Self::WakeFailed => {
+                "Waking the cloud instance failed, so this message was not sent. The instance may be running"
+            }
+            Self::NotLoaded => {
+                "The cloud instance is running, but its conversation did not load, so this message was not sent"
+            }
+            Self::WakeUnfinished => {
+                "The cloud instance took too long to wake up, so this message was not sent. It may still start and run"
+            }
+        }
+    }
+}
 
 /// The newest endings by what they are about.
-struct Kept<K>(VecDeque<(K, Instant, Value)>);
+struct Kept<K, const MINUTES: u64 = KEEP>(VecDeque<(K, Instant, Value)>);
 
-impl<K> Default for Kept<K> {
+impl<K, const MINUTES: u64> Default for Kept<K, MINUTES> {
     fn default() -> Self {
         Self(VecDeque::new())
     }
 }
 
-impl<K: PartialEq> Kept<K> {
+impl<K: PartialEq, const MINUTES: u64> Kept<K, MINUTES> {
+    const KEEP: Duration = Duration::from_secs(MINUTES * 60);
+
     fn put(&mut self, key: K, value: Value) {
         self.forget(&key);
         self.0.push_back((key, Instant::now(), value));
@@ -38,8 +75,15 @@ impl<K: PartialEq> Kept<K> {
     fn get(&self, key: &K) -> Option<&Value> {
         self.0
             .iter()
-            .find(|(held, at, _)| held == key && at.elapsed() < KEEP)
+            .find(|(held, at, _)| held == key && at.elapsed() < Self::KEEP)
             .map(|(_, _, value)| value)
+    }
+
+    fn live(&self) -> impl Iterator<Item = (&K, &Value)> {
+        self.0
+            .iter()
+            .filter(|(_, at, _)| at.elapsed() < Self::KEEP)
+            .map(|(key, _, value)| (key, value))
     }
 
     fn forget(&mut self, key: &K) {
@@ -53,8 +97,18 @@ pub(super) struct Outcomes {
     moves: Kept<i64>,
     /// The dropped message of a session, for the device that sent it.
     unsent: Kept<(i64, String)>,
-    /// Stops that failed after they were answered, by instance.
-    stops: Kept<String>,
+    /// Stops that failed or whose instance was not seen stopped yet, by instance.
+    stops: Kept<String, KEEP_STOPS>,
+    /// Instances a device's wake brings back now, once per wake.
+    waking: Vec<String>,
+    /// Instances a device's stop works on now, once per stop.
+    stopping: Vec<String>,
+}
+
+fn forget_one(keys: &mut Vec<String>, key: &str) {
+    if let Some(at) = keys.iter().position(|held| held == key) {
+        keys.remove(at);
+    }
 }
 
 fn move_json(direction: &str, state: &str, error: Option<&str>) -> Value {
@@ -70,6 +124,32 @@ pub(in crate::shell) const TO_LOCAL: &str = "toLocal";
 pub(in crate::shell) const TO_CLOUD: &str = "toCloud";
 
 impl Shell {
+    pub(crate) fn mobile_wake_begins(&mut self, cloud: &CloudRef) {
+        self.mobile.outcomes.waking.push(cloud.key());
+    }
+
+    pub(crate) fn mobile_wake_ends(&mut self, cloud: &CloudRef) {
+        forget_one(&mut self.mobile.outcomes.waking, &cloud.key());
+    }
+
+    /// A device's wake of `cloud` has not ended, or its message has not gone out.
+    pub(crate) fn mobile_wake_runs(&self, cloud: &CloudRef) -> bool {
+        self.mobile.outcomes.waking.contains(&cloud.key())
+    }
+
+    pub(crate) fn mobile_stop_begins(&mut self, cloud: &CloudRef) {
+        self.mobile.outcomes.stopping.push(cloud.key());
+    }
+
+    pub(crate) fn mobile_stop_ends(&mut self, cloud: &CloudRef) {
+        forget_one(&mut self.mobile.outcomes.stopping, &cloud.key());
+    }
+
+    /// A device's stop of `cloud` has not ended.
+    pub(crate) fn mobile_stop_runs(&self, cloud: &CloudRef) -> bool {
+        self.mobile.outcomes.stopping.contains(&cloud.key())
+    }
+
     /// Remembers how the move of session `id` ended: `done`, `cancelled` or `failed`.
     pub(in crate::shell) fn note_move_end(
         &mut self,
@@ -132,6 +212,7 @@ impl Shell {
         id: i64,
         device: &str,
         command: &str,
+        why: Unsent,
         cx: &mut Context<Self>,
     ) {
         self.mobile.receipts.remove(command);
@@ -143,7 +224,12 @@ impl Shell {
             .unwrap_or(command);
         self.mobile.outcomes.unsent.put(
             (id, device.to_owned()),
-            json!({"commandId": own, "at": now_ms(), "error": UNSENT}),
+            json!({
+                "commandId": own,
+                "at": now_ms(),
+                "reason": why.word(),
+                "error": why.text(),
+            }),
         );
         self.schedule_mobile_push(cx);
     }
@@ -158,13 +244,63 @@ impl Shell {
         self.mobile.outcomes.unsent.get(&key).cloned()
     }
 
-    /// The stop of `cloud` failed after the device was told that it stops.
-    pub(crate) fn mobile_note_stop_error(&mut self, cloud: &CloudRef, error: &str) {
-        let error = json!(sanitize_startup_error(error));
-        self.mobile.outcomes.stops.put(cloud.key(), error);
+    /// The stop of `cloud` ended while the instance may still run: it failed (`error`), or it was
+    /// accepted, with a `warning` that came too late for the answer or without one. `project` is the
+    /// local one it was asked for; the projects of the sessions still marked on it are kept too,
+    /// so a device with a selection finds the instance when its last session is archived.
+    pub(crate) fn mobile_note_stop(
+        &mut self,
+        cloud: &CloudRef,
+        project: Option<&str>,
+        error: Option<&str>,
+        warning: Option<&str>,
+    ) {
+        let marked = self
+            .cloud_marks
+            .values()
+            .filter(|mark| mark.cloud() == *cloud)
+            .map(|mark| mark.local_project.as_str());
+        let projects: std::collections::BTreeSet<String> =
+            marked.chain(project).map(project_id).collect();
+        self.mobile.outcomes.stops.put(
+            cloud.key(),
+            json!({
+                "error": error.map(sanitize_startup_error),
+                "warning": warning.map(sanitize_startup_error),
+                "projects": projects,
+            }),
+        );
     }
 
-    /// A new stop or a resume of `cloud`: what became of the last stop is history.
+    /// An instance of the local project `path` was to stop and may still run.
+    pub(crate) fn mobile_follows_stop_in(&self, path: &str) -> bool {
+        let id = json!(project_id(path));
+        let stops = &self.mobile.outcomes.stops;
+        stops.live().any(|(_, kept)| {
+            let projects = kept["projects"].as_array();
+            projects.is_some_and(|projects| projects.contains(&id))
+        })
+    }
+
+    /// The instances that were to stop and may still run, of the projects `device` selected.
+    pub(crate) fn mobile_unstopped(
+        &self,
+        device: &DeviceContext,
+    ) -> std::collections::BTreeSet<String> {
+        let stops = &self.mobile.outcomes.stops;
+        stops
+            .live()
+            .filter(|(_, kept)| {
+                let projects = kept["projects"].as_array().into_iter().flatten();
+                projects
+                    .filter_map(Value::as_str)
+                    .any(|project| in_selection(&device.projects, project))
+            })
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
+    /// `cloud` stopped, or a new stop or a resume began: what became of the last stop is history.
     pub(crate) fn mobile_forget_stop_error(&mut self, cloud: &CloudRef) {
         self.mobile.outcomes.stops.forget(&cloud.key());
     }
@@ -191,7 +327,11 @@ impl Shell {
             if item["state"] == "stopped" {
                 self.mobile.outcomes.stops.forget(&key);
             } else if let Some(error) = self.mobile.outcomes.stops.get(&key) {
-                item["stopError"] = error.clone();
+                for (field, key) in [("stopError", "error"), ("stopWarning", "warning")] {
+                    if error[key].is_string() {
+                        item[field] = error[key].clone();
+                    }
+                }
             }
         }
     }

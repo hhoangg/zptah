@@ -318,6 +318,15 @@ describe("Send and wake (one message, one command id)", () => {
     expect(wakes().slice(2)).toEqual([undefined, undefined, true]);
   });
 
+  it.each(["not_loaded", "wake_unfinished"])("keeps the reason %s of a dropped message, and its retry is a new send", async (reason) => {
+    const w = watcher();
+    await w.send("hello", undefined, { wake: true });
+    client.frame({ order: [], turns: [], unsent: { commandId: ids()[0]!, at: 1, reason } });
+    expect(state().optimistic).toMatchObject([{ status: "not_sent", error: reason }]);
+    expect(await w.retry("pending:1")).toEqual({ sent: true });
+    expect(wakes()).toEqual([true, undefined]);
+  });
+
   it("a message dropped because the wake failed is Not sent again, and its retry is a new send", async () => {
     const w = watcher();
     await w.send("hello", undefined, { wake: true });

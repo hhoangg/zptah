@@ -9,7 +9,7 @@
 //! Who sees what (security.md T16): a device whose selection is all projects
 //! gets every instance by name, failed and orphan billing ones included. Any
 //! other device gets the instances its selected projects' sessions use, with
-//! only those sessions, and the failed and orphan billing instances it may not
+//! only those sessions, those of its projects that were to stop and may still run, and the failed and orphan billing instances it may not
 //! name only as `otherCount`.
 use crate::shell::Shell;
 use gpui::Context;
@@ -103,7 +103,8 @@ pub(super) fn list(
                     remember(&loads);
                     let all = device.projects.is_none();
                     let now = monocode_core::time::now_ms();
-                    let mut reply = assemble(all, &loads, now, &mut |id| {
+                    let unstopped = this.mobile_unstopped(&device);
+                    let mut reply = assemble(all, &loads, &unstopped, now, &mut |id| {
                         this.mobile_session_use(id, &device, cx)
                     });
                     this.mobile_add_stop_errors(&mut reply);
@@ -175,10 +176,12 @@ fn stop_word(report: &StopReport) -> Option<&'static str> {
 
 /// The reply from loaded overviews. `all`: the device's selection is every
 /// project. `uses` says what one session is (None: unknown, never shown to a
-/// device with a selection).
+/// device with a selection). `unstopped` are the keys of the instances of its projects that
+/// were to stop and may still run: they may bill, so they are listed without a session too.
 pub(super) fn assemble(
     all: bool,
     loads: &[WorkspaceOverview],
+    unstopped: &BTreeSet<String>,
     now_ms: u64,
     uses: &mut dyn FnMut(i64) -> Option<(String, bool, bool)>,
 ) -> Value {
@@ -216,7 +219,7 @@ pub(super) fn assemble(
                 }));
             }
         }
-        if !all && sessions.is_empty() {
+        if !all && sessions.is_empty() && !unstopped.contains(&row.cloud.key()) {
             if matches!(
                 concern_of(row, now_ms),
                 Some(Concern::Failed | Concern::Orphan)

@@ -40,7 +40,7 @@ mod view;
 pub(crate) use instances::instance_listed_project;
 pub(crate) use lifecycle::Archive;
 #[cfg(test)]
-pub(crate) use lifecycle::answer_stop;
+pub(crate) use lifecycle::{StopEnd, answer_stop};
 #[cfg(test)]
 pub(crate) use moves::STEP_IDS as MOVE_STEP_IDS;
 pub(crate) use moves::{move_to_local, step_id as move_step_id};
