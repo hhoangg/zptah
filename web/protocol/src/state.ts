@@ -38,6 +38,8 @@ export const KNOWN_CAPABILITIES = [
   "hostHealth",
   /** User messages carry `files` (names and kinds) and the desktop answers `conversation.attachment`: a small picture. */
   "messageAttachments",
+  /** `workspace.list` carries `monoSessions` and `sessions.list` takes `includeMonoSessions`: sessions a Mono started that the sidebar hides. */
+  "monoSessions",
   /** The desktop accepts `device.confirm` and `device.deny` from any confirmed web device: it can decide on a device that waits. */
   "deviceApproval",
   /** A Control web device may set a Mono's own chat to Full access: warning confirmed and a passkey ticket each time. */

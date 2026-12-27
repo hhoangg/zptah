@@ -29,6 +29,41 @@ pub fn recent_sessions(sessions: &Value, keep: &HashSet<String>) -> Vec<Value> {
         .collect()
 }
 
+/// How many of the sessions a Mono started and the sidebar hides the workspace poll carries
+/// besides those at work. The app publishes that many for each Mono and folder, so a device
+/// limited to some of them still gets its own most recent ones.
+pub const IDLE_MONO_SESSIONS: usize = 20;
+
+/// The poll's `monoSessions`, from the cards the device may see (newest first): every one that
+/// runs or waits for the user, and the [`IDLE_MONO_SESSIONS`] most recent others.
+pub fn recent_mono_sessions(cards: &mut Vec<Value>) {
+    let mut idle = 0;
+    cards.retain(|card| {
+        if card["busy"] == true || card["waiting"].is_string() {
+            return true;
+        }
+        idle += 1;
+        idle <= IDLE_MONO_SESSIONS
+    });
+}
+
+/// `sessions` and the Mono sessions in one list, newest first. A session in both is listed once,
+/// as the normal list has it.
+pub fn merged_sessions(sessions: &Value, mono_sessions: Vec<Value>) -> Value {
+    let mut all: Vec<Value> = sessions.as_array().cloned().unwrap_or_default();
+    let listed: HashSet<String> = all
+        .iter()
+        .filter_map(|card| card["id"].as_str().map(str::to_owned))
+        .collect();
+    all.extend(
+        mono_sessions
+            .into_iter()
+            .filter(|card| card["id"].as_str().is_some_and(|id| !listed.contains(id))),
+    );
+    all.sort_by_key(|card| std::cmp::Reverse(card["updatedAt"].as_u64()));
+    json!(all)
+}
+
 /// One page of a project's sessions, newest first, optionally matching a query
 /// against title, model and branch.
 pub fn session_page(sessions: &Value, params: &Value) -> Value {

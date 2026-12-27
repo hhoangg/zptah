@@ -16,7 +16,8 @@ use monocode_core::{
     agent::{AccessMode, Settings, TurnInfo},
     mobile::{
         DeviceContext, DeviceKind, Event, MobileHost, Push, Request, WatchStart, audit,
-        denylist::DenyList, folders, host::REPLY_WAIT, notify, policy, watch, web_link,
+        catalog::IDLE_MONO_SESSIONS, denylist::DenyList, folders, host::REPLY_WAIT, notify, policy,
+        watch, web_link,
     },
     transcript::Row,
 };
@@ -148,6 +149,14 @@ fn catalog_memo_key(summary: &Session, paths_key: u64) -> u64 {
     hasher.finish()
 }
 
+/// The rail's projects as one number, the part of a memo's key they share.
+fn paths_key(paths: &[String]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    paths.hash(&mut hasher);
+    hasher.finish()
+}
+
 struct CatalogEntry {
     id: i64,
     project: String,
@@ -155,6 +164,91 @@ struct CatalogEntry {
     live: Option<mobile_catalog::LiveSession>,
     /// Where the session runs, for web devices (None when it is not known).
     cloud: Option<cloud::CardView>,
+}
+
+type SavedMetadata = HashMap<i64, monocode_core::store::MobileSessionMetadata>;
+
+impl CatalogEntry {
+    /// The card devices get. None when the store has no id for the session.
+    fn card(
+        &self,
+        ids: &HashMap<i64, String>,
+        saved: &SavedMetadata,
+        branches: &mut HashMap<String, String>,
+    ) -> Option<Value> {
+        let id = ids.get(&self.id)?;
+        let metadata = mobile_catalog::metadata(
+            saved.get(&self.id).unwrap_or(&Default::default()),
+            self.live.as_ref(),
+        );
+        let branch = if !metadata.worktree_removed
+            && metadata
+                .branch
+                .as_ref()
+                .is_none_or(|branch| branch.is_empty())
+        {
+            let cwd = metadata.worktree_cwd.as_deref();
+            mobile_catalog::checkout_branch(cwd.unwrap_or(&self.summary.cwd), branches)
+        } else {
+            String::new()
+        };
+        let mut card = mobile_catalog::session(
+            &self.summary,
+            id,
+            &self.project,
+            &metadata,
+            self.live.as_ref(),
+            &branch,
+        );
+        cloud::annotate_card(&mut card, self.cloud.as_ref());
+        Some(card)
+    }
+}
+
+/// A session a Mono started that the sidebar hides.
+struct MonoStarted {
+    entry: CatalogEntry,
+    /// The Monos that list it, never empty.
+    monos: Vec<String>,
+    /// It runs now or waits for the user.
+    at_work: bool,
+}
+
+impl MonoStarted {
+    /// The session's card plus `monoId`.
+    fn card(
+        &self,
+        ids: &HashMap<i64, String>,
+        saved: &SavedMetadata,
+        branches: &mut HashMap<String, String>,
+    ) -> Option<Value> {
+        let mut card = self.entry.card(ids, saved, branches)?;
+        card["monoId"] = json!(self.monos[0]);
+        // Several Monos: the host names one the device selected (`policy::filter_reply`).
+        if self.monos.len() > 1 {
+            card[policy::MONO_IDS] = json!(self.monos);
+        }
+        // A cloud or remote one may be at work with no open view to say so.
+        if self.at_work && card.get("waiting").is_none() {
+            card["busy"] = json!(true);
+        }
+        Some(card)
+    }
+}
+
+/// Reads the ids devices know `sessions` by into `ids`, for those it does not hold yet.
+fn persisted_ids(
+    store: &monocode_core::store::Store,
+    ids: &mut HashMap<i64, String>,
+    sessions: impl Iterator<Item = i64>,
+) {
+    for id in sessions {
+        if let std::collections::hash_map::Entry::Vacant(entry) = ids.entry(id)
+            && let Ok(value) = store.persisted_session_id(id)
+        {
+            entry.insert(value);
+        }
+    }
 }
 
 enum Receipt {
@@ -869,12 +963,7 @@ impl Shell {
                     .filter(|id| !listed.contains(id)),
             );
         }
-        let paths_key = {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            paths.hash(&mut hasher);
-            hasher.finish()
-        };
+        let paths_key = paths_key(paths);
         {
             let mut memos = self.catalog_memos.borrow_mut();
             if memos.len() > self.session_summaries.len() + 16 {
@@ -910,81 +999,206 @@ impl Shell {
                 {
                     return None;
                 }
-                // A session nobody has open, and that is neither cloud nor remote, answers
-                // from its last entry until its summary or the project list changes: a catalog
-                // tick then does the work only for what changed.
-                let memo_key = (!self.sessions.contains_key(&id)
-                    && !self.cloud_marks.contains_key(&id)
-                    && !summary
-                        .cwd
-                        .starts_with(monocode_core::remote::REMOTE_PATH_PREFIX))
-                .then(|| catalog_memo_key(summary, paths_key));
-                if let Some(memo) = memo_key.and_then(|key| {
-                    self.catalog_memos
-                        .borrow()
-                        .get(&id)
-                        .filter(|memo| memo.key == key)
-                        .cloned()
-                }) {
-                    return Some(CatalogEntry {
-                        id,
-                        project: memo.project,
-                        summary: memo.summary,
-                        live: None,
-                        cloud: memo.cloud,
-                    });
-                }
-                self.catalog_rebuilds.set(self.catalog_rebuilds.get() + 1);
-                let key = monocode_core::files::path_key(&summary.cwd);
-                let rail = paths
-                    .iter()
-                    .find(|path| monocode_core::files::path_key(path) == key)
-                    .map(|path| project_id(path));
-                // Only web devices are told of a session a phone never saw.
-                let web_only = rail.is_none();
-                let project =
-                    rail.or_else(|| cloud::catalog_project_of(self, id, summary, paths))?;
-                let cloud = cloud::card_view(self, id, web_only);
-                let live = self.sessions.get(&id).map(|view| {
-                    let view = view.read(cx);
-                    mobile_catalog::LiveSession {
-                        loaded: view.history_loaded(),
-                        metadata: monocode_core::store::MobileSessionMetadata {
-                            model: view.mobile_model().map(str::to_owned),
-                            branch: view.branch_name().map(str::to_owned),
-                            worktree_cwd: view.settings.worktree_cwd.clone(),
-                            worktree_removed: view.settings.worktree_removed,
-                            access: view.settings.access,
-                        },
-                        busy: view.busy,
-                        waiting: match view.mobile_waiting(cx) {
-                            Some(crate::conversation::MobileWaiting::Approval) => Some("approval"),
-                            Some(crate::conversation::MobileWaiting::Question) => Some("question"),
-                            None => None,
-                        },
-                        context: Some(view.mobile_context(cx)),
-                    }
-                });
-                if let (Some(key), None) = (memo_key, &live) {
-                    self.catalog_memos.borrow_mut().insert(
-                        id,
-                        CatalogMemo {
-                            key,
-                            project: project.clone(),
-                            summary: summary.clone(),
-                            cloud: cloud.clone(),
-                        },
-                    );
-                }
-                Some(CatalogEntry {
-                    id,
-                    project,
-                    summary: summary.clone(),
-                    live,
-                    cloud,
-                })
+                self.catalog_entry(id, paths, paths_key, cx)
             })
             .collect()
+    }
+
+    /// One session as the catalog lists it. None when no project holds it. The caller has
+    /// decided that it is listed.
+    fn catalog_entry(
+        &self,
+        id: i64,
+        paths: &[String],
+        paths_key: u64,
+        cx: &App,
+    ) -> Option<CatalogEntry> {
+        let summary = self.session_metadata(id, cx).summary;
+        // A session nobody has open, and that is neither cloud nor remote, answers
+        // from its last entry until its summary or the project list changes: a catalog
+        // tick then does the work only for what changed.
+        let memo_key = (!self.sessions.contains_key(&id)
+            && !self.cloud_marks.contains_key(&id)
+            && !summary
+                .cwd
+                .starts_with(monocode_core::remote::REMOTE_PATH_PREFIX))
+        .then(|| catalog_memo_key(summary, paths_key));
+        if let Some(memo) = memo_key.and_then(|key| {
+            self.catalog_memos
+                .borrow()
+                .get(&id)
+                .filter(|memo| memo.key == key)
+                .cloned()
+        }) {
+            return Some(CatalogEntry {
+                id,
+                project: memo.project,
+                summary: memo.summary,
+                live: None,
+                cloud: memo.cloud,
+            });
+        }
+        self.catalog_rebuilds.set(self.catalog_rebuilds.get() + 1);
+        let key = monocode_core::files::path_key(&summary.cwd);
+        let rail = paths
+            .iter()
+            .find(|path| monocode_core::files::path_key(path) == key)
+            .map(|path| project_id(path));
+        // Only web devices are told of a session a phone never saw.
+        let web_only = rail.is_none();
+        let project = rail.or_else(|| cloud::catalog_project_of(self, id, summary, paths))?;
+        let cloud = cloud::card_view(self, id, web_only);
+        let live = self.sessions.get(&id).map(|view| {
+            let view = view.read(cx);
+            mobile_catalog::LiveSession {
+                loaded: view.history_loaded(),
+                metadata: monocode_core::store::MobileSessionMetadata {
+                    model: view.mobile_model().map(str::to_owned),
+                    branch: view.branch_name().map(str::to_owned),
+                    worktree_cwd: view.settings.worktree_cwd.clone(),
+                    worktree_removed: view.settings.worktree_removed,
+                    access: view.settings.access,
+                },
+                busy: view.busy,
+                waiting: match view.mobile_waiting(cx) {
+                    Some(crate::conversation::MobileWaiting::Approval) => Some("approval"),
+                    Some(crate::conversation::MobileWaiting::Question) => Some("question"),
+                    None => None,
+                },
+                context: Some(view.mobile_context(cx)),
+            }
+        });
+        if let (Some(key), None) = (memo_key, &live) {
+            self.catalog_memos.borrow_mut().insert(
+                id,
+                CatalogMemo {
+                    key,
+                    project: project.clone(),
+                    summary: summary.clone(),
+                    cloud: cloud.clone(),
+                },
+            );
+        }
+        Some(CatalogEntry {
+            id,
+            project,
+            summary: summary.clone(),
+            live,
+            cloud,
+        })
+    }
+
+    /// The sessions a Mono started that `listed` leaves out because the sidebar hides them, newest
+    /// first. Mono chats, habit runs, workflow steps and questions, workers and the Chief stay
+    /// out. With `idle_limit`, those that neither run nor wait for the user are cut to that many
+    /// for each Mono and folder, before anything is built for the rest: the catalog tick must not
+    /// pay for every finished launch.
+    fn mono_started_sessions(
+        &self,
+        paths: &[String],
+        listed: &HashSet<i64>,
+        idle_limit: Option<usize>,
+        cx: &App,
+    ) -> Vec<MonoStarted> {
+        let Some(monos) = self.monos.as_ref().map(|m| m.read(cx)) else {
+            return Vec::new();
+        };
+        let mut found: Vec<(u64, i64, Vec<&str>)> = monos
+            .started_sessions()
+            .into_iter()
+            .filter(|(id, _)| !listed.contains(id) && self.session_summaries.contains_key(id))
+            .map(|(id, owners)| (self.session_metadata(id, cx).summary.updated_at, id, owners))
+            .collect();
+        found.sort_unstable_by(|a, b| b.cmp(a));
+        let paths_key = paths_key(paths);
+        let mut idle: HashMap<(&str, &str), usize> = HashMap::new();
+        // Folders no project holds: looked up once, not for every session in them.
+        let mut unlisted: HashSet<&str> = HashSet::new();
+        let mut started = Vec::new();
+        for (_, id, owners) in found {
+            let metadata = self.session_metadata(id, cx);
+            let summary = metadata.summary;
+            let at_work = metadata.busy
+                || metadata.remote_waiting
+                || self
+                    .sessions
+                    .get(&id)
+                    .is_some_and(|view| view.read(cx).mobile_waiting(cx).is_some());
+            // A cloud session belongs to a project whatever its folder is.
+            let placed = self.cloud_marks.contains_key(&id);
+            let count = idle.entry((owners[0], summary.cwd.as_str())).or_default();
+            if (!at_work && idle_limit.is_some_and(|limit| *count >= limit))
+                || (!placed && unlisted.contains(summary.cwd.as_str()))
+                || summary.archived
+                || !summary.has_messages
+                || monos.is_mono_session(id)
+                || self.orchestration_worker(id)
+                || self.is_workflow_step(id)
+            {
+                continue;
+            }
+            let Some(entry) = self.catalog_entry(id, paths, paths_key, cx) else {
+                if !placed {
+                    unlisted.insert(&summary.cwd);
+                }
+                continue;
+            };
+            if !at_work {
+                *count += 1;
+            }
+            started.push(MonoStarted {
+                entry,
+                monos: owners.into_iter().map(str::to_owned).collect(),
+                at_work,
+            });
+        }
+        started
+    }
+
+    /// `sessions.list` with `includeMonoSessions`: the cards of every hidden session a Mono
+    /// started in the project. The host scopes them to the device, merges them with its own list
+    /// and cuts the page. Built only when a device asks, never by the catalog tick.
+    fn mobile_mono_sessions(&mut self, request: Request, cx: &mut Context<Self>) {
+        let project = string(&request.params, "projectId").unwrap_or_default();
+        let paths = self.mobile_projects(cx);
+        let listed = self
+            .mobile_catalog_sessions(&paths, cx)
+            .iter()
+            .map(|entry| entry.id)
+            .collect();
+        let mut started = self.mono_started_sessions(&paths, &listed, None, cx);
+        started.retain(|started| started.entry.project == project);
+        let store = self.store.clone();
+        let mut ids = self.mobile.ids.clone();
+        let work = cx.background_executor().spawn(async move {
+            let saved = {
+                let store = locked(&store)?;
+                persisted_ids(&store, &mut ids, started.iter().map(|s| s.entry.id));
+                store.mobile_session_metadata()?
+            };
+            let mut branches = HashMap::new();
+            let cards: Vec<Value> = started
+                .iter()
+                .filter_map(|started| started.card(&ids, &saved, &mut branches))
+                .collect();
+            let ids: Vec<(i64, String)> = started
+                .iter()
+                .filter_map(|s| Some((s.entry.id, ids.get(&s.entry.id)?.clone())))
+                .collect();
+            Ok::<_, String>((cards, ids))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            if let Ok((_, ids)) = &result {
+                let _ = this.update(cx, |this, _| this.mobile.ids.extend(ids.iter().cloned()));
+            }
+            request.reply(
+                result
+                    .map(|(cards, _)| json!({"monoSessions": cards}))
+                    .map_err(Failure::from),
+            );
+        })
+        .detach();
     }
 
     /// The sessions the Chief's overview reads: the phone catalog's own list
@@ -1089,9 +1303,12 @@ impl Shell {
     ) -> Task<Result<(Value, HashMap<i64, String>, HashMap<i64, MonoPreview>), String>> {
         let paths = self.mobile_projects(cx);
         let entries = self.mobile_catalog_sessions(&paths, cx);
+        let listed = entries.iter().map(|entry| entry.id).collect();
+        let started = self.mono_started_sessions(&paths, &listed, Some(IDLE_MONO_SESSIONS), cx);
         let extra = cloud::web_only_projects(
             entries
                 .iter()
+                .chain(started.iter().map(|started| &started.entry))
                 .filter_map(|entry| Some((entry.cloud.as_ref()?, entry.summary.cwd.as_str()))),
         );
         let projects: Vec<Value> = paths
@@ -1185,13 +1402,9 @@ impl Shell {
         cx.background_executor().spawn(async move {
             let saved = {
                 let store = locked(&store)?;
-                for id in entries.iter().map(|entry| entry.id).chain(monos.iter().filter_map(|(mono, _)| mono.session_id)) {
-                    if let std::collections::hash_map::Entry::Vacant(entry) = ids.entry(id)
-                        && let Ok(value) = store.persisted_session_id(id)
-                    {
-                        entry.insert(value);
-                    }
-                }
+                let started = started.iter().map(|started| started.entry.id);
+                let chats = monos.iter().filter_map(|(mono, _)| mono.session_id);
+                persisted_ids(&store, &mut ids, entries.iter().map(|entry| entry.id).chain(started).chain(chats));
                 for (id, updated_at) in &saved_monos {
                     let fresh = previews
                         .get(id)
@@ -1221,20 +1434,16 @@ impl Shell {
                 }
                 project
             }).collect();
-            let mut sessions = Vec::new();
-            for entry in entries {
-                let Some(id) = ids.get(&entry.id) else {
-                    continue;
-                };
-                let metadata = mobile_catalog::metadata(saved.get(&entry.id).unwrap_or(&Default::default()), entry.live.as_ref());
-                let branch = if !metadata.worktree_removed && metadata.branch.as_ref().is_none_or(|branch| branch.is_empty()) {
-                    mobile_catalog::checkout_branch(metadata.worktree_cwd.as_deref().unwrap_or(&entry.summary.cwd), &mut branches)
-                } else { String::new() };
-                let mut card = mobile_catalog::session(&entry.summary, id, &entry.project, &metadata, entry.live.as_ref(), &branch);
-                cloud::annotate_card(&mut card, entry.cloud.as_ref());
-                sessions.push(card);
-            }
+            let mut sessions: Vec<Value> = entries
+                .iter()
+                .filter_map(|entry| entry.card(&ids, &saved, &mut branches))
+                .collect();
             sessions.sort_by_key(|s| std::cmp::Reverse(s["updatedAt"].as_u64()));
+            // Newest first already.
+            let mono_sessions: Vec<Value> = started
+                .iter()
+                .filter_map(|started| started.card(&ids, &saved, &mut branches))
+                .collect();
             // The host cuts each folder to the sessions a device sees.
             let folders: Vec<Value> = project_folders
                 .iter()
@@ -1282,7 +1491,7 @@ impl Shell {
                 // and its phones hide them. `push`: it notifies phones through
                 // Expo, so they no longer post their own alerts. `monoFiles`:
                 // it reads and saves a Mono's soul and memory for the phone.
-                json!({"projects": projects, "monos": monos, "sessions": sessions, "folders": folders, "chief": chief, "monoTools": true, "push": true, "monoFiles": true}),
+                json!({"projects": projects, "monos": monos, "sessions": sessions, "monoSessions": mono_sessions, "folders": folders, "chief": chief, "monoTools": true, "push": true, "monoFiles": true}),
                 ids,
                 previews,
             ))
@@ -1582,6 +1791,7 @@ impl Shell {
         match method.as_str() {
             "conversation.read" | "conversation.older" => self.mobile_read(request, cx),
             "conversation.attachment" => self.mobile_attachment(request, cx),
+            "sessions.list" => self.mobile_mono_sessions(request, cx),
             "models.list" => self.mobile_models(request, cx),
             "commands.list" => self.mobile_commands_list(request, cx),
             "accounts.usage" => self.mobile_usage(request, cx),
@@ -5087,6 +5297,8 @@ mod cloud_start;
 mod cloud_start_tests;
 #[cfg(test)]
 mod cloud_tests;
+#[cfg(test)]
+mod mono_sessions_tests;
 pub(super) mod outcomes;
 mod slash;
 mod vault;

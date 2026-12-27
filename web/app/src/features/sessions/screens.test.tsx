@@ -487,6 +487,30 @@ describe("now working pill (F-28)", () => {
   });
 });
 
+describe("sessions a Mono started that the desktop's sidebar hides", () => {
+  const handlers = FIXTURE_HANDLERS as Record<string, unknown>;
+  const original = FIXTURE_HANDLERS["workspace.list"];
+  afterEach(() => {
+    handlers["workspace.list"] = original;
+  });
+
+  it("the pill shows the ones at work and the list does not hold them", async () => {
+    const card = { projectId: "proj-gamma", monoId: "mono-1", harness: "codex", model: "codex:default", branch: "main", updatedAt: 5 };
+    handlers["workspace.list"] = ((p: never, c: never) => ({
+      ...(original(p, c) as object),
+      monoSessions: [
+        { ...card, id: "hidden-busy", title: "Hidden and busy", busy: true },
+        { ...card, id: "hidden-idle", title: "Hidden and idle", busy: false },
+      ],
+    })) as never;
+    mount("/p/proj-gamma");
+    const pill = await screen.findByTestId("now-working");
+    expect(within(pill).getByRole("link", { name: /^Hidden and busy/ })).toHaveAttribute("href", expect.stringContaining("/s/hidden-busy"));
+    expect(screen.queryByText("Hidden and idle")).toBeNull();
+    for (const row of screen.queryAllByTestId("session-card")) expect(row.dataset.sessionId).not.toMatch(/^hidden-/);
+  });
+});
+
 describe("read-only device", () => {
   it("shows the chip, disables Stop and New session", async () => {
     mount("/p/proj-alpha", { permission: "read" });
