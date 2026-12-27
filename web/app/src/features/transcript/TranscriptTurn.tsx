@@ -13,6 +13,7 @@ import { MonoEmojiImage } from "@/features/monos/MonoEmoji";
 import { useCapability } from "@/version";
 import type { MonoEmojiPick } from "@monoptah/protocol";
 import { Collapsible } from "./Collapsible";
+import { MessageFiles } from "./MessageFiles";
 import { TranscriptOpened, useTranscriptActions, type TranscriptAgent } from "./context";
 import { useModelName } from "./modelNames";
 import { dayStamp, formatClockTime, formatWorkingDuration, hasTurnMetrics } from "./format";
@@ -44,7 +45,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({ turn, agent }: Tran
         const previous = items[index - 1];
         switch (item.type) {
           case "user":
-            return <UserMessage key={item.id} item={item} mono={!!agent} />;
+            return <UserMessage key={item.id} item={item} turnId={turn.id} mono={!!agent} />;
           case "header":
             return agent ? <MonoHeader key={item.id} item={item} agent={agent} /> : <FoldLine key={item.id} item={item} />;
           case "work":
@@ -251,7 +252,7 @@ function useElementSize() {
   return [ref, size] as const;
 }
 
-function UserMessage({ item, mono }: { item: UserItem; mono: boolean }) {
+function UserMessage({ item, turnId, mono }: { item: UserItem; turnId: string; mono: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const [ref, size] = useElementSize();
   // The clamp is only measurable while it is on, so remember that it cut the message before it was opened.
@@ -278,7 +279,7 @@ function UserMessage({ item, mono }: { item: UserItem; mono: boolean }) {
             From you, via {item.chiefRelay.chiefName}
           </p>
         ) : null}
-        {item.attachments ? <p className="mb-1 text-meta text-muted-text">{item.attachments === 1 ? "1 attachment" : `${item.attachments} attachments`}</p> : null}
+        {item.files ? <MessageFiles files={item.files} item={item} turnId={turnId} /> : item.attachments ? <p className="mb-1 text-meta text-muted-text">{item.attachments === 1 ? "1 attachment" : `${item.attachments} attachments`}</p> : null}
         {item.text ? (
           <p ref={ref} className={cn("text-[16px] leading-[23px] whitespace-pre-wrap select-text wrap-anywhere", !expanded && "line-clamp-4")}>
             {item.text}

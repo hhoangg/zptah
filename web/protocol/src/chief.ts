@@ -3,6 +3,7 @@
 // frames, and the `chief` key of `workspace.list`. Results stay open (looseObject) so a newer desktop can add fields.
 import "./zod-config.ts";
 import { z } from "zod";
+import { MonoNeedsYouSchema } from "./needs-you.ts";
 
 export const CHIEF_CONVERSATION_ID = "chief";
 
@@ -49,6 +50,7 @@ export const ChiefCatalogSchema = z.looseObject({
   emoji: z.string().optional(),
   color: z.string().optional(),
   status: z.string().optional(),
+  needsYou: MonoNeedsYouSchema.optional().catch(undefined),
   openCount: z.number(),
 });
 export type ChiefCatalog = z.infer<typeof ChiefCatalogSchema>;
@@ -68,6 +70,7 @@ export const ChiefProfileResultSchema = z.looseObject({
   emoji: z.string().optional(),
   color: z.string(),
   status: z.string(),
+  needsYou: MonoNeedsYouSchema.optional().catch(undefined),
   openCount: z.number(),
   allowWebSend: z.boolean(),
   notifyOnDelivery: z.boolean(),

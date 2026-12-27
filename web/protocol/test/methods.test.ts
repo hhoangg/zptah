@@ -64,6 +64,10 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
   "conversation.waitingRemove": { params: { conversationId: "s1", messageId: "m1", version: "0a1b" }, result: { sessionId: "s1", outcome: "gone" } },
   "conversation.waitingSend": { params: { conversationId: "s1", messageId: "m1", version: "0a1b" }, result: { sessionId: "s1", outcome: "alreadySent" } },
   "conversation.older": { params: { conversationId: "s1", before: "t1", limit: 20 }, result: { turns: [turn], older: false } },
+  "conversation.attachment": {
+    params: { conversationId: "s1", turnId: "t1", itemId: "r1", index: 0, maxSide: 288 },
+    result: { name: "a.png", mime: "image/jpeg", encoding: "base64", width: 288, height: 120, data: "AAAA" },
+  },
   "conversation.watch": {
     params: { conversationId: "s1", tail: 3, from: "t1", incremental: true },
     result: { usageLimit: null, busy: true, older: false, order: ["t1"], turns: [turn] },

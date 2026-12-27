@@ -605,6 +605,14 @@ impl Accounts {
     pub(crate) fn request_manual(&mut self, key: Key) -> bool {
         self.usage.entry(key).or_default().request_manual()
     }
+    /// Refresh pressed on a paired device: the same as the desktop's refresh button. It may run
+    /// the setup-token check, and shares the button's limit of one check a minute per account.
+    /// While a fetch is in flight it does nothing, so a repeat never queues another.
+    pub fn refresh_manual(&mut self, key: Key, cx: &mut Context<Self>) {
+        if self.request_manual(key.clone()) {
+            self.refresh(key, true, cx);
+        }
+    }
     pub fn refresh(&mut self, key: Key, force: bool, cx: &mut Context<Self>) {
         if cfg!(any(test, feature = "test-support")) {
             return;

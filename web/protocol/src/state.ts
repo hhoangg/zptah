@@ -38,6 +38,8 @@ export const KNOWN_CAPABILITIES = [
   "hostHealth",
   /** A conversation carries `queue` (the messages waiting) and the desktop answers `conversation.waitingEdit`, `waitingRemove` and `waitingSend`. */
   "messageQueue",
+  /** User messages carry `files` (names and kinds) and the desktop answers `conversation.attachment`: a small picture. */
+  "messageAttachments",
   /** The desktop accepts `device.confirm` and `device.deny` from any confirmed web device: it can decide on a device that waits. */
   "deviceApproval",
   /** A Control web device may set a Mono's own chat to Full access: warning confirmed and a passkey ticket each time. */

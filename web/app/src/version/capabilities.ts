@@ -26,6 +26,7 @@ export const FEATURES: Readonly<Record<KnownCapability, string>> = {
   workflows: "Workflows",
   hostHealth: "The desktop's health",
   messageQueue: "Waiting messages",
+  messageAttachments: "Pictures of sent files",
   deviceApproval: "Confirming a new device from the web",
   monoFullAccess: "Full access for a Mono from the web",
 };

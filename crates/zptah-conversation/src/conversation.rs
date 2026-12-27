@@ -73,10 +73,9 @@ use gpui::{
     AnyElement, Context, Entity, EventEmitter, Focusable, MouseButton, Role, SharedString,
     StyleRefinement, Subscription, Window, canvas, div, prelude::*, px,
 };
-#[cfg(any(test, feature = "test-support"))]
-pub use mobile::MobileApproval;
 pub use mobile::{
-    MobilePending, Waiting as MobileWaiting, mobile_access_modes, usage_state as mobile_usage_state,
+    MobileApproval, MobilePending, Waiting as MobileWaiting, mobile_access_modes,
+    usage_state as mobile_usage_state,
 };
 pub use mono::MonoRoute;
 pub use mono::QueueChanged as MonoQueueChanged;

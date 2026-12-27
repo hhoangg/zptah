@@ -9,6 +9,7 @@
 import "./zod-config.ts";
 import { z } from "zod";
 import { MAX_MESSAGE_CHARS } from "./limits.ts";
+import { MonoNeedsYouSchema } from "./needs-you.ts";
 import { ChiefCatalogSchema, ChiefExtraSchema, ChiefMachinesResultSchema, ChiefProfileResultSchema, ChiefProposalResultSchema, ChiefProposalsResultSchema } from "./chief.ts";
 import {
   AttachmentsSchema,
@@ -37,6 +38,7 @@ import {
   SessionTargetSchema,
   MessageQueueSchema,
   WatchFrameSchema,
+  RiskSchema,
 } from "./watch.ts";
 
 // Wire types are re-exported here so the WS-T stubs (question.ts, models.ts, session.ts)
@@ -185,6 +187,7 @@ export const MonoCardSchema = z.looseObject({
   projectIds: z.array(z.string()).optional(),
   unread: z.number().optional(),
   status: z.string().optional(),
+  needsYou: MonoNeedsYouSchema.optional().catch(undefined),
   /** While Compact now runs on this Mono: `checkpoint` (it saves CHECKPOINT.md first) or `compacting`. */
   compactPhase: z.string().optional(),
   lastMessage: z.string().optional(),
@@ -496,6 +499,7 @@ export const BrowserApprovalSchema = z.looseObject({
   deny: z.string(),
   answerable: z.boolean(),
   readOnlyReason: z.string().nullable(),
+  risk: RiskSchema,
 });
 export type BrowserApproval = z.infer<typeof BrowserApprovalSchema>;
 export const BrowserApprovalsResultSchema = z.looseObject({
@@ -572,6 +576,7 @@ export const MonoProfileResultSchema = z.looseObject({
   browser: MonoBrowserStatusSchema.optional().catch(undefined),
   // The hard rules the browser enforces. Absent on an older desktop.
   hardRules: z.array(MonoHardRuleSchema).optional().catch(undefined),
+  needsYou: MonoNeedsYouSchema.optional().catch(undefined),
 });
 export type MonoProfileResult = z.infer<typeof MonoProfileResultSchema>;
 const MonoSubsessions = z.object({
@@ -782,6 +787,33 @@ export const METHODS = {
     transport: "app",
     params: z.object({ conversationId: ConversationId, before: z.string(), limit: z.number().int().min(1).max(100).optional() }),
     result: z.looseObject({ turns: z.array(TurnSchema), older: z.boolean() }),
+  }),
+  /**
+   * A scaled-down JPEG of a picture attached to a user message (capability `messageAttachments`). The message is named by the
+   * ids of `conversation.read` or `conversation.older` and the file by its place in the item's `files`; the desktop takes
+   * the path from the message's own stored list, never from the call. Refusals: `not_found` (no such attachment, or the
+   * file is gone or changed), `unsupported_target` (not a picture, or a broken one), `too_large`, `not_selected`, `busy`.
+   */
+  "conversation.attachment": method({
+    class: "read",
+    transport: "app",
+    params: z.object({
+      conversationId: ConversationId,
+      turnId: z.string().min(1).max(256),
+      itemId: z.string().min(1).max(256),
+      index: z.number().int().min(0),
+      /** Longest side in pixels, for a thumbnail. Default and most: 1600. The desktop clamps it to 64 at least. */
+      maxSide: z.number().int().min(1).optional(),
+    }),
+    result: z.looseObject({
+      name: z.string(),
+      mime: z.literal("image/jpeg"),
+      encoding: z.literal("base64"),
+      width: z.number().int().positive(),
+      height: z.number().int().positive(),
+      /** At most 1 MiB before base64. */
+      data: z.string(),
+    }),
   }),
   "conversation.watch": method({
     class: "read",

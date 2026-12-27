@@ -3,6 +3,7 @@
 // built, the real build otherwise), so the pages are told apart by the `zptah-page` meta that only the landing has.
 import { describe, expect, it } from "vitest";
 import { buildCsp, COMPANION_HEADERS } from "../src/middleware/security.ts";
+import { LANDING_WINDOW_ROUTES } from "../src/landing.ts";
 import { call, ORIGIN } from "./helpers.ts";
 
 const HOST = new URL(ORIGIN).host;
@@ -92,6 +93,31 @@ describe("GET /privacy", () => {
       expect(body.includes('<meta name="zptah-page" content="privacy">') || !body.includes(LANDING_META), path).toBe(true);
       expect(res.headers.get("Vary") ?? "").not.toMatch(/\bCookie\b/);
     }
+  });
+});
+
+describe("the window pages of the landing (/product/, /docs/, ...)", () => {
+  const windowOf = async (res: Response) => (await res.text()).match(/<meta name="zptah-window" content="([^"]+)">/)?.[1];
+  it.each([...LANDING_WINDOW_ROUTES])("/%s is the landing page with that window, for everyone, with or without the slash", async (route) => {
+    for (const path of [`/${route}`, `/${route}/`]) {
+      for (const init of [{}, cookie("__Host-mc_session")]) {
+        const res = await call(path, init);
+        expect(res.status, path).toBe(200);
+        expect(res.headers.get("Content-Type") ?? "", path).toContain("text/html");
+        expect(await windowOf(res), path).toBe(route);
+        expect(res.headers.get("Vary") ?? "", path).not.toMatch(/\bCookie\b/);
+      }
+    }
+  });
+
+  it("answers HEAD for a window page without a body", async () => {
+    const res = await call("/docs/", { method: "HEAD" });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("");
+  });
+
+  it("keeps deeper paths under a window route on the SPA", async () => {
+    expect(await kind(await call("/docs/nope/deeper"))).toBe("spa");
   });
 });
 
