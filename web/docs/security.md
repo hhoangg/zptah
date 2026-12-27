@@ -384,12 +384,16 @@ undone and asks nothing at the desktop (gap G11); the passkey ticket now takes t
   and its folder on disk (soul, memory and habit files). There is no way to bring the Mono back from the app.
 - **Same protections as the desktop.** Refused while the Mono is being reset. A Mono at work is stopped, not refused. The Chief is not in the list of
   Monos and cannot be deleted.
+- **The answer waits for the disk.** The call succeeds only once the list without the Mono is saved, and only then are its browser data and log rows
+  removed. When that write fails the device is told the Mono was not deleted, nothing is recorded as a delete, and the Mono is back in the list (its
+  running turn stays stopped and its tabs in Ardia closed).
 - **The user is told.** The desktop shows a "Remote delete" banner naming the device and the Mono, and `mobile-audit.jsonl`
   has the call and, once the Mono is gone, `mono_deleted` with the detail `mono=<id>`.
 - **An error does not prove that the Mono is still there.** The answer to a finished delete can be lost: the desktop took longer than 20 seconds, the
   connection dropped, or the device was revoked just then (the host does not turn a finished delete into an error, but a revoke normally closes the
   connection first). After any error, ask `mono.profile` for that Mono before showing a failure or trying again: it reads the live list and answers
-  `Mono is no longer available` once the Mono is gone. `workspace.list` can still show a deleted Mono for a moment, because its catalog is rebuilt after
+  `Mono is no longer available` once the Mono is gone (already while the list is being saved: if that write then fails the Mono comes back, and the desktop
+  shows the error). `workspace.list` can still show a deleted Mono for a moment, because its catalog is rebuilt after
   the delete. A revoked device can read neither.
 
 ### Mono browser setup
@@ -424,8 +428,9 @@ read and change the browser under these rules, decided on the desktop by compari
 - **Payments** are unchanged: a browser approval card about money is view and Deny only from any device.
   The desktop decides this from the card's typed facts, never from its text (`computer_only` in
   `mono/browser/trust/remote.rs`): a payment or a card number, any step on a banking, payment or government
-  site whatever its category (also a tab takeover and a flow that reaches such a site), and a step the gate
-  could not read on a checkout page. The card is listed with `answerable: false` and a `readOnlyReason`; an
+  site whatever its category (also a tab takeover and a flow that reaches such a site), a step that may lead to
+  an address the gate could not read (a flow's host with a parameter left out, a link or a form), and a step the
+  gate could not read on a checkout page. The card is listed with `answerable: false` and a `readOnlyReason`; an
   Allow is refused with `needs_desktop` and the card stays open on the computer. Limit: an ordinary agent
   tool call (`session.answerApproval`) that happens to spend money is not recognised as a payment.
 - **Passwords and codes**: typing into a password, one-time code or recovery code field stays refused, except a value taken

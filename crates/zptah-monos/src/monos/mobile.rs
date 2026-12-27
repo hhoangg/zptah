@@ -319,16 +319,34 @@ impl Monos {
         cx.spawn(async move |_, _| reset.await.map(|()| Value::Null))
     }
     /// Delete Mono from a paired device, confirmed there with a passkey (the host checks it). It is
-    /// the desktop's own delete, with the same refusal while a reset runs.
-    pub fn mobile_delete(&mut self, id: &str, cx: &mut Context<Self>) -> Result<Value, String> {
-        self.roster.get(id).ok_or("Mono is no longer available")?;
+    /// the desktop's own delete, with the same refusal while a reset runs. The Mono leaves the list
+    /// at once; the task ends when the list is on disk, or with why it is not (the Mono is back
+    /// then).
+    pub fn mobile_delete(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Result<Value, String>> {
+        if self.roster.get(id).is_none() {
+            return gpui::Task::ready(Err("Mono is no longer available".into()));
+        }
         if self.resetting(id) {
-            return Err("This Mono is being reset. Try again in a moment.".into());
+            return gpui::Task::ready(Err(
+                "This Mono is being reset. Try again in a moment.".into()
+            ));
         }
         // `remove_mono` also closes an idle reset dialog for it.
-        self.remove_mono(id, cx);
+        let written = self.remove_mono(id, cx);
         cx.notify();
-        Ok(Value::Null)
+        cx.spawn(async move |_, _| match written.recv().await {
+            Ok(Ok(())) => Ok(Value::Null),
+            Ok(Err(error)) => {
+                eprintln!("Could not save the list without a deleted Mono: {error}");
+                Err("The Mono was not deleted: zptah could not save the change on the computer. Try again.".into())
+            }
+            // The app is closing: nothing says whether the write went through.
+            Err(_) => Err("zptah closed before the delete was saved. Check whether the Mono is still there.".into()),
+        })
     }
 
     /// The name, mascot and colour from the phone, kept as the desktop's
