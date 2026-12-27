@@ -5,7 +5,9 @@ use super::*;
 use monocode_core::mobile::queue::Action;
 
 impl Shell {
-    /// Adds `queue` to the state of a conversation that has messages waiting.
+    /// Adds `queue` to the state of a conversation whose queue is known: `null` when nothing
+    /// waits. It is left out while that is not known (a saved queue still loading, or one of a
+    /// remote session that is not open), so a device keeps what it has.
     pub(super) fn mobile_queue_field(
         &self,
         target: &Target,
@@ -13,21 +15,36 @@ impl Shell {
         cx: &App,
     ) {
         let queue = match target {
-            Target::Session(id) => self
+            Target::Session(id) => match self
                 .sessions
                 .get(id)
                 .map(|view| view.read(cx))
                 .filter(|view| view.mobile_queue_ready())
-                .map(|view| view.mobile_queue()),
+            {
+                Some(view) => Some(view.mobile_queue()),
+                None => (self.mobile_saved_queue_waits(*id) == Some(false))
+                    .then(monocode_core::mobile::queue::Queue::default),
+            },
             Target::Mono(mono) => self
                 .monos
                 .as_ref()
                 .map(|monos| monos.read(cx).mobile_queue(mono, cx)),
             Target::Chief => None,
         };
-        if let Some(queue) = queue.filter(|queue| !queue.items.is_empty()) {
-            fields.insert("queue".into(), json!(queue));
+        if let Some(queue) = queue {
+            let value = if queue.items.is_empty() {
+                Value::Null
+            } else {
+                json!(queue)
+            };
+            fields.insert("queue".into(), value);
         }
+    }
+
+    /// Whether the saved queue of a session holds a message; `None` when it cannot be read.
+    fn mobile_saved_queue_waits(&self, id: i64) -> Option<bool> {
+        let state = locked(&self.store).ok()?.follow_ups(id).ok()?;
+        Some(!state.messages.is_empty())
     }
 
     /// Opens a session that has a saved queue and is not loaded, so a device that reads it
@@ -44,11 +61,9 @@ impl Shell {
         {
             return;
         }
-        let queued = locked(&self.store)
-            .ok()
-            .and_then(|store| store.follow_ups(*id).ok())
-            .is_some_and(|state| !state.messages.is_empty());
-        if queued && let Some(view) = self.ensure_session(*id, cx) {
+        if self.mobile_saved_queue_waits(*id) == Some(true)
+            && let Some(view) = self.ensure_session(*id, cx)
+        {
             view.update(cx, |view, cx| view.mobile_load_queue(cx));
         }
     }

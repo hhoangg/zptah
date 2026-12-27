@@ -1,7 +1,7 @@
 //! `queue` in a conversation's state and the `conversation.waiting*` changes, through the
 //! app's own request routing.
 use super::*;
-use monocode_core::mobile::{DeviceKind, Permission};
+use monocode_core::mobile::{DeviceKind, MobileHost, Permission, WatchStart};
 
 fn web(permission: Permission, projects: Option<Vec<String>>) -> DeviceContext {
     DeviceContext {
@@ -187,4 +187,165 @@ fn a_device_reads_and_changes_a_sessions_queue_without_repeating_or_misapplying(
     assert_eq!(answer, outcome("gone"));
     // An empty queue is left out of the state.
     assert!(read(cx, "read-4").is_null());
+}
+
+/// The first frame a new watch of `conversation` gets.
+fn first_frame(
+    cx: &mut gpui::TestAppContext,
+    window: gpui::WindowHandle<Shell>,
+    host: &MobileHost,
+    conversation: &str,
+) -> Value {
+    let mut frames = host.watch_for_test("watch");
+    let (start, _accepted) =
+        WatchStart::with_receiver(conversation, web(Permission::Control, None));
+    window
+        .update(cx, |shell, _, cx| {
+            shell.mobile.watches.clear();
+            shell.start_mobile_watch(start, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    frames.try_recv().expect("the watch gets a first frame")
+}
+
+#[gpui::test]
+fn a_new_watch_says_nothing_waits_after_the_queue_drained(cx: &mut gpui::TestAppContext) {
+    let (window, id, _) = super::super::tests::window(cx);
+    let dir = std::env::temp_dir().join(format!(
+        "zptah-queue-host-{}",
+        monocode_core::mono::new_id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (host, _events) = MobileHost::open(dir.join("mobile-access.json")).unwrap();
+    let conversation = window
+        .update(cx, |shell, _, cx| {
+            shell.mobile.host = Some(host.clone());
+            shell.sessions[&id].update(cx, |view, cx| view.load(cx));
+            shell.mobile_session_id(id)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, _, cx| {
+            shell.sessions[&id].update(cx, |view, cx| {
+                view.test_pause_queue();
+                view.chief_queue("first".into(), cx).unwrap();
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let frame = first_frame(cx, window, &host, &conversation);
+    assert_eq!(frame["queue"]["items"][0]["text"], "first", "{frame}");
+    let message = frame["queue"]["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    window
+        .update(cx, |shell, _, cx| {
+            shell.mobile.watches.clear();
+            shell.sessions[&id].update(cx, |view, cx| view.test_follow_up_delivered(&message, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let frame = first_frame(cx, window, &host, &conversation);
+    assert_eq!(frame.get("queue"), Some(&Value::Null), "{frame}");
+    drop(host);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn a_read_does_not_say_nothing_waits_while_a_saved_queue_loads(cx: &mut gpui::TestAppContext) {
+    let (window, id, _) = super::super::tests::window(cx);
+    let conversation = window
+        .update(cx, |shell, _, _| shell.mobile_session_id(id))
+        .unwrap();
+    let read = |cx: &mut gpui::TestAppContext, command: &str| {
+        run(
+            cx,
+            window,
+            command,
+            "conversation.read",
+            json!({"conversationId": conversation}),
+            web(Permission::Read, None),
+        )
+        .unwrap()
+    };
+    window
+        .update(cx, |shell, _, cx| {
+            assert!(!shell.sessions[&id].read(cx).mobile_queue_ready());
+            let state = serde_json::from_value(json!({
+                "revision": 1, "paused": true, "messages": [{"id": "saved", "text": "later"}],
+            }))
+            .unwrap();
+            locked(&shell.store)
+                .unwrap()
+                .save_follow_ups(id, &state)
+                .unwrap();
+        })
+        .unwrap();
+    let first = read(cx, "closed-1");
+    assert!(first.get("queue").is_none(), "{first}");
+    assert_eq!(read(cx, "closed-2")["queue"]["items"][0]["text"], "later");
+}
+
+#[gpui::test]
+fn an_edit_that_starts_with_a_mode_command_changes_and_audits_no_mode(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (window, id, _) = super::super::tests::window(cx);
+    let dir = std::env::temp_dir().join(format!("zptah-queue-audit-{}", std::process::id()));
+    let _turn = audit::test_log(&dir);
+    let conversation = window
+        .update(cx, |shell, _, cx| {
+            shell.sessions[&id].update(cx, |view, cx| view.load(cx));
+            shell.mobile_session_id(id)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, _, cx| {
+            shell.sessions[&id].update(cx, |view, cx| {
+                view.test_pause_queue();
+                view.chief_queue("first".into(), cx).unwrap();
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let queue = run(
+        cx,
+        window,
+        "m-read",
+        "conversation.read",
+        json!({"conversationId": conversation}),
+        web(Permission::Read, None),
+    )
+    .unwrap()["queue"]
+        .clone();
+    for (command, text) in [("m-1", "/operator hi"), ("m-2", "/orchestrator hi")] {
+        let answer = run(
+            cx,
+            window,
+            command,
+            "conversation.waitingEdit",
+            json!({"conversationId": conversation, "messageId": queue["items"][0]["id"],
+                "version": queue["items"][0]["version"], "text": text}),
+            web(Permission::Control, None),
+        )
+        .unwrap();
+        let expected = if command == "m-1" { "done" } else { "changed" };
+        assert_eq!(answer["outcome"], expected, "{text}");
+    }
+    window
+        .update(cx, |shell, _, cx| {
+            let settings = &shell.sessions[&id].read(cx).settings;
+            assert!(!settings.operator && !settings.orchestrator);
+        })
+        .unwrap();
+    let lines = audit::read_recent(&dir, 100);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        lines.iter().all(|line| line["method"] != "commands.run"),
+        "{lines:?}"
+    );
 }

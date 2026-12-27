@@ -3857,6 +3857,23 @@ impl MobileHost {
         inner.config.web_enabled = web_enabled;
     }
 
+    /// Registers a watch with no link; the receiver gets the frames pushed to it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn watch_for_test(&self, id: &str) -> tokio::sync::mpsc::Receiver<Value> {
+        let (sink, frames) = tokio::sync::mpsc::channel(16);
+        let watcher = Watcher {
+            peer: "web".into(),
+            via: DeviceKind::Web,
+            sink,
+        };
+        self.inner
+            .lock()
+            .unwrap()
+            .watches
+            .insert(id.into(), watcher);
+        frames
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn add_device_for_test(&self, device: Device) {
         let mut inner = self.inner.lock().unwrap();

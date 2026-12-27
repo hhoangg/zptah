@@ -134,7 +134,10 @@ export const QueuedMessageSchema = z.looseObject({
 });
 export type QueuedMessage = z.infer<typeof QueuedMessageSchema>;
 
-/** `queue` of `conversation.read` and watch frames: absent from a read, `null` in a frame, when nothing waits. */
+/**
+ * `queue` of `conversation.read` and watch frames: `null` when nothing waits. Absent means unchanged or
+ * not known yet (a saved queue still loading), so keep what you have.
+ */
 export const MessageQueueSchema = z.looseObject({ paused: z.boolean(), items: z.array(QueuedMessageSchema) });
 export type MessageQueue = z.infer<typeof MessageQueueSchema>;
 
@@ -165,7 +168,7 @@ export const WatchFrameSchema = z.looseObject({
   turns: z.array(TurnSchema),
   patches: z.array(WatchPatchSchema).optional(),
   ...CloudApprovalFields,
-  /** Sent on change only; `null` once the queue is empty. */
+  /** Sent on change only, and in the first frame once known; `null` when nothing waits. */
   queue: MessageQueueSchema.nullable().optional(),
   /** The Chief conversation only: sent on the first frame and when it changes. */
   chief: ChiefExtraSchema.optional(),

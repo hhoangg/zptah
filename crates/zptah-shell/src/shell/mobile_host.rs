@@ -2828,7 +2828,7 @@ impl Shell {
         };
         if matches!(
             request.method.as_str(),
-            "session.start" | "conversation.send" | "conversation.waitingEdit"
+            "session.start" | "conversation.send"
         ) && let Err(error) = self.mobile_guard_prefixed_mode(&request)
         {
             return finish(self, request, Err(error));

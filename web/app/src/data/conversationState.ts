@@ -32,7 +32,7 @@ export interface ConversationState {
   approvals: Approval[];
   /** The Chief conversation's proposals (`chief` of a read or frame); undefined for every other conversation. */
   chief: ChiefExtra | undefined;
-  /** The messages waiting to be sent (`queue` of a read or frame); null when none wait or the desktop sends none. */
+  /** The messages waiting to be sent (`queue` of a read or frame); null when none wait or none were sent. */
   queue: MessageQueue | null;
   /**
    * Counts the times the desktop itself sent the `approvals` field (a frame that carried it, or a read). A card
@@ -156,7 +156,8 @@ export function withRead(
     cloud: result.cloud === undefined ? state.cloud : (result.cloud ?? undefined),
     approvals: result.approvals ?? NO_APPROVALS,
     chief: result.chief ?? state.chief,
-    queue: result.queue ?? null,
+    // `null`: nothing waits. Left out: the desktop does not know yet (or sends no queue).
+    queue: result.queue === undefined ? state.queue : result.queue,
     approvalsSeq: state.approvalsSeq + 1,
     cachedOnly: false,
   });

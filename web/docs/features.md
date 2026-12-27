@@ -293,7 +293,7 @@ Permission: R = read-only device allowed; C = control device only; T = class `te
 |---|---|---|---|---|---|
 | `conversation.read` | F-32, fallback poll | read | R | MVP | |
 | `conversation.older` | F-32 | read | R | MVP | |
-| `conversation.waitingEdit`, `conversation.waitingRemove`, `conversation.waitingSend` | waiting messages | control | C | P1 | Needs capability `messageQueue`. `conversation.read` and watch frames carry `queue: {paused, items}` while messages wait (read permission); see "Waiting messages" below. `{conversationId, messageId, version}`, plus `text` for an edit; answers `{sessionId, outcome}`. |
+| `conversation.waitingEdit`, `conversation.waitingRemove`, `conversation.waitingSend` | waiting messages | control | C | P1 | Needs capability `messageQueue`. `conversation.read` and watch frames carry `queue: {paused, items}` while messages wait and `null` when none do (read permission); see "Waiting messages" below. `{conversationId, messageId, version}`, plus `text` for an edit; answers `{sessionId, outcome}`. |
 | `models.list` | F-51, F-52, F-56, F-57 | read | R | MVP | Reply must drop `full-access` from `runtimeModes` for every remote device. |
 | `accounts.usage` | F-54 | read (cached usage); `refresh` is control | R without `refresh`, C with `refresh` | P1 | |
 | `session.configure` | F-51..F-53 | mutate | C | MVP | Rejects `runtimeMode: "full-access"` from every remote device, except on a Mono's chat from a Control web device with `confirmFullAccess` and a passkey ticket. |
@@ -449,6 +449,10 @@ are the desktop's own queue: a session offers Edit and Remove, and Send now when
 offers Send now (Retry) and Remove (Discard) only on a failed message, and its own app messages show only once
 they failed. The Chief has no queue. A remote (Host or cloud) session offers no Send now, and shows its queue once
 it is open on the desktop.
+
+`queue` is `null` in a read and in a frame (the first frame of a watch included) when nothing waits. It is left out
+while the desktop does not know yet (a saved queue still loading, or a remote session that is not open), and a
+client then keeps the queue it has.
 
 `id` is stable and `version` changes with the text, the mode or the files. A change names both, so it never lands
 on another message or on words the device has not seen. A message the provider has is `alreadySent`. A repeated
