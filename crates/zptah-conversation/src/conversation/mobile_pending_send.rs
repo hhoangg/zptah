@@ -107,6 +107,12 @@ impl Conversation {
         live_token(id).is_some()
     }
 
+    /// The wake-send of session `id` that did not go out yet, also when it waited too long to
+    /// still count as pending.
+    pub fn wake_send_token(id: i64) -> Option<u64> {
+        PENDING.with(|pending| pending.borrow().get(&id).map(|(_, token)| *token))
+    }
+
     /// Forgets every flag, for tests that share the thread.
     #[cfg(any(test, feature = "test-support"))]
     pub fn reset_wake_sends() {

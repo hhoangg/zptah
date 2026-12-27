@@ -26,6 +26,9 @@ const MESSAGES: Readonly<Record<string, string>> = {
   reauth_failed: "That code is not right.",
   repository_changed: "The repository changed on your desktop. Check the Git status and try again.",
   commit_already_made: "That commit was already made. Check the Git status on your desktop.",
+  in_progress: "Your desktop is still working on this. Try again in a moment.",
+  // Not a desktop code: the `unsent` field of the conversation (a wake that failed after the send was accepted).
+  wake_failed: "The cloud instance did not wake up, so this message was not sent.",
   nothing_to_retry: "There is nothing to send again.",
 };
 

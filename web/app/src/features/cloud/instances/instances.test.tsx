@@ -128,6 +128,12 @@ describe("instance rows", () => {
     expect(row.getByTestId("stop-report")).toHaveTextContent(text);
   });
 
+  it("says when a stop failed after it was answered", async () => {
+    override([{ displayName: "Refused", state: "available", stopError: "The backend refused" }]);
+    mount();
+    expect((await rowOf("Refused")).getByTestId("stop-error")).toHaveTextContent("The stop failed: The backend refused");
+  });
+
   it.each([
     ["unknown", "Not connected"],
     ["unavailable", "Unavailable"],

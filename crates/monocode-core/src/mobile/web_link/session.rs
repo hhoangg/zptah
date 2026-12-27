@@ -185,6 +185,18 @@ pub struct SessionTable {
     directory: Directory,
     sessions: HashMap<SessionKey, Session>,
     rekey_after_messages: u64,
+    denied_request: DeniedRequest,
+}
+
+/// The permission a device (by row id) asked for and the user denied.
+pub type DeniedRequest = Box<dyn Fn(&str) -> Option<policy::Permission> + Send>;
+
+/// Adds to a confirmed `state` message that the user denied the device's request for
+/// `permission`, so it stops waiting for an answer.
+pub(super) fn note_denied(state: &mut Value, permission: Option<policy::Permission>) {
+    if let Some(permission) = permission {
+        state["requestDenied"] = json!(super::desktop_api::permission_name(permission));
+    }
 }
 
 /// Cleans the untrusted name of a device for display: control characters, bidi
@@ -281,7 +293,14 @@ impl SessionTable {
             directory,
             sessions: HashMap::new(),
             rekey_after_messages: REKEY_AFTER_MESSAGES,
+            denied_request: Box::new(|_| None),
         }
+    }
+
+    /// Where the first `state` message of a session reads a denied request.
+    pub fn with_denied_requests(mut self, denied: DeniedRequest) -> Self {
+        self.denied_request = denied;
+        self
     }
 
     /// Lowers the message-count rekey threshold so tests need not send 65,536
@@ -527,17 +546,21 @@ impl SessionTable {
         };
         let desktop = json!({ "name": self.desktop_name, "version": self.desktop_version });
         match mode {
-            Mode::Ready(device) => json!({
-                "type": "state",
-                "state": "confirmed",
-                "permission": match device.permission {
-                    policy::Permission::Read => "read",
-                    policy::Permission::Control => "control",
-                },
-                "proto": PROTO,
-                "capabilities": capabilities,
-                "desktop": desktop,
-            }),
+            Mode::Ready(device) => {
+                let mut state = json!({
+                    "type": "state",
+                    "state": "confirmed",
+                    "permission": match device.permission {
+                        policy::Permission::Read => "read",
+                        policy::Permission::Control => "control",
+                    },
+                    "proto": PROTO,
+                    "capabilities": capabilities,
+                    "desktop": desktop,
+                });
+                note_denied(&mut state, (self.denied_request)(&device.id));
+                state
+            }
             Mode::Pending { .. } => json!({
                 "type": "state",
                 "state": "pending",

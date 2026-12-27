@@ -1142,7 +1142,7 @@ export class MockWorld {
     return this.resume(sessionId);
   }
 
-  stop(target: { sessionId: string } | { kind: "codespace" | "sandbox"; instance: string }): { stopped: boolean; warning?: string } {
+  stop(target: { sessionId: string } | { kind: "codespace" | "sandbox"; instance: string }): { stopped: boolean; state: string; warning?: string } {
     const instanceName = "sessionId" in target ? this.session(target.sessionId).target.instance : target.instance;
     const instance = instanceName ? this.instances.get(instanceName) : undefined;
     if (!instance) throw new FixtureError("Unknown cloud instance");
@@ -1157,7 +1157,7 @@ export class MockWorld {
       s.script = [() => this.#finishStop(s, instance)];
       this.#notify(s);
     }
-    return { stopped: true, ...(busy.length ? { warning: `Interrupted ${busy.length} busy session(s)` } : {}) };
+    return { stopped: true, state: "stopping", ...(busy.length ? { warning: `Interrupted ${busy.length} busy session(s)` } : {}) };
   }
 
   #finishStop(s: SessionRecord, instance: CloudInstanceRecord): void {

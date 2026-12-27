@@ -69,6 +69,12 @@ export function InstanceRow({ desktopId, instance, readOnly, pending = false, wa
 
       {instance.costEstimatePerHour !== undefined ? <p className="text-small text-muted-text">Cost: {costLabel(instance.costEstimatePerHour)}</p> : null}
 
+      {instance.stopError ? (
+        <p role="alert" data-testid="stop-error" className="text-small wrap-anywhere text-deletions">
+          The stop failed: {safeMessage(instance.stopError, "The desktop could not stop it.")}
+        </p>
+      ) : null}
+
       {instance.stopReport ? (
         <p role="status" data-testid="stop-report" data-report={instance.stopReport} className="flex items-center gap-2 text-small text-content">
           <Icon name={instance.stopReport === "stopping" ? "spinner" : "alert"} size={16} className="shrink-0" />

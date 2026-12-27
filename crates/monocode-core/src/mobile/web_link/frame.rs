@@ -483,13 +483,14 @@ impl CloseCode {
 }
 
 /// The desktop `code` values (the same names as `mobile::policy::Code`).
-pub const DESKTOP_ERROR_CODES: [&str; 22] = [
+pub const DESKTOP_ERROR_CODES: [&str; 23] = [
     "auto_stopping",
     "busy",
     "commit_already_made",
     "disabled",
     "forbidden",
     "fresh_required",
+    "in_progress",
     "instance_busy",
     "needs_desktop",
     "not_found",

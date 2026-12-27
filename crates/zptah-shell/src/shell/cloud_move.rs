@@ -9,6 +9,7 @@
 //! * After the flip the cloud refresh marks the session as Cloud, the transcript gets its
 //!   divider, and the open conversation reloads its settings from the store (the flip wrote a
 //!   handoff and reset the model there).
+use super::mobile_host::outcomes::TO_CLOUD;
 use super::*;
 use crate::cloud_move_dialog::{Event, MoveDialog, TargetChoice};
 use crate::conversation::MoveOffer;
@@ -74,6 +75,8 @@ pub(super) struct MoveRun {
     /// A cancel that arrived before the engine had a record to cancel (`begin_move` still
     /// running): carried out when the worker ends.
     pending_cancel: Option<CancelChoice>,
+    /// The user (or an agent) cancelled it and the rollback is not done.
+    pub(super) cancelling: bool,
     /// Set by the worker thread when it ends; the quit handler waits on it.
     ended: Arc<AtomicBool>,
     /// An agent started it through the app API (`sessions.moveToCloud`); a refusal of
@@ -101,6 +104,7 @@ impl MoveRun {
             cancel: Arc::new(AtomicBool::new(false)),
             busy: Arc::new(AtomicBool::new(false)),
             pending_cancel: None,
+            cancelling: false,
             ended: Arc::new(AtomicBool::new(true)),
             by_api: false,
         }
@@ -153,6 +157,7 @@ impl Shell {
 
     /// Tells every open conversation what it offers, and the divider of a moved session.
     pub(super) fn sync_cloud_moves(&mut self, cx: &mut Context<Self>) {
+        self.mobile_move_changed(cx);
         let ids: Vec<i64> = self.sessions.keys().copied().collect();
         for id in ids {
             let offer = self.move_offer(id);
@@ -510,6 +515,7 @@ impl Shell {
             return;
         }
         run.running = true;
+        run.cancelling = false;
         run.cancel = Arc::new(AtomicBool::new(false));
         run.busy.store(busy_now, Ordering::Relaxed);
         run.ended = Arc::new(AtomicBool::new(false));
@@ -621,12 +627,14 @@ impl Shell {
             MoveEvent::Done(outcome) => self.finish_cloud_move(id, outcome, cx),
             MoveEvent::Cancelled(report) => {
                 self.cloud_moves.remove(&id);
+                self.note_move_end(id, TO_CLOUD, "cancelled", None, cx);
                 if let Some(dialog) = dialog {
                     dialog.update(cx, |dialog, cx| dialog.cancelled(report, cx));
                 }
                 self.sync_cloud_moves(cx);
             }
         }
+        self.mobile_move_changed(cx);
         self.invalidate_chrome(cx);
     }
 
@@ -675,6 +683,7 @@ impl Shell {
             if never_began {
                 // `begin_move` did not record anything: there is nothing to roll back.
                 self.cloud_moves.remove(&id);
+                self.note_move_end(id, TO_CLOUD, "cancelled", None, cx);
                 if let Some(dialog) = self.dialog_for(id) {
                     dialog.update(cx, |dialog, cx| {
                         dialog.cancelled(CancelReport::default(), cx)
@@ -697,14 +706,22 @@ impl Shell {
                 self.api_move_errors.insert(id, error.clone());
             }
             self.cloud_moves.remove(&id);
+            self.note_move_end(id, TO_CLOUD, "failed", Some(&error), cx);
             if let Some(dialog) = dialog {
                 dialog.update(cx, |dialog, cx| dialog.refuse(error, cx));
             }
             self.sync_cloud_moves(cx);
         } else if cancelling && error == MOVE_ABORTED {
             // The user's cancel stopped the run; the rollback reports for itself.
-        } else if let Some(dialog) = dialog {
-            // The record is kept: the move can be resumed.
+        } else {
+            // The record is kept: the move can be resumed, and no cancel is on any more.
+            if let Some(run) = self.cloud_moves.get_mut(&id) {
+                run.cancelling = false;
+            }
+            self.mobile_move_changed(cx);
+            let Some(dialog) = dialog else {
+                return;
+            };
             let error = if error == MOVE_ABORTED {
                 "The move was stopped. Resume it or cancel it.".to_owned()
             } else {
@@ -718,6 +735,7 @@ impl Shell {
     fn finish_cloud_move(&mut self, id: i64, _outcome: MoveOutcome, cx: &mut Context<Self>) {
         self.cloud_moves.remove(&id);
         self.move_labels.remove(&id);
+        self.note_move_end(id, TO_CLOUD, "done", None, cx);
         // The conversation keeps its settings in memory; the flip wrote new ones.
         self.flip_happened(id, cx);
         if let Some(dialog) = self.dialog_for(id) {
@@ -738,15 +756,18 @@ impl Shell {
             return;
         };
         let choice = CancelChoice { delete_workspace };
+        run.cancelling = true;
         if run.running {
             // The engine watches this flag; the run stops at its next check.
             run.cancel.store(true, Ordering::Relaxed);
             if run.record.is_none() {
                 // `begin_move` has not saved anything yet: cancel when it has.
                 run.pending_cancel = Some(choice);
+                self.mobile_move_changed(cx);
                 return;
             }
         }
+        self.mobile_move_changed(cx);
         self.run_engine_cancel(id, choice, cx);
     }
 
@@ -779,6 +800,7 @@ impl Shell {
             Ok(report) if report.warnings.iter().any(|w| w == MOVE_STOPPING) => {}
             Ok(report) => {
                 self.cloud_moves.remove(&id);
+                self.note_move_end(id, TO_CLOUD, "cancelled", None, cx);
                 if let Some(dialog) = dialog {
                     dialog.update(cx, |dialog, cx| dialog.cancelled(report, cx));
                 }
@@ -794,6 +816,7 @@ impl Shell {
                 }
                 // No record and no worker: there is nothing to cancel.
                 self.cloud_moves.remove(&id);
+                self.note_move_end(id, TO_CLOUD, "cancelled", None, cx);
                 if let Some(dialog) = dialog {
                     dialog.update(cx, |dialog, cx| {
                         dialog.cancelled(CancelReport::default(), cx)
@@ -803,6 +826,10 @@ impl Shell {
             }
             Err(error) => {
                 // The move is still there: show why and leave Rolling.
+                if let Some(run) = self.cloud_moves.get_mut(&id) {
+                    run.cancelling = false;
+                }
+                self.mobile_move_changed(cx);
                 if let Some(dialog) = dialog {
                     dialog.update(cx, |dialog, cx| dialog.fail(error, cx));
                 }
@@ -821,6 +848,7 @@ impl Shell {
         }
         self.move_labels.remove(&id);
         self.api_move_errors.remove(&id);
+        self.forget_move_end(id);
         if self.move_dialog.as_ref().is_some_and(|o| o.session == id) {
             self.move_dialog = None;
         }
@@ -1646,6 +1674,30 @@ mod tests {
             .update(cx, |shell, _, cx| {
                 assert!(matches!(view.read(cx).stage(), Stage::Cancelled(_)));
                 assert!(shell.cloud_moves.is_empty());
+            })
+            .unwrap();
+    }
+
+    /// The engine said that the run stops by itself, but the run ended with another error: no
+    /// cancel is on any more, and none is carried into a retry.
+    #[gpui::test]
+    fn a_run_that_fails_while_it_was_to_stop_is_not_cancelling_any_more(cx: &mut TestAppContext) {
+        let (window, session, _) = setup(cx, Script::Succeed);
+        window
+            .update(cx, |shell, w, cx| {
+                let mut run = MoveRun::new(Some(record(session)));
+                (run.running, run.cancelling) = (true, true);
+                shell.cloud_moves.insert(session, run);
+                assert_eq!(
+                    shell.mobile_move_report(session).unwrap()["state"],
+                    "cancelling"
+                );
+                let failed = Report::Finished(Err("The push failed".into()));
+                shell.apply_move_report(session, failed, w, cx);
+                assert_ne!(
+                    shell.mobile_move_report(session).unwrap()["state"],
+                    "cancelling"
+                );
             })
             .unwrap();
     }

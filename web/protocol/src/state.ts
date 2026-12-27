@@ -60,6 +60,8 @@ export const StateMessageSchema = z.looseObject({
   /** Free-form on purpose: a newer desktop may advertise names this client does not know. */
   capabilities: z.array(z.string()).optional(),
   desktop: z.looseObject({ name: z.string(), version: z.string() }).optional(),
+  /** The permission this device asked for and the user denied. Gone once it asks again or its access changes. */
+  requestDenied: PermissionSchema.optional(),
 });
 export type StateMessage = z.infer<typeof StateMessageSchema>;
 

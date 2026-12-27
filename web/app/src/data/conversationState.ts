@@ -69,7 +69,7 @@ export function countUserItems(turns: Turn[]): number {
 }
 
 /** Error codes that leave it unknown whether the desktop got the message (the reply may have been lost). */
-const AMBIGUOUS_ERRORS = new Set(["timeout", "session_ended"]);
+const AMBIGUOUS_ERRORS = new Set(["timeout", "session_ended", "in_progress"]);
 
 function userTexts(turns: Turn[]): string[] {
   const texts: string[] = [];
@@ -81,7 +81,7 @@ function userTexts(turns: Turn[]): string[] {
  * Drops optimistic turns whose message the transcript now holds.
  * - `sending` and `sent`: confirmed once the transcript holds more user items than their baseline.
  * - `not_sent`: never dropped by a later message. Only when the failure was ambiguous (`timeout`,
- *   `session_ended`) and a user item after its baseline carries the same text (each transcript item
+ *   `session_ended`, `in_progress`) and a user item after its baseline carries the same text (each transcript item
  *   confirms one turn). A `not_sent` turn with an error that proves non-delivery (`not_ready`, `busy`, a
  *   desktop error code) stays until the user retries it (and it succeeds) or dismisses it.
  */

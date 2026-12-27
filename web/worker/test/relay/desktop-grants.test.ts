@@ -70,6 +70,24 @@ describe("POST /api/desktop/grants/:deviceId/state", () => {
     expect(await grantRow(desktop.desktopId, device.deviceId)).toMatchObject({ permission: "control", requested_permission: null });
   });
 
+  it("ends a request the user denied and keeps the permission; a request for another permission stays", async () => {
+    const { roomEnv, mine, desktop, device } = await setup();
+    const path = `/api/desktops/${desktop.desktopId}/grants/${device.deviceId}`;
+    await reportState(desktop.token, device.deviceId, { state: "confirmed", permission: "read" }, roomEnv);
+    await authedCall(mine.session, path, json({ requestedPermission: "control" }, "PUT"), roomEnv);
+    await reportState(desktop.token, device.deviceId, { state: "confirmed", permission: "read" }, roomEnv);
+    expect((await grantRow(desktop.desktopId, device.deviceId))?.requested_permission).toBe("control");
+    const denied = await reportState(desktop.token, device.deviceId, { state: "confirmed", permission: "read", deniedPermission: "control" }, roomEnv);
+    expect(denied.status).toBe(200);
+    // The echo tells the desktop that a request it lists from now on is a new one.
+    expect(await denied.json()).toEqual({ ok: true, deniedPermission: "control" });
+    expect(await grantRow(desktop.desktopId, device.deviceId)).toMatchObject({ state: "confirmed", permission: "read", requested_permission: null });
+    // Asked again, the same report ends only what was denied.
+    await authedCall(mine.session, path, json({ requestedPermission: "control" }, "PUT"), roomEnv);
+    await reportState(desktop.token, device.deviceId, { state: "confirmed", permission: "read", deniedPermission: "read" }, roomEnv);
+    expect((await grantRow(desktop.desktopId, device.deviceId))?.requested_permission).toBe("control");
+  });
+
   it("walks pending to confirmed to pending (permission and confirmed_at cleared) to confirmed to revoked, with audit events by the desktop", async () => {
     const { room, roomEnv, mine, desktop, device } = await setup();
     await reportState(desktop.token, device.deviceId, { state: "confirmed", permission: "control" }, roomEnv);

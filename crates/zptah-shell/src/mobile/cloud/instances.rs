@@ -106,6 +106,7 @@ pub(super) fn list(
                     let mut reply = assemble(all, &loads, now, &mut |id| {
                         this.mobile_session_use(id, &device, cx)
                     });
+                    this.mobile_add_stop_errors(&mut reply);
                     if loading {
                         reply["loading"] = json!(true);
                     }

@@ -1042,7 +1042,11 @@ impl CloudApi {
         let Some(cloud) = session.project.cloud() else {
             return Ok(());
         };
-        self.provider(cloud.kind)?.wake(&session)?;
+        // A wake changes the state every loaded overview shows, also one that fails half way.
+        self.cloud.forget_workspace_views();
+        let woken = self.provider(cloud.kind)?.wake(&session);
+        self.cloud.forget_workspace_views();
+        woken?;
         // zptah brought the instance back: it is no longer "stopped by the user".
         self.cloud.note_user_stopped(&cloud, false);
         Ok(())

@@ -1253,6 +1253,11 @@ impl Conversation {
         self.remote_state.online = online;
         self.remote_state.was_online |= online;
     }
+    /// Test support: the reload after a wake left no error (and did not finish either).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn clear_connection_error_for_test(&mut self) {
+        self.remote_state.error = None;
+    }
     /// Whether the app has a live connection to this session's workspace, for the connection
     /// strip of the Files and Changes panels. Reads cached view state only; it never wakes or
     /// reconnects (the strip's Connect action is `reconnect_cloud`, a user action).

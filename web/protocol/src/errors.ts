@@ -37,6 +37,8 @@ export const DESKTOP_ERROR_CODES = [
   "repository_changed",
   /** `project.gitAction`: the commit was made by an earlier try and cannot be resumed from here. */
   "commit_already_made",
+  /** The same command id is still running: ask again with that id to get its answer. */
+  "in_progress",
 ] as const;
 export type DesktopErrorCode = (typeof DESKTOP_ERROR_CODES)[number];
 export const DesktopErrorCodeSchema = z.enum(DESKTOP_ERROR_CODES);

@@ -134,6 +134,7 @@ pub(crate) fn still_connected(shell: &Shell, id: i64, cx: &gpui::App) -> Result<
 pub(crate) fn start_wake_send(
     shell: &mut Shell,
     device: &DeviceContext,
+    command: &str,
     id: i64,
     cx: &mut Context<Shell>,
 ) -> Result<(), Failure> {
@@ -147,7 +148,11 @@ pub(crate) fn start_wake_send(
             return Err(failure);
         }
     };
-    if let Err(failure) = lifecycle::start_wake(shell, id, slot, Wake::Send, cx) {
+    let wake = Wake::Send {
+        device: device.id.clone(),
+        command: command.to_owned(),
+    };
+    if let Err(failure) = lifecycle::start_wake(shell, id, slot, wake, cx) {
         crate::conversation::Conversation::end_wake_send(id);
         return Err(failure);
     }

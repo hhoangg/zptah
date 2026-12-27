@@ -476,20 +476,27 @@ pub fn desktop_grants(base: &str, token: &str) -> Result<(Vec<ServerGrant>, Vec<
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reported {
     Accepted,
+    /// Accepted, and the server says that it dropped the denied request.
+    Dropped,
     /// 404 (the server has no such grant) or 409 (it revoked it): the grant
     /// is gone on the server and the desktop must not keep a row for it.
     Gone,
 }
 
-/// `POST /api/desktop/grants/:deviceId/state`: what the desktop applied.
+/// `POST /api/desktop/grants/:deviceId/state`: what the desktop applied. `denied` is the
+/// permission the device asked for and the user denied: the server drops that request.
 pub fn report_grant_state(
     base: &str,
     token: &str,
     device_id: &str,
     state: &str,
     permission: Option<Permission>,
+    denied: Option<Permission>,
 ) -> Result<Reported, String> {
     let mut body = json!({"state": state});
+    if let Some(denied) = denied {
+        body["deniedPermission"] = json!(permission_name(denied));
+    }
     if let Some(permission) = permission {
         body["permission"] = json!(permission_name(permission));
     }
@@ -498,7 +505,13 @@ pub fn report_grant_state(
     if matches!(answer.status, 404 | 409) {
         return Ok(Reported::Gone);
     }
-    ok_body(answer).map(|_| Reported::Accepted)
+    let body = ok_body(answer)?;
+    let dropped = denied.is_some_and(|p| body["deniedPermission"] == permission_name(p));
+    Ok(if dropped {
+        Reported::Dropped
+    } else {
+        Reported::Accepted
+    })
 }
 
 /// What `DELETE /api/desktop/me` achieved.

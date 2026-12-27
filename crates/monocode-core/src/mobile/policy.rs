@@ -284,6 +284,7 @@ codes! {
     ReauthFailed => "reauth_failed",
     RepositoryChanged => "repository_changed",
     CommitAlreadyMade => "commit_already_made",
+    InProgress => "in_progress",
 }
 
 impl Code {
@@ -311,6 +312,8 @@ impl Code {
             Code::AutoStopping => "The cloud instance is stopping on its own",
             Code::InstanceBusy => "The cloud instance is busy with another operation",
             Code::NotPending => "Approval is no longer pending",
+            // Clients without the code compare how this one begins: keep the text.
+            Code::InProgress => "Desktop is still working on this; try again",
             Code::NeedsDesktop => "Answer this request on the desktop",
             Code::WakeRequired => "Sending wakes the stopped cloud instance; confirm to continue",
             Code::FreshRequired => "Confirm with your passkey again",

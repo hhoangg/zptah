@@ -9,11 +9,13 @@
 //! operation ends, whatever its outcome. `cloud.stop` saves money and is not
 //! rate limited. Nothing here deletes or creates an instance.
 use super::view::{AutoStop, Extras};
+use crate::conversation::Conversation;
 use crate::shell::Shell;
-use gpui::{App, Context, Window};
-use monocode_core::cloud_sessions::CloudRef;
+use gpui::{App, Context, Task, Window};
 use monocode_core::cloud_sessions::workspaces::WorkspaceTarget;
+use monocode_core::cloud_sessions::{CloudRef, CloudState};
 use monocode_core::mobile::cloud_policy::{self, WakeSlot};
+use monocode_core::mobile::host::REPLY_WAIT;
 use monocode_core::mobile::policy::{self, Code, Failure};
 use monocode_core::mobile::{DeviceContext, DeviceKind};
 use monocode_core::mono::cloud_api::CloudApi;
@@ -30,16 +32,25 @@ pub(crate) enum Archive {
 }
 
 /// Which wake a worker follows.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum Wake {
-    /// A send: the message waits in the deferral, the pending flag guards it.
-    Send,
+    /// A send: the message waits in the deferral, the pending flag guards it. `device` sent it
+    /// under `command` and hears when it is dropped.
+    Send { device: String, command: String },
     /// `cloud.resume`: only the instance is brought back.
     Resume,
 }
 
 /// How often a wake or a start is looked at.
 const POLL: Duration = Duration::from_secs(2);
+
+/// How long the message of a wake may still wait for the reload once the instance is back: a
+/// reload that fails by then left it behind.
+const RELOAD_WAIT: Duration = Duration::from_secs(2 * 60);
+
+/// How long `cloud.stop` waits for the stop before it answers that the instance is still
+/// stopping: well inside the time the host waits for the app.
+const STOP_WAIT: Duration = Duration::from_secs(REPLY_WAIT.as_secs() / 2);
 
 /// Why an operation on an instance is refused while the desktop works on it.
 fn busy_failure(shell: &Shell, cloud: &CloudRef) -> Option<Failure> {
@@ -67,7 +78,8 @@ fn safe_error(error: &str) -> Failure {
 
 /// Starts the wake of session `id` on the UI thread's executor and follows it
 /// until it ends, then releases `slot`. A wake that ends without a connection
-/// also drops the send it carried (see `Conversation::drop_deferred_sends`).
+/// also drops the send it carried (see `Conversation::drop_deferred_sends`), and so does one
+/// whose message did not go out within [`RELOAD_WAIT`] after it.
 /// Nothing waits for it.
 pub(super) fn start_wake(
     shell: &mut Shell,
@@ -80,17 +92,28 @@ pub(super) fn start_wake(
         cloud_policy::release_wake(&slot);
         return Err(Code::UnsupportedTarget.failure());
     };
+    // The message this wake carries. Another one of the session is never touched.
+    let token = match kind {
+        Wake::Send { .. } => Conversation::wake_send_token(id),
+        Wake::Resume => None,
+    };
+    let held = move || token.is_some() && Conversation::wake_send_token(id) == token;
+    if let Some(cloud) = shell.mobile_cloud_ref_of(id) {
+        shell.mobile_forget_stop_error(&cloud);
+    }
     let store = shell.mobile_database();
     cx.spawn(async move |this, cx| {
         let started = match kind {
-            Wake::Send => crate::cloud_wake::wake_for_send(store, id, view, cx).await,
+            Wake::Send { .. } => crate::cloud_wake::wake_for_send(store, id, view, cx).await,
             Wake::Resume => view.update(cx, |view, cx| view.reconnect_cloud(cx)),
         };
         let mut failed = !started;
         if started {
             let mut ended = false;
-            let polls = cloud_policy::WAKE_SLOT_TIMEOUT.as_secs() / POLL.as_secs();
-            for _ in 0..polls {
+            // Over before the pending flag of the message runs out, so no other send takes
+            // its place unnoticed.
+            let wait = cloud_policy::WAKE_SLOT_TIMEOUT - RELOAD_WAIT * 2;
+            for _ in 0..wait.as_secs() / POLL.as_secs() {
                 cx.background_executor().timer(POLL).await;
                 match this.update(cx, |this, cx| this.mobile_wake_progress(id, cx)) {
                     Ok((true, _)) => {}
@@ -110,12 +133,24 @@ pub(super) fn start_wake(
             failed |= !ended;
         }
         cloud_policy::release_wake(&slot);
+        // The instance is back; the message goes out with the reload that follows.
+        if !failed && held() {
+            for _ in 0..RELOAD_WAIT.as_secs() / POLL.as_secs() {
+                cx.background_executor().timer(POLL).await;
+                let gave_up = this.update(cx, |this, cx| this.mobile_wake_progress(id, cx).1);
+                if !held() || gave_up.unwrap_or(true) {
+                    break;
+                }
+            }
+        }
         let _ = this.update(cx, |this, cx| {
-            if failed && kind == Wake::Send {
+            // Still pending: the message never went out, and now it never will.
+            if let (true, Wake::Send { device, command }) = (held(), &kind) {
+                this.mobile_note_unsent(id, device, command, cx);
                 if let Some(view) = this.mobile_open_cloud_session(id, cx) {
                     view.update(cx, |view, _| view.drop_deferred_sends());
                 }
-                crate::conversation::Conversation::end_wake_send(id);
+                Conversation::end_wake_send(id);
             }
             cx.notify();
         });
@@ -127,13 +162,16 @@ pub(super) fn start_wake(
 /// `cloud.stop {sessionId}` or `{kind, instance}`: asks the instance to stop
 /// the way the app API does (`CloudApi::stop_instance`). The instance is
 /// checked against what the app knows (a session's, or one in the cached
-/// listing), the request is answered at once with the sessions that work on it
-/// and a `warning` naming those that are busy, and the stop runs on a worker
-/// (it can take a `gh` call per project, longer than a request may wait).
-/// `stopped` means requested; progress is the `stopReport` of
-/// `cloud.instances`, and a stop that fails afterwards is shown to the desktop
-/// user. Allowed on a `kept` instance. Refused with `instance_busy` while the
-/// desktop archives or converts on it, `auto_stopping` while it stops it
+/// listing) and the stop runs on a worker (it can take a `gh` call per
+/// project). The answer waits for it up to [`STOP_WAIT`]: a stop that fails in
+/// that time is a failure, one that was accepted names the sessions that
+/// worked on the instance, with a `warning` for the busy ones, and `state`:
+/// `stopped` once the instance is, `stopping` while it is not (or when the
+/// worker is not done yet). `stopped: true` only means requested and is kept
+/// for devices that read nothing else. Progress is the `stopReport` of
+/// `cloud.instances`, and a stop that fails after the answer is its
+/// `stopError` there and is shown to the desktop user. Allowed on a `kept`
+/// instance. Refused with `instance_busy` while the desktop archives or converts on it, `auto_stopping` while it stops it
 /// itself, `not_selected` for an instance no selected project uses,
 /// `unsupported_target` for a name the app does not know, `busy` beyond
 /// `STOP_LIMIT_PER_MINUTE` stops per device (a stop saves money, so only a
@@ -181,19 +219,77 @@ pub(super) fn stop(
                 cloud: target_cloud,
                 account: None,
             });
-        api.stop_instance(&target, &busy)
+        api.stop_instance(&target, &busy)?;
+        Ok::<_, String>(api.cloud().cloud_state_of(&target.cloud))
     });
+    shell.mobile_forget_stop_error(&cloud);
     let preview = shell.mobile_stop_preview(&cloud, cx);
-    let reply = stop_reply(shell, device, &preview, cx);
+    let mut reply = stop_reply(shell, device, &preview, cx);
+    reply["state"] = json!("stopping");
+    answer_stop(cloud, reply, work, finish, cx);
+}
+
+/// Answers a stop with how it ended, or with `reply` (which says `stopping`) once [`STOP_WAIT`]
+/// is over; what `work` ends with after that is kept for `cloud.instances`.
+pub(crate) fn answer_stop(
+    cloud: CloudRef,
+    reply: Value,
+    work: Task<Result<CloudState, String>>,
+    finish: impl FnOnce(&mut Shell, Result<Value, Failure>) + 'static,
+    cx: &mut Context<Shell>,
+) {
+    // Whichever comes first: the end of the stop (`Some`) or of the wait (`None`).
+    let (ended, first) = async_channel::unbounded();
+    let waited = ended.clone();
+    let timer = cx.background_executor().timer(STOP_WAIT);
+    cx.background_executor()
+        .spawn(async move {
+            timer.await;
+            let _ = waited.try_send(None);
+        })
+        .detach();
+    cx.background_executor()
+        .spawn(async move {
+            let _ = ended.try_send(Some(work.await));
+        })
+        .detach();
     cx.spawn(async move |this, cx| {
-        let result = work.await;
-        let _ = this.update(cx, move |this, cx| match result {
-            Ok(_) => this.mobile_cloud_changed(&cloud, cx),
-            Err(error) => this.mobile_stop_failed(safe_error(&error).error, cx),
-        });
+        let mut finish = Some(finish);
+        while let Ok(event) = first.recv().await {
+            let done = event.is_some();
+            let finish = finish.take();
+            let mut reply = reply.clone();
+            let cloud = cloud.clone();
+            let _ = this.update(cx, move |this, cx| {
+                let answer = match event {
+                    None => Ok(reply),
+                    Some(Ok(state)) => {
+                        this.mobile_cloud_changed(&cloud, cx);
+                        // An instance that is gone is as stopped as it can be.
+                        if matches!(state, CloudState::Stopped | CloudState::Unavailable) {
+                            reply["state"] = json!("stopped");
+                        }
+                        Ok(reply)
+                    }
+                    Some(Err(error)) => {
+                        let failure = safe_error(&error);
+                        if finish.is_none() {
+                            this.mobile_note_stop_error(&cloud, &failure.error);
+                        }
+                        this.mobile_stop_failed(failure.error.clone(), cx);
+                        Err(failure)
+                    }
+                };
+                if let Some(finish) = finish {
+                    finish(this, answer);
+                }
+            });
+            if done {
+                break;
+            }
+        }
     })
     .detach();
-    finish(shell, Ok(reply));
 }
 
 /// The reply of a stop for `device`: only the sessions of its selected
@@ -370,7 +466,9 @@ pub(super) fn keep_running(
 /// Before a session is archived: a cloud session of a web device needs
 /// `cloud: "keep"` or `"stop"` (D10, like the app API) and goes through the
 /// cloud archive, which saves a local copy first. `delete` is never offered.
-/// Refused with `instance_busy` while the desktop archives or converts.
+/// Refused with `instance_busy` while the desktop archives or converts, and a
+/// `"stop"` also while another session runs on the instance: the archive
+/// itself would refuse those, after the device was told it went through.
 pub(super) fn before_archive(
     shell: &mut Shell,
     device: &DeviceContext,
@@ -401,8 +499,11 @@ pub(super) fn before_archive(
         }
     };
     drop(view);
-    if shell.mobile_archive_busy(session) {
-        return Err(Code::InstanceBusy.failure());
+    if let Some(refusal) = shell.mobile_archive_refusal(session, choice, cx) {
+        return Err(Failure::coded(
+            Code::InstanceBusy.as_str(),
+            cloud_policy::sanitize_startup_error(&refusal),
+        ));
     }
     shell.mobile_archive_cloud(session, choice, window, cx);
     Ok(Archive::Handled)

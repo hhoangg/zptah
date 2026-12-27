@@ -359,8 +359,13 @@ export const ApproveTicketBody = z.object({ targetDeviceId: Id, decision: Approv
 export const ApproveTicketResponse = SelectionTicketResponse;
 /** `POST /api/desktop/grants/:deviceId/approve-ticket`: the desktop verifies (and consumes) a ticket the web sent over E2E with `device.confirm` or `device.deny`. */
 export const DesktopApproveTicketBody = z.object({ ticket: z.string().min(1).max(256), targetDeviceId: Id, decision: ApproveDecision });
-/** The desktop reports what it applied. `revoked` calls `room.revoke` for the device. */
-export const DesktopGrantStateBody = z.object({ state: GrantState, permission: Permission.optional() });
+/**
+ * The desktop reports what it applied. `revoked` calls `room.revoke` for the device. `deniedPermission` (with
+ * `confirmed`): the user denied the device's request for it, so a pending `requestedPermission` of that value ends.
+ */
+export const DesktopGrantStateBody = z.object({ state: GrantState, permission: Permission.optional(), deniedPermission: Permission.optional() });
+/** `deniedPermission` repeats the reported one: the server lists no request of the device that the user denied. */
+export const DesktopGrantStateResponse = Ok.extend({ deniedPermission: Permission.optional() });
 
 // --- Desktop peers (a primary desktop reading an executor desktop of the same account) ---
 
@@ -678,7 +683,7 @@ export const API_ROUTES: readonly ApiRoute[] = [
   r({ method: "POST", path: "/api/desktop/grants/:deviceId/mono-reset-ticket", auth: "token:grants", module: "grants", request: { params: deviceIdParam, body: DesktopMonoResetTicketBody }, response: Ok }),
   r({ method: "POST", path: "/api/desktops/:id/grants/:deviceId/mono-browser-ticket", auth: "fresh", module: "grants", owner: true, request: { params: desktopDeviceParams, body: MonoBrowserTicketBody }, response: MonoBrowserTicketResponse }),
   r({ method: "POST", path: "/api/desktop/grants/:deviceId/mono-browser-ticket", auth: "token:grants", module: "grants", request: { params: deviceIdParam, body: DesktopMonoBrowserTicketBody }, response: Ok }),
-  r({ method: "POST", path: "/api/desktop/grants/:deviceId/state", auth: "token:grants", module: "grants", request: { params: deviceIdParam, body: DesktopGrantStateBody }, response: Ok }),
+  r({ method: "POST", path: "/api/desktop/grants/:deviceId/state", auth: "token:grants", module: "grants", request: { params: deviceIdParam, body: DesktopGrantStateBody }, response: DesktopGrantStateResponse }),
   r({ method: "GET", path: "/api/desktop/peers", auth: "token:grants", module: "peers", request: {}, response: DesktopPeersResponse }),
   r({ method: "POST", path: "/api/desktop/peers/:peerId/claim", auth: "token:grants", module: "peers", request: { params: peerIdParam, body: ClaimPeerBody }, response: ClaimPeerResponse }),
   r({ method: "POST", path: "/api/desktop/peers/:peerId/state", auth: "token:grants", module: "peers", request: { params: peerIdParam, body: DesktopPeerStateBody }, response: Ok }),

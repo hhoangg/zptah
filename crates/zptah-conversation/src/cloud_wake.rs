@@ -131,7 +131,8 @@ pub mod fakes {
     pub const AUTH_OK: &str = "github.com\n  ✓ Logged in to github.com account me (keyring)\n  - Token scopes: 'codespace', 'repo'\n";
     pub const AUTH_NO_SCOPE: &str =
         "github.com\n  ✓ Logged in to github.com account me (keyring)\n  - Token scopes: 'repo'\n";
-    const LIST: &str = r#"[{"name":"octo-run","displayName":"run","state":"Shutdown","repository":"octo/widgets"}]"#;
+    /// A `state` of [`Gh`]: the codespace is available and `gh codespace stop` fails.
+    pub const STOP_FAILS: &str = "StopFails";
 
     /// `state` is what `gh codespace view` reports (`Shutdown`, `Available`, ...).
     pub struct Gh {
@@ -151,11 +152,26 @@ pub mod fakes {
                     stderr: "HTTP 404".into(),
                 });
             }
-            let view = format!(r#"{{"state":"{}"}}"#, self.state);
+            // What `list` and `view` say of the codespace.
+            let (listed, viewed) = match self.state {
+                "Available" | STOP_FAILS => ("Available", "Available"),
+                state => ("Shutdown", state),
+            };
+            let list = format!(
+                r#"[{{"name":"octo-run","displayName":"run","state":"{listed}","repository":"octo/widgets"}}]"#
+            );
+            let view = format!(r#"{{"state":"{viewed}"}}"#);
+            if line.contains("codespace stop") && self.state == STOP_FAILS {
+                return Ok(GhOutput {
+                    success: false,
+                    stdout: String::new(),
+                    stderr: "HTTP 500".into(),
+                });
+            }
             let stdout = if line.contains("auth status") {
                 self.auth
             } else if line.contains("codespace list") {
-                LIST
+                &list
             } else if line.contains("codespace view") {
                 &view
             } else if line.contains("api --method POST") {

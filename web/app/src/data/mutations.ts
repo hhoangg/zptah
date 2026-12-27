@@ -62,15 +62,16 @@ export class Mutator {
 
   /**
    * Sends the call with the id of its signature (a new one when none is held). The id is dropped on
-   * success and kept on failure, for a retry that the user starts.
+   * success and kept on failure, for a retry that the user starts. `onId` hears the id before the call goes out.
    */
-  async mutate<M extends MethodName>(method: M, params: ParamsOf<M>): Promise<ResultOf<M>> {
+  async mutate<M extends MethodName>(method: M, params: ParamsOf<M>, onId?: (id: string) => void): Promise<ResultOf<M>> {
     const signature = commandKey(method, params);
     let id = this.#ids.get(signature);
     if (!id) {
       id = this.#makeId();
       this.#ids.set(signature, id);
     }
+    onId?.(id);
     try {
       const result = await this.#client.request(method, params, { id });
       this.#ids.delete(signature);

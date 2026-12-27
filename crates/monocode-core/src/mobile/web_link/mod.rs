@@ -210,14 +210,38 @@ struct Shared {
     commands: Mutex<Option<(u64, UnboundedSender<LinkCommand>)>>,
     requests: Mutex<Vec<PermissionRequest>>,
     access_changes: Mutex<Vec<AccessChange>>,
-    /// Requests the user denied, by device row id, with the permission that
-    /// was asked: they stay hidden until the server asks for something else.
-    hidden: Mutex<HashMap<String, Permission>>,
+    /// Requests the user denied, by device row id: they stay hidden until the
+    /// server asks for something else.
+    hidden: Mutex<HashMap<String, Denied>>,
+    /// The permission of each device's last denied request, by device row id:
+    /// its `state` message says so until it asks again or its access changes.
+    denied: Mutex<HashMap<String, Permission>>,
+    /// How many denied requests the server dropped. A grant list fetched after such a drop
+    /// shows only newer requests.
+    dropped_requests: AtomicU64,
     sync: grants::SyncGate,
     /// What each connected web tab shows (memory only).
     presence: Mutex<presence::PresenceTable>,
     /// Which peer desktops are joined to the room (memory only, a hint, never authorization).
     peer_presence: PeerPresence,
+}
+
+/// A request the user denied that the server may still list.
+struct Denied {
+    asked: Permission,
+    /// The server took the report that it was denied.
+    reported: bool,
+    /// The count of `dropped_requests` with this one, once the server dropped it.
+    dropped: Option<u64>,
+}
+
+/// What a grant sync leaves to do about the requests it listed.
+#[derive(Default)]
+pub(crate) struct RequestChanges {
+    /// Device rows that asked again after a denial: their `state` changed.
+    pub(crate) asked_again: Vec<String>,
+    /// Denied requests the server has not been told about.
+    pub(crate) unreported: Vec<PermissionRequest>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -300,6 +324,7 @@ impl WebLink {
         lock(&self.shared.requests).clear();
         lock(&self.shared.access_changes).clear();
         lock(&self.shared.hidden).clear();
+        lock(&self.shared.denied).clear();
         self.shared.pending.clear();
         self.shared.pending_peers.clear();
     }
@@ -446,21 +471,47 @@ impl WebLink {
         }
     }
 
-    pub(crate) fn set_requests(&self, requests: Vec<PermissionRequest>) {
+    /// How many denied requests the server dropped so far, read before a grant list is fetched.
+    pub(crate) fn dropped_requests(&self) -> u64 {
+        self.shared.dropped_requests.load(Ordering::SeqCst)
+    }
+
+    /// Takes the requests of a grant list; `seen` is [`Self::dropped_requests`] from before it
+    /// was fetched.
+    pub(crate) fn set_requests(
+        &self,
+        requests: Vec<PermissionRequest>,
+        seen: u64,
+    ) -> RequestChanges {
         // A denied request stays hidden while the server asks for the same;
-        // once it asks for something else (or nothing) the hiding ends.
+        // once it asks for something else (or nothing), or asks again after it
+        // dropped the denied one, the hiding ends.
         let mut hidden = lock(&self.shared.hidden);
-        hidden.retain(|id, asked| {
-            requests
-                .iter()
-                .any(|r| &r.device_id == id && r.requested == *asked)
+        hidden.retain(|id, denied| {
+            denied.dropped.is_none_or(|dropped| dropped > seen)
+                && requests
+                    .iter()
+                    .any(|r| &r.device_id == id && r.requested == denied.asked)
         });
-        let still: Vec<PermissionRequest> = requests
-            .into_iter()
-            .filter(|request| hidden.get(&request.device_id) != Some(&request.requested))
-            .collect();
+        let mut changes = RequestChanges::default();
+        let mut still = Vec::new();
+        for request in requests {
+            match hidden.get(&request.device_id) {
+                Some(denied) if denied.reported => {}
+                Some(_) => changes.unreported.push(request),
+                None => still.push(request),
+            }
+        }
         drop(hidden);
+        let mut denied = lock(&self.shared.denied);
+        for request in &still {
+            if denied.remove(&request.device_id).is_some() {
+                changes.asked_again.push(request.device_id.clone());
+            }
+        }
+        drop(denied);
         *lock(&self.shared.requests) = still;
+        changes
     }
 
     pub(crate) fn request_for(&self, device_id: &str) -> Option<PermissionRequest> {
@@ -472,11 +523,39 @@ impl WebLink {
 
     /// Hides `request` until the server's `requestedPermission` changes.
     pub(crate) fn hide_request(&self, request: &PermissionRequest) {
-        lock(&self.shared.hidden).insert(request.device_id.clone(), request.requested);
+        let denied = Denied {
+            asked: request.requested,
+            reported: false,
+            dropped: None,
+        };
+        lock(&self.shared.hidden).insert(request.device_id.clone(), denied);
+        lock(&self.shared.denied).insert(request.device_id.clone(), request.requested);
         lock(&self.shared.requests).retain(|r| r.device_id != request.device_id);
     }
 
+    /// The server knows that `request` was denied. `dropped`: it said that it does not list
+    /// the request any more (an older server says nothing and may go on listing it).
+    pub(crate) fn denial_reported(&self, request: &PermissionRequest, dropped: bool) {
+        let mut hidden = lock(&self.shared.hidden);
+        if let Some(denied) = hidden
+            .get_mut(&request.device_id)
+            .filter(|denied| denied.asked == request.requested)
+        {
+            denied.reported = true;
+            if dropped {
+                let count = self.shared.dropped_requests.fetch_add(1, Ordering::SeqCst);
+                denied.dropped = Some(count + 1);
+            }
+        }
+    }
+
+    /// The permission `device_id` asked for last, when the user denied it.
+    pub(crate) fn denied_request(&self, device_id: &str) -> Option<Permission> {
+        lock(&self.shared.denied).get(device_id).copied()
+    }
+
     pub(crate) fn drop_request(&self, device_id: &str) {
+        lock(&self.shared.denied).remove(device_id);
         lock(&self.shared.requests).retain(|r| r.device_id != device_id);
     }
 

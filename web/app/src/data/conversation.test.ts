@@ -290,6 +290,50 @@ describe("wake consent (architecture.md 6.6)", () => {
   });
 });
 
+describe("Send and wake (one message, one command id)", () => {
+  const ids = () => sendCalls().map((call) => (call[2] as { id: string }).id);
+  const wakes = () => sendCalls().map((call) => (call[1] as { wake?: true }).wake);
+
+  it("Try again after a lost answer repeats the same call with the same id, whatever the guard says now", async () => {
+    const w = watcher();
+    client.request.mockRejectedValueOnce(requestError("timeout"));
+    await w.send("hello", undefined, { wake: true });
+    // The instance is awake by now, so the guard asks for no wake.
+    expect(await w.retry("pending:1")).toEqual({ sent: true });
+    expect(wakes()).toEqual([true, true]);
+    expect(new Set(ids()).size).toBe(1);
+  });
+
+  it("Try again with a wake repeats a plain send first, and wakes only when nothing was sent", async () => {
+    const w = watcher();
+    client.request.mockRejectedValueOnce(requestError("timeout"));
+    await w.send("one");
+    expect(await w.retry("pending:1", { wake: true })).toEqual({ sent: true });
+    expect(wakes()).toEqual([undefined, undefined]);
+    expect(new Set(ids()).size).toBe(1);
+    client.request.mockRejectedValueOnce(requestError("timeout"));
+    await w.send("two");
+    client.request.mockRejectedValueOnce(requestError("wake_required"));
+    expect(await w.retry("pending:2", { wake: true })).toEqual({ sent: true });
+    expect(wakes().slice(2)).toEqual([undefined, undefined, true]);
+  });
+
+  it("a message dropped because the wake failed is Not sent again, and its retry is a new send", async () => {
+    const w = watcher();
+    await w.send("hello", undefined, { wake: true });
+    expect(state().optimistic).toMatchObject([{ status: "sent" }]);
+    client.frame({ order: [], turns: [], unsent: { commandId: "another-tab", at: 1 } });
+    expect(state().optimistic).toMatchObject([{ status: "sent" }]);
+    client.frame({ order: [], turns: [], unsent: { commandId: ids()[0]!, at: 1 } });
+    expect(state().optimistic).toMatchObject([{ text: "hello", status: "not_sent", error: "wake_failed" }]);
+    client.request.mockRejectedValueOnce(requestError("wake_required"));
+    expect(await w.retry("pending:1")).toEqual({ sent: false, error: "wake_required" });
+    expect(await w.retry("pending:1", { wake: true })).toEqual({ sent: true });
+    expect(wakes()).toEqual([true, undefined, true]);
+    expect(ids()[2]).not.toBe(ids()[0]);
+  });
+});
+
 describe("a session that is local again", () => {
   const cloud = { kind: "sandbox" as const, instance: "fake-sandbox-one", state: "stopped" as const };
   const card = { id: "c1", projectId: "p1", title: "T", harness: "claude", model: "m", branch: "main", updatedAt: 1, target: { kind: "sandbox", instance: "fake-sandbox-one", state: "stopped" }, cloudState: "stopped", startup: { step: "create" } };

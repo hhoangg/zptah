@@ -59,7 +59,7 @@ export const DESKTOP_GRANT_STATE_SQL =
   "SELECT CASE WHEN dv.revoked_at IS NULL THEN g.state ELSE 'revoked' END AS state, g.permission, g.requested_permission FROM device_grants g JOIN devices dv ON dv.id = g.device_id WHERE g.desktop_id = ? AND g.device_id = ?";
 /** Desktop report `confirmed`: sets permission and `confirmed_at`; a matching request is fulfilled. */
 export const CONFIRM_GRANT_SQL = `UPDATE device_grants SET state = 'confirmed', permission = ?1, confirmed_at = coalesce(confirmed_at, ?2), updated_at = ?2,
-  requested_permission = CASE WHEN requested_permission = ?1 THEN NULL ELSE requested_permission END
+  requested_permission = CASE WHEN requested_permission IN (?1, ?5) THEN NULL ELSE requested_permission END
   WHERE device_id = ?3 AND desktop_id = ?4 AND state != 'revoked'`;
 /** Desktop report `pending`: back to waiting, permission cleared. */
 export const PENDING_GRANT_SQL = "UPDATE device_grants SET state = 'pending', permission = NULL, confirmed_at = NULL, updated_at = ? WHERE device_id = ? AND desktop_id = ? AND state != 'revoked'";
@@ -207,7 +207,7 @@ export const desktopGrantState: Handler<AppEnv> = async (c) => {
   const deviceId = c.req.param("deviceId") ?? "";
   const body = DesktopGrantStateBody.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return apiError(c, 400, "invalid", "Invalid grant state");
-  const { state, permission } = body.data;
+  const { state, permission, deniedPermission } = body.data;
   if (state === "confirmed" && permission === undefined) return apiError(c, 400, "invalid", "permission is required for confirmed");
 
   const current = await c.env.DB.prepare(DESKTOP_GRANT_STATE_SQL).bind(auth.desktopId, deviceId).first<{ state: string; permission: string | null; requested_permission: string | null }>();
@@ -221,14 +221,17 @@ export const desktopGrantState: Handler<AppEnv> = async (c) => {
     return apiError(c, 409, "conflict", "Grant is revoked on the server");
   }
   // Unchanged report: no UPDATE, no audit row (a desktop re-reporting every grant would burn the write budget),
-  // unless a `confirmed` report would clear a stale request for the permission already held.
-  const clearsRequest = state === "confirmed" && current.requested_permission === permission;
-  if (state === current.state && (state !== "confirmed" || permission === current.permission) && !clearsRequest) return c.json({ ok: true as const });
+  // unless a `confirmed` report would clear a stale request for the permission already held, or one the user denied.
+  const requested = current.requested_permission;
+  const clearsRequest = state === "confirmed" && requested !== null && (requested === permission || requested === deniedPermission);
+  // Tells the desktop that a request it lists from now on is a new one.
+  const taken = { ok: true as const, ...(state === "confirmed" && deniedPermission !== undefined && { deniedPermission }) };
+  if (state === current.state && (state !== "confirmed" || permission === current.permission) && !clearsRequest) return c.json(taken);
 
   const now = nowSeconds();
   const update =
     state === "confirmed"
-      ? c.env.DB.prepare(CONFIRM_GRANT_SQL).bind(permission, now, deviceId, auth.desktopId)
+      ? c.env.DB.prepare(CONFIRM_GRANT_SQL).bind(permission, now, deviceId, auth.desktopId, deniedPermission ?? null)
       : state === "pending"
         ? c.env.DB.prepare(PENDING_GRANT_SQL).bind(now, deviceId, auth.desktopId)
         : c.env.DB.prepare(REVOKE_GRANT_SQL).bind(now, deviceId, auth.desktopId);
@@ -240,7 +243,7 @@ export const desktopGrantState: Handler<AppEnv> = async (c) => {
   if (changed?.meta.changes === 0) return apiError(c, 409, "conflict", "Grant is revoked on the server");
   if (state === "revoked") await revokeInRooms(c.env, [auth.desktopId], { deviceId }, REVOKED);
   else await setGrantStateInRooms(c.env, auth.desktopId, deviceId, state);
-  return c.json({ ok: true as const });
+  return c.json(taken);
 };
 
 /** Lifetime of a selection ticket, seconds. The desktop verifies it right after the web sends it. */

@@ -6,7 +6,7 @@
 // reopened after every reconnect with `from` set to the first turn held) and unregisters it on unmount.
 import { queryOptions, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
-import type { Approval, Attachment, ChiefExtra, CloudField, ResultOf } from "@monoptah/protocol";
+import type { Approval, Attachment, ChiefExtra, CloudField, ResultOf, UnsentField } from "@monoptah/protocol";
 import { getLinkConnection, useLinkConnection, useLinkDesktopId, type LinkRequestError, type WatchRegistrationHandle } from "@/link";
 import type { LinkClient } from "./client.ts";
 import { getMutator } from "./mutations.ts";
@@ -37,6 +37,9 @@ const PERMANENT_WATCH_ERRORS = new Set(["not_found", "revoked", "forbidden", "no
 
 /** How many of the latest turns a watch opens on (and how many the persisted cache keeps). */
 export const WATCH_TAIL = 30;
+
+/** At most this many accepted wake-sends are remembered, in case the wake fails and the desktop drops the message. */
+const MAX_WAKING = 16;
 
 /** Per-call options of a send: `wake` is the user's consent to wake a stopped cloud instance (architecture.md 6.6). */
 export interface SendOptions {
@@ -93,6 +96,8 @@ export class ConversationWatcher {
   readonly #queryClient: QueryClient;
   readonly #key: ReturnType<typeof conversationKey>;
   readonly #params = new Map<string, { text: string; attachments: Attachment[] | undefined; wake: boolean; fresh: boolean }>();
+  /** Accepted wake-sends by command id: the optimistic turn each one is. */
+  readonly #waking = new Map<string, string>();
   #registration: WatchRegistrationHandle | null = null;
   /** Invalidates the callbacks of an earlier registration. */
   #gen = 0;
@@ -218,6 +223,7 @@ export class ConversationWatcher {
     }
     this.#nulls = 0;
     this.#update((state) => withFrames(state, applied));
+    this.#dropUnsent(applied.unsent);
     if (applied.cloud === null) clearCardCloud(this.#queryClient, this.#client.desktopId, this.conversationId);
   }
 
@@ -241,7 +247,21 @@ export class ConversationWatcher {
   async read(): Promise<void> {
     const result = await this.#client.request("conversation.read", { conversationId: this.conversationId });
     this.#update((state) => withRead(state, result));
+    this.#dropUnsent(result.unsent);
     if (result.cloud === null) clearCardCloud(this.#queryClient, this.#client.desktopId, this.conversationId);
+  }
+
+  /**
+   * The desktop accepted a wake-send of this tab and then dropped it, as the instance did not wake: its turn becomes
+   * "Not sent" again. It is known not to have gone out, so a retry is a new send that asks for the wake again.
+   */
+  #dropUnsent(unsent: UnsentField | null | undefined): void {
+    const id = unsent ? this.#waking.get(unsent.commandId) : undefined;
+    if (!unsent || id === undefined) return;
+    this.#waking.delete(unsent.commandId);
+    const held = this.#params.get(id);
+    if (held) this.#params.set(id, { ...held, wake: false, fresh: false });
+    this.#update((state) => withOptimisticStatus(state, id, { status: "not_sent", error: "wake_failed" }));
   }
 
   /**
@@ -258,14 +278,24 @@ export class ConversationWatcher {
     return this.#deliver(id);
   }
 
-  /** User action only: sends a "Not sent" message again with the same command id. */
+  /**
+   * User action only: sends a "Not sent" message again with the same command id. The answer of the first try may have
+   * been lost, so exactly the same call goes out first, `wake` included: a changed one would get a new id and could
+   * send the message twice. Only when the desktop says that nothing was sent (`wake_required`) is a new `wake` used.
+   */
   async retry(id: string, options: SendOptions = {}): Promise<SendResult> {
     const turn = this.state?.optimistic.find((other) => other.id === id);
     const held = this.#params.get(id);
     if (!turn || turn.status !== "not_sent" || !held) return { sent: false, error: "nothing_to_retry" };
     // The text lives only in this turn, so a refused retry keeps it as "Not sent".
-    this.#params.set(id, { ...held, wake: options.wake === true, fresh: false });
+    const wake = options.wake === true;
+    const known = turn.error === "wake_required" || turn.error === "wake_failed";
+    this.#params.set(id, { ...held, wake: known ? wake : held.wake, fresh: false });
     this.#update((state) => withOptimisticStatus({ ...state, optimistic: state.optimistic.map((o) => (o.id === id ? { ...o, baseline: this.#baseline(state, id) } : o)) }, id, { status: "sending" }));
+    const result = await this.#deliver(id);
+    if (result.sent || result.error !== "wake_required" || !wake || known || held.wake) return result;
+    this.#params.set(id, { ...held, wake: true, fresh: false });
+    this.#update((state) => withOptimisticStatus(state, id, { status: "sending" }));
     return this.#deliver(id);
   }
 
@@ -276,13 +306,18 @@ export class ConversationWatcher {
   async #deliver(id: string): Promise<SendResult> {
     const params = this.#params.get(id);
     if (!params) return { sent: false, error: "nothing_to_retry" };
+    let commandId = "";
     try {
-      await getMutator(this.#client).mutate("conversation.send", {
-        conversationId: this.conversationId,
-        text: params.text,
-        ...(params.attachments?.length ? { attachments: params.attachments } : {}),
-        ...(params.wake ? { wake: true as const } : {}),
-      });
+      await getMutator(this.#client).mutate(
+        "conversation.send",
+        {
+          conversationId: this.conversationId,
+          text: params.text,
+          ...(params.attachments?.length ? { attachments: params.attachments } : {}),
+          ...(params.wake ? { wake: true as const } : {}),
+        },
+        (sent) => (commandId = sent),
+      );
     } catch (error) {
       // Never re-sent here: after a reconnect the state is re-read, and the turn reconciles or stays "Not sent".
       const code = errorCode(error);
@@ -295,9 +330,21 @@ export class ConversationWatcher {
       this.#update((state) => reconcile(withOptimisticStatus(state, id, { status: "not_sent", error: code })));
       return { sent: false, error: code };
     }
-    this.#params.delete(id);
+    if (params.wake) this.#rememberWaking(commandId, id);
+    else this.#params.delete(id);
     this.#update((state) => reconcile(withOptimisticStatus(state, id, { status: "sent" })));
     return { sent: true };
+  }
+
+  /** An accepted wake-send waits for the instance: its text is kept until it is known to have gone out or not. */
+  #rememberWaking(commandId: string, id: string): void {
+    this.#waking.set(commandId, id);
+    for (const [command, turn] of this.#waking) {
+      const shown = turn === id || this.state?.optimistic.some((other) => other.id === turn);
+      if (shown && this.#waking.size <= MAX_WAKING) continue;
+      this.#waking.delete(command);
+      this.#params.delete(turn);
+    }
   }
 }
 

@@ -494,6 +494,83 @@ fn move_progress_carries_only_a_step_id_and_a_status(cx: &mut TestAppContext) {
         .unwrap();
 }
 
+/// The `move` field says how a move really stands, also for a session that is still local, and
+/// a read answers `null` when there is none.
+#[gpui::test]
+fn a_read_says_whether_a_move_runs_and_how_it_ended(cx: &mut TestAppContext) {
+    use crate::mobile::cloud::{frame_fields, read_fields};
+    let (window, id, _) = crate::shell::tests::window(cx);
+    window
+        .update(cx, |shell, window, cx| {
+            let who = web("c14-report");
+            let state = |shell: &Shell, cx: &App| {
+                let read = read_fields(shell, id, &who, cx);
+                let frame = frame_fields(shell, id, &who, cx);
+                assert_eq!(
+                    frame.get("move").unwrap_or(&Value::Null),
+                    &read["move"],
+                    "a frame says the same, or nothing"
+                );
+                read["move"].clone()
+            };
+            assert_eq!(state(shell, cx), Value::Null);
+            assert!(!frame_fields(shell, id, &who, cx).contains_key("move"));
+            seed_move(shell, id, Some("workspace"), "feat/secret-branch");
+            assert_eq!(
+                state(shell, cx),
+                json!({"direction": "toCloud", "state": "paused",
+                    "step": "workspace", "status": "pending"})
+            );
+            shell.cloud_moves.get_mut(&id).unwrap().running = true;
+            assert_eq!(state(shell, cx)["state"], "running");
+            shell.cloud_moves.get_mut(&id).unwrap().cancelling = true;
+            assert_eq!(state(shell, cx)["state"], "cancelling");
+            // A failed step tells why, without what must stay home.
+            let run = shell.cloud_moves.get_mut(&id).unwrap();
+            (run.running, run.cancelling) = (false, false);
+            let record = run.record.as_mut().unwrap();
+            record.failed_at = Some(monocode_core::cloud_sessions::move_session::MoveStep::Push);
+            let failed = state(shell, cx);
+            assert_eq!(
+                (&failed["state"], &failed["step"]),
+                (&json!("failed"), &json!("push"))
+            );
+            assert!(failed["error"].is_string());
+            assert!(!failed.to_string().contains("secret"), "{failed}");
+            // Its end is remembered; a phone hears nothing of any of it.
+            shell.cloud_moves.remove(&id);
+            shell.note_move_end(id, "toCloud", "cancelled", None, cx);
+            let ended = state(shell, cx);
+            assert_eq!(ended["state"], "cancelled");
+            assert!(ended["at"].is_u64());
+            let mut phone = web("c14-phone");
+            phone.kind = DeviceKind::Phone;
+            assert!(read_fields(shell, id, &phone, cx).is_empty());
+
+            // A move back waits for the person at the computer, who closes the question.
+            shell.cloud_marks.insert(
+                id,
+                CloudMark {
+                    local_project: PROJECT.into(),
+                    codespace: "cs-back".into(),
+                    kind: CloudBackendKind::Codespaces,
+                },
+            );
+            shell.open_continue_locally(id, window, cx);
+            assert_eq!(
+                state(shell, cx),
+                json!({"direction": "toLocal", "state": "awaitingConfirmation"})
+            );
+            shell.close_continue_locally(window, cx);
+            let ended = state(shell, cx);
+            assert_eq!(
+                (&ended["direction"], &ended["state"]),
+                (&json!("toLocal"), &json!("cancelled"))
+            );
+        })
+        .unwrap();
+}
+
 #[gpui::test]
 fn move_calls_check_the_selection_and_the_params(cx: &mut TestAppContext) {
     let (window, id, other) = crate::shell::tests::window(cx);
