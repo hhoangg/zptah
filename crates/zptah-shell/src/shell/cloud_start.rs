@@ -55,6 +55,14 @@ impl CloudStartView {
         view.rebuild();
         view
     }
+    /// Test support: the start ended well.
+    #[cfg(test)]
+    pub(super) fn ready_for_test(&mut self) {
+        self.ready = Some(ReadySummary {
+            total_ms: 1,
+            steps: Vec::new(),
+        });
+    }
     pub(super) fn cancel_on_quit(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
@@ -150,6 +158,13 @@ impl Shell {
         self.cloud_starts
             .get(&id)
             .is_some_and(|start| start.phase() == StartPhase::Failed)
+    }
+
+    /// The start of session `id` goes on (a finished one stays in the map as ready).
+    pub(super) fn cloud_start_runs(&self, id: i64) -> bool {
+        self.cloud_starts
+            .get(&id)
+            .is_some_and(|start| start.phase() == StartPhase::Starting)
     }
 
     /// Forgets a session's startup and stops its worker (the session was deleted).

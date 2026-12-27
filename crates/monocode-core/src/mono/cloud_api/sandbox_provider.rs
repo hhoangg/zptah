@@ -451,8 +451,8 @@ impl CloudProvider for SandboxProvider {
 
     /// Reconnects the sandbox (resuming it when stopped) through the session. BLOCKS for
     /// minutes.
-    fn wake(&self, session: &RemoteSession) -> Result<(), String> {
+    fn wake(&self, session: &RemoteSession, cancel: &AtomicBool) -> Result<(), String> {
         self.cloud
-            .reconnect_sandbox(session.summary.id, &mut |_| {}, &AtomicBool::new(false))
+            .reconnect_sandbox(session.summary.id, &mut |_| {}, cancel)
     }
 }

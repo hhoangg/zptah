@@ -4,7 +4,8 @@ import { createQueryClient } from "@/lib/queryClient";
 import { catalogKey, conversationKey } from "./queries.ts";
 import { emptyConversation, type ConversationState } from "./conversationState.ts";
 import { ConversationWatcher, READ_POLL_MAX_MS, READ_POLL_MS, WATCH_RECOVERY_MAX, WATCH_TAIL, conversationQueryOptions, openConversation, openConversationWatchers } from "./conversation.ts";
-import { MemoryPersistAdapter, loadPersistedTurns, registerPersistAdapter, type PersistAdapter } from "./persist.ts";
+import { forgetSends } from "./sendMemory.ts";
+import { MemoryPersistAdapter, clearPersistedCache, loadPersistedSends, loadPersistedTurns, registerPersistAdapter, type PersistAdapter } from "./persist.ts";
 import { FakeClient, flush, requestError } from "./testing.ts";
 
 const text = (id: string, value: string): Turn => ({ id, items: [{ type: "text", id: `${id}:a`, text: value }] });
@@ -303,6 +304,255 @@ describe("wake consent (architecture.md 6.6)", () => {
     expect(state().optimistic).toMatchObject([{ text: "lost", status: "not_sent", error: "wake_required" }]);
     expect(await w.retry("pending:1", { wake: true })).toEqual({ sent: true });
     expect(sendCalls().map((call) => (call[1] as { wake?: true }).wake)).toEqual([undefined, undefined, true]);
+  });
+});
+
+describe("Send and wake (one message, one command id)", () => {
+  const ids = () => sendCalls().map((call) => (call[2] as { id: string }).id);
+  const wakes = () => sendCalls().map((call) => (call[1] as { wake?: true }).wake);
+
+  it("Try again after a lost answer repeats the same call with the same id, whatever the guard says now", async () => {
+    const w = watcher();
+    client.request.mockRejectedValueOnce(requestError("timeout"));
+    await w.send("hello", undefined, { wake: true });
+    // The instance is awake by now, so the guard asks for no wake.
+    expect(await w.retry("pending:1")).toEqual({ sent: true });
+    expect(wakes()).toEqual([true, true]);
+    expect(new Set(ids()).size).toBe(1);
+  });
+
+  it("Try again with a wake repeats a plain send first, and wakes only when nothing was sent", async () => {
+    const w = watcher();
+    client.request.mockRejectedValueOnce(requestError("timeout"));
+    await w.send("one");
+    expect(await w.retry("pending:1", { wake: true })).toEqual({ sent: true });
+    expect(wakes()).toEqual([undefined, undefined]);
+    expect(new Set(ids()).size).toBe(1);
+    client.request.mockRejectedValueOnce(requestError("timeout"));
+    await w.send("two");
+    client.request.mockRejectedValueOnce(requestError("wake_required"));
+    expect(await w.retry("pending:2", { wake: true })).toEqual({ sent: true });
+    expect(wakes().slice(2)).toEqual([undefined, undefined, true]);
+  });
+
+  it.each(["not_loaded", "wake_unfinished"])("keeps the reason %s of a dropped message, and its retry is a new send", async (reason) => {
+    const w = watcher();
+    await w.send("hello", undefined, { wake: true });
+    client.frame({ order: [], turns: [], unsent: { commandId: ids()[0]!, at: 1, reason } });
+    expect(state().optimistic).toMatchObject([{ status: "not_sent", error: reason }]);
+    expect(await w.retry("pending:1")).toEqual({ sent: true });
+    expect(wakes()).toEqual([true, undefined]);
+  });
+
+  it("a message dropped because the wake failed is Not sent again, and its retry is a new send", async () => {
+    const w = watcher();
+    await w.send("hello", undefined, { wake: true });
+    expect(state().optimistic).toMatchObject([{ status: "sent" }]);
+    client.frame({ order: [], turns: [], unsent: { commandId: "another-tab", at: 1 } });
+    expect(state().optimistic).toMatchObject([{ status: "sent" }]);
+    client.frame({ order: [], turns: [], unsent: { commandId: ids()[0]!, at: 1 } });
+    expect(state().optimistic).toMatchObject([{ text: "hello", status: "not_sent", error: "wake_failed" }]);
+    client.request.mockRejectedValueOnce(requestError("wake_required"));
+    expect(await w.retry("pending:1")).toEqual({ sent: false, error: "wake_required" });
+    expect(await w.retry("pending:1", { wake: true })).toEqual({ sent: true });
+    expect(wakes()).toEqual([true, undefined, true]);
+    expect(ids()[2]).not.toBe(ids()[0]);
+  });
+
+  const unsentFrame = (commandId: string) => client.frame({ order: [], turns: [], unsent: { commandId, at: 1, reason: "wake_failed" } });
+  /** Lets the store work: its reads and writes run one after the other. */
+  const settled = async () => {
+    for (let i = 0; i < 10; i += 1) await flush();
+  };
+  /** A new page: only what the persist adapter holds is left. */
+  const reload = () => {
+    client = new FakeClient();
+    queryClient = createQueryClient();
+    return watcher();
+  };
+
+  it("a message dropped after the conversation was closed and opened again is Not sent, and its retry works", async () => {
+    const first = openConversation(queryClient, client.asClient(), "c1");
+    const files = [{ name: "a.png" }] as never;
+    await first.watcher.send("hello", files, { wake: true });
+    first.close();
+    const second = openConversation(queryClient, client.asClient(), "c1");
+    expect(second.watcher).not.toBe(first.watcher);
+    unsentFrame(ids()[0]!);
+    expect(state().optimistic).toMatchObject([{ text: "hello", status: "not_sent", error: "wake_failed" }]);
+    expect(await second.watcher.retry(state().optimistic[0]!.id, { wake: true })).toEqual({ sent: true });
+    expect(sendCalls()[1]?.[1]).toMatchObject({ text: "hello", attachments: files, wake: true });
+    // The desktop repeats the old report; it says nothing about the new send.
+    unsentFrame(ids()[0]!);
+    await settled();
+    expect(state().optimistic).toMatchObject([{ status: "sent" }]);
+    expect(state().unsentNotice).toBeNull();
+    // A second send in the reopened conversation is a turn of its own.
+    await second.watcher.send("next");
+    expect(new Set(state().optimistic.map((turn) => turn.id)).size).toBe(2);
+  });
+
+  it("a message dropped after a reload comes back as Not sent, until it was sent again", async () => {
+    await watcher().send("hello", undefined, { wake: true });
+    const command = ids()[0]!;
+    await settled();
+    reload();
+    unsentFrame(command);
+    await settled();
+    expect(state().optimistic).toMatchObject([{ text: "hello", status: "not_sent", error: "wake_failed" }]);
+    expect(state().unsentNotice).toBeNull();
+    // Not dealt with: the next page shows it as well.
+    const page = reload();
+    unsentFrame(command);
+    await settled();
+    expect(await page.retry(state().optimistic[0]!.id)).toEqual({ sent: true });
+    expect(sendCalls()[0]?.[1]).toEqual({ conversationId: "c1", text: "hello" });
+    await settled();
+    reload();
+    unsentFrame(command);
+    await settled();
+    expect(state().optimistic).toEqual([]);
+    expect(state().unsentNotice).toBeNull();
+  });
+
+  it("the same report repeated while the retry goes out changes nothing", async () => {
+    const w = watcher();
+    await w.send("hello", undefined, { wake: true });
+    unsentFrame(ids()[0]!);
+    const retry = w.retry("pending:1", { wake: true });
+    // Before the store answered, and so before the call went out.
+    unsentFrame(ids()[0]!);
+    expect(await retry).toEqual({ sent: true });
+    expect(wakes()).toEqual([true, true]);
+    unsentFrame(ids()[0]!);
+    await settled();
+    expect(state().optimistic).toMatchObject([{ status: "sent" }]);
+    // The desktop drops the new one as well.
+    unsentFrame(ids()[1]!);
+    expect(state().optimistic).toMatchObject([{ status: "not_sent", error: "wake_failed" }]);
+  });
+
+  it("a report that arrives before the answer of the send is asked for again after it", async () => {
+    const w = watcher();
+    let command = "";
+    client.request.mockImplementationOnce(async (_method, _params, options) => {
+      command = (options as { id: string }).id;
+      unsentFrame(command);
+      return {};
+    });
+    client.request.mockImplementationOnce(async () => ({ turns: [], older: false, unsent: { commandId: command, at: 1, reason: "wake_failed" } }));
+    await w.send("hello", undefined, { wake: true });
+    await settled();
+    expect(state().optimistic).toMatchObject([{ text: "hello", status: "not_sent", error: "wake_failed" }]);
+  });
+
+  it("a retry that did not go out keeps the text for the next page", async () => {
+    const w = watcher();
+    await w.send("hello", undefined, { wake: true });
+    const command = ids()[0]!;
+    unsentFrame(command);
+    client.request.mockRejectedValueOnce(requestError("not_ready"));
+    expect(await w.retry("pending:1", { wake: true })).toEqual({ sent: false, error: "not_ready" });
+    await settled();
+    const page = reload();
+    unsentFrame(command);
+    await settled();
+    expect(state().optimistic).toMatchObject([{ text: "hello", status: "not_sent" }]);
+    // Refused again and then accepted: the old report is over for good.
+    client.request.mockRejectedValueOnce(requestError("not_ready"));
+    await page.retry(state().optimistic[0]!.id);
+    expect(await page.retry(state().optimistic[0]!.id)).toEqual({ sent: true });
+    unsentFrame(command);
+    await settled();
+    expect(state().optimistic).toMatchObject([{ status: "sent" }]);
+  });
+
+  it("a wake-send whose answer was lost is still known when a retry never left the page", async () => {
+    const w = watcher();
+    client.request.mockRejectedValueOnce(requestError("timeout"));
+    await w.send("hello", undefined, { wake: true });
+    client.request.mockRejectedValueOnce(requestError("not_ready"));
+    await w.retry("pending:1");
+    const command = ids()[0]!;
+    await settled();
+    reload();
+    unsentFrame(command);
+    await settled();
+    expect(state().optimistic).toMatchObject([{ text: "hello", status: "not_sent", error: "wake_failed" }]);
+  });
+
+  it("the files of a message are gone after a reload: a retry says so and sends nothing", async () => {
+    await watcher().send("look", [{ name: "a.png" }] as never, { wake: true });
+    const command = ids()[0]!;
+    await settled();
+    const page = reload();
+    unsentFrame(command);
+    await settled();
+    expect(state().optimistic).toMatchObject([{ text: "look", attachments: 1, status: "not_sent" }]);
+    expect(await page.retry(state().optimistic[0]!.id)).toEqual({ sent: false, error: "attachments_lost" });
+    expect(sendCalls()).toHaveLength(0);
+    expect(state().optimistic).toMatchObject([{ status: "not_sent", error: "attachments_lost" }]);
+  });
+
+  it("a second tab that shows the same dropped message does not send it twice", async () => {
+    await watcher().send("hello", undefined, { wake: true });
+    const command = ids()[0]!;
+    await settled();
+    const tabs = [reload()];
+    const [firstClient, firstQueries] = [client, queryClient];
+    unsentFrame(command);
+    await settled();
+    tabs.push(reload());
+    unsentFrame(command);
+    await settled();
+    expect(await tabs[1]!.retry(state().optimistic[0]!.id)).toEqual({ sent: true });
+    await settled();
+    [client, queryClient] = [firstClient, firstQueries];
+    expect(await tabs[0]!.retry(state().optimistic[0]!.id)).toEqual({ sent: false, error: "nothing_to_retry" });
+    expect(sendCalls()).toHaveLength(0);
+    expect(state().optimistic).toEqual([]);
+  });
+
+  it("a dropped message nobody here knows shows a notice; dismissed, it stays away", async () => {
+    const w = watcher();
+    unsentFrame("unknown");
+    await settled();
+    expect(state().optimistic).toEqual([]);
+    expect(state().unsentNotice).toEqual({ commandId: "unknown", code: "wake_failed" });
+    w.dismissUnsent();
+    expect(state().unsentNotice).toBeNull();
+    unsentFrame("unknown");
+    await settled();
+    expect(state().unsentNotice).toBeNull();
+    reload();
+    unsentFrame("unknown");
+    await settled();
+    expect(state().unsentNotice).toBeNull();
+    // The desktop takes a report back.
+    unsentFrame("other");
+    await settled();
+    expect(state().unsentNotice).not.toBeNull();
+    client.frame({ order: [], turns: [], unsent: null });
+    expect(state().unsentNotice).toBeNull();
+  });
+
+  it("nothing is written for a desktop that was signed out", async () => {
+    const w = watcher();
+    await settled();
+    const sending = w.send("hello", undefined, { wake: true });
+    queryClient.removeQueries({ queryKey: ["link", "dk1"] });
+    await sending;
+    await settled();
+    expect((await loadPersistedSends("dk1", "c1")).waking).toEqual([]);
+  });
+
+  it("a write on its way does not bring the text back after the desktop was forgotten", async () => {
+    await watcher().send("hello", undefined, { wake: true });
+    // The write has begun: it reads the store first.
+    forgetSends(queryClient, "dk1");
+    await clearPersistedCache("dk1");
+    await settled();
+    expect(await loadPersistedSends("dk1", "c1")).toEqual({ waking: [], settled: [] });
   });
 });
 

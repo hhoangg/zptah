@@ -128,6 +128,18 @@ describe("instance rows", () => {
     expect(row.getByTestId("stop-report")).toHaveTextContent(text);
   });
 
+  it("says when a stop failed after it was answered", async () => {
+    override([{ displayName: "Refused", state: "available", stopError: "The backend refused" }]);
+    mount();
+    expect((await rowOf("Refused")).getByTestId("stop-error")).toHaveTextContent("The stop failed: The backend refused");
+  });
+
+  it("shows a warning of a stop that came after its answer", async () => {
+    override([{ displayName: "Warned", state: "stopping", stopWarning: "The connection may wake it again" }]);
+    mount();
+    expect((await rowOf("Warned")).getByTestId("stop-warning")).toHaveTextContent("The connection may wake it again");
+  });
+
   it.each([
     ["unknown", "Not connected"],
     ["unavailable", "Unavailable"],

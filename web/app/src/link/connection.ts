@@ -628,8 +628,10 @@ export class LinkConnection {
     const state = this.#latestState;
     const session = this.#session;
     if (!state || !session) return;
+    const denied = this.store.getState().requestDenied;
     this.store.setState({
       permission: state.permission ?? this.store.getState().permission,
+      requestDenied: !state.requestDenied ? null : denied?.permission === state.requestDenied ? denied : { permission: state.requestDenied },
       capabilities: state.capabilities ?? this.store.getState().capabilities,
       desktopName: this.#directoryName ?? state.desktop?.name ?? this.store.getState().desktopName,
       desktopVersion: state.desktop?.version ?? this.store.getState().desktopVersion,

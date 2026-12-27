@@ -36,6 +36,8 @@ export interface LinkWatchInfo {
 export interface LinkState {
   status: LinkStatus;
   permission: "read" | "control" | null;
+  /** The request the user denied on the desktop, a new object for every denial; null when there is none. */
+  requestDenied: { permission: "read" | "control" } | null;
   desktopName: string | null;
   desktopVersion: string | null;
   proto: number | null;
@@ -59,6 +61,7 @@ export function initialLinkState(): LinkState {
   return {
     status: "idle",
     permission: null,
+    requestDenied: null,
     desktopName: null,
     desktopVersion: null,
     proto: null,

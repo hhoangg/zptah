@@ -37,6 +37,7 @@ import { apiFetch, endpoint, isApiError } from "@/features/accounts/api";
 import { withFreshAuth } from "@/features/accounts/queries";
 import { withRateLimitRetry } from "@/lib/rateLimit";
 import { clearPersistedCache } from "@/data/persist";
+import { forgetSends } from "@/data/sendMemory";
 import { noteGrantRevoked } from "./storage";
 import { forgetDesktopLocally } from "@/features/settings/desktopLink";
 import { getLinkConnection, resetLinkConnections } from "@/link";
@@ -233,6 +234,7 @@ export async function revokeDesktop(queryClient: QueryClient, id: string, option
   } catch {
     // A connection that cannot stop must not keep the cache around.
   }
+  forgetSends(queryClient, id);
   await clearPersistedCache(id);
   // The same wipe as "remove this desktop from this device": the per-desktop records of the other features
   // (last place, Mono seen map, reactions) go too.
@@ -430,6 +432,7 @@ export async function forgetDevice(queryClient: QueryClient, deviceId: string): 
     ? runAll([
         () => forgetDeviceKey(),
         () => forgetPins(deviceId),
+        () => forgetSends(queryClient),
         () => clearPersistedCache(),
         () => resetLinkConnections(),
         () => queryClient.removeQueries({ queryKey: ["link"] }),

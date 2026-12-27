@@ -191,6 +191,8 @@ test.describe("API call budget", () => {
     const totals: Record<string, number> = {};
     for (const route of Object.keys(COLD_LOAD_BUDGET)) {
       const path = route.replace(":id", desktopId);
+      // Close the page that is still open first: a poll of it during the navigation would count as a read of the new page.
+      await page.goto("about:blank");
       const calls = await measure(`cold load ${route}`, async () => {
         await page.goto(path);
       });

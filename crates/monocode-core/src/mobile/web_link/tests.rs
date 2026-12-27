@@ -1196,7 +1196,7 @@ fn nothing_follows_the_error_of_a_watch_ended_for_a_too_large_frame() {
 mod seam {
     use super::*;
     use crate::mobile::web_link::desktop_api::{self, PollOutcome};
-    use crate::mobile::web_link::{PairPoll, WebStatus};
+    use crate::mobile::web_link::{PairPoll, PermissionRequest, WebStatus};
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     use sha2::{Digest, Sha256};
     use std::sync::{Arc, Mutex};
@@ -1566,8 +1566,15 @@ mod seam {
         // Nothing listens on port 1: the error text carries no secret.
         for error in [
             desktop_api::desktop_grants("http://127.0.0.1:1", TOKEN).unwrap_err(),
-            desktop_api::report_grant_state("http://127.0.0.1:1", TOKEN, "d", "revoked", None)
-                .unwrap_err(),
+            desktop_api::report_grant_state(
+                "http://127.0.0.1:1",
+                TOKEN,
+                "d",
+                "revoked",
+                None,
+                None,
+            )
+            .unwrap_err(),
             desktop_api::delete_me("http://127.0.0.1:1", TOKEN, Duration::from_secs(2))
                 .unwrap_err(),
         ] {
@@ -1858,6 +1865,26 @@ mod seam {
         // A denied request stays hidden until the server asks for something else.
         world.host.web_answer_request("row-4", false).unwrap();
         assert!(world.status().requests.is_empty());
+        // The device hears it (its `state`), and so does the server, which drops the request.
+        assert_eq!(
+            world.host.web_link_for_test().denied_request("row-4"),
+            Some(Permission::Control)
+        );
+        let denials = |w: &World| {
+            w.hub
+                .requests(
+                    "POST",
+                    &format!("/api/desktop/grants/{}/state", p4.relay_id()),
+                )
+                .iter()
+                .filter(|r| {
+                    r.body
+                        == json!({"state": "confirmed", "permission": "read",
+                            "deniedPermission": "control"})
+                })
+                .count()
+        };
+        world.wait_for("the denial report", |w| denials(w) == 1);
         let sync = |world: &World, conn: &mut Conn| {
             let before = world.hub.count("GET", "/api/desktop/grants");
             let frame = Frame {
@@ -1879,6 +1906,8 @@ mod seam {
         grants.lock().unwrap()[3]["requestedPermission"] = json!("control");
         sync(&world, &mut conn);
         world.wait_for("the request to return", |w| w.status().requests.len() == 1);
+        assert_eq!(world.host.web_link_for_test().denied_request("row-4"), None);
+        assert_eq!(denials(&world), 1, "an accepted denial is reported once");
         // Approving applies the permission and reports it.
         world.host.web_answer_request("row-4", true).unwrap();
         assert_eq!(world.row_of(&p4).permission, Permission::Control);
@@ -2176,6 +2205,7 @@ mod seam {
             fingerprint: peer.fingerprint(),
             state: "revoked".into(),
             requested: None,
+            requested_at: None,
             permission: None,
         };
         let generation = env.host.web_link().generation();
@@ -2205,6 +2235,104 @@ mod seam {
     }
 
     #[test]
+    fn a_denied_request_reaches_the_device_and_a_late_report_never_names_a_newer_one() {
+        let grants = Grants::default();
+        let down = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let inner = grant_handler(grants.clone());
+        let failing = down.clone();
+        let handler: Handler = Arc::new(move |req| {
+            if req.method == "POST" && failing.load(std::sync::atomic::Ordering::SeqCst) {
+                return (500, "{}".into());
+            }
+            inner(req)
+        });
+        let world = world(handler, true);
+        let mut peer = world.peer(41);
+        let asked = |at: u64| {
+            let mut asked = grant(&peer, "confirmed", Some("control"), Some("read"));
+            asked["requestedAt"] = json!(at);
+            vec![asked]
+        };
+        let (first, second) = (asked(7), asked(8));
+        let path = format!("/api/desktop/grants/{}/state", peer.relay_id());
+        let denied_at = |w: &World| {
+            let sent = w.hub.requests("POST", &path);
+            sent.iter()
+                .map(|r| {
+                    assert_eq!(r.body["deniedPermission"], "control");
+                    r.body["deniedRequestAt"].as_u64().unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        *grants.lock().unwrap() = first;
+        world
+            .host
+            .add_device_for_test(confirmed_row(&peer, "row-1", Permission::Read));
+        let mut conn = world.connect();
+        world.wait_for("the request", |w| w.status().requests.len() == 1);
+        let state = world.hub.rt.block_on(peer.handshake(&mut conn, 1));
+        assert_eq!(state["state"], "confirmed");
+        assert!(state.get("requestDenied").is_none());
+        world.host.web_answer_request("row-1", false).unwrap();
+        let state = world.hub.rt.block_on(peer.read(&mut conn));
+        assert_eq!(state["permission"], "read");
+        assert_eq!(state["requestDenied"], "control");
+        // A phone that was away hears it when it connects again.
+        let state = world.hub.rt.block_on(peer.handshake(&mut conn, 2));
+        assert_eq!(state["requestDenied"], "control");
+        // The report failed: a later sync repeats it, for the same request.
+        let sync = || {
+            world
+                .host
+                .web_link_for_test()
+                .command(crate::mobile::web_link::LinkCommand::SyncGrants)
+        };
+        world.wait_for("the failed report", |w| denied_at(w).len() == 1);
+        sync();
+        world.wait_for("the repeated report", |w| denied_at(w).len() >= 2);
+        // The device asks again before the server heard of the denial: the user is asked again,
+        // and nothing about the old denial is told for the new request.
+        *grants.lock().unwrap() = second;
+        down.store(false, std::sync::atomic::Ordering::SeqCst);
+        sync();
+        world.wait_for("the new request", |w| w.status().requests.len() == 1);
+        assert_eq!(world.host.web_link_for_test().denied_request("row-1"), None);
+        assert!(denied_at(&world).iter().all(|at| *at == 7));
+        world.host.web_answer_request("row-1", false).unwrap();
+        world.wait_for("the second denial", |w| denied_at(w).last() == Some(&8));
+    }
+
+    #[test]
+    fn a_denied_request_stays_hidden_until_the_server_lists_another_one() {
+        let link = crate::mobile::web_link::WebLink::default();
+        let request = |requested_at: Option<u64>| PermissionRequest {
+            device_id: "row-1".into(),
+            server_device_id: "dev-1".into(),
+            name: "Phone".into(),
+            current: Permission::Read,
+            requested: Permission::Control,
+            requested_at,
+        };
+        let listed = |at: Option<u64>| {
+            link.set_requests(vec![request(at)]);
+            link.request_for("row-1").is_some()
+        };
+        assert!(listed(Some(1)));
+        link.hide_request(&request(Some(1)));
+        assert!(!listed(Some(1)));
+        link.denial_reported(&request(Some(1)));
+        assert!(!listed(Some(1)), "a list from before the report");
+        assert!(listed(Some(2)));
+        // An older server does not tell requests apart: hidden until it asks for something else.
+        assert!(listed(None));
+        link.hide_request(&request(None));
+        link.denial_reported(&request(None));
+        assert!(!listed(None));
+        link.set_requests(vec![]);
+        assert!(listed(None));
+    }
+
+    #[test]
     fn a_report_the_server_answers_404_or_409_is_gone() {
         let report = |status: u16, state: &str| {
             let handler: Handler = Arc::new(move |_| (status, r#"{"ok":true}"#.into()));
@@ -2216,6 +2344,7 @@ mod seam {
                 DESKTOP_UUID,
                 state,
                 (state == "confirmed").then_some(Permission::Control),
+                None,
             )
         };
         assert_eq!(report(404, "confirmed"), Ok(desktop_api::Reported::Gone));
@@ -2388,6 +2517,7 @@ mod seam {
             fingerprint: peer.fingerprint(),
             state: "confirmed".into(),
             requested: None,
+            requested_at: None,
             permission: Some(Permission::Control),
         };
         let reports = env
@@ -2415,6 +2545,7 @@ mod seam {
             fingerprint: peer.fingerprint(),
             state: state.into(),
             requested,
+            requested_at: None,
             permission: Some(Permission::Control),
         };
         let log = tempfile::tempdir().unwrap();
@@ -2460,6 +2591,7 @@ mod seam {
             fingerprint: peer.fingerprint(),
             state: "pending".into(),
             requested: None,
+            requested_at: None,
             permission: None,
         };
         let junk = Peer::new(1, env.peer.desktop_public);

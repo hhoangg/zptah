@@ -542,17 +542,14 @@ impl CloudApi {
         state: CloudState,
         busy: ExtraBusy,
     ) -> Vec<InstanceSession> {
-        let mut sessions = self.cloud.sessions_on(cloud);
-        let idle = matches!(state, CloudState::Stopped | CloudState::Unavailable);
-        for session in &mut sessions {
-            if idle {
-                session.running = false;
-                session.needs_input = false;
-            } else if busy.session_busy(session.id) {
-                session.running = true;
-            }
-        }
-        sessions
+        self.cloud
+            .sessions_on(cloud)
+            .into_iter()
+            .map(|session| {
+                let working = busy.session_busy(session.id);
+                session.on_instance(Some(&state), working)
+            })
+            .collect()
     }
 
     fn instance_json(&self, instance: CloudInstance) -> Value {
@@ -701,7 +698,28 @@ impl CloudApi {
         self.stop_target(&target.cloud, busy)
     }
 
+    /// [`Self::stop_instance`] that answers only what the caller must still tell although the
+    /// stop was accepted: the app's own connection may wake the instance again.
+    pub fn stop_instance_noted(
+        &self,
+        target: &WorkspaceTarget,
+        busy: ExtraBusy,
+    ) -> Result<Option<String>, String> {
+        self.cloud.use_listed_account(target)?;
+        self.stop_target_noted(&target.cloud, busy)
+            .map(|(_, note)| note)
+    }
+
     fn stop_target(&self, cloud: &CloudRef, busy: ExtraBusy) -> Result<Value, String> {
+        self.stop_target_noted(cloud, busy)
+            .map(|(result, _)| result)
+    }
+
+    fn stop_target_noted(
+        &self,
+        cloud: &CloudRef,
+        busy: ExtraBusy,
+    ) -> Result<(Value, Option<String>), String> {
         if busy.working_on(cloud) {
             return Err(format!(
                 "Cannot stop {} {}: the app is archiving or converting a session on it, which would start it again. Try again when that finishes.",
@@ -723,11 +741,11 @@ impl CloudApi {
                 cloud.noun()
             ));
         }
-        warnings.extend(note);
+        warnings.extend(note.clone());
         if !warnings.is_empty() {
             result["warning"] = json!(warnings.join(" "));
         }
-        Ok(result)
+        Ok((result, note))
     }
 
     /// `cloud.resume {sessionId | kind+instance}`: reconnects the instance through a session
@@ -1042,7 +1060,13 @@ impl CloudApi {
         let Some(cloud) = session.project.cloud() else {
             return Ok(());
         };
-        self.provider(cloud.kind)?.wake(&session)?;
+        // A wake changes the state every loaded overview shows, also one that fails half way.
+        self.cloud.forget_workspace_views();
+        let woken = self
+            .provider(cloud.kind)?
+            .wake(&session, &std::sync::atomic::AtomicBool::new(false));
+        self.cloud.forget_workspace_views();
+        woken?;
         // zptah brought the instance back: it is no longer "stopped by the user".
         self.cloud.note_user_stopped(&cloud, false);
         Ok(())
@@ -1095,8 +1119,12 @@ impl CloudApi {
                     }
                 }
                 let session = session.ok_or("Session not found")?;
-                // The state was read a moment ago: the connect itself is the provider's own.
-                self.provider(cloud.kind)?.wake(&session)
+                // The state was read a moment ago: the connect itself is the provider's own. Its
+                // ssh would start a codespace that was stopped since, so a stop sets `cancel`.
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(crate::remote::WAKE_CANCELLED.into());
+                }
+                self.provider(cloud.kind)?.wake(&session, cancel)
             }
         }
     }

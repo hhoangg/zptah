@@ -7,6 +7,7 @@
 //! half way, but any failure before its last step leaves the session in the cloud, so the
 //! dialog only offers Cancel before it starts and Retry after a failure.
 use super::cloud::{CloudMark, WORKSPACE_BUSY};
+use super::mobile_host::outcomes::TO_LOCAL;
 use super::*;
 use monocode_core::cloud_sessions::{CloudSessions, ConvertError, Converted};
 use monocode_core::store::WORKSPACE_LOST;
@@ -275,6 +276,7 @@ impl Shell {
         };
         window.focus(&dialog.focus, cx);
         self.cloud_continue.dialog = Some(dialog);
+        self.mobile_move_changed(cx);
         cx.notify();
     }
 
@@ -288,7 +290,11 @@ impl Shell {
         {
             return;
         }
-        if self.cloud_continue.dialog.take().is_some() {
+        if let Some(dialog) = self.cloud_continue.dialog.take() {
+            // A failed return keeps its own ending; one that was never confirmed was cancelled.
+            if matches!(dialog.phase, Phase::Confirm) {
+                self.note_move_end(dialog.id, TO_LOCAL, "cancelled", None, cx);
+            }
             self.focus_active(window, cx);
             cx.notify();
         }
@@ -315,6 +321,7 @@ impl Shell {
             self.cloud_workspaces_busy.insert(key.clone());
         }
         self.lock_cloud_composer(&[id], true, cx);
+        self.mobile_move_changed(cx);
         let cloud = self.cloud.clone();
         let run = self.cloud_continue.run.clone();
         let work = cx.background_executor().spawn(async move {
@@ -374,11 +381,13 @@ impl Shell {
         match result {
             Ok(done) => {
                 self.cloud_continue.dialog = None;
+                self.note_move_end(done.local_id, TO_LOCAL, "done", None, cx);
                 self.adopt_continued(id, done, window, cx);
                 self.focus_active(window, cx);
             }
             Err(error) => {
                 // The session is still where it was: the dialog stays for a retry.
+                self.note_move_end(id, TO_LOCAL, "failed", Some(&error.to_string()), cx);
                 let backup = self.continue_backup_of(id);
                 let keepable = backup.is_some() && self.continue_keepable(id);
                 if let Some(dialog) = self.cloud_continue.dialog.as_mut() {

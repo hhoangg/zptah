@@ -60,6 +60,7 @@ pub(crate) use crate::chrome::{
 pub(crate) use cloud_app_archive::ArchiveFailure;
 mod mobile_chief;
 mod mobile_host;
+pub(crate) use mobile_host::outcomes::Unsent;
 pub(crate) mod mobile_peer;
 mod mono_panes;
 pub(crate) mod monos;

@@ -24,6 +24,17 @@ describe("command ids per signature", () => {
     expect(client.request.mock.calls.map((call) => (call[2] as { id: string }).id)).toEqual(["id1", "id1"]);
   });
 
+  it.each(["vault.update", "vault.remove"] as const)("%s keeps its id when the retry carries a new passkey ticket", async (method) => {
+    const client = new FakeClient();
+    const mutator = new Mutator(client.asClient(), ids());
+    client.request.mockRejectedValueOnce(requestError("timeout"));
+    await expect(mutator.mutate(method, { name: "e1", ticket: "ticket-1" })).rejects.toMatchObject({ code: "timeout" });
+    await mutator.mutate(method, { name: "e1", ticket: "ticket-2" });
+    expect(client.request.mock.calls.map((call) => (call[2] as { id: string }).id)).toEqual(["id1", "id1"]);
+    expect(client.request.mock.calls.map((call) => (call[1] as { ticket: string }).ticket)).toEqual(["ticket-1", "ticket-2"]);
+    expect(commandKey(method, { name: "e1", ticket: "t" })).not.toBe(commandKey(method, { name: "e2", ticket: "t" }));
+  });
+
   it("drops the id on success so the same call afterwards gets a new one", async () => {
     const client = new FakeClient();
     const mutator = new Mutator(client.asClient(), ids());

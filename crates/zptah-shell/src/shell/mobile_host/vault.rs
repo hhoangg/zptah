@@ -8,8 +8,9 @@
 //!
 //! A value goes in with `vault.add` and `vault.update` and comes out only through
 //! `vault.reveal`; it is never put in an error, a log line, a notice or any other reply.
-//! `vault.add` sent again under its command ID (the reply was lost) gets the first answer; the
-//! receipt keeps a keyed digest of the value, never the value.
+//! A change sent again under its command ID (the reply was lost) gets the first answer; the
+//! receipt keeps a keyed digest of the value, never the value. The repeat of a change that needs
+//! a ticket needs a fresh one, like the first call.
 use std::hash::BuildHasher;
 
 use super::*;
@@ -62,7 +63,11 @@ impl Shell {
         if needs_ticket && let Err(failure) = ticket_allowed(&request.device, &request.params) {
             return request.reply(Err(failure));
         }
-        let receipt = (method == "vault.add").then(|| self.vault_signature(&request));
+        let changes = matches!(
+            method.as_str(),
+            "vault.add" | "vault.update" | "vault.remove"
+        );
+        let receipt = changes.then(|| self.vault_signature(&request));
         if let Some(signature) = &receipt {
             match self.mobile.receipts.get(&request.command_id) {
                 Some(Receipt::Pending(seen) | Receipt::Done(seen, _)) if seen != signature => {
@@ -72,8 +77,7 @@ impl Shell {
                 }
                 Some(Receipt::Done(_, result)) => return request.reply(result.clone()),
                 Some(Receipt::Pending(_)) => {
-                    return request
-                        .reply(Err("Desktop is still working on this; try again".into()));
+                    return request.reply(Err(policy::Code::InProgress.failure()));
                 }
                 None => self.keep_pending_receipt(&request.command_id, signature.clone()),
             }
@@ -128,11 +132,15 @@ impl Shell {
         .detach();
     }
 
-    /// What a `vault.add` receipt compares: the call, with a digest in place of the value.
+    /// What the receipt of a vault change compares: the call, with a digest in place of the
+    /// value and without the host's word about its ticket (checked before the receipt is read).
     fn vault_signature(&self, request: &Request) -> String {
         let mut params = request.params.clone();
         if let Some(value) = params.get_mut("value") {
             *value = json!(self.mobile.secret_digest.hash_one(value.to_string()));
+        }
+        if let Some(params) = params.as_object_mut() {
+            params.remove(TICKET_VERIFIED);
         }
         json!([request.method, params]).to_string()
     }

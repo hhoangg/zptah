@@ -15,6 +15,12 @@ describe("sendErrorMessage", () => {
     for (const code of DESKTOP_ERROR_CODES) expect(sendErrorMessage(code)).not.toBe(SEND_FAILED_MESSAGE);
   });
 
+  it("never says that an instance that may run did not wake up", () => {
+    expect(sendErrorMessage("not_loaded")).toMatch(/is running and costs money/);
+    expect(sendErrorMessage("wake_unfinished")).toMatch(/may still start/);
+    expect(sendErrorMessage("wake_failed")).toMatch(/may be running/);
+  });
+
   it("falls back to the generic line for an unknown code, a transport text or nothing", () => {
     expect(sendErrorMessage("brand_new_code")).toBe(SEND_FAILED_MESSAGE);
     expect(sendErrorMessage("toString")).toBe(SEND_FAILED_MESSAGE);

@@ -19,6 +19,7 @@ export {
   type UseConversationResult,
 } from "./conversation.ts";
 export { NO_APPROVALS, countUserItems, emptyConversation, type ConversationState, type OptimisticTurn } from "./conversationState.ts";
+export { forgetSends } from "./sendMemory.ts";
 export { CATALOG_POLL_MS, acquireLinkDataSync, startLinkDataSync, useLinkDataSync } from "./sync.ts";
 export {
   MemoryPersistAdapter,

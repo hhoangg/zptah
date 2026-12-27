@@ -1422,6 +1422,8 @@ impl Shell {
         self.drop_cloud_move(id);
         self.sessions.remove(&id);
         self.session_summaries.remove(&id);
+        // The cloud refresh would drop it too, but only later.
+        self.cloud_marks.remove(&id);
         self.draft_sessions.remove(&id);
         self.history_recency.remove(&id);
         self.session_marks.remove(&id);
