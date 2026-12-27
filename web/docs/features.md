@@ -452,7 +452,7 @@ it is open on the desktop.
 
 `queue` is `null` in a read and in a frame (the first frame of a watch included) when nothing waits. It is left out
 while the desktop does not know yet (a saved queue still loading, or a remote session that is not open), and a
-client then keeps the queue it has.
+client then keeps the queue it has. The old QUIC phone gets no `queue`.
 
 `id` is stable and `version` changes with the text, the mode or the files. A change names both, so it never lands
 on another message or on words the device has not seen. A message the provider has is `alreadySent`. A repeated

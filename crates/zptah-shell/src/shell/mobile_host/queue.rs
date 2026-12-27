@@ -7,13 +7,18 @@ use monocode_core::mobile::queue::Action;
 impl Shell {
     /// Adds `queue` to the state of a conversation whose queue is known: `null` when nothing
     /// waits. It is left out while that is not known (a saved queue still loading, or one of a
-    /// remote session that is not open), so a device keeps what it has.
+    /// remote session that is not open), so a device keeps what it has. The old QUIC phone
+    /// gets no field, as with `cloud` and `approvals`.
     pub(super) fn mobile_queue_field(
         &self,
         target: &Target,
+        device: &DeviceContext,
         fields: &mut Map<String, Value>,
         cx: &App,
     ) {
+        if device.kind != policy::DeviceKind::Web {
+            return;
+        }
         let queue = match target {
             Target::Session(id) => match self
                 .sessions

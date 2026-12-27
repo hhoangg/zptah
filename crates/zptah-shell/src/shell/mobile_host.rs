@@ -2308,7 +2308,7 @@ impl Shell {
             fields = cloud::read_fields(self, *id, device, cx);
             fields.extend(approvals::read_fields(self, *id, device, cx));
         }
-        self.mobile_queue_field(target, &mut fields, cx);
+        self.mobile_queue_field(target, device, &mut fields, cx);
         fields
     }
 
@@ -2325,7 +2325,7 @@ impl Shell {
             fields = cloud::frame_fields(self, *id, device, cx);
             fields.extend(approvals::frame_fields(self, *id, device, cx));
         }
-        self.mobile_queue_field(target, &mut fields, cx);
+        self.mobile_queue_field(target, device, &mut fields, cx);
         Value::Object(fields)
     }
 
