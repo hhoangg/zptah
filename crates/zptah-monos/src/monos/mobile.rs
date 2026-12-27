@@ -318,7 +318,8 @@ impl Monos {
         );
         cx.spawn(async move |_, _| reset.await.map(|()| Value::Null))
     }
-    /// The phone's Delete Mono, confirmed there.
+    /// Delete Mono from a paired device, confirmed there with a passkey (the host checks it). It is
+    /// the desktop's own delete, with the same refusal while a reset runs.
     pub fn mobile_delete(&mut self, id: &str, cx: &mut Context<Self>) -> Result<Value, String> {
         self.roster.get(id).ok_or("Mono is no longer available")?;
         if self.resetting(id) {
