@@ -866,6 +866,7 @@ fn deleting_or_resetting_a_mono_fails_the_commands_waiting_at_it(cx: &mut TestAp
     let w = world(cx, "claude");
     let (id, _) = confirmed(&w, cx);
     w.manager.update(cx, |m, cx| m.remove_mono("mono-one", cx));
+    cx.run_until_parked();
     assert_eq!(
         proposal(&w, &id, cx).state,
         ProposalState::Failed("The Mono was deleted".into())

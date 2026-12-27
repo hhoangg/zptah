@@ -2,7 +2,7 @@
 //! source of a path, and refusals without one.
 use super::*;
 use monocode_core::{
-    mobile::{DeviceKind, Permission},
+    mobile::{DeviceKind, Permission, attachment},
     transcript::attachments::{ROLE, from_paths},
 };
 
@@ -222,4 +222,125 @@ fn a_closed_chat_answers_from_the_store(cx: &mut gpui::TestAppContext) {
     assert_eq!(reply["width"], 1024);
     // A page of older turns this conversation does not have.
     scene.refused(scene.params("p7t0", "r0", 0), "not_found", cx);
+}
+
+/// Pictures of closed chats wait for a place before the history is read, not after.
+#[gpui::test]
+fn a_waiting_call_has_not_read_the_history(cx: &mut gpui::TestAppContext) {
+    let scene = Scene::new(cx);
+    let write = |files: &[PathBuf], cx: &mut gpui::TestAppContext| {
+        let rows = [
+            row("user", "Look".into()),
+            row(ROLE, from_paths(files).to_string()),
+            row("assistant", "Ok".into()),
+        ];
+        let update = scene.window.update(cx, |shell, _, _| {
+            shell.sessions.remove(&scene.session);
+            let mut store = locked(&shell.store).unwrap();
+            store.write_rows(scene.session, 0, &rows).unwrap();
+        });
+        update.unwrap();
+    };
+    let named = |name: &str| scene.dir.path().join(name);
+    write(&[named("shot.png")], cx);
+    let places = [
+        cx.foreground_executor().block_test(attachment::slot()),
+        cx.foreground_executor().block_test(attachment::slot()),
+    ];
+    let params = scene.params("t0", "r0", 0);
+    let (request, mut answer) =
+        Request::with_receiver("c-1", "conversation.attachment", params, web(None, None));
+    scene
+        .window
+        .update(cx, |shell, window, cx| {
+            shell.handle_mobile_request(request, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(answer.try_recv().is_err(), "both places are taken");
+    write(&[named("other.png")], cx);
+    drop(places);
+    cx.run_until_parked();
+    let reply = answer.try_recv().expect("the call was answered").unwrap();
+    assert_eq!(reply["name"], "other.png");
+}
+
+/// The picture of a Today task's note follows the task's project, not only the chat's.
+#[gpui::test]
+fn a_note_picture_needs_the_tasks_project_too(cx: &mut gpui::TestAppContext) {
+    use monocode_core::today::{Actor, NewTask, TaskPatch};
+    let scene = Scene::new(cx);
+    // The chat's project, the only one the narrowed device selected.
+    let (mine, task) = scene
+        .window
+        .update(cx, |shell, _, _| {
+            let mine = shell.session_summaries[&scene.session].cwd.clone();
+            let new = NewTask {
+                title: "Elsewhere".into(),
+                project: Some("/somewhere/else".into()),
+                ..NewTask::default()
+            };
+            let store = locked(&shell.store).unwrap();
+            let task = store.today_add(&new, &Actor::User, 1_800_000_000_000);
+            (mine, task.unwrap())
+        })
+        .unwrap();
+    let put = |folder: String| {
+        let folder = scene.dir.path().join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("12-1800000000000000000-shot.png");
+        std::fs::write(&path, PICTURE).unwrap();
+        path
+    };
+    let files = [
+        put(format!("today-attachments/{}/note-1", task.id)),
+        put(format!("composer-messages/1/ab/1/today-{}", task.id)),
+        // Queued by an older version, which did not keep the task.
+        put("composer-messages/1/ab/2".into()),
+        // The user's own.
+        scene.dir.path().join("shot.png"),
+    ];
+    let rows = vec![
+        row("user", format!("Look at @today/{}", task.key)),
+        row(ROLE, from_paths(&files).to_string()),
+        row("assistant", "Ok".into()),
+    ];
+    scene
+        .window
+        .update(cx, |shell, _, cx| {
+            let transcript = shell.sessions[&scene.session].read(cx).transcript.clone();
+            transcript.update(cx, |view, cx| view.patch(0, rows, cx));
+        })
+        .unwrap();
+    let narrowed = || web(Some(vec![project_id(&mine)]), None);
+    let denied = Err(policy::Code::NotSelected.failure());
+    let set_project = |project: Option<String>, cx: &mut gpui::TestAppContext| {
+        let patch = TaskPatch {
+            project: Some(project),
+            ..TaskPatch::default()
+        };
+        let update = scene.window.update(cx, |shell, _, _| {
+            let store = locked(&shell.store).unwrap();
+            store
+                .today_update(&task.id, &patch, &Actor::User, 1_800_000_000_001)
+                .unwrap();
+        });
+        update.unwrap();
+    };
+    for project in [Some("/somewhere/else".to_owned()), None] {
+        set_project(project, cx);
+        for index in 0..3 {
+            let params = scene.params("t0", "r0", index);
+            assert_eq!(scene.ask(narrowed(), params.clone(), cx), denied, "{index}");
+            // A device that is not narrowed reads every project.
+            assert!(scene.ask(web(None, None), params, cx).is_ok(), "{index}");
+        }
+        let own = scene.ask(narrowed(), scene.params("t0", "r0", 3), cx);
+        assert_eq!(own.unwrap()["name"], "shot.png");
+    }
+    set_project(Some(mine.clone()), cx);
+    for index in 0..4 {
+        let reply = scene.ask(narrowed(), scene.params("t0", "r0", index), cx);
+        assert!(reply.is_ok(), "{index}: {reply:?}");
+    }
 }

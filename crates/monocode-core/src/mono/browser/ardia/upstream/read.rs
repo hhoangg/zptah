@@ -54,6 +54,8 @@ pub(super) struct Read {
     /// For an Enter or a line break that submits: the `formaction` of the form's submit buttons,
     /// which the default button sends to instead of the form's `action`.
     pub implicit_actions: Vec<String>,
+    /// The `formaction` of one of those buttons could not be read.
+    pub implicit_unreadable: bool,
     /// A click on a link that opens a new window (`target` set and not `_self`, `_top` or
     /// `_parent`): the resolved address, which the gate loads in the session's own tab instead.
     pub new_window: Option<String>,
@@ -129,7 +131,7 @@ pub(super) fn press_effect(plan: &Plan, read: &Read) -> PressEffect {
         };
     }
     match &read.focus {
-        None | Some(Focus::Unknown) => {
+        None | Some(Focus::Unknown | Focus::Editable) => {
             if activates {
                 PressEffect::Unknown
             } else {
@@ -547,11 +549,12 @@ impl ArdiaUpstream {
             for (r, _) in read.form.submits.iter().take(MAX_FORMS) {
                 // A button that is gone by now is skipped: it does not fail the step.
                 match self.attr_read(id, &format!("@{r}"), "formaction") {
-                    Ok(AttrRead::Value(raw)) => {
-                        read.implicit_actions
-                            .extend(fresh::resolve(&read.url, &raw));
-                    }
-                    Ok(_) => {}
+                    Ok(AttrRead::Value(raw)) => match fresh::resolve(&read.url, &raw) {
+                        Some(url) => read.implicit_actions.push(url),
+                        None => read.implicit_unreadable = true,
+                    },
+                    Ok(AttrRead::Absent) => {}
+                    Ok(AttrRead::Unreadable) => read.implicit_unreadable = true,
                     Err(why) if why == CHANGED => {}
                     Err(why) => return Err(why),
                 }

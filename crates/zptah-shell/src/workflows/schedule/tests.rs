@@ -523,8 +523,8 @@ fn deleting_a_mono_leaves_the_workflow_runs_going(cx: &mut TestAppContext) {
     put(&s, vec![waiting(&s, A, json!({"runRequested": true}))]);
     look(&s, cx);
     assert!(running(&s, A, cx));
-    let deleted = cx.update(|cx| s.manager.update(cx, |m, cx| m.mobile_delete(&s.id, cx)));
-    assert_eq!(deleted, Ok(Value::Null));
+    cx.update(|cx| s.manager.update(cx, |m, cx| m.mobile_delete(&s.id, cx)))
+        .detach();
     cx.run_until_parked();
     cx.update(|cx| assert!(s.manager.read(cx).roster.get(&s.id).is_none()));
     // No Mono owns the run, so it goes on.

@@ -4204,8 +4204,7 @@ impl Shell {
             if request.is_abandoned() {
                 return;
             }
-            let result = self.mobile_mono_delete(&request, &id, cx);
-            return request.reply(result);
+            return self.mobile_mono_delete(request, &id, cx);
         } else if request.method == "mono.update" {
             // Projects come as the phone's IDs; the roster keeps paths.
             let mut params = request.params.clone();
@@ -4274,15 +4273,65 @@ impl Shell {
         request.reply(result.map_err(Failure::from));
     }
 
-    /// `mono.delete`: decided again here, with nothing awaited between the decision and the delete.
-    /// A finished delete is recorded and announced before it is answered, so it is on record
-    /// however the call itself ends.
-    fn mobile_mono_delete(
+    /// `mono.delete`, answered once the list without the Mono is on disk. A finished delete is
+    /// recorded and announced before it is answered, so it is on record however the call itself
+    /// ends; one that could not be saved is neither, and the device is told so.
+    fn mobile_mono_delete(&mut self, request: Request, id: &str, cx: &mut Context<Self>) {
+        let (device, name, deleted) = match self.start_mono_delete(&request, id, cx) {
+            Ok(started) => started,
+            Err(error) => return request.reply(Err(error)),
+        };
+        let id = id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let result = deleted.await;
+            if result.is_ok() {
+                audit::record_lifecycle(
+                    audit::Lifecycle::MonoDeleted,
+                    &device.id,
+                    &device.fingerprint,
+                    audit::Transport::Web,
+                    Some(&format!("mono={id}")),
+                );
+            }
+            let _ = this.update(cx, |shell, cx| {
+                if result.is_ok() {
+                    // The person at this computer is always told that a device deleted a Mono.
+                    let who = match device.name.trim() {
+                        "" => "A remote device",
+                        name => name,
+                    };
+                    shell.remote_notice(
+                        "monocode-remote-delete",
+                        "Remote delete",
+                        &format!("{who} deleted {}.", name.as_deref().unwrap_or("a Mono")),
+                        cx,
+                    );
+                }
+                // Also after a failure: the Mono is in the list again.
+                shell.publish_mobile_catalog(cx);
+                shell.push_mobile_watches(cx);
+            });
+            request.reply(result.map_err(Failure::from));
+        })
+        .detach();
+    }
+
+    /// Decides a `mono.delete` again, with nothing awaited between the decision and the delete, and
+    /// starts it: the device as it is now, the Mono's name, and the outcome of the write.
+    #[allow(clippy::type_complexity)]
+    fn start_mono_delete(
         &mut self,
         request: &Request,
         id: &str,
         cx: &mut Context<Self>,
-    ) -> Result<Value, Failure> {
+    ) -> Result<
+        (
+            monocode_core::mobile::host::Device,
+            Option<String>,
+            Task<Result<Value, String>>,
+        ),
+        Failure,
+    > {
         // Only the host sets this, once the server accepted a passkey ticket for this delete.
         if request.params[policy::TICKET_VERIFIED] != true {
             return Err(policy::Code::FreshRequired.failure());
@@ -4294,28 +4343,8 @@ impl Shell {
         let device = host.authorize_again(&request.device, &request.method, &request.params)?;
         // Read before the delete: the notice names the Mono as it was.
         let name = monos.read(cx).mono_label(id);
-        let answer = monos.update(cx, |monos, cx| monos.mobile_delete(id, cx))?;
-        audit::record_lifecycle(
-            audit::Lifecycle::MonoDeleted,
-            &device.id,
-            &device.fingerprint,
-            audit::Transport::Web,
-            Some(&format!("mono={id}")),
-        );
-        // The person at this computer is always told that a device deleted a Mono.
-        let who = match device.name.trim() {
-            "" => "A remote device",
-            name => name,
-        };
-        self.remote_notice(
-            "monocode-remote-delete",
-            "Remote delete",
-            &format!("{who} deleted {}.", name.as_deref().unwrap_or("a Mono")),
-            cx,
-        );
-        self.publish_mobile_catalog(cx);
-        self.push_mobile_watches(cx);
-        Ok(answer)
+        let deleted = monos.update(cx, |monos, cx| monos.mobile_delete(id, cx));
+        Ok((device, name, deleted))
     }
 
     /// Writes what a device set of a Mono's heartbeat or peer-message switch to the audit log
@@ -6901,6 +6930,20 @@ mod tests {
             line[0].1.as_str().is_some_and(|print| !print.is_empty()),
             "the record names the device: {line:?}"
         );
+        // A delete that can not be saved is not one: the device hears so, nothing is recorded or
+        // announced, and the Mono stays.
+        let store = window
+            .update(cx, |shell, _, _| shell.store.clone())
+            .unwrap();
+        let refuse = |on| crate::monos::tests::refuse_roster_writes(&store, on);
+        refuse(true);
+        let verified = json!({"monoId": kept, "ticketVerified": true});
+        let failure = delete(cx, verified).unwrap_err();
+        assert!(failure.error.contains("was not deleted"), "{failure:?}");
+        refuse(false);
+        assert_eq!(roster(cx), left);
+        assert_eq!(notices(cx).len(), before + 1);
+        assert_eq!(recorded().len(), 1);
         // The call itself ends in an error (the caller is gone by the time it is answered): the
         // finished delete is on record all the same.
         let (request, answer) = Request::with_receiver(
@@ -6909,14 +6952,18 @@ mod tests {
             json!({"monoId": kept, "ticketVerified": true}),
             web(None, None),
         );
-        let result = window
-            .update(cx, |shell, _, cx| {
-                shell.mobile_mono_delete(&request, &kept, cx)
+        window
+            .update(cx, |shell, window, cx| {
+                shell.handle_mobile_request(request, window, cx)
             })
             .unwrap();
+        assert_eq!(
+            recorded().len(),
+            1,
+            "nothing is on record before it is saved"
+        );
         drop(answer);
-        assert!(request.is_abandoned());
-        request.reply(result);
+        cx.run_until_parked();
         assert!(!roster(cx).contains(&kept));
         assert!(
             recorded()

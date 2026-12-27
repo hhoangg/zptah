@@ -169,6 +169,23 @@ fn a_card_on_a_banking_or_payment_site_is_allowed_only_on_the_computer_whatever_
 }
 
 #[test]
+fn what_the_gate_counts_as_a_sensitive_site_is_never_allowed_from_a_device() {
+    // No address on the card says so: only the gate's own flags do.
+    let mut judged = facts(vec![Category::Destructive], SHOP);
+    assert_eq!(computer_only(&judged), None);
+    judged.sensitive_site = true;
+    assert_eq!(computer_only(&judged), Some(SITE_ON_THE_COMPUTER));
+    judged.destination_unknown = true;
+    assert_eq!(computer_only(&judged), Some(UNREAD_ON_THE_COMPUTER));
+    let (mono, id, handle) = open_facts(judged);
+    for allow in ["allowOnce", "allowConversation"] {
+        assert_eq!(answer(&mono, &id, allow), Err(Refused::OnTheComputer));
+    }
+    assert_eq!(answer(&mono, &id, "deny"), Ok(()));
+    assert_eq!(handle.join().unwrap(), Outcome::Answered(UserAnswer::Deny));
+}
+
+#[test]
 fn a_step_that_could_not_be_read_on_a_checkout_page_is_allowed_only_on_the_computer() {
     let checkout = "https://shop.example/checkout";
     for c in [Category::Unclear, Category::BlindPointer] {

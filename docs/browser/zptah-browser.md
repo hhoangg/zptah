@@ -80,6 +80,18 @@ Mono used, the step fails and the Mono takes a new snapshot. Then it decides:
 - When zptah cannot read enough of a page to tell what a step does, it asks too ("zptah could not
   read enough of this page to tell what this does"), and that answer is never kept for the
   conversation.
+- A risky step that may lead to an address zptah could not read counts as one on a payment site: it
+  asks every time, also at Full auto, and a paired phone can only deny it. Such a step is a link, a
+  button or a form whose address could not be read, a submit button on a page with more than 20
+  forms, a frame or shadow root that is clicked at a point or has the focus when Enter or Space is
+  pressed, and a flow whose site has a parameter left out. A page with no form, or a link that is no
+  risk, asks no more than before.
+- On a site you marked as trusted an address zptah could not read is no reason to ask: the step runs
+  without a card. What still asks there is what always did: a payment or card number, a risky step
+  known to lead to a banking, payment or government site you did not trust, your own ask rules, the
+  Mono asking you directly, saving a flow, taking over your own open tab, and a flow that acts on a
+  site you did not trust, whose site has a parameter left out, or with a step zptah cannot read. The
+  limit of three clicks in one turn at points zptah cannot see into holds there too.
 - The Mono never types passwords or one-time codes. zptah refuses it, with no approval that
   overrides it, and on a login page it asks before typing into a field it cannot identify.
 - Navigation a page starts by itself (a script, a redirect) to a blocked site is caught after the

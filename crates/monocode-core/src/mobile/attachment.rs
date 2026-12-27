@@ -183,6 +183,12 @@ fn too_large() -> Failure {
     Failure::coded(Code::TooLarge.as_str(), "This picture is too large")
 }
 
+/// The path stored for attachment `index` of a message's `manifest`, never for a device.
+pub fn stored_path(manifest: &str, index: usize) -> Option<PathBuf> {
+    let files: Vec<Value> = serde_json::from_str(manifest).ok()?;
+    files.get(index)?["path"].as_str().map(PathBuf::from)
+}
+
 /// The reply for attachment `index` of a message's stored `manifest`. Reads and decodes: call it
 /// off the main thread, holding a [`slot`].
 pub fn render(manifest: &str, index: usize, side: u32) -> Result<Value, Failure> {
