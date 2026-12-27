@@ -5098,10 +5098,10 @@ mod cloud_start;
 mod cloud_start_tests;
 #[cfg(test)]
 mod cloud_tests;
+pub(super) mod outcomes;
 mod queue;
 #[cfg(test)]
 mod queue_tests;
-pub(super) mod outcomes;
 mod slash;
 mod vault;
 mod workflows;
