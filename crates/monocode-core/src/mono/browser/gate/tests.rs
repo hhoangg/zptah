@@ -1,5 +1,6 @@
 use super::*;
 use std::sync::atomic::AtomicUsize;
+use std::sync::mpsc;
 
 const FINANCE: &str = "https://www.paypal.com/checkoutnow";
 const SHOP: &str = "https://shop.example/cart";
@@ -95,6 +96,8 @@ struct FakeUpstream {
     page_text: Mutex<String>,
     /// How many times the gate reported an injection pattern to the upstream.
     injections: AtomicUsize,
+    /// The sessions whose run the gate reported as ended.
+    ended: Mutex<Vec<i64>>,
 }
 impl FakeUpstream {
     fn new() -> Arc<Self> {
@@ -108,6 +111,7 @@ impl FakeUpstream {
             initializes: AtomicUsize::new(0),
             page_text: Mutex::new(String::new()),
             injections: AtomicUsize::new(0),
+            ended: Mutex::default(),
         })
     }
     fn calls(&self, method: &str) -> Vec<Value> {
@@ -134,6 +138,9 @@ impl FakeUpstream {
 impl Upstream for FakeUpstream {
     fn session_survives(&self, _: &str) -> bool {
         self.keep_session.load(Ordering::SeqCst)
+    }
+    fn run_ended(&self, session: i64) {
+        self.ended.lock().unwrap().push(session);
     }
     fn injection_found(&self, _: i64, _: &str) {
         self.injections.fetch_add(1, Ordering::SeqCst);
@@ -204,17 +211,13 @@ impl Upstream for FakeUpstream {
     }
 }
 
-fn gate_with(trust: BrowserLevel, upstream: &Arc<FakeUpstream>, timeout: Duration) -> Arc<Gate> {
-    Gate::start_with_timeout(
+fn gate(trust: BrowserLevel, upstream: &Arc<FakeUpstream>) -> Arc<Gate> {
+    Gate::start(
         upstream.clone(),
         policy(trust),
         "http://127.0.0.1:41000/mcp",
-        timeout,
     )
     .unwrap()
-}
-fn gate(trust: BrowserLevel, upstream: &Arc<FakeUpstream>) -> Arc<Gate> {
-    gate_with(trust, upstream, Duration::from_secs(5))
 }
 fn rpc(gate: &Gate, method: &str, params: Value) -> Value {
     rpc_on(gate, SHARED_ROUTE, method, params)
@@ -251,42 +254,6 @@ fn names(reply: &Value) -> Vec<String> {
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_owned())
         .collect()
-}
-
-/// A card of the gate's own channel (the approval channel): asks on `route`.
-fn card(gate: &Gate, route: &str) -> Value {
-    let request = ApprovalRequest {
-        category: Category::Payment,
-        action: "Pay".into(),
-        url: SHOP.into(),
-        details: String::new(),
-    };
-    match gate.inner.ask(route, request) {
-        Ok(()) => tool_text("Approved", false),
-        Err(reason) => tool_text(reason, true),
-    }
-}
-
-/// A user: answers each card in turn from `answers` and records what it showed.
-fn user(
-    attached: Attached,
-    answers: Vec<bool>,
-) -> (
-    std::thread::JoinHandle<()>,
-    Arc<Mutex<Vec<ApprovalRequest>>>,
-) {
-    let shown = Arc::new(Mutex::new(Vec::new()));
-    let seen = shown.clone();
-    let handle = std::thread::spawn(move || {
-        for answer in answers {
-            let Ok(ask) = attached.receiver.recv_timeout(Duration::from_secs(60)) else {
-                return;
-            };
-            seen.lock().unwrap().push(ask.request.clone());
-            let _ = ask.reply.send(answer);
-        }
-    });
-    (handle, shown)
 }
 
 #[test]
@@ -402,89 +369,15 @@ fn ordinary_clicks_are_forwarded_with_one_upstream_session_and_the_page_is_remem
 }
 
 #[test]
-fn two_sessions_of_one_mono_keep_their_cards_apart_and_share_the_page_check() {
+fn two_sessions_of_one_mono_share_the_page_check() {
     let upstream = FakeUpstream::new();
     let gate = gate(BrowserLevel::Act, &upstream);
-    let a = gate.attach("s1");
-    let b = gate.attach("s2");
-    // A's card shows in A only.
-    let a_user = {
-        let shown = Arc::new(Mutex::new(Vec::new()));
-        let seen = shown.clone();
-        let handle = std::thread::spawn(move || {
-            let ask = a.receiver.recv_timeout(Duration::from_secs(60)).unwrap();
-            seen.lock().unwrap().push(ask.request.clone());
-            ask.reply.send(true).unwrap();
-            a // keep it attached until the test has finished
-        });
-        (handle, shown)
-    };
-    assert_eq!(card(&gate, "s1")["isError"], false);
-    assert_eq!(a_user.1.lock().unwrap().len(), 1);
-    assert!(b.try_recv().is_err(), "B must not see A's card");
-    let a = a_user.0.join().unwrap();
-    // B ends: A still gets its cards, nothing of A is denied.
-    drop(b);
-    let handle = std::thread::spawn(move || {
-        let ask = a.receiver.recv_timeout(Duration::from_secs(60)).unwrap();
-        ask.reply.send(true).unwrap();
-    });
-    assert_eq!(card(&gate, "s1")["isError"], false);
-    handle.join().unwrap();
-    // A session that is not attached is denied, whoever else is.
-    assert_eq!(card(&gate, "s2")["isError"], true);
-
     // The browser and its current tab are shared: the page one session opened is the page the
     // other one reads.
     call_on(&gate, "s1", "browser_navigate", json!({"url": FINANCE}));
     let read = call_on(&gate, "s2", "browser_snapshot", json!({}));
     assert_eq!(read["isError"], false);
     assert!(text_of(&read).contains(FINANCE));
-}
-
-#[test]
-fn it_fails_closed_without_a_channel_on_timeout_and_when_nobody_answers() {
-    let upstream = FakeUpstream::new();
-
-    // No run attached.
-    let gate_a = gate(BrowserLevel::Act, &upstream);
-    let result = card(&gate_a, SHARED_ROUTE);
-    assert_eq!(result["isError"], true);
-    assert!(text_of(&result).contains("no way to ask"));
-
-    // The run detached (its turn ended): same.
-    drop(gate_a.attach(SHARED_ROUTE));
-    assert_eq!(card(&gate_a, SHARED_ROUTE)["isError"], true);
-
-    // Attached, but the user never answers: denied after the timeout, and the card is marked
-    // abandoned so the run can withdraw it.
-    let gate_b = gate_with(BrowserLevel::Act, &upstream, Duration::from_millis(100));
-    let attached = gate_b.attach(SHARED_ROUTE);
-    let result = card(&gate_b, SHARED_ROUTE);
-    assert!(text_of(&result).contains("did not answer in time"));
-    assert_eq!(result["isError"], true);
-    let late = attached.receiver.try_recv().unwrap();
-    assert!(late.abandoned.load(Ordering::SeqCst));
-
-    // The run drops the request without answering (stopped): denied, not hung.
-    let gate_c = gate(BrowserLevel::Act, &upstream);
-    let attached = gate_c.attach(SHARED_ROUTE);
-    let dropper = std::thread::spawn(move || {
-        let ask = attached
-            .receiver
-            .recv_timeout(Duration::from_secs(60))
-            .unwrap();
-        drop(ask);
-    });
-    let result = card(&gate_c, SHARED_ROUTE);
-    dropper.join().unwrap();
-    assert_eq!(result["isError"], true);
-    assert!(text_of(&result).contains("not answered"));
-
-    assert!(
-        upstream.tool_calls().is_empty(),
-        "nothing reached the server"
-    );
 }
 
 #[test]
@@ -543,17 +436,19 @@ fn configure_applies_a_new_level_and_a_new_server_address() {
 }
 
 #[test]
-fn a_newer_run_takes_over_the_cards_and_an_older_one_cannot_detach_it() {
+fn a_newer_run_takes_over_the_route_and_an_older_one_cannot_end_it() {
     let upstream = FakeUpstream::new();
     let gate = gate(BrowserLevel::Act, &upstream);
-    let old = gate.attach(SHARED_ROUTE);
-    let new = gate.attach(SHARED_ROUTE);
+    let (one, two) = (gate.route_for(Some(1)), gate.route_for(Some(2)));
+    let other = gate.attach(&two);
+    let old = gate.attach(&one);
+    let new = gate.attach(&one);
     drop(old);
-    let (handle, shown) = user(new, vec![true]);
-    let result = card(&gate, SHARED_ROUTE);
-    handle.join().unwrap();
-    assert_eq!(result["isError"], false);
-    assert_eq!(shown.lock().unwrap().len(), 1);
+    assert!(upstream.ended.lock().unwrap().is_empty());
+    drop(new);
+    assert_eq!(*upstream.ended.lock().unwrap(), [1]);
+    drop(other);
+    assert_eq!(*upstream.ended.lock().unwrap(), [1, 2]);
 }
 
 // ---- The loopback server ----

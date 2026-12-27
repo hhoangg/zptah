@@ -526,6 +526,7 @@ pub const KNOWN_CAPABILITIES: &[&str] = &[
     "slashCommands",
     "monoEmoji",
     "monoReset",
+    "monoDelete",
     "monoBrowser",
     "monoBrowserSetup",
     "visualControls",
