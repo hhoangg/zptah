@@ -28,6 +28,7 @@ describe("GET /api/desktop/grants", () => {
           fingerprint: await sha256HexBytes(device.bytes),
           state: "pending",
           requestedPermission: null,
+          requestedAt: null,
           permission: null,
         },
       ],
@@ -68,6 +69,34 @@ describe("POST /api/desktop/grants/:deviceId/state", () => {
     expect((await grantRow(desktop.desktopId, device.deviceId))?.requested_permission).toBe("control");
     await reportState(desktop.token, device.deviceId, { state: "confirmed", permission: "control" }, roomEnv);
     expect(await grantRow(desktop.desktopId, device.deviceId)).toMatchObject({ permission: "control", requested_permission: null });
+  });
+
+  it("ends the request the user denied and keeps the permission; a report of an old denial never ends a newer request", async () => {
+    const { roomEnv, mine, desktop, device } = await setup();
+    const ask = () => authedCall(mine.session, `/api/desktops/${desktop.desktopId}/grants/${device.deviceId}`, json({ requestedPermission: "control" }, "PUT"), roomEnv);
+    const deny = (deniedRequestAt?: number) => reportState(desktop.token, device.deviceId, { state: "confirmed", permission: "read", deniedPermission: "control", ...(deniedRequestAt !== undefined && { deniedRequestAt }) }, roomEnv);
+    const listed = async () => ((await (await tokenCall("/api/desktop/grants", desktop.token, {}, roomEnv)).json()) as { grants: { requestedPermission: string | null; requestedAt: number | null }[] }).grants[0]!;
+    await ask();
+    const early = await listed();
+    // Confirming the device leaves the open request the same one.
+    await reportState(desktop.token, device.deviceId, { state: "confirmed", permission: "read" }, roomEnv);
+    expect(await listed()).toMatchObject({ requestedPermission: "control", requestedAt: early.requestedAt });
+    // Without the ID nobody knows which request was denied.
+    await deny();
+    expect((await listed()).requestedPermission).toBe("control");
+    const denied = await deny(early.requestedAt!);
+    expect(denied.status).toBe(200);
+    expect(await denied.json()).toEqual({ ok: true });
+    expect(await grantRow(desktop.desktopId, device.deviceId)).toMatchObject({ state: "confirmed", permission: "read", requested_permission: null });
+    expect((await listed()).requestedAt).toBeNull();
+    // Asked again within the same second: a new request, which the repeated report leaves alone.
+    await ask();
+    const again = await listed();
+    expect(again.requestedAt).toBeGreaterThan(early.requestedAt!);
+    await deny(early.requestedAt!);
+    expect(await listed()).toEqual(again);
+    await deny(again.requestedAt!);
+    expect((await listed()).requestedPermission).toBeNull();
   });
 
   it("walks pending to confirmed to pending (permission and confirmed_at cleared) to confirmed to revoked, with audit events by the desktop", async () => {

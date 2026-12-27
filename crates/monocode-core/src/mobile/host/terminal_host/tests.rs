@@ -181,6 +181,7 @@ impl World {
             fingerprint: self.peer.clone(),
             state: state.into(),
             requested: None,
+            requested_at: None,
             permission: Some(permission),
         }
     }
@@ -694,6 +695,7 @@ fn nothing_in_the_grant_sync_can_switch_the_toggle() {
             fingerprint: noise::fingerprint(&[5u8; 32]),
             state: "pending".into(),
             requested: Some(Permission::Control),
+            requested_at: None,
             permission: None,
         };
         w.host

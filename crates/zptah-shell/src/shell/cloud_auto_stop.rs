@@ -292,6 +292,13 @@ impl Shell {
                 None => return Ok(()),
             },
         };
+        if self.mobile_stop_runs(&cloud) {
+            return Err(format!(
+                "The {} {} is being stopped. Try again when it has stopped.",
+                cloud.noun(),
+                cloud.name
+            ));
+        }
         self.auto_stop_running.refuse_new_session(&cloud)
     }
 

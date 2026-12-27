@@ -12,6 +12,7 @@
 // a redirect to /login and restored by `postSignInTarget` after sign-in.
 import type { QueryClient } from "@tanstack/react-query";
 import { redirect, type ParsedLocation } from "@tanstack/react-router";
+import { forgetSends } from "@/data/sendMemory";
 import { restoreAccountSnapshots } from "@/features/offline/accountCache";
 import { ApiError } from "./api";
 import { isRateLimited, MAX_RATE_LIMIT_RETRIES, rateLimitWaitMs } from "@/lib/rateLimit";
@@ -70,6 +71,7 @@ export const authGuard: AuthGuard = async ({ location, context }) => {
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
       // The session is over: the encrypted cache, the snapshots and the push subscription go with it.
+      forgetSends(context.queryClient);
       void releaseDevice();
       saveFingerprintFragment(pathname, location.hash);
       throw redirect({

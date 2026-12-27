@@ -81,6 +81,7 @@ describe("error codes", () => {
         "reauth_failed",
         "repository_changed",
         "commit_already_made",
+        "in_progress",
       ].sort(),
     );
   });

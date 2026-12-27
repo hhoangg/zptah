@@ -30,6 +30,10 @@ use monocode_core::cloud_sessions::{
 };
 use std::time::{Duration, Instant, SystemTime};
 
+/// How long a stop waits for a cancelled automatic reconnect to end.
+const RECONNECT_END_LIMIT: Duration = Duration::from_secs(30);
+const RECONNECT_END_POLL: Duration = Duration::from_millis(100);
+
 /// A rested entry (user stop, gone, shown as stopped) may start over after this long, so an
 /// instance brought back by another route is watched again. A given-up entry stays until a
 /// reconnect succeeds.
@@ -265,6 +269,50 @@ impl Shell {
             entry.phase = Phase::GaveUp;
             self.auto_reconnect_sync(cx);
         }
+    }
+
+    /// Ends the automatic reconnects to `cloud` before it is stopped: a step of one that began
+    /// while the instance ran could start it again after the stop. `None` when none ran, else the
+    /// task is done once they
+    /// have ended, or after [`RECONNECT_END_LIMIT`]: an instance that keeps running costs money.
+    /// The entry goes too, so a link that is still down after a failed stop starts a new one.
+    pub(crate) fn end_auto_reconnects(
+        &mut self,
+        cloud: &CloudRef,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Task<()>> {
+        let views: Vec<_> = self
+            .cloud_marks
+            .iter()
+            .filter(|(_, mark)| mark.cloud() == *cloud)
+            .filter_map(|(id, _)| self.sessions.get(id).cloned())
+            .collect();
+        let mut ending = vec![];
+        for view in views {
+            if view.update(cx, |view, cx| view.cancel_auto_reconnect(cx)) {
+                ending.push(view);
+            }
+        }
+        if self.auto_reconnect.entries.remove(&cloud.key()).is_some() {
+            self.auto_reconnect_sync(cx);
+        }
+        if ending.is_empty() {
+            return None;
+        }
+        Some(cx.spawn(async move |_, cx| {
+            let rounds = RECONNECT_END_LIMIT.as_millis() / RECONNECT_END_POLL.as_millis();
+            for _ in 0..rounds {
+                let running = cx.update(|cx| {
+                    ending
+                        .iter()
+                        .any(|view| view.read(cx).auto_reconnect_running())
+                });
+                if !running {
+                    return;
+                }
+                cx.background_executor().timer(RECONNECT_END_POLL).await;
+            }
+        }))
     }
 
     /// Advances every entry to `now`: network changes, ended reconnects, rested entries,

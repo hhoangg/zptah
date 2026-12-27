@@ -4464,6 +4464,41 @@ fn app_archive_never_deletes_a_workspace_another_session_still_uses(cx: &mut Tes
     assert_eq!(gh.archive_calls(), ["codespace stop -c octo-abc"]);
 }
 
+/// As before paired devices got a stricter answer: only a running turn refuses the call. With a
+/// session that waits for an answer the archive goes through and the instance is left running.
+#[gpui::test]
+fn app_archive_with_stop_goes_through_while_another_session_waits(cx: &mut TestAppContext) {
+    let (window, id, gh) = shell_with_cloud(cx);
+    let other = window
+        .update(cx, |shell, _, _| {
+            let other = cloud_row(shell, "octo-abc");
+            shell.remote_marks.insert(other, (true, false));
+            other
+        })
+        .unwrap();
+    let error = app_archive(window, cx, id, "stop").unwrap_err();
+    assert!(error.contains("Another session is running"), "{error}");
+    window
+        .update(cx, |shell, _, _| {
+            shell.remote_marks.insert(other, (false, true));
+            let store = locked(&shell.store).unwrap();
+            let mut remote = store.remote_session(other).unwrap().unwrap();
+            remote.needs_input = true;
+            store.save_remote_session(&remote).unwrap();
+        })
+        .unwrap();
+    let value = app_archive(window, cx, id, "stop").unwrap();
+    assert_eq!(value["archived"], true);
+    let warning = value["warning"].as_str().unwrap();
+    assert!(warning.contains("was left running"), "{warning}");
+    let stops = gh
+        .calls()
+        .into_iter()
+        .filter(|c| c.contains("stop"))
+        .count();
+    assert_eq!(stops, 0, "{:?}", gh.calls());
+}
+
 #[gpui::test]
 fn app_archive_refuses_cloud_on_a_local_session_and_an_unknown_value(cx: &mut TestAppContext) {
     let (window, id, gh) = shell_with_cloud(cx);

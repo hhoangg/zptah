@@ -107,6 +107,12 @@ impl Conversation {
         live_token(id).is_some()
     }
 
+    /// The wake-send of session `id` that did not go out yet, also when it waited too long to
+    /// still count as pending.
+    pub fn wake_send_token(id: i64) -> Option<u64> {
+        PENDING.with(|pending| pending.borrow().get(&id).map(|(_, token)| *token))
+    }
+
     /// Forgets every flag, for tests that share the thread.
     #[cfg(any(test, feature = "test-support"))]
     pub fn reset_wake_sends() {
@@ -180,6 +186,34 @@ impl Conversation {
     /// The instance of this cloud session is being woken now.
     pub fn is_waking(&self) -> bool {
         self.remote_state.waking
+    }
+
+    /// A reconnect runs that may start the instance (not the automatic one).
+    pub fn starts_instance(&self) -> bool {
+        self.remote_state.waking && !self.remote_state.connect_only
+    }
+
+    /// The last wake reached the instance: it runs, whatever became of the conversation.
+    pub fn woke(&self) -> bool {
+        self.remote_state.woke
+    }
+
+    /// Test support: a wake runs (or not).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_waking_for_test(&mut self, waking: bool) {
+        self.remote_state.waking = waking;
+        self.remote_state.connect_only = false;
+        self.remote_state.woke = false;
+    }
+
+    /// Test support: the automatic reconnect runs; returns the flag that cancels it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_auto_reconnecting_for_test(
+        &mut self,
+    ) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.set_waking_for_test(true);
+        self.remote_state.connect_only = true;
+        self.remote_state.wake_cancel_for_test()
     }
 
     /// The wake ended and left a connection error.

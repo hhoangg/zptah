@@ -670,6 +670,7 @@ export function Composer({ onSubmit, busy = false, onStop, readOnly = false, req
       {readOnly && requestControl ? (
         <div className="flex items-center gap-2 px-2 pt-1 text-meta">
           {requestControl.state === "requested" ? <p role="status" className="px-2 text-muted-text">Requested, confirm on the desktop.</p> : null}
+          {requestControl.state === "denied" ? <p role="status" className="px-2 text-muted-text">Control was denied on the desktop.</p> : null}
           <button
             type="button"
             disabled={requestControl.state === "pending" || requestControl.ready === false}
@@ -677,7 +678,7 @@ export function Composer({ onSubmit, busy = false, onStop, readOnly = false, req
             onClick={requestControl.request}
             className="inline-flex min-h-11 items-center rounded-row px-2 font-medium text-content hover:bg-selection disabled:opacity-60 pointer-fine:min-h-8"
           >
-            {requestControl.state === "pending" ? "Requesting..." : requestControl.state === "requested" ? "Ask again" : "Request control"}
+            {requestControl.state === "pending" ? "Requesting..." : requestControl.state === "requested" || requestControl.state === "denied" ? "Ask again" : "Request control"}
             {requestControl.ready === false ? <span className="sr-only">. Checking this device...</span> : null}
           </button>
           {requestControl.state === "error" ? <p role="alert" className="text-deletions">Could not request control. Try again.</p> : null}

@@ -114,8 +114,41 @@ export const ApprovalSchema = z.looseObject({
 export type Approval = z.infer<typeof ApprovalSchema>;
 export const ApprovalsFieldSchema = z.array(ApprovalSchema);
 
+/**
+ * `move` field (web devices only): how a move of the session to or from the cloud stands, also while the session is
+ * local and has no `cloud`. `null`: none runs and none ended lately; a `conversation.read` always answers it, so its
+ * absence there means a desktop that does not tell. `state` is one of `running`, `paused`, `cancelling`,
+ * `awaitingConfirmation` (a person has to press Continue on the desktop), `done`, `cancelled` and `failed`; kept
+ * open for newer desktops. `step` and `status` are those of `cloud.move`; `at` (ms epoch) is when it ended.
+ */
+export const MoveFieldSchema = z.looseObject({
+  direction: z.enum(["toCloud", "toLocal"]),
+  state: z.string(),
+  step: z.string().optional(),
+  status: z.string().optional(),
+  /** Sanitized by the desktop. */
+  error: z.string().optional(),
+  at: z.number().optional(),
+});
+export type MoveField = z.infer<typeof MoveFieldSchema>;
+
+/**
+ * `unsent` field: a message of THIS device that was accepted to wake the instance (`queued: true`) and then dropped,
+ * because the wake failed or its conversation did not load. `commandId` is the `id` of its `conversation.send`.
+ */
+export const UnsentFieldSchema = z.looseObject({
+  commandId: z.string(),
+  at: z.number(),
+  /** `wake_failed`, `not_loaded` (the instance runs) or `wake_unfinished` (it may still start); more may come. */
+  reason: z.string().optional(),
+  error: z.string().optional(),
+});
+export type UnsentField = z.infer<typeof UnsentFieldSchema>;
+
 /** Fields added to `conversation.read` results and watch frames for cloud sessions and approvals. */
 export const CloudApprovalFields = {
+  move: MoveFieldSchema.nullable().optional(),
+  unsent: UnsentFieldSchema.nullable().optional(),
   /** `null`: the session is local again (it no longer runs on an instance); absent: unchanged in a frame. */
   cloud: CloudFieldSchema.nullable().optional(),
   approvals: ApprovalsFieldSchema.optional(),
