@@ -1261,7 +1261,7 @@ export const METHODS = {
     }),
     result: Json,
   }),
-  // `mono.saveFile` and `mono.delete` are denied for web in v1 (security.md 7): hidden in the UI.
+  // `mono.saveFile` is denied for web in v1 (security.md 7): hidden in the UI.
   "mono.saveFile": method({
     class: "denied",
     transport: "app",
@@ -1280,7 +1280,14 @@ export const METHODS = {
     }),
     result: Json,
   }),
-  "mono.delete": method({ class: "denied", transport: "app", params: z.object({ monoId: z.string().min(1) }), result: Json }),
+  // Takes the Mono off the desktop's list, like the desktop's own Delete. A web device must send a single-use `ticket`
+  // minted for `"delete:" + monoId` (not for the bare id, which is a reset ticket). The web app has no button for it.
+  "mono.delete": method({
+    class: "control",
+    transport: "app",
+    params: z.object({ monoId: z.string().min(1).max(249), ticket: z.string().min(1).max(4096).optional() }),
+    result: Json,
+  }),
 
   // The shared vault (one for the whole app, not per Mono). Monos type its values into pages without seeing them. Every
   // call needs Control; the list never carries a value. `vault.reveal`, `vault.remove` and a `vault.update` that changes

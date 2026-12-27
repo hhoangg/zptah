@@ -56,8 +56,8 @@ Set per Mono in its Browser settings:
 - **Full auto** (off unless you pick it): everything Act for me does, and the Mono approves risky
   steps itself: sending, posting, uploading, downloading and deleting run without a card, and every
   step it approves is written to the audit log. These still ask every time: a payment, a card
-  number, anything on a banking or payment site, a change to a password, two-step verification or
-  recovery, a rule you wrote as `ask`, taking over your own open tab, sending a form again (reload,
+  number, a risky step on, or leading to, a banking, payment or government site, a change to a
+  password, two-step verification or recovery, a rule you wrote as `ask`, taking over your own open tab, sending a form again (reload,
   back or forward onto a form's answer), saving a flow, a click or drag where zptah cannot tell what
   is under the point, and any step a page seems to be steering (a suspected prompt injection, or
   data read on another site). It still never types passwords or one-time codes. Choosing it shows a
@@ -74,8 +74,9 @@ Mono used, the step fails and the Mono takes a new snapshot. Then it decides:
 - At Act for me, risky steps, such as payments, deleting data, sending or posting, account changes,
   sharing and accepting terms, show an approval card in the Mono's conversation, in English or Vietnamese like
   the app. Buttons: Allow once, Allow in this conversation (not offered for payments or
-  credentials) and Don't allow. A banking or payment site asks before its first read. Blocked sites
-  are never opened, and when you set allowed sites the Mono stays inside them.
+  credentials, nor for a step on, or leading to, a banking, payment or government site) and Don't
+  allow. Opening and reading a banking or payment site does not ask; a risky step there does, every
+  time. Blocked sites are never opened, and when you set allowed sites the Mono stays inside them.
 - When zptah cannot read enough of a page to tell what a step does, it asks too ("zptah could not
   read enough of this page to tell what this does"), and that answer is never kept for the
   conversation.

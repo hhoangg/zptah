@@ -258,7 +258,7 @@
     },
     {
       "name": "mono.delete",
-      "class": "denied",
+      "class": "control",
       "transport": "app"
     },
     {
