@@ -3,8 +3,8 @@
 //! and steps a page on another site may be steering (owner decision on #329, 2026-12-19). These
 //! still ask: a payment or card number (the global hard rule), a rule the user wrote to be asked,
 //! the Mono's own approval request, saving a flow into the store all Monos share, a flow that
-//! also acts on an untrusted site or has a step zptah cannot read, and taking over the user's own
-//! open tab. Refusals (passwords, one-time codes, blocked origins, file checks of an upload)
+//! also acts on an untrusted site or has a step zptah cannot read, a step that may lead to an
+//! address zptah could not read, and taking over the user's own open tab. Refusals (passwords, one-time codes, blocked origins, file checks of an upload)
 //! still apply.
 //!
 //! This is separate from a Mono's allowed origins, which only restrict where it may go.
@@ -18,7 +18,7 @@ use std::sync::RwLock;
 pub const GLOBAL_KEY: &str = "browser-trusted-sites";
 
 /// What the settings show above the lists.
-pub const NOTE: &str = "Trusted sites are fully automatic: on them zptah approves every browser step itself, with no approval card, including deleting, account-security changes, banking sites and steps that text on another site may be steering. A payment still asks you, and so do a browser rule you wrote to be asked, the Mono asking you directly, saving a flow, and a flow that also acts on a site you did not trust. Add only sites you fully trust: text on any page can steer the Mono there.";
+pub const NOTE: &str = "Trusted sites are fully automatic: on them zptah approves every browser step itself, with no approval card, including deleting, account-security changes, banking sites and steps that text on another site may be steering. A payment still asks you, and so do a browser rule you wrote to be asked, the Mono asking you directly, saving a flow, a flow that also acts on a site you did not trust, and a risky step whose destination zptah could not read. Add only sites you fully trust: text on any page can steer the Mono there.";
 
 static GLOBAL: RwLock<Vec<String>> = RwLock::new(Vec::new());
 

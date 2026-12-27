@@ -6,7 +6,8 @@
 //!   checked the device (Control access, its Mono selection, and the desktop's "remote approvals"
 //!   toggle) before this runs.
 //! * A card about money (a payment, a card number, an act on a banking or payment site, a step on
-//!   a checkout page the gate could not read) is listed read only and is never allowed from a
+//!   a checkout page the gate could not read, a step that may lead to an address the gate could
+//!   not read) is listed read only and is never allowed from a
 //!   device: no policy lets a device approve a payment, so the user answers it on the computer
 //!   ([`computer_only`]). The rule reads the card's typed facts, never its text.
 //! * [`notify`] sends a web push when a card opens.
@@ -28,6 +29,10 @@ pub const ON_THE_COMPUTER: &str = "A payment is approved only on the computer.";
 /// The same for a step on a banking or payment site that is not known to be a payment.
 pub const SITE_ON_THE_COMPUTER: &str =
     "A step on a banking, payment or government site is approved only on the computer.";
+
+/// The same for a step that may lead to an address zptah could not read (so to such a site).
+pub const UNREAD_ON_THE_COMPUTER: &str =
+    "A step that may lead to an address zptah could not read is approved only on the computer.";
 
 /// Whether a category keeps a card off the device's buttons: money and card numbers.
 pub fn money(c: Category) -> bool {
@@ -54,6 +59,15 @@ pub fn computer_only(facts: &CardFacts) -> Option<&'static str> {
         || facts.site_kind.is_some()
         || urls.clone().any(|url| site_category(url).is_some())
     {
+        return Some(SITE_ON_THE_COMPUTER);
+    }
+    // What the gate itself judged, so a device never allows more than the gate's own rule: an
+    // address that is not known (a flow's host with a parameter left out, a link or a form that
+    // could not be read) is in none of the facts above.
+    if facts.destination_unknown {
+        return Some(UNREAD_ON_THE_COMPUTER);
+    }
+    if facts.sensitive_site {
         return Some(SITE_ON_THE_COMPUTER);
     }
     let unread = has(Category::Unclear) || has(Category::BlindPointer);

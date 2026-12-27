@@ -1370,6 +1370,7 @@ fn always_evaluation(reason: &str, categories: &[Category]) -> Evaluation {
         reason: reason.into(),
         sensitive_site: false,
         sends_to: Vec::new(),
+        destination_unknown: false,
     }
 }
 
@@ -1558,6 +1559,7 @@ fn resubmit(url: &str) -> (Evaluation, super::super::copy::CardFacts) {
         reason: "reloading may send the form again".into(),
         sensitive_site: site_category(url).is_some(),
         sends_to: Vec::new(),
+        destination_unknown: false,
     };
     let mut facts = CardFacts::new("Mono", "shop.example", ActionDesc::Reload, Vec::new());
     facts.url = url.into();

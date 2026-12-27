@@ -323,6 +323,9 @@ pub struct Action<'a> {
     pub ext: BTreeSet<Category>,
     /// Where the action sends the page: the link's address, the form's action.
     pub sends_to: Vec<&'a str>,
+    /// The action may send the page to an address that could not be read. It is no reason to ask
+    /// by itself: a step found risky then counts as one on a sensitive site.
+    pub destination_unknown: bool,
 }
 
 impl<'a> Action<'a> {
@@ -342,6 +345,7 @@ impl<'a> Action<'a> {
             declared: declared_risk(tool, args),
             ext: BTreeSet::new(),
             sends_to: Vec::new(),
+            destination_unknown: false,
         }
     }
 }
@@ -437,12 +441,16 @@ pub struct Evaluation {
     pub site: String,
     /// A short plain reason for the audit row.
     pub reason: String,
-    /// The step touches a banking, payment or government site ([`on_sensitive_site`]): no grant
-    /// covers it and none is made from it, and no level answers its card.
+    /// The step touches a banking, payment or government site ([`on_sensitive_site`]), or may
+    /// ([`Evaluation::destination_unknown`]): no grant covers it and none is made from it, no
+    /// level answers its card and no paired device allows it.
     pub sensitive_site: bool,
     /// Where the step sends the page (a link's address, a form's action): the card carries the
     /// banking, payment and government ones, so a trusted site and a paired device judge them.
     pub sends_to: Vec<String>,
+    /// The step may lead to an address that could not be read, so to any site: it counts as a
+    /// `sensitive_site`, and a trusted site does not answer it.
+    pub destination_unknown: bool,
 }
 
 /// Whether one of the addresses a step touches is on a banking, payment or government site
@@ -755,12 +763,13 @@ impl TrustState {
         let task = self.task_context(a);
         let on_url = a.target_url.unwrap_or(a.page_url);
         let site = registrable_domain_of(on_url).unwrap_or_default();
-        // The page acted on, where a navigation goes and where a click or a submit sends.
+        // The page acted on, where a navigation goes and where a click or a submit sends. An
+        // address that could not be read may be any of them.
         let sensitive_site = on_sensitive_site(
             std::iter::once(a.page_url)
                 .chain(a.target_url)
                 .chain(a.sends_to.iter().copied()),
-        );
+        ) || a.destination_unknown;
         let sends_to: Vec<String> = a.sends_to.iter().map(|u| (*u).to_owned()).collect();
         if tier == Tier::Refused {
             return Evaluation {
@@ -771,6 +780,7 @@ impl TrustState {
                 reason: "tool refused".into(),
                 sensitive_site,
                 sends_to,
+                destination_unknown: a.destination_unknown,
             };
         }
 
@@ -912,6 +922,7 @@ impl TrustState {
             reason,
             sensitive_site,
             sends_to,
+            destination_unknown: a.destination_unknown,
         }
     }
 

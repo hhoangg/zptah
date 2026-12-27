@@ -3,7 +3,7 @@
 //! `snapshot` never marks the focus (measured on Ardia 0.7.0), so the gate asks the page with one
 //! fixed `eval` it wrote itself. The result is page-controlled text: it is parsed here, used for
 //! the decision only, and never shown to the Mono. A reply that does not parse, an `IFRAME`, a
-//! content-editable element or a shadow host is [`Focus::Unknown`].
+//! shadow host is [`Focus::Unknown`]; a content-editable element is [`Focus::Editable`].
 use serde_json::Value;
 
 /// The script the gate sends. Fixed: no part of it comes from the Mono or the page. It is always sent with
@@ -18,8 +18,11 @@ pub const FOCUS_SCRIPT: &str = r#"JSON.stringify((function(e){return e?{tag:e.ta
 /// What has the focus.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Focus {
-    /// The page could not say (the reply did not parse, a frame, content-editable or shadow DOM).
+    /// The page could not say (the reply did not parse, a frame or shadow DOM).
     Unknown,
+    /// A content-editable element: what Enter does there is up to the page's script, but it has no
+    /// link or form of its own that a key would follow.
+    Editable,
     /// Nothing is focused (`BODY`): a key goes to the page itself.
     Nothing,
     Element(Box<FocusEl>),
@@ -126,11 +129,11 @@ pub fn parse(data: &Value) -> Focus {
     if matches!(tag.as_str(), "BODY" | "HTML") {
         return Focus::Nothing;
     }
-    if matches!(tag.as_str(), "IFRAME" | "FRAME" | "OBJECT" | "EMBED")
-        || value["ce"] == true
-        || value["sh"] == true
-    {
+    if matches!(tag.as_str(), "IFRAME" | "FRAME" | "OBJECT" | "EMBED") || value["sh"] == true {
         return Focus::Unknown;
+    }
+    if value["ce"] == true {
+        return Focus::Editable;
     }
     let text = |key: &str| {
         value[key]
@@ -181,12 +184,13 @@ mod tests {
             "not json",
             "{}",
             r#"{"tag":"IFRAME"}"#,
-            r#"{"tag":"DIV","ce":true}"#,
             r#"{"tag":"DIV","sh":true}"#,
+            r#"{"tag":"DIV","sh":true,"ce":true}"#,
             "[1]",
         ] {
             assert_eq!(parse(&reply(bad)), Focus::Unknown, "{bad}");
         }
+        assert_eq!(parse(&reply(r#"{"tag":"DIV","ce":true}"#)), Focus::Editable);
         assert_eq!(parse(&json!({"result": 5})), Focus::Unknown);
         assert_eq!(parse(&json!({})), Focus::Unknown);
     }

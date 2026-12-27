@@ -250,6 +250,17 @@ impl FormActions {
     pub fn is_empty(&self) -> bool {
         self.per_form.is_empty()
     }
+    /// A form of the page sends to an address that was not read: its `action` was refused or does
+    /// not resolve, or the forms could not be counted. A page with no form at all, or with a cut
+    /// field list, is not one: every address there was read.
+    pub fn address_unread(&self) -> bool {
+        self.per_form.iter().any(Option::is_none)
+            || (self.count.is_none() && self.per_form.is_empty())
+    }
+    /// The page has more forms than were read ([`MAX_FORMS`]).
+    pub fn past_the_limit(&self) -> bool {
+        self.count.is_some_and(|n| n > self.per_form.len())
+    }
 }
 
 /// The most forms of a page whose actions are read.
