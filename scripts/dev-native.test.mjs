@@ -209,7 +209,7 @@ test("the dev bundle path is fixed and overridable", () => {
   assert.equal(devAppPath({ HOME: "/Users/a", MONOCODE_DEV_APP_DIR: "/x" }), join("/x", "zptah Dev.app"));
 });
 
-test("a detached verification app survives its agent launcher being reaped and keeps stdout and stderr", { timeout: 10_000 }, async (t) => {
+test("a detached verification app survives its agent launcher being reaped and keeps stdout and stderr", { timeout: 20_000 }, async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "monoptah-detached-test-")));
   let appPid;
   let runner;
@@ -252,7 +252,8 @@ test("a detached verification app survives its agent launcher being reaped and k
       // before it writes, so a reader could see "" twice in a row and think the app stopped.
       setInterval(() => {
         writeFileSync(join(root, "heartbeat.tmp"), String(Date.now()));
-        renameSync(join(root, "heartbeat.tmp"), join(root, "heartbeat"));
+        // Windows refuses to replace a file the test is reading; the next beat tries again.
+        try { renameSync(join(root, "heartbeat.tmp"), join(root, "heartbeat")); } catch {}
       }, 20);
       if (process.env.MONOCODE_DEV_RELOAD === "1") {
         process.stdin.once("end", () => process.exit(0));
@@ -289,9 +290,14 @@ test("a detached verification app survives its agent launcher being reaped and k
   await closed;
   await delay(150);
   const before = await readFile(join(root, "heartbeat"), "utf8");
-  await delay(150);
-  assert.notEqual(await readFile(join(root, "heartbeat"), "utf8"), before,
-    "the app must continue running when its agent-owned launcher is reaped");
+  // A busy CI machine can hold the app back for longer than a few beats, so wait for the next one.
+  let latest = before;
+  const beatDeadline = Date.now() + 3000;
+  while (latest === before && Date.now() < beatDeadline) {
+    await delay(20);
+    latest = await readFile(join(root, "heartbeat"), "utf8").catch(() => before);
+  }
+  assert.notEqual(latest, before, "the app must continue running when its agent-owned launcher is reaped");
   const messages = await readFile(join(root, "runner.log"), "utf8");
   const logPath = messages.match(/Log: (.+)/)?.[1];
   assert.ok(logPath, messages);
