@@ -17,6 +17,7 @@ import {
   attachmentCount,
   countUserItems,
   emptyConversation,
+  isAmbiguousError,
   reconcile,
   withFrames,
   withOptimistic,
@@ -24,6 +25,7 @@ import {
   withRead,
   type ConversationState,
 } from "./conversationState.ts";
+import { SendMemory } from "./sendMemory.ts";
 import { useLinkDataSync } from "./sync.ts";
 import { applyFrames, type WatchFrameInput } from "./watchUpdates.ts";
 
@@ -37,9 +39,6 @@ const PERMANENT_WATCH_ERRORS = new Set(["not_found", "revoked", "forbidden", "no
 
 /** How many of the latest turns a watch opens on (and how many the persisted cache keeps). */
 export const WATCH_TAIL = 30;
-
-/** At most this many accepted wake-sends are remembered, in case the wake fails and the desktop drops the message. */
-const MAX_WAKING = 16;
 
 /** Per-call options of a send: `wake` is the user's consent to wake a stopped cloud instance (architecture.md 6.6). */
 export interface SendOptions {
@@ -102,15 +101,15 @@ export class ConversationWatcher {
   readonly #client: LinkClient;
   readonly #queryClient: QueryClient;
   readonly #key: ReturnType<typeof conversationKey>;
-  readonly #params = new Map<string, { text: string; attachments: Attachment[] | undefined; wake: boolean; fresh: boolean }>();
-  /** Accepted wake-sends by command id: the optimistic turn each one is. */
-  readonly #waking = new Map<string, string>();
   #registration: WatchRegistrationHandle | null = null;
   /** Invalidates the callbacks of an earlier registration. */
   #gen = 0;
   #nulls = 0;
   #reopening = false;
-  #nextPending = 1;
+  /** Counts the `unsent` fields heard: a slow lookup for an earlier one shows nothing. */
+  #unsentSeq = 0;
+  /** An `unsent` came for a message that was going out: the desktop is asked again after its answer. */
+  #askAgain = false;
   #started = false;
   #recoveryTimer: ReturnType<typeof setTimeout> | null = null;
   #recoveries = 0;
@@ -124,6 +123,11 @@ export class ConversationWatcher {
 
   get state(): ConversationState | undefined {
     return this.#queryClient.getQueryData<ConversationState>(this.#key);
+  }
+
+  /** What was sent from this device and may come back as `unsent`: it outlives this watcher. */
+  get #sends(): SendMemory {
+    return SendMemory.of(this.#queryClient, this.#client.desktopId, this.conversationId);
   }
 
   #update(change: (state: ConversationState) => ConversationState): void {
@@ -259,16 +263,55 @@ export class ConversationWatcher {
   }
 
   /**
-   * The desktop accepted a wake-send of this tab and then dropped it (its `reason` says why): its turn becomes
+   * The desktop accepted a wake-send of this device and then dropped it (its `reason` says why): its turn becomes
    * "Not sent" again. It is known not to have gone out, so a retry is a new send that asks for the wake again.
+   * A message this page does not know is looked up in the store (sent before a reload); failing that, a notice says it.
    */
   #dropUnsent(unsent: UnsentField | null | undefined): void {
-    const id = unsent ? this.#waking.get(unsent.commandId) : undefined;
-    if (!unsent || id === undefined) return;
-    this.#waking.delete(unsent.commandId);
-    const held = this.#params.get(id);
-    if (held) this.#params.set(id, { ...held, wake: false, fresh: false });
-    this.#update((state) => withOptimisticStatus(state, id, { status: "not_sent", error: unsentCode(unsent) }));
+    if (unsent === undefined) return;
+    const seq = ++this.#unsentSeq;
+    if (unsent === null) {
+      if (this.state?.unsentNotice) this.#update((state) => ({ ...state, unsentNotice: null }));
+      return;
+    }
+    const sends = this.#sends;
+    if (sends.isOld(unsent.commandId, unsent.at) || this.#markUnsent(sends, unsent)) return;
+    void sends.load().then(() => {
+      if (!sends.current || seq !== this.#unsentSeq || sends.isOld(unsent.commandId, unsent.at) || this.#markUnsent(sends, unsent)) return;
+      this.#update((state) => ({ ...state, unsentNotice: { commandId: unsent.commandId, code: unsentCode(unsent) } }));
+    });
+  }
+
+  /** Shows the turn of `unsent` as "Not sent". False when this device does not know the message. */
+  #markUnsent(sends: SendMemory, unsent: UnsentField): boolean {
+    const id = sends.turnOf(unsent.commandId);
+    const held = id === undefined ? undefined : sends.held.get(id);
+    if (id === undefined || !held) return false;
+    const turn = this.state?.optimistic.find((other) => other.id === id);
+    if (turn?.status === "sending") {
+      // About this try or about an earlier one with the same command id: only the desktop knows, after its answer.
+      this.#askAgain = true;
+      return true;
+    }
+    sends.dropped(unsent.commandId, unsent.at);
+    // Every read repeats the field.
+    if (turn?.status === "not_sent" && !isAmbiguousError(turn.error)) return true;
+    sends.held.set(id, { ...held, wake: false, fresh: false, unsure: false });
+    const patch = { status: "not_sent" as const, error: unsentCode(unsent) };
+    this.#update((state) =>
+      turn
+        ? withOptimisticStatus(state, id, patch)
+        : withOptimistic(state, { id, text: held.text, at: held.at, attachments: held.lost || attachmentCount(held.attachments), baseline: this.#baseline(state, id), ...patch }),
+    );
+    return true;
+  }
+
+  /** The user read the notice about an unknown message. */
+  dismissUnsent(): void {
+    const notice = this.state?.unsentNotice;
+    if (!notice) return;
+    this.#sends.settle(notice.commandId);
+    this.#update((state) => ({ ...state, unsentNotice: null }));
   }
 
   /**
@@ -277,10 +320,13 @@ export class ConversationWatcher {
    * removes the optimistic turn again: the caller still holds the text (the draft), asks, and sends once more.
    */
   async send(text: string, attachments?: Attachment[], options: SendOptions = {}): Promise<SendResult> {
-    const id = `pending:${this.#nextPending++}`;
-    this.#params.set(id, { text, attachments, wake: options.wake === true, fresh: true });
+    const sends = this.#sends;
+    sends.prune((turn) => this.#shows(turn));
+    const id = sends.nextId();
+    const at = Date.now();
+    sends.held.set(id, { text, attachments, lost: 0, wake: options.wake === true, fresh: true, at });
     this.#update((state) =>
-      withOptimistic(state, { id, text, at: Date.now(), attachments: attachmentCount(attachments), status: "sending", baseline: this.#baseline(state, id) }),
+      withOptimistic(state, { id, text, at, attachments: attachmentCount(attachments), status: "sending", baseline: this.#baseline(state, id) }),
     );
     return this.#deliver(id);
   }
@@ -292,26 +338,60 @@ export class ConversationWatcher {
    */
   async retry(id: string, options: SendOptions = {}): Promise<SendResult> {
     const turn = this.state?.optimistic.find((other) => other.id === id);
-    const held = this.#params.get(id);
+    const sends = this.#sends;
+    const held = sends.held.get(id);
     if (!turn || turn.status !== "not_sent" || !held) return { sent: false, error: "nothing_to_retry" };
+    if (held.lost > 0) {
+      this.#update((state) => withOptimisticStatus(state, id, { status: "not_sent", error: "attachments_lost" }));
+      return { sent: false, error: "attachments_lost" };
+    }
     // The text lives only in this turn, so a refused retry keeps it as "Not sent".
     const wake = options.wake === true;
     const known = turn.error === "wake_required" || (turn.error !== undefined && UNSENT_REASONS.has(turn.error));
-    this.#params.set(id, { ...held, wake: known ? wake : held.wake, fresh: false });
+    sends.held.set(id, { ...held, wake: known ? wake : held.wake, fresh: false });
+    const dropped = sends.droppedCommand(id);
+    if (dropped !== undefined) sends.tryAgain(dropped);
     this.#update((state) => withOptimisticStatus({ ...state, optimistic: state.optimistic.map((o) => (o.id === id ? { ...o, baseline: this.#baseline(state, id) } : o)) }, id, { status: "sending" }));
-    const result = await this.#deliver(id);
-    if (result.sent || result.error !== "wake_required" || !wake || known || held.wake) return result;
-    this.#params.set(id, { ...held, wake: true, fresh: false });
-    this.#update((state) => withOptimisticStatus(state, id, { status: "sending" }));
-    return this.#deliver(id);
+    if (dropped !== undefined) {
+      // Another tab of this device may have sent it again already.
+      await sends.load();
+      if (sends.isSettled(dropped)) {
+        sends.held.delete(id);
+        this.#update((state) => ({ ...state, optimistic: state.optimistic.filter((other) => other.id !== id) }));
+        return { sent: false, error: "nothing_to_retry" };
+      }
+      sends.settle(dropped);
+    }
+    let result = await this.#deliver(id);
+    if (result.error === "wake_required" && wake && !known && !held.wake) {
+      sends.held.set(id, { ...held, wake: true, fresh: false });
+      this.#update((state) => withOptimisticStatus(state, id, { status: "sending" }));
+      result = await this.#deliver(id);
+    }
+    if (dropped !== undefined && !result.sent && !isAmbiguousError(result.error)) sends.restore(dropped, id);
+    return result;
   }
 
   #baseline(state: ConversationState, ownId: string): number {
     return countUserItems(state.turns) + state.optimistic.filter((turn) => turn.id !== ownId && turn.status !== "not_sent").length;
   }
 
+  #shows(turnId: string): boolean {
+    return this.state?.optimistic.some((turn) => turn.id === turnId) === true;
+  }
+
   async #deliver(id: string): Promise<SendResult> {
-    const params = this.#params.get(id);
+    const result = await this.#request(id);
+    if (this.#askAgain) {
+      this.#askAgain = false;
+      void this.read().catch(() => undefined);
+    }
+    return result;
+  }
+
+  async #request(id: string): Promise<SendResult> {
+    const sends = this.#sends;
+    const params = sends.held.get(id);
     if (!params) return { sent: false, error: "nothing_to_retry" };
     let commandId = "";
     try {
@@ -323,35 +403,29 @@ export class ConversationWatcher {
           ...(params.attachments?.length ? { attachments: params.attachments } : {}),
           ...(params.wake ? { wake: true as const } : {}),
         },
-        (sent) => (commandId = sent),
+        (sent) => {
+          commandId = sent;
+          if (params.wake) sends.waits(sent, id, (turn) => this.#shows(turn));
+        },
       );
     } catch (error) {
       // Never re-sent here: after a reconnect the state is re-read, and the turn reconciles or stays "Not sent".
       const code = errorCode(error);
+      if (isAmbiguousError(code)) sends.held.set(id, { ...params, unsure: true });
+      else if (params.wake && !params.unsure) sends.settle(commandId);
       if (code === "wake_required" && params.fresh && !params.wake) {
         // Nothing was sent. The caller still holds the text, so no "Not sent" turn is left behind.
-        this.#params.delete(id);
+        sends.held.delete(id);
         this.#update((state) => ({ ...state, optimistic: state.optimistic.filter((turn) => turn.id !== id) }));
         return { sent: false, error: code };
       }
       this.#update((state) => reconcile(withOptimisticStatus(state, id, { status: "not_sent", error: code })));
       return { sent: false, error: code };
     }
-    if (params.wake) this.#rememberWaking(commandId, id);
-    else this.#params.delete(id);
+    // An accepted wake-send waits for the instance: its text is kept until it is known to have gone out or not.
+    if (!params.wake) sends.held.delete(id);
     this.#update((state) => reconcile(withOptimisticStatus(state, id, { status: "sent" })));
     return { sent: true };
-  }
-
-  /** An accepted wake-send waits for the instance: its text is kept until it is known to have gone out or not. */
-  #rememberWaking(commandId: string, id: string): void {
-    this.#waking.set(commandId, id);
-    for (const [command, turn] of this.#waking) {
-      const shown = turn === id || this.state?.optimistic.some((other) => other.id === turn);
-      if (shown && this.#waking.size <= MAX_WAKING) continue;
-      this.#waking.delete(command);
-      this.#params.delete(turn);
-    }
   }
 }
 
@@ -433,6 +507,8 @@ export interface UseConversationResult {
   send(text: string, attachments?: Attachment[], options?: SendOptions): Promise<SendResult>;
   /** Re-sends a "Not sent" message with its command id. Call it from a user action only. */
   retry(optimisticId: string, options?: SendOptions): Promise<SendResult>;
+  /** Takes `state.unsentNotice` away for good. */
+  dismissUnsent(): void;
 }
 
 /** Opens the conversation watch for the lifetime of the component and returns its state and send API. */
@@ -464,6 +540,11 @@ export function useConversation(conversationId: string): UseConversationResult {
         } finally {
           handle.close();
         }
+      },
+      dismissUnsent: () => {
+        const handle = openConversation(queryClient, client, conversationId);
+        handle.watcher.dismissUnsent();
+        handle.close();
       },
     }),
     [data, queryClient, client, conversationId],

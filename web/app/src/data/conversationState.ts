@@ -39,6 +39,8 @@ export interface ConversationState {
    */
   approvalsSeq: number;
   optimistic: OptimisticTurn[];
+  /** The desktop dropped a message of this device that no turn here stands for; `code` says why (sendErrors.ts). */
+  unsentNotice: { commandId: string; code: string } | null;
   /** The turns come from the persisted cache only; the desktop has not confirmed them yet. */
   cachedOnly: boolean;
 }
@@ -58,6 +60,7 @@ export function emptyConversation(): ConversationState {
     chief: undefined,
     approvalsSeq: 0,
     optimistic: [],
+    unsentNotice: null,
     cachedOnly: false,
   };
 }
@@ -70,6 +73,11 @@ export function countUserItems(turns: Turn[]): number {
 
 /** Error codes that leave it unknown whether the desktop got the message (the reply may have been lost). */
 const AMBIGUOUS_ERRORS = new Set(["timeout", "session_ended", "in_progress"]);
+
+/** True when the desktop may have got the message in spite of the error. */
+export function isAmbiguousError(code: string | undefined): boolean {
+  return AMBIGUOUS_ERRORS.has(code ?? "");
+}
 
 function userTexts(turns: Turn[]): string[] {
   const texts: string[] = [];
@@ -92,7 +100,7 @@ export function reconcile(state: ConversationState): ConversationState {
   const used = new Set<number>();
   const kept = state.optimistic.filter((turn) => {
     if (turn.status !== "not_sent") return count <= turn.baseline;
-    if (!AMBIGUOUS_ERRORS.has(turn.error ?? "")) return true;
+    if (!isAmbiguousError(turn.error)) return true;
     const wanted = turn.text.trim();
     for (let index = Math.max(0, turn.baseline); index < texts.length; index += 1) {
       if (!used.has(index) && texts[index] === wanted) {

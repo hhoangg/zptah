@@ -701,6 +701,7 @@ fn permission_requests_can_be_approved_or_denied(cx: &mut TestAppContext) {
                 name: "Work laptop".into(),
                 current: Permission::Read,
                 requested: Permission::Control,
+                requested_at: None,
             }],
             ..paired()
         });

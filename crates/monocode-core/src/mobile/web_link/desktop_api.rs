@@ -6,6 +6,7 @@
 //! is put in a `Zeroizing` header string and never appears in an error text,
 //! a `Debug` output or a URL.
 use super::relay::relay_url;
+use super::PermissionRequest;
 use crate::mobile::policy::Permission;
 use crate::mobile::terminal::TicketCheck;
 use serde_json::{json, Value};
@@ -249,6 +250,8 @@ pub struct ServerGrant {
     /// `pending`, `confirmed` or `revoked`.
     pub state: String,
     pub requested: Option<Permission>,
+    /// See `PermissionRequest::requested_at`.
+    pub requested_at: Option<u64>,
     pub permission: Option<Permission>,
 }
 
@@ -460,6 +463,7 @@ pub fn desktop_grants(base: &str, token: &str) -> Result<(Vec<ServerGrant>, Vec<
                 fingerprint: text(&grant["fingerprint"]).unwrap_or_default(),
                 state: text(&grant["state"])?,
                 requested: parse_permission(&grant["requestedPermission"]),
+                requested_at: grant["requestedAt"].as_u64(),
                 permission: parse_permission(&grant["permission"]),
             })
         })
@@ -476,26 +480,27 @@ pub fn desktop_grants(base: &str, token: &str) -> Result<(Vec<ServerGrant>, Vec<
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reported {
     Accepted,
-    /// Accepted, and the server says that it dropped the denied request.
-    Dropped,
     /// 404 (the server has no such grant) or 409 (it revoked it): the grant
     /// is gone on the server and the desktop must not keep a row for it.
     Gone,
 }
 
-/// `POST /api/desktop/grants/:deviceId/state`: what the desktop applied. `denied` is the
-/// permission the device asked for and the user denied: the server drops that request.
+/// `POST /api/desktop/grants/:deviceId/state`: what the desktop applied. `denied` is the request
+/// of the device that the user denied: the server drops that one and never a newer one.
 pub fn report_grant_state(
     base: &str,
     token: &str,
     device_id: &str,
     state: &str,
     permission: Option<Permission>,
-    denied: Option<Permission>,
+    denied: Option<&PermissionRequest>,
 ) -> Result<Reported, String> {
     let mut body = json!({"state": state});
     if let Some(denied) = denied {
-        body["deniedPermission"] = json!(permission_name(denied));
+        body["deniedPermission"] = json!(permission_name(denied.requested));
+        if let Some(at) = denied.requested_at {
+            body["deniedRequestAt"] = json!(at);
+        }
     }
     if let Some(permission) = permission {
         body["permission"] = json!(permission_name(permission));
@@ -505,13 +510,8 @@ pub fn report_grant_state(
     if matches!(answer.status, 404 | 409) {
         return Ok(Reported::Gone);
     }
-    let body = ok_body(answer)?;
-    let dropped = denied.is_some_and(|p| body["deniedPermission"] == permission_name(p));
-    Ok(if dropped {
-        Reported::Dropped
-    } else {
-        Reported::Accepted
-    })
+    ok_body(answer)?;
+    Ok(Reported::Accepted)
 }
 
 /// What `DELETE /api/desktop/me` achieved.

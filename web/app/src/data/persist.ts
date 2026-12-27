@@ -13,13 +13,13 @@ export interface PersistAdapter {
    *
    * Contract for W-12: an entry belongs to a desktop when `keyBelongsToDesktop(key, desktopId)` is true,
    * that is the second `:` separated segment of its key (`catalog:<id>`, `recent:<id>`,
-   * `turns:<id>:<conversation>`). An encrypted store keeps that segment readable (or indexes on it) so it
+   * `turns:<id>:<conversation>`, `sends:<id>:<conversation>`). An encrypted store keeps that segment readable (or indexes on it) so it
    * can delete by desktop without decrypting.
    */
   clear(desktopId?: string): Promise<void>;
 }
 
-/** True when the persist key (`catalog:<id>`, `recent:<id>`, `turns:<id>:<conversation>`) belongs to the desktop. */
+/** True when the persist key (`catalog:<id>`, `recent:<id>`, `turns:<id>:<conversation>`, `sends:<id>:<conversation>`) belongs to the desktop. */
 export function keyBelongsToDesktop(key: string, desktopId: string): boolean {
   return key.split(":")[1] === desktopId;
 }
@@ -76,6 +76,7 @@ export const PERSISTED_SESSION_LIMIT = 10;
 
 const catalogKey = (desktopId: string) => `catalog:${desktopId}`;
 const turnsKey = (desktopId: string, conversationId: string) => `turns:${desktopId}:${conversationId}`;
+const sendsKey = (desktopId: string, conversationId: string) => `sends:${desktopId}:${conversationId}`;
 const recentKey = (desktopId: string) => `recent:${desktopId}`;
 
 export async function persistCatalog(desktopId: string, catalog: unknown): Promise<void> {
@@ -114,5 +115,30 @@ export async function loadPersistedTurns(desktopId: string, conversationId: stri
     return Array.isArray(value) && value.length > 0 ? (value as Turn[]) : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/** What an `unsent` needs after a reload (sendMemory.ts). Only the number of attachments is kept, never the files. */
+export interface PersistedSends {
+  /** Accepted wake-sends whose message may still be dropped. */
+  waking: { commandId: string; text: string; at: number; attachments: number }[];
+  /** Commands whose `unsent` was dealt with. */
+  settled: string[];
+}
+
+export async function persistSends(desktopId: string, conversationId: string, sends: PersistedSends): Promise<void> {
+  try {
+    await adapter.set(sendsKey(desktopId, conversationId), sends);
+  } catch {
+    // The notice about an unknown message is what remains then.
+  }
+}
+
+export async function loadPersistedSends(desktopId: string, conversationId: string): Promise<PersistedSends> {
+  try {
+    const value = (await adapter.get(sendsKey(desktopId, conversationId))) as Partial<PersistedSends> | undefined;
+    return { waking: Array.isArray(value?.waking) ? value.waking : [], settled: Array.isArray(value?.settled) ? value.settled : [] };
+  } catch {
+    return { waking: [], settled: [] };
   }
 }

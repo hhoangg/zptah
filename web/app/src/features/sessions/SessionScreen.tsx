@@ -25,6 +25,7 @@ import { useRememberPlace } from "./lastPlace";
 import { useConfirmedMissing } from "./useConfirmedMissing";
 import { SessionHeaderMenu } from "./SessionHeaderMenu";
 import { SessionHeaderChipSlot } from "./slots";
+import { UnsentNotice } from "./UnsentNotice";
 import { useReadOnly } from "./WorkspaceFrame";
 
 export function SessionScreen({ desktopId, sessionId }: { desktopId: string; sessionId: string }) {
@@ -145,6 +146,7 @@ export function SessionScreen({ desktopId, sessionId }: { desktopId: string; ses
         above={
           <>
             {state?.usageLimit ? <SessionUsageCard sessionId={sessionId} state={state.usageLimit} readOnly={readOnly} desktopId={desktopId} target={session?.target ?? null} /> : null}
+            <UnsentNotice unsent={state?.unsentNotice ?? null} onDismiss={conversation.dismissUnsent} />
             {replies.error ? (
               <p role="alert" className="px-4 pb-2 text-meta text-deletions" data-testid="send-refused">
                 {replies.error}

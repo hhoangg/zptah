@@ -5,7 +5,7 @@
 // desktop link afterwards, which replaces this provider.
 import type { QueryClient } from "@tanstack/react-query";
 import type { MethodName, ParamsOf, ResultOf } from "@monoptah/protocol";
-import { clearPersistedCache } from "@/data";
+import { clearPersistedCache, forgetSends } from "@/data";
 import { getLinkConnection, LinkRequestError, type LinkConnection, type LinkState } from "@/link";
 import { DesktopLinkError, onForgetDesktop, provideDesktopLink, type DesktopLink, type DesktopLinkStatus } from "./desktopLink";
 
@@ -101,6 +101,7 @@ export function installRealDesktopLink(queryClient?: QueryClient): void {
     // Stops the socket for good; the next visit builds on a fresh start().
     const connection = getLinkConnection(desktopId);
     connection.stop();
+    if (queryClient) forgetSends(queryClient, desktopId);
     await clearPersistedCache(desktopId);
     // The in-memory link queries of the desktop must not outlive the forget (they would be kept for 10 minutes).
     queryClient?.removeQueries({ queryKey: ["link", desktopId] });

@@ -3057,17 +3057,10 @@ impl MobileHost {
                     &server_device_id,
                     state,
                     permission,
-                    denied.as_ref().map(|request| request.requested),
+                    denied.as_ref(),
                 );
-                if let (
-                    Some(request),
-                    Ok(taken @ (desktop_api::Reported::Accepted | desktop_api::Reported::Dropped)),
-                ) = (&denied, &answer)
-                {
-                    let dropped = *taken == desktop_api::Reported::Dropped;
-                    host.web.denial_reported(request, dropped);
-                    // Sees the request gone, so the device can ask for the same again.
-                    host.web.command(LinkCommand::SyncGrants);
+                if let (Some(request), Ok(desktop_api::Reported::Accepted)) = (&denied, &answer) {
+                    host.web.denial_reported(request);
                 }
                 // The server revoked or deleted this grant: the next sync
                 // drops the row instead of leaving it to report again.
@@ -3339,8 +3332,8 @@ impl MobileHost {
 
     /// Answers a confirmed device's request for another permission. Approving
     /// applies it; denying keeps the permission, tells the device and the
-    /// server, and hides the request until the server's
-    /// `requestedPermission` changes.
+    /// server, and hides the request until the server
+    /// lists another one.
     pub fn web_answer_request(&self, device_id: &str, approve: bool) -> Result<(), String> {
         let request = self
             .web
@@ -3454,18 +3447,16 @@ impl MobileHost {
         grants: &[desktop_api::ServerGrant],
         generation: u64,
     ) -> Vec<Report> {
-        self.apply_server_grants_listed(grants, &[], generation, self.web.dropped_requests())
+        self.apply_server_grants_listed(grants, &[], generation)
     }
 
     /// `apply_server_grants`, plus the ids of listed entries that could not
-    /// be read (their rows are kept) and `WebLink::dropped_requests` from
-    /// before the list was fetched.
+    /// be read (their rows are kept).
     pub(super) fn apply_server_grants_listed(
         &self,
         grants: &[desktop_api::ServerGrant],
         unreadable: &[String],
         generation: u64,
-        seen: u64,
     ) -> Vec<Report> {
         let mut reports: Vec<Report> = Vec::new();
         let mut commands: Vec<LinkCommand> = Vec::new();
@@ -3559,10 +3550,14 @@ impl MobileHost {
                         name: row.name.clone(),
                         current: row.permission,
                         requested: *requested,
+                        requested_at: grants
+                            .iter()
+                            .find(|grant| &grant.device_id == server_id)
+                            .and_then(|grant| grant.requested_at),
                     })
                 })
                 .collect();
-            request_changes = self.web.set_requests(requests, seen);
+            request_changes = self.web.set_requests(requests);
             // The server chooses these ids: only real UUIDs are written, and
             // only a few per sync, so a flood cannot rotate the log away.
             let mut new_pending = 0;

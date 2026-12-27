@@ -23,6 +23,8 @@ pub(super) struct State {
     pub(super) app_prompt_waiting: bool,
     app_draft_launched: bool,
     pub(super) waking: bool,
+    /// The reconnect that runs is the automatic one, which never starts an instance.
+    pub(super) connect_only: bool,
     /// The last reconnect reached the instance (what the reload after it did is another matter).
     pub(super) woke: bool,
     /// Set by the shell while it reconnects this session's instance by itself.
@@ -36,6 +38,10 @@ pub(super) struct State {
     pub(super) host: monocode_core::remote::host_info::HostInfo,
 }
 impl State {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn wake_cancel_for_test(&mut self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.wake_cancel.insert(Default::default()).clone()
+    }
     fn legacy_recovery_error(&self) -> Option<&str> {
         self.rejected.as_ref().filter(|rejected| rejected["legacyRecovery"] == true)
             .map(|rejected| rejected["error"].as_str().unwrap_or("Older pending requests could not be linked to one conversation. Open the original desktop to recover them."))
@@ -551,6 +557,7 @@ impl Conversation {
             return true;
         }
         self.remote_state.waking = true;
+        self.remote_state.connect_only = connect_only;
         self.remote_state.woke = false;
         self.remote_state.epoch += 1;
         let noun = self.cloud_noun().unwrap_or("codespace");
@@ -903,6 +910,19 @@ impl Conversation {
             cx.emit(CloudReconnectCancelled);
             cx.notify();
         }
+    }
+    /// The automatic reconnect runs (it never starts an instance).
+    pub fn auto_reconnect_running(&self) -> bool {
+        self.remote_state.waking && self.remote_state.connect_only
+    }
+    /// Cancels the automatic reconnect when that is the one running, and says whether it was;
+    /// one somebody asked for goes on.
+    pub fn cancel_auto_reconnect(&mut self, cx: &mut Context<Self>) -> bool {
+        let automatic = self.auto_reconnect_running();
+        if automatic {
+            self.cancel_cloud_reconnect(cx);
+        }
+        automatic
     }
     pub(super) fn remote_send_guard(&mut self, cx: &mut Context<Self>) -> bool {
         let error = if !self.loaded {

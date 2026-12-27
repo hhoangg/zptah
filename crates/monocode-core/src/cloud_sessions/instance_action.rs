@@ -161,7 +161,16 @@ impl CloudSessions {
             }
             return Ok(InstanceOutcome::AlreadyGone);
         }
-        let others = self.sessions_sharing(cloud, selected);
+        let mut others = self.sessions_sharing(cloud, selected);
+        if action == InstanceAction::Stop && others.iter().any(InstanceSession::busy) {
+            // Read now: a cached "stopped" can be older than the turn that is running there.
+            self.invalidate_ref(cloud);
+            let state = self.cloud_state_of(cloud);
+            others = others
+                .into_iter()
+                .map(|session| session.on_instance(Some(&state), false))
+                .collect();
+        }
         match plan_instance_action(action, &others) {
             InstancePlan::Refuse { sharing } => Err(refused_delete_message(cloud, &sharing)),
             InstancePlan::LeaveRunning { busy } => Ok(InstanceOutcome::LeftRunning(

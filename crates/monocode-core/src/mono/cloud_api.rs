@@ -542,17 +542,14 @@ impl CloudApi {
         state: CloudState,
         busy: ExtraBusy,
     ) -> Vec<InstanceSession> {
-        let mut sessions = self.cloud.sessions_on(cloud);
-        let idle = matches!(state, CloudState::Stopped | CloudState::Unavailable);
-        for session in &mut sessions {
-            if idle {
-                session.running = false;
-                session.needs_input = false;
-            } else if busy.session_busy(session.id) {
-                session.running = true;
-            }
-        }
-        sessions
+        self.cloud
+            .sessions_on(cloud)
+            .into_iter()
+            .map(|session| {
+                let working = busy.session_busy(session.id);
+                session.on_instance(Some(&state), working)
+            })
+            .collect()
     }
 
     fn instance_json(&self, instance: CloudInstance) -> Value {
@@ -1065,7 +1062,9 @@ impl CloudApi {
         };
         // A wake changes the state every loaded overview shows, also one that fails half way.
         self.cloud.forget_workspace_views();
-        let woken = self.provider(cloud.kind)?.wake(&session);
+        let woken = self
+            .provider(cloud.kind)?
+            .wake(&session, &std::sync::atomic::AtomicBool::new(false));
         self.cloud.forget_workspace_views();
         woken?;
         // zptah brought the instance back: it is no longer "stopped by the user".
@@ -1120,8 +1119,12 @@ impl CloudApi {
                     }
                 }
                 let session = session.ok_or("Session not found")?;
-                // The state was read a moment ago: the connect itself is the provider's own.
-                self.provider(cloud.kind)?.wake(&session)
+                // The state was read a moment ago: the connect itself is the provider's own. Its
+                // ssh would start a codespace that was stopped since, so a stop sets `cancel`.
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(crate::remote::WAKE_CANCELLED.into());
+                }
+                self.provider(cloud.kind)?.wake(&session, cancel)
             }
         }
     }

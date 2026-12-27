@@ -62,8 +62,16 @@ impl Shell {
 
     /// Why an archive of cloud session `id` with `choice` would leave everything as it was. The
     /// app API and a paired device ask the same question, so a device is refused at once
-    /// instead of hearing a success the archive then takes back.
-    fn archive_refusal(&self, id: i64, choice: ArchiveChoice, cx: &App) -> Option<String> {
+    /// instead of hearing a success the archive then takes back. A device is refused as well
+    /// while another session waits or starts on the instance (`for_device`); for the app API and
+    /// a Mono the archive then goes through and says that the instance was left running.
+    fn archive_refusal(
+        &self,
+        id: i64,
+        choice: ArchiveChoice,
+        for_device: bool,
+        cx: &App,
+    ) -> Option<String> {
         let mark = self.cloud_marks.get(&id)?;
         let (target, noun) = (mark.cloud(), mark.kind.noun());
         if self.cloud_busy.contains(&id)
@@ -95,7 +103,7 @@ impl Shell {
                 target.name
             ));
         }
-        self.others_work_on(&target, id, cx).then(|| {
+        self.others_work_on(&target, id, for_device, cx).then(|| {
             format!(
                 "Another session is running in the {noun} {}; it was left as it was and nothing was changed.",
                 target.name
@@ -103,15 +111,18 @@ impl Shell {
         })
     }
 
-    /// Whether a session other than `id` that is not archived works on `target`: it runs, waits
-    /// for an answer or is starting there.
-    fn others_work_on(&self, target: &CloudRef, id: i64, cx: &App) -> bool {
+    /// Whether a session other than `id` that is not archived runs on `target` or, with
+    /// `waiting`, waits for an answer or is starting there. See `InstanceSession::on_instance`
+    /// for one on a stopped instance.
+    fn others_work_on(&self, target: &CloudRef, id: i64, waiting: bool, cx: &App) -> bool {
+        let state = self.cloud_states.get(&target.key());
         // Leaves out the session's own record on the instance (a moved session has one).
         if self
             .cloud
             .sessions_sharing(target, &[id])
-            .iter()
-            .any(|session| session.busy())
+            .into_iter()
+            .map(|session| session.on_instance(state, false))
+            .any(|session| session.running || (waiting && session.busy()))
         {
             return true;
         }
@@ -128,13 +139,21 @@ impl Shell {
             if *other == id || Some(*other) == own || mark.cloud() != *target || !live {
                 return false;
             }
+            if waiting && self.cloud_start_runs(*other) {
+                return true;
+            }
+            if matches!(state, Some(CloudState::Stopped | CloudState::Unavailable)) {
+                return false;
+            }
             let metadata = self.session_metadata(*other, cx);
-            metadata.busy || metadata.remote_waiting || self.cloud_start_runs(*other)
+            metadata.busy || (waiting && metadata.remote_waiting)
         })
     }
 
     /// The instance is being brought back now: by a wake a device asked for (until its message
-    /// went out) or by the reconnect of an open session.
+    /// went out) or by the reconnect of an open session. The automatic reconnect only connects
+    /// an instance that runs, so it does not count: a stop cancels it instead
+    /// ([`Self::end_auto_reconnects`]).
     pub(crate) fn mobile_instance_waking(&self, cloud: &CloudRef, cx: &App) -> bool {
         self.mobile_wake_runs(cloud)
             || self.cloud_marks.iter().any(|(id, mark)| {
@@ -142,7 +161,7 @@ impl Shell {
                     && self
                         .sessions
                         .get(id)
-                        .is_some_and(|view| view.read(cx).is_waking())
+                        .is_some_and(|view| view.read(cx).starts_instance())
             })
     }
 
@@ -175,7 +194,7 @@ impl Shell {
         };
         let target = mark.cloud();
         let project = mark.local_project.clone();
-        if let Some(refusal) = self.archive_refusal(id, choice, cx) {
+        if let Some(refusal) = self.archive_refusal(id, choice, false, cx) {
             let _ = reply.try_send(Err(ArchiveFailure::untouched(refusal)));
             return;
         }
@@ -186,6 +205,13 @@ impl Shell {
             let _ = reply.try_send(Err(ArchiveFailure::untouched("Session not found")));
             return;
         };
+        // Not when a session there keeps the instance running.
+        let reconnects_ended =
+            if choice == ArchiveChoice::Stop && !self.others_work_on(&target, id, true, cx) {
+                self.end_auto_reconnects(&target, cx)
+            } else {
+                None
+            };
         if let Some(view) = self.sessions.get(&id).cloned() {
             view.update(cx, |v, cx| v.stop_app_session(cx));
         }
@@ -217,7 +243,7 @@ impl Shell {
         let convert: ConvertFn = self.cloud_convert.clone();
         let cloud = self.cloud.clone();
         let work_group = group.clone();
-        let work = cx.background_executor().spawn(async move {
+        let work = async move {
             archive_groups(
                 &cloud,
                 vec![work_group],
@@ -230,9 +256,29 @@ impl Shell {
                 &[],
                 &mut |_| {},
             )
-        });
+        };
         cx.spawn_in(window, async move |this, cx| {
-            let outcomes = work.await;
+            let mut in_use = false;
+            if let Some(ended) = reconnects_ended {
+                ended.await;
+                // Somebody may have started to use the instance during that wait.
+                let used = this.read_with(cx, |this, cx| {
+                    this.mobile_instance_waking(&target, cx)
+                        || this.others_work_on(&target, id, true, cx)
+                });
+                in_use = used.unwrap_or(true);
+            }
+            let outcomes = if in_use {
+                vec![GroupOutcome {
+                    group,
+                    converted: vec![],
+                    result: Ok((Then::Archive, Some(format!("{LEFT_RUNNING}.")))),
+                    risky: vec![],
+                    unreachable: None,
+                }]
+            } else {
+                cx.background_executor().spawn(work).await
+            };
             let written =
                 written.recv().await.unwrap_or_else(|_| {
                     Err("The outcome of the archive is unknown. Check sessions.list before retrying"
@@ -496,7 +542,7 @@ impl Shell {
             return Some("The cloud session is still loading. Try again in a moment".into());
         }
         match ArchiveChoice::parse(choice) {
-            Ok(choice) => self.archive_refusal(id, choice, cx),
+            Ok(choice) => self.archive_refusal(id, choice, true, cx),
             Err(error) => Some(error.to_string()),
         }
     }
@@ -628,21 +674,14 @@ impl Shell {
     pub(crate) fn mobile_stop_preview(&self, cloud: &CloudRef, cx: &App) -> Value {
         use monocode_core::mono::cloud_api::AppBusy;
         let busy = self.cloud_busy_snapshot(cx);
-        let idle = matches!(
-            self.cloud_states.get(&cloud.key()),
-            Some(CloudState::Stopped | CloudState::Unavailable)
-        );
+        let state = self.cloud_states.get(&cloud.key());
         let sessions: Vec<Value> = self
             .cloud
             .sessions_on(cloud)
             .into_iter()
-            .map(|mut session| {
-                if idle {
-                    session.running = false;
-                    session.needs_input = false;
-                } else if busy.session_busy(session.id) {
-                    session.running = true;
-                }
+            .map(|session| {
+                let working = busy.session_busy(session.id);
+                let session = session.on_instance(state, working);
                 json!({"sessionId": session.id, "title": session.title, "busy": session.busy()})
             })
             .collect();

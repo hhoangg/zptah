@@ -23,6 +23,7 @@ import { ComposerRegion } from "@/features/sessions/ComposerRegion";
 import { useMentionPreview } from "@/features/filePreview/useMentionPreview";
 import { useRememberPlace } from "@/features/sessions/lastPlace";
 import { useConfirmedMissing } from "@/features/sessions/useConfirmedMissing";
+import { UnsentNotice } from "@/features/sessions/UnsentNotice";
 import { markMonoSeen, markMonoUnread } from "@/features/sessions/monoSeen";
 import { WIDE_QUERY, useReadOnly } from "@/features/sessions/WorkspaceFrame";
 import { useVisualController } from "@/features/visuals/useVisual";
@@ -286,6 +287,7 @@ export function MonoScreen({ desktopId, monoId, chief = false }: { desktopId: st
         above={
           <>
             {state?.usageLimit ? <SessionUsageCard sessionId={conversationId} state={state.usageLimit} readOnly={readOnly} /> : null}
+            <UnsentNotice unsent={state?.unsentNotice ?? null} onDismiss={conversation.dismissUnsent} />
             {replies.error ? (
               <p role="alert" className="px-4 pb-2 text-meta text-deletions" data-testid="send-refused">
                 {replies.error}

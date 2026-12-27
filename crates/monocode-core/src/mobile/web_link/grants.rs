@@ -312,6 +312,7 @@ mod tests {
             fingerprint: fingerprint(&public),
             state: state.into(),
             requested: None,
+            requested_at: None,
             permission: None,
         }
     }

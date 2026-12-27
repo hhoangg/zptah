@@ -71,6 +71,8 @@ fn ok(stdout: &str) -> Result<GhOutput, String> {
 #[derive(Default)]
 struct FakeHost {
     machines: Mutex<Vec<Machine>>,
+    /// Which cancel flag the last `ensure` got (its address).
+    ensured_with: Mutex<Option<usize>>,
     log: Mutex<Vec<String>>,
 }
 fn machine(codespace: &str) -> Machine {
@@ -103,8 +105,9 @@ impl Host for FakeHost {
         self.machines.lock().unwrap().push(m.clone());
         Ok(m)
     }
-    fn ensure(&self, id: &str, _: &AtomicBool, _: &mut dyn FnMut(&str)) -> Result<(), String> {
+    fn ensure(&self, id: &str, cancel: &AtomicBool, _: &mut dyn FnMut(&str)) -> Result<(), String> {
         self.log.lock().unwrap().push(format!("ensure {id}"));
+        *self.ensured_with.lock().unwrap() = Some(std::ptr::from_ref(cancel) as usize);
         Ok(())
     }
     fn request(&self, id: &str, method: &str, params: Value) -> Result<Value, String> {
@@ -1428,6 +1431,36 @@ fn waking_a_codespace_session_ensures_its_machine_and_ignores_local_sessions() {
     assert_eq!(
         *fx.host.log.lock().unwrap(),
         vec!["ensure m-octo-abc".to_string()]
+    );
+}
+
+/// The connect of the automatic reconnect would start a codespace that is stopped meanwhile, so
+/// the stop must be able to end it: before the ssh, and through the same flag during it.
+#[test]
+fn a_cancelled_automatic_reconnect_does_not_connect_a_codespace() {
+    let gh = FakeGh::new(vec![
+        ("auth status", ok(AUTH_OK)),
+        ("codespace list", ok(LIST)),
+        ("codespace view", ok(r#"{"state":"Available"}"#)),
+    ]);
+    let fx = fixture(&gh);
+    let id = fx.bind("octo-run");
+    fx.host.log.lock().unwrap().clear();
+    let cancel = AtomicBool::new(true);
+    let connect = |cancel: &AtomicBool| {
+        fx.api
+            .connect_if_running(id, &fx.store, &mut |_| {}, cancel)
+    };
+    assert_eq!(
+        connect(&cancel),
+        Err(crate::remote::WAKE_CANCELLED.to_string())
+    );
+    assert!(fx.host.log.lock().unwrap().is_empty());
+    cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+    connect(&cancel).unwrap();
+    assert_eq!(
+        *fx.host.ensured_with.lock().unwrap(),
+        Some(std::ptr::from_ref(&cancel) as usize)
     );
 }
 

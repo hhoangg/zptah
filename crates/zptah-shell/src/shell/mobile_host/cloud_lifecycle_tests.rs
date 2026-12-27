@@ -665,8 +665,64 @@ fn a_stop_is_refused_while_a_session_reconnects_to_the_instance(cx: &mut TestApp
         |cx: &mut TestAppContext| call(&fx, cx, &fx.web(), "cloud.stop", json!({"sessionId": id}));
     assert_eq!(code_of(&stop(cx).unwrap_err()), Some("instance_busy"));
     assert_eq!(count(&fx.gh, "codespace stop"), 0);
-    waking(cx, false);
-    stop(cx).unwrap();
+    // The automatic reconnect never starts an instance: the stop goes ahead and ends it, so
+    // that none of its steps reaches the instance afterwards.
+    // It waits until the reconnect has ended.
+    let answered = Rc::new(std::cell::Cell::new(false));
+    for (archive, woken) in [(false, false), (false, true), (true, true), (true, false)] {
+        fx.gh.calls.lock().unwrap().clear();
+        answered.set(false);
+        let heard = answered.clone();
+        let (view, cancelled) = fx
+            .window
+            .update(cx, |shell, window, cx| {
+                shell.cloud = monocode_core::mono::cloud_api::CloudApi::shared(&shell.store)
+                    .unwrap()
+                    .cloud()
+                    .clone();
+                // The refresh after a stop drops the mark this test added.
+                let mark = shell.cloud_marks[&cs].clone();
+                shell.cloud_marks.insert(local, mark);
+                let view = shell.ensure_session(local, cx).unwrap();
+                let cancelled = view.update(cx, |chat, _| chat.set_auto_reconnecting_for_test());
+                assert_eq!(shell.mobile_archive_refusal(cs, "stop", cx), None);
+                if archive {
+                    cloud::before_archive(
+                        shell,
+                        &fx.web(),
+                        cs,
+                        &json!({"cloud": "stop"}),
+                        window,
+                        cx,
+                    )
+                    .unwrap();
+                } else {
+                    cloud::dispatch_deferred(
+                        shell,
+                        &fx.web(),
+                        "cloud.stop",
+                        &json!({"sessionId": id}),
+                        move |_, result| heard.set(result.is_ok()),
+                        cx,
+                    );
+                }
+                (view, cancelled)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(cancelled.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(count(&fx.gh, "codespace stop"), 0, "archive: {archive}");
+        // `woken`: the user reconnects it in the meantime, so it is not stopped any more.
+        view.update(cx, |chat, _| chat.set_waking_for_test(woken));
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        assert_eq!(
+            count(&fx.gh, "codespace stop"),
+            usize::from(!woken),
+            "archive: {archive}, woken: {woken}"
+        );
+        assert_eq!(answered.get(), !archive && !woken);
+    }
 }
 
 /// A session that was just deleted can keep its mark until the cloud refresh ends.
@@ -2395,6 +2451,35 @@ fn an_archive_that_stops_the_instance_is_refused_while_another_session_runs_on_i
         })
         .unwrap();
     assert_eq!(count(&fx.gh, "codespace stop"), 0);
+}
+
+/// What the store and the marks say about a session outlives the instance it ran on.
+#[gpui::test]
+fn old_flags_on_a_stopped_instance_do_not_refuse_an_archive(cx: &mut TestAppContext) {
+    let fx = fixture(cx, "Shutdown", CloudState::Stopped);
+    let (cs, local) = (fx.cs, fx.local);
+    fx.window
+        .update(cx, |shell, _, cx| {
+            let mark = shell.cloud_marks[&cs].clone();
+            shell.cloud_marks.insert(local, mark.clone());
+            for flags in [(true, false), (false, true)] {
+                shell.remote_marks.insert(local, flags);
+                for (state, refused) in [
+                    (CloudState::Stopped, false),
+                    (CloudState::Unavailable, false),
+                    (CloudState::Available, true),
+                    (CloudState::Unknown, true),
+                ] {
+                    shell.cloud_states.insert(mark.cloud().key(), state);
+                    assert_eq!(
+                        shell.mobile_archive_refusal(cs, "stop", cx).is_some(),
+                        refused,
+                        "{flags:?} {state:?}"
+                    );
+                }
+            }
+        })
+        .unwrap();
 }
 
 #[gpui::test]

@@ -222,8 +222,13 @@ pub trait CloudProvider: Send + Sync {
             "preparing an instance without a session",
         ))
     }
-    /// Wakes (reconnects) the instance of `session` for a user-initiated send. BLOCKS.
-    fn wake(&self, session: &RemoteSession) -> Result<(), String>;
+    /// Wakes (reconnects) the instance of `session` for a user-initiated send, until `cancel` is
+    /// set. BLOCKS.
+    fn wake(
+        &self,
+        session: &RemoteSession,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), String>;
 }
 
 /// The project's current git branch, for a start that needs one.

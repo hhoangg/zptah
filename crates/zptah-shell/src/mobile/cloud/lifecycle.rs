@@ -217,6 +217,7 @@ pub(super) fn stop(
         Ok(planned) => planned,
         Err(failure) => return finish(shell, Err(failure)),
     };
+    let reconnects_ended = shell.end_auto_reconnects(&cloud, cx);
     let busy = shell.cloud_busy_snapshot(cx);
     let lookup: Vec<String> = match &project {
         Some(project) => vec![project.clone()],
@@ -224,7 +225,7 @@ pub(super) fn stop(
     };
     let store = shell.mobile_database();
     let target_cloud = cloud.clone();
-    let work = cx.background_executor().spawn(async move {
+    let work = async move {
         let api = CloudApi::shared(&store)?;
         // The account a sandbox was listed under; the machine's login when it is not listed.
         let target = lookup
@@ -247,6 +248,18 @@ pub(super) fn stop(
         // being deleted, can still cost money.
         let stopped = state == CloudState::Stopped || api.cloud().cloud_gone(&target.cloud);
         Ok::<_, String>(StopEnd { stopped, warning })
+    };
+    let subject = cloud.clone();
+    let work = cx.spawn(async move |this, cx| {
+        if let Some(ended) = reconnects_ended {
+            ended.await;
+            // Somebody may have started to wake it during that wait.
+            let waking = this.read_with(cx, |shell, cx| shell.mobile_instance_waking(&subject, cx));
+            if waking.unwrap_or(true) {
+                return Err("The instance is being started, so it was not stopped".to_string());
+            }
+        }
+        cx.background_executor().spawn(work).await
     });
     let preview = shell.mobile_stop_preview(&cloud, cx);
     let mut reply = stop_reply(shell, device, &preview, cx);
