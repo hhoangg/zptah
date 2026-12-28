@@ -60,6 +60,9 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
     params: { conversationId: "s1" },
     result: { id: "s1", messages: [], turns: [turn], busy: false, usageLimit: null, older: true, question: null, cloud, approvals: [{ requestId: "3", label: "Run npm test", detail: "npm test" }] },
   },
+  "conversation.waitingEdit": { params: { conversationId: "s1", messageId: "m1", version: "0a1b", text: "Later" }, result: { sessionId: "s1", outcome: "done" } },
+  "conversation.waitingRemove": { params: { conversationId: "s1", messageId: "m1", version: "0a1b" }, result: { sessionId: "s1", outcome: "gone" } },
+  "conversation.waitingSend": { params: { conversationId: "s1", messageId: "m1", version: "0a1b" }, result: { sessionId: "s1", outcome: "alreadySent" } },
   "conversation.older": { params: { conversationId: "s1", before: "t1", limit: 20 }, result: { turns: [turn], older: false } },
   "conversation.attachment": {
     params: { conversationId: "s1", turnId: "t1", itemId: "r1", index: 0, maxSide: 288 },

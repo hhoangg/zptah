@@ -251,6 +251,22 @@ describe("cloud and approvals", () => {
     expect(state().approvals).toEqual([]);
   });
 
+  it("clears a cached queue on a null in a new watch, and keeps it while a frame or read leaves it out", async () => {
+    const queue = {
+      paused: false,
+      items: [{ id: "m1", version: "v1", text: "waiting", canEdit: true, canRemove: true, canSend: true }],
+    };
+    queryClient.setQueryData<ConversationState>(key(), { ...emptyConversation(), queue });
+    const w = watcher();
+    client.frame({ order: [], turns: [] });
+    expect(state().queue).toEqual(queue);
+    client.request.mockResolvedValueOnce({ turns: [], older: false });
+    await w.read();
+    expect(state().queue).toEqual(queue);
+    client.frame({ queue: null });
+    expect(state().queue).toBeNull();
+  });
+
   it("emptyConversation has no cloud and no approvals", () => {
     expect(emptyConversation()).toMatchObject({ cloud: undefined, approvals: [] });
   });

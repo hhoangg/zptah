@@ -293,6 +293,7 @@ Permission: R = read-only device allowed; C = control device only; T = class `te
 |---|---|---|---|---|---|
 | `conversation.read` | F-32, fallback poll | read | R | MVP | |
 | `conversation.older` | F-32 | read | R | MVP | |
+| `conversation.waitingEdit`, `conversation.waitingRemove`, `conversation.waitingSend` | waiting messages | control | C | P1 | Needs capability `messageQueue`. `conversation.read` and watch frames carry `queue: {paused, items}` while messages wait and `null` when none do (read permission); see "Waiting messages" below. `{conversationId, messageId, version}`, plus `text` for an edit; answers `{sessionId, outcome}`. |
 | `conversation.attachment` | F-35 | read | R | MVP | Needs capability `messageAttachments`. A user item carries `files: [{name, kind}]` next to the `attachments` count (`name` is a base name of at most 120 characters, `kind` is `image` when a picture can be asked for, else `file`). `conversationId`, `turnId`, `itemId`, `index`, optional `maxSide`; answers `{name, mime: "image/jpeg", encoding: "base64", width, height, data}` (at most 1 MiB before base64). See security.md T22. |
 | `models.list` | F-51, F-52, F-56, F-57 | read | R | MVP | Reply must drop `full-access` from `runtimeModes` for every remote device. |
 | `accounts.usage` | F-54 | read (cached usage); `refresh` is control | R without `refresh`, C with `refresh` | P1 | `refresh: true` does what the desktop's refresh button does, for every account of the provider. For a Claude setup-token account that sends one tiny message, which spends a little quota: at most once a minute per account, shared with the desktop's button; within the minute the last reading is answered. It answers within about 17 s; an account still being checked then has `stale: true` (also set when the last check failed) and its new reading is in the next call without `refresh`, which never spends quota. Clients must send `refresh: true` only when the user presses Refresh. |
@@ -439,3 +440,21 @@ Feature counts (rows in sections 2.1 to 2.16 and 4; section 2.17 lists drops, no
 | Shell | Mobile layout, offline/reconnect banner, resync on resume, light/dark |
 | Desktop work | WebSocket+Noise transport, Settings > Connections "Web app" section, project selection enforcement, permission checks, deny-list, audit log |
 | Not in MVP (all still required for parity, Phase 6 of roadmap.md, except the Phase 7 backlog) | Cloud session display, wake and instance list (P1), approvals (P1), file viewer/tree/search (P1), changes/diff/git (P1), Mono features, themes, tablet/desktop multi-pane polish, dictation, visuals, backgrounds |
+
+## Waiting messages
+
+With the capability `messageQueue` the web shows, above the composer, the messages a conversation holds until the
+agent can take them: a session's follow-up queue, or a Mono's outbox. Each item is `{id, version, text,
+attachments?: [{name, kind}], mode?, internal?, failed?, sending?, canEdit, canRemove, canSend}`. The `can*` flags
+are the desktop's own queue: a session offers Edit and Remove, and Send now when its provider can steer; a Mono
+offers Send now (Retry) and Remove (Discard) only on a failed message, and its own app messages show only once
+they failed. The Chief has no queue. A remote (Host or cloud) session offers no Send now, and shows its queue once
+it is open on the desktop.
+
+`queue` is `null` in a read and in a frame (the first frame of a watch included) when nothing waits. It is left out
+while the desktop does not know yet (a saved queue still loading, or a remote session that is not open), and a
+client then keeps the queue it has. The old QUIC phone gets no `queue`.
+
+`id` is stable and `version` changes with the text, the mode or the files. A change names both, so it never lands
+on another message or on words the device has not seen. A message the provider has is `alreadySent`. A repeated
+command id is answered from the desktop's receipt and does nothing new.

@@ -108,7 +108,7 @@ describe("state message", () => {
     state: "confirmed",
     permission: "control",
     proto: 1,
-    capabilities: ["approvals", "cloud", "cloudStart", "cloudMove", "gitPush", "monoTools", "monoFiles", "mentionedFiles", "mentionedFiles2", "fileTransfer", "terminal", "slashCommands", "monoEmoji", "monoReset", "monoDelete", "monoBrowser", "monoBrowserSetup", "visualControls", "workflows", "hostHealth", "messageAttachments", "monoSessions", "monoFullAccess", "deviceApproval"],
+    capabilities: ["approvals", "cloud", "cloudStart", "cloudMove", "gitPush", "monoTools", "monoFiles", "mentionedFiles", "mentionedFiles2", "fileTransfer", "terminal", "slashCommands", "monoEmoji", "monoReset", "monoDelete", "monoBrowser", "monoBrowserSetup", "visualControls", "workflows", "hostHealth", "messageQueue", "messageAttachments", "monoSessions", "monoFullAccess", "deviceApproval"],
     desktop: { name: "Studio Mac", version: "1.4.0" },
   };
   it("parses a confirmed message", () => {

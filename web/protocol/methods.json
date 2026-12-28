@@ -142,6 +142,21 @@
       "transport": "app"
     },
     {
+      "name": "conversation.waitingEdit",
+      "class": "control",
+      "transport": "app"
+    },
+    {
+      "name": "conversation.waitingRemove",
+      "class": "control",
+      "transport": "app"
+    },
+    {
+      "name": "conversation.waitingSend",
+      "class": "control",
+      "transport": "app"
+    },
+    {
       "name": "conversation.watch",
       "class": "read",
       "transport": "host"

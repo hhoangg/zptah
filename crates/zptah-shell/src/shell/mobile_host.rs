@@ -2482,6 +2482,7 @@ impl Shell {
         let fields = if older {
             Map::new()
         } else {
+            self.mobile_open_queue(&target, cx);
             self.mobile_read_fields(&target, &request.device, cx)
         };
         match self.with_live_snapshot(&target, &request.device, cx, &page) {
@@ -2522,11 +2523,12 @@ impl Shell {
             }
             return fields;
         }
-        let Target::Session(id) = target else {
-            return Map::new();
-        };
-        let mut fields = cloud::read_fields(self, *id, device, cx);
-        fields.extend(approvals::read_fields(self, *id, device, cx));
+        let mut fields = Map::new();
+        if let Target::Session(id) = target {
+            fields = cloud::read_fields(self, *id, device, cx);
+            fields.extend(approvals::read_fields(self, *id, device, cx));
+        }
+        self.mobile_queue_field(target, device, &mut fields, cx);
         fields
     }
 
@@ -2538,11 +2540,12 @@ impl Shell {
                 None => Value::Null,
             };
         }
-        let Target::Session(id) = target else {
-            return Value::Null;
-        };
-        let mut fields = cloud::frame_fields(self, *id, device, cx);
-        fields.extend(approvals::frame_fields(self, *id, device, cx));
+        let mut fields = Map::new();
+        if let Target::Session(id) = target {
+            fields = cloud::frame_fields(self, *id, device, cx);
+            fields.extend(approvals::frame_fields(self, *id, device, cx));
+        }
+        self.mobile_queue_field(target, device, &mut fields, cx);
         Value::Object(fields)
     }
 
@@ -2771,6 +2774,7 @@ impl Shell {
             Err(error) => return start.accept(Err(error)),
         };
         let id = start.id.clone();
+        let opened = target.clone();
         self.mobile.watches.insert(
             id,
             Watch {
@@ -2787,6 +2791,7 @@ impl Shell {
             },
         );
         start.accept(Ok(()));
+        self.mobile_open_queue(&opened, cx);
         // The phone waits for its first frame; send it straight away.
         self.push_mobile_watches(cx);
     }
@@ -3052,6 +3057,12 @@ impl Shell {
             "mono.reset" => self.mobile_mono_reset(request, finish, cx),
             "session.start" => self.mobile_start(request, finish, cx),
             "conversation.send" => self.mobile_send(request, finish, cx),
+            "conversation.waitingEdit"
+            | "conversation.waitingRemove"
+            | "conversation.waitingSend" => {
+                let result = self.mobile_queue_command(&request, cx);
+                finish(self, request, result);
+            }
             "sessions.handoff" => self.mobile_handoff(request, finish, cx),
             "chief.proposal.send" | "chief.proposal.edit" | "chief.proposal.cancel" => {
                 self.mobile_chief_command(request, finish, cx)
@@ -5329,6 +5340,9 @@ mod cloud_tests;
 #[cfg(test)]
 mod mono_sessions_tests;
 pub(super) mod outcomes;
+mod queue;
+#[cfg(test)]
+mod queue_tests;
 mod slash;
 mod vault;
 mod workflows;

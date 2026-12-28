@@ -5,6 +5,7 @@ import { ModelNamesProvider } from "@/features/transcript/modelNames";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { findSessionCard, useCatalog, useConversation } from "@/data";
+import { MessageQueue } from "@/features/composer/MessageQueue";
 import { useGuardedReplies } from "@/features/composer/useSendGuard";
 import { SessionComposer, SessionQuestionCard, SessionUsageCard } from "@/features/composer/SessionComposer";
 import { useMentionPreview } from "@/features/filePreview/useMentionPreview";
@@ -153,6 +154,7 @@ export function SessionScreen({ desktopId, sessionId }: { desktopId: string; ses
                 {replies.error}
               </p>
             ) : null}
+            <MessageQueue key={sessionId} sessionId={sessionId} readOnly={readOnly} />
             {state?.question ? <SessionQuestionCard sessionId={sessionId} prompt={state.question} readOnly={readOnly} /> : null}
           </>
         }

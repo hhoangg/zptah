@@ -36,6 +36,8 @@ export const KNOWN_CAPABILITIES = [
   "workflows",
   /** The desktop answers `host.health`: its CPU, memory and the heavy processes of its sessions. */
   "hostHealth",
+  /** A conversation carries `queue` (the messages waiting) and the desktop answers `conversation.waitingEdit`, `waitingRemove` and `waitingSend`. */
+  "messageQueue",
   /** User messages carry `files` (names and kinds) and the desktop answers `conversation.attachment`: a small picture. */
   "messageAttachments",
   /** `workspace.list` carries `monoSessions` and `sessions.list` takes `includeMonoSessions`: sessions a Mono started that the sidebar hides. */

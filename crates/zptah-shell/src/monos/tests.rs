@@ -1467,6 +1467,80 @@ fn a_phone_send_behind_a_failed_message_retries_it_instead_of_waiting_silently(
 }
 
 #[gpui::test]
+fn a_device_sees_a_monos_queue_and_may_only_retry_or_discard_a_failed_message(
+    cx: &mut TestAppContext,
+) {
+    use monocode_core::mobile::queue::{Action, Outcome};
+    let s = setup(cx);
+    let message = |id: &str, internal: bool, error: Option<&str>| Message {
+        id: id.into(),
+        text: format!("text of {id}"),
+        internal,
+        sent_at: None,
+        error: error.map(str::to_owned),
+        attachments: Vec::new(),
+    };
+    s.manager.update(cx, |m, cx| {
+        // No account, so a retried message stays in the queue and no provider starts.
+        m.chats[&s.id].update(cx, |chat, _| {
+            chat.settings.account.id = "gone-account".into();
+        });
+        m.roster.get_mut(&s.id).unwrap().outbox = vec![
+            message("failed", false, Some("boom in /private/path")),
+            message("waiting", false, None),
+            message("report", true, None),
+            message("broken", true, Some("boom")),
+        ];
+        m.dispatch_limit = Some(50);
+        let queue = m.mobile_queue(&s.id, cx);
+        let shown: Vec<_> = queue.items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(shown, ["failed", "waiting", "broken"]);
+        assert_eq!(queue.items[2].text, "Completion update");
+        assert!(!serde_json::to_string(&queue).unwrap().contains("boom"));
+        assert!(queue.items.iter().all(|i| !i.can_edit));
+        let [failed, waiting, broken] = &queue.items[..] else {
+            unreachable!()
+        };
+        assert!(failed.can_send && failed.can_remove);
+        assert!(!waiting.can_send && !waiting.can_remove);
+        let mut act = |m: &mut Monos, id: &str, version: &str, action: Action| {
+            m.mobile_queue_action(&s.id, id, version, action, cx)
+        };
+        let edit = Action::Edit("other".into());
+        assert_eq!(
+            act(m, "failed", &failed.version, edit),
+            Outcome::Unavailable
+        );
+        assert_eq!(
+            act(m, "waiting", &waiting.version, Action::Remove),
+            Outcome::Unavailable
+        );
+        assert_eq!(act(m, "broken", "old", Action::Remove), Outcome::Changed);
+        assert_eq!(
+            act(m, "broken", &broken.version, Action::Remove),
+            Outcome::Done
+        );
+        assert_eq!(
+            act(m, "broken", &broken.version, Action::Remove),
+            Outcome::Gone
+        );
+        assert_eq!(
+            act(m, "failed", &failed.version, Action::Send),
+            Outcome::Done
+        );
+        assert!(errors(m, &s.id).iter().all(|(_, error)| error.is_none()));
+        locked(&s.store)
+            .unwrap()
+            .save_setting(&format!("mono-delivered:{}:waiting", s.session), "1")
+            .unwrap();
+        assert_eq!(
+            act(m, "waiting", &waiting.version, Action::Remove),
+            Outcome::AlreadySent
+        );
+    });
+}
+
+#[gpui::test]
 fn dispatch_to_a_missing_account_settles_instead_of_looping(cx: &mut TestAppContext) {
     let s = setup(cx);
     s.manager.update(cx, |m, cx| {

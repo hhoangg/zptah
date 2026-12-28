@@ -35,6 +35,7 @@ import {
   CloudApprovalFields,
   CloudStateSchema,
   SessionTargetSchema,
+  MessageQueueSchema,
   WatchFrameSchema,
   RiskSchema,
 } from "./watch.ts";
@@ -76,6 +77,12 @@ function method<P extends z.ZodType, R extends z.ZodType>(def: MethodDef<P, R>):
 // --- Shared schemas ---
 
 const ConversationId = z.string().min(1).max(256);
+/** One queued message, as `queue` of the conversation names it. */
+const QueuedMessageRef = { conversationId: ConversationId, messageId: z.string().min(1).max(256), version: z.string().min(1).max(64) };
+/** Only `done` changed anything. `alreadySent`: the provider has it; `changed`: not the version the device saw. */
+export const QUEUE_OUTCOMES = ["done", "changed", "alreadySent", "gone", "unavailable"] as const;
+export type QueueOutcome = (typeof QUEUE_OUTCOMES)[number];
+const QueueOutcomeResult = z.looseObject({ sessionId: z.string(), outcome: z.enum(QUEUE_OUTCOMES) });
 const ProjectId = z.string().min(1);
 const Empty = z.object({});
 const Open = z.looseObject({});
@@ -782,6 +789,7 @@ export const METHODS = {
       ...CloudApprovalFields,
       /** Only on the `chief` conversation. */
       chief: ChiefExtraSchema.optional(),
+      queue: MessageQueueSchema.nullable().optional(),
     }),
   }),
   "conversation.older": method({
@@ -846,6 +854,26 @@ export const METHODS = {
     }),
     /** `wake` and `queued`: the send woke a stopped cloud instance (web transport, architecture.md 6.6). */
     result: z.looseObject({ sessionId: z.string().optional(), wake: z.boolean().optional(), queued: z.boolean().optional() }),
+  }),
+
+  // Changes to a queued message (capability `messageQueue`). `messageId` and `version` are those of `queue`.
+  "conversation.waitingEdit": method({
+    class: "control",
+    transport: "app",
+    params: z.object({ ...QueuedMessageRef, text: z.string().max(MAX_MESSAGE_CHARS) }),
+    result: QueueOutcomeResult,
+  }),
+  "conversation.waitingRemove": method({
+    class: "control",
+    transport: "app",
+    params: z.object(QueuedMessageRef),
+    result: QueueOutcomeResult,
+  }),
+  "conversation.waitingSend": method({
+    class: "control",
+    transport: "app",
+    params: z.object(QueuedMessageRef),
+    result: QueueOutcomeResult,
   }),
 
   // Models and accounts

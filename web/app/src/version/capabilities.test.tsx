@@ -46,6 +46,7 @@ describe("FEATURES", () => {
       visualControls: "Controls in visuals",
       workflows: "Workflows",
       hostHealth: "The desktop's health",
+      messageQueue: "Waiting messages",
       messageAttachments: "Pictures of sent files",
       monoSessions: "Sessions a Mono started",
       deviceApproval: "Confirming a new device from the web",

@@ -154,6 +154,40 @@ export const CloudApprovalFields = {
   approvals: ApprovalsFieldSchema.optional(),
 };
 
+// --- Queue (capability `messageQueue`) ---
+
+/**
+ * A message waiting in the conversation's queue (a session's follow-ups, or a Mono's outbox). `can*` say
+ * what the desktop's own queue offers on it now. `version` changes with anything shown here and goes back
+ * with a change, so a change never lands on words the device has not seen.
+ */
+export const QueuedMessageSchema = z.looseObject({
+  id: z.string().min(1).max(256),
+  version: z.string().min(1).max(64),
+  text: z.string(),
+  /** Names and kinds (`image` or `file`), never paths. */
+  attachments: z.array(z.looseObject({ name: z.string(), kind: z.string() })).optional(),
+  /** `plan`, `operator` or `orchestrator`: the message starts in that mode. */
+  mode: z.string().optional(),
+  /** The app's own message of a Mono chat; `text` only names what it is. */
+  internal: z.boolean().optional(),
+  /** The last try failed. */
+  failed: z.boolean().optional(),
+  /** The provider is taking it now. */
+  sending: z.boolean().optional(),
+  canEdit: z.boolean(),
+  canRemove: z.boolean(),
+  canSend: z.boolean(),
+});
+export type QueuedMessage = z.infer<typeof QueuedMessageSchema>;
+
+/**
+ * `queue` of `conversation.read` and watch frames: `null` when nothing waits. Absent means unchanged or
+ * not known yet (a saved queue still loading), so keep what you have.
+ */
+export const MessageQueueSchema = z.looseObject({ paused: z.boolean(), items: z.array(QueuedMessageSchema) });
+export type MessageQueue = z.infer<typeof MessageQueueSchema>;
+
 // --- Watch frame (watch.rs `update`) ---
 
 /**
@@ -181,6 +215,8 @@ export const WatchFrameSchema = z.looseObject({
   turns: z.array(TurnSchema),
   patches: z.array(WatchPatchSchema).optional(),
   ...CloudApprovalFields,
+  /** Sent on change only, and in the first frame once known; `null` when nothing waits. */
+  queue: MessageQueueSchema.nullable().optional(),
   /** The Chief conversation only: sent on the first frame and when it changes. */
   chief: ChiefExtraSchema.optional(),
 });

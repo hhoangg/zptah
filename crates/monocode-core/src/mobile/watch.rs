@@ -79,7 +79,8 @@ fn edits_between(before: &Value, after: &Value, path: &mut Vec<Value>, out: &mut
 /// key joins the frame only when its value differs from the baseline's (an
 /// empty array clears one; a key left out is unchanged). Null or an empty
 /// object adds nothing. A key sent before that is missing from an object
-/// `extra` is cleared once (`[]` for a list, null otherwise).
+/// `extra` is cleared once (`[]` for a list, null otherwise), except `queue`,
+/// which stays unchanged.
 #[allow(clippy::too_many_arguments)]
 pub fn update(
     baseline: Option<&Baseline>,
@@ -110,7 +111,8 @@ pub fn update(
         // not "clear them all": the caller has no opinion then.)
         let gone: Vec<String> = sent
             .keys()
-            .filter(|key| !fields.contains_key(*key))
+            // `queue` says `null` itself when nothing waits; left out, it is not known.
+            .filter(|key| !fields.contains_key(*key) && *key != "queue")
             .cloned()
             .collect();
         for key in gone {
@@ -687,5 +689,33 @@ mod tests {
             &clash
         )
         .is_none());
+    }
+
+    #[test]
+    fn a_queue_left_out_is_not_cleared_and_an_emptied_one_is_sent_as_null() {
+        let next = |baseline: Option<&Baseline>, extra: Value| {
+            update(
+                baseline,
+                false,
+                false,
+                &Value::Null,
+                &[],
+                false,
+                &Value::Null,
+                &extra,
+            )
+            .unwrap()
+        };
+        let (first, baseline) = next(None, json!({"queue": {"items": [1]}, "approvals": [1]}));
+        assert_eq!(first["queue"]["items"][0], 1);
+        // Not known now: the phone keeps what it has.
+        let (unknown, baseline) = next(Some(&baseline), json!({}));
+        assert!(unknown.get("queue").is_none(), "{unknown}");
+        assert_eq!(unknown["approvals"], json!([]));
+        let (empty, _) = next(Some(&baseline), json!({"queue": null}));
+        assert_eq!(empty.get("queue"), Some(&Value::Null));
+        // A new watch says so in its first frame.
+        let (opened, _) = next(None, json!({"queue": null}));
+        assert_eq!(opened.get("queue"), Some(&Value::Null));
     }
 }
