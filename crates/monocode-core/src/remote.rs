@@ -2135,6 +2135,32 @@ else:
     }
 
     #[test]
+    fn zz_temporary_probe_of_closed_connection_errors() {
+        let mut seen = std::collections::BTreeMap::<String, usize>::new();
+        for read_first in [true, false] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                for _ in 0..3000 {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut buffer = [0; 4096];
+                    if read_first {
+                        let _ = stream.read(&mut buffer);
+                    }
+                }
+            });
+            for _ in 0..3000 {
+                let error = rpc_with(&endpoint, "t", None, "projects.list", json!({}), None, false)
+                    .unwrap_err()
+                    .replace(&endpoint, "URL");
+                *seen.entry(format!("read_first={read_first} {error}")).or_default() += 1;
+            }
+            server.join().unwrap();
+        }
+        panic!("PROBE {seen:#?}");
+    }
+
+    #[test]
     fn closed_connections_count_as_a_dead_route_only_when_asked() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
