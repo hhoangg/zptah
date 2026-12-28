@@ -660,13 +660,25 @@ fn strip_userinfo(text: &str) -> String {
 // A slow request or an interrupted response says nothing about SSH health.
 fn connection_closed(error: &ureq::Transport) -> bool {
     use std::io::ErrorKind::*;
+    // macOS rejects socket options with EINVAL once the peer has closed both
+    // directions, and ureq sets its read timeout before every read.
+    let option_on_closed_socket = |_e: &std::io::Error| {
+        #[cfg(target_os = "macos")]
+        {
+            may_have_been_sent(error.kind()) && _e.raw_os_error() == Some(libc::EINVAL)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    };
     let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
     while let Some(error) = source {
         if error.downcast_ref::<std::io::Error>().is_some_and(|e| {
             matches!(
                 e.kind(),
                 ConnectionReset | ConnectionAborted | BrokenPipe | UnexpectedEof
-            )
+            ) || option_on_closed_socket(e)
         }) {
             return true;
         }
@@ -2136,26 +2148,62 @@ else:
 
     #[test]
     fn closed_connections_count_as_a_dead_route_only_when_asked() {
+        use std::io::{BufRead, BufReader};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
             for _ in 0..2 {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut buffer = [0; 4096];
-                let _ = stream.read(&mut buffer);
+                let (stream, _) = listener.accept().unwrap();
+                // Read the whole request: closing with unread bytes resets the
+                // connection at a random point instead of ending it cleanly.
+                let mut reader = BufReader::new(stream);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    match line.split_once(':') {
+                        Some((key, value)) if key.eq_ignore_ascii_case("content-length") => {
+                            length = value.trim().parse().unwrap();
+                        }
+                        _ => {}
+                    }
+                }
+                reader.read_exact(&mut vec![0; length]).unwrap();
             }
         });
         let call = |dead| rpc_with(&endpoint, "t", None, "projects.list", json!({}), None, dead);
-        assert!(call(true)
-            .unwrap_err()
-            .starts_with("Machine is unreachable"));
+        let error = call(true).unwrap_err();
+        assert!(error.starts_with("Machine is unreachable"), "{error}");
         let error = call(false).unwrap_err();
         assert!(
             error.starts_with("The host request did not complete ("),
             "{error}"
         );
         assert!(!error.contains("no answer within"), "{error}");
-        assert!(!error.contains('\n'));
+        assert!(!error.contains('\n'), "{error}");
+        server.join().unwrap();
+    }
+
+    /// Hanging up without reading resets the connection, and the client sees that
+    /// at a different step each time (write, socket option or read). Every one of
+    /// them is a dead route, so repeat to cover them.
+    #[test]
+    fn a_reset_connection_counts_as_a_dead_route() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for _ in 0..200 {
+                drop(listener.accept().unwrap());
+            }
+        });
+        for _ in 0..200 {
+            let error =
+                rpc_with(&endpoint, "t", None, "projects.list", json!({}), None, true).unwrap_err();
+            assert!(error.starts_with("Machine is unreachable"), "{error}");
+        }
         server.join().unwrap();
     }
 
