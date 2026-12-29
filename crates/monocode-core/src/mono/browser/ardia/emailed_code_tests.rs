@@ -616,3 +616,170 @@ fn a_tab_that_is_not_the_monos_or_shows_no_mail_is_refused() {
     assert_eq!(a.r.runner.lock().shown_tab, SITE_TAB);
     assert!(a.sent().is_empty());
 }
+
+// ---- the code field and the form in a popup (#366) ----
+
+const START: &str = "https://shop.example/start";
+const POPUP_URL: &str = "https://shop.example/popup";
+const POPUP: &str = "POPUP0001";
+const LEFT: &str = "the popup this call was meant for is not open any more";
+
+/// A page of the site with a button that opens `popup` in a popup.
+fn opener_of(a: &Act, mut opener: Page, popup: Page) {
+    opener
+        .elements
+        .push(El::new("e9", "button", "Open sign-up").attr("type", "button"));
+    opener
+        .elements
+        .last_mut()
+        .unwrap()
+        .attrs
+        .insert("opens_popup".into(), POPUP_URL.into());
+    a.r.runner.lock().pages.insert(POPUP_URL.into(), popup);
+    a.on_at(opener, START);
+}
+
+fn ok_call(a: &Act, tool: &str, args: Value) -> String {
+    let (error, text) = a.call(tool, args);
+    assert!(!error, "{tool}: {text}");
+    text
+}
+
+fn select(a: &Act, tab: &str) {
+    ok_call(a, "browser_tabs", json!({"action": "select", "tab": tab}));
+}
+
+/// The mail arrives and is opened in a second tab; `back` is the current tab again, snapshotted.
+fn open_the_mail(a: &Act, back: &str) {
+    select(a, SITE_TAB);
+    let id = crate::time::now_ms() << 20;
+    {
+        let mut st = a.r.runner.lock();
+        let here = (st.url.clone(), st.page.clone());
+        st.tab_pages.insert(SITE_TAB.into(), here);
+        st.shown_tab = SITE_TAB.into();
+        st.tab_pages
+            .insert(MAIL_TAB.into(), (GMAIL.into(), Page::default()));
+        st.gmail = Some(json!({"open": true, "id": format!("{id:x}"),
+            "from": ["no-reply@mail.shop.example"], "subject": "Confirm your email",
+            "body": format!("Your verification code is\n{CODE}\nThanks")}));
+    }
+    a.up.note_user_domain(0, GMAIL);
+    ok_call(a, "browser_open", json!({"url": GMAIL}));
+    select(a, back);
+    a.snapshot();
+    a.r.runner.lock().act_sent.clear();
+}
+
+/// The form was sent in a popup that stays, and the code field is in it.
+fn code_field_in_a_popup() -> Act {
+    let a = act_with(BrowserLevel::FullAuto, no_limits());
+    opener_of(&a, signup_page(START), signup_page(POPUP_URL));
+    ok_call(&a, "browser_click", json!({"ref": "e9"}));
+    select(&a, POPUP);
+    a.snapshot();
+    ok_call(&a, "browser_click", json!({"ref": "e3"}));
+    open_the_mail(&a, POPUP);
+    a
+}
+
+fn refused_row(a: &Act) {
+    let rows = log(a);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].outcome, crate::mono::action_log::Outcome::Refused);
+    assert!(a.sent().is_empty(), "{:?}", a.sent());
+    no_trace(a);
+}
+
+#[test]
+fn the_code_is_typed_into_the_field_of_a_popup() {
+    let a = code_field_in_a_popup();
+    let (error, text) = fill(&a);
+    assert!(!error && !text.contains(CODE), "{text}");
+    assert_eq!(a.r.runner.lock().act_sent.len(), 1);
+    no_trace(&a);
+}
+
+#[test]
+fn a_code_meant_for_a_popup_that_closed_is_not_typed_in_its_opener() {
+    let a = code_field_in_a_popup();
+    a.r.runner.lock().popups.clear();
+    let (error, text) = fill(&a);
+    assert!(error && text.contains(LEFT), "{text}");
+    refused_row(&a);
+}
+
+#[test]
+fn a_popup_that_closes_right_before_the_code_is_sent_gets_nothing_typed() {
+    let a = code_field_in_a_popup();
+    a.r.runner.lock().popups_close_at_windows = true;
+    let (error, text) = fill(&a);
+    assert!(error && text.contains(LEFT), "{text}");
+    refused_row(&a);
+    // Nothing was sent, so no page shows the code and screenshots stay possible.
+    let (_, text) = a.call("browser_screenshot", json!({}));
+    assert!(!text.contains("No screenshot"), "{text}");
+}
+
+#[test]
+fn a_popup_that_closes_while_the_mail_is_read_leads_back_to_its_opener() {
+    let a = code_field_in_a_popup();
+    a.r.runner.lock().on_cmd = Some(("eval".into(), Box::new(|st| st.popups.clear())));
+    let (error, text) = fill(&a);
+    assert!(error && text.contains(LEFT), "{text}");
+    assert!(text.contains("back in tab tab-fake-1"), "{text}");
+    refused_row(&a);
+    assert_eq!(a.r.runner.lock().shown_tab, SITE_TAB);
+}
+
+/// The form sent in the popup closes it, and the code field is on the opener's next page.
+/// `lost`: the popup is gone before the click's reply.
+fn form_sent_by_a_closing_popup(opener_sends: bool, title: &str, lost: bool) -> Act {
+    let a = act_with(BrowserLevel::FullAuto, no_limits());
+    let mut popup = signup_page(POPUP_URL);
+    popup.title = title.into();
+    let send = popup.elements.iter_mut().find(|e| e.r == "e3").unwrap();
+    send.attrs.insert("logs_in_opener".into(), SITE.into());
+    if lost {
+        send.attrs.insert("reply_is_lost".into(), "1".into());
+    }
+    a.r.runner
+        .lock()
+        .pages
+        .insert(SITE.into(), signup_page(SITE));
+    opener_of(&a, signup_page(START), popup);
+    if opener_sends {
+        ok_call(&a, "browser_click", json!({"ref": "e3"}));
+        a.snapshot();
+    }
+    ok_call(&a, "browser_click", json!({"ref": "e9"}));
+    select(&a, POPUP);
+    a.snapshot();
+    let text = ok_call(&a, "browser_click", json!({"ref": "e3"}));
+    assert!(text.contains("back in tab tab-fake-1"), "{text}");
+    open_the_mail(&a, SITE_TAB);
+    a
+}
+
+#[test]
+fn a_form_sent_by_a_popup_that_closed_counts() {
+    for lost in [false, true] {
+        let a = form_sent_by_a_closing_popup(false, "Create your account", lost);
+        let (error, text) = fill(&a);
+        assert!(!error && !text.contains(CODE), "lost {lost}: {text}");
+        assert_eq!(a.r.runner.lock().act_sent.len(), 1, "lost {lost}");
+    }
+}
+
+#[test]
+fn an_excluded_form_sent_by_a_popup_that_closed_is_not_forgotten() {
+    for lost in [false, true] {
+        let a = form_sent_by_a_closing_popup(true, "Reset your password", lost);
+        let (error, text) = fill(&a);
+        assert!(
+            error && text.contains("a code is never typed"),
+            "lost {lost}: {text}"
+        );
+        refused_row(&a);
+    }
+}

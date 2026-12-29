@@ -14,6 +14,8 @@ pub struct UserTab {
     pub title: String,
     /// The Ardia profile id of the tab.
     pub profile: String,
+    /// Its DevTools target id (`""`: Ardia names none).
+    pub target: String,
 }
 
 /// The active tab of the focused normal window (`None`: no focused window or no active tab).
@@ -37,6 +39,7 @@ pub fn active_tab(windows: &Value) -> Option<UserTab> {
         url: text("url"),
         title: text("title"),
         profile: text("profile"),
+        target: text("targetId"),
     })
 }
 

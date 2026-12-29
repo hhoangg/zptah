@@ -823,6 +823,9 @@ fn flows_line(full_auto: bool) -> String {
     format!("- Flows (`flow_list`, `flow_show`, `flow_run`, `flow_save`) are recorded sequences Ardia replays; read one with `flow_show` before you run it (a flow is told apart by its site and name: pass `site` when the name is on more than one site). {run} a flow that uses a file or a password is not run.")
 }
 
+/// How the Mono works in a window its page opened (a "Continue with Google" login).
+const POPUP_LINE: &str = "- Popups: when a click opens a window or tab of its own (such as \"Continue with Google\"), the result names it as a popup with its tab id, or the next call does if it opens late. It belongs to this conversation: `browser_tabs` with `select` and that id, then `browser_snapshot`, and act there as in any tab; every rule is the same. When it closes, you are back in the tab that opened it and the result says so: take a snapshot there to see whether the login worked. Do not open the login address in a tab yourself: such a login only finishes in the popup. A window zptah could not tie to your click is not yours: never use `adopt_active` to reach it, tell the user instead.";
+
 /// [`prompt_block`] for a platform that can or can not start Ardia, and has (`uploads`) or has not
 /// a private folder for the copies of uploaded files (without one the Mono is not told about
 /// `browser_upload`).
@@ -879,6 +882,9 @@ pub(crate) fn prompt_block_for(browser: &MonoBrowser, opens_ardia: bool, uploads
             lines.push(POINTER_LINE.into());
             lines.push(flows_line(true));
         }
+    }
+    if browser.trust != BrowserLevel::ReadOnly {
+        lines.push(POPUP_LINE.into());
     }
     lines.push(if opens_ardia {
         "- Ardia may be closed: zptah opens it in the background when a tool needs it. If a tool says Ardia is off or can not be reached, tell the user that reason and its fix.".into()

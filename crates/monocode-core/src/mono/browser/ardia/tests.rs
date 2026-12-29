@@ -178,6 +178,16 @@ pub(super) struct State {
     pub window_profile: String,
     /// Page targets `tab list` shows that have no `appTabId` (a popup): `(targetId, url)`.
     pub popups: Vec<(String, String)>,
+    /// Every popup closes at the next `windows` read: between an act's checks and its command.
+    pub popups_close_at_windows: bool,
+    /// Popups that open late: each `Target.getTargets` counts one down, at 0 it is in `popups`.
+    pub late_popups: Vec<(usize, String, String)>,
+    /// The app tab id Ardia gives a popup (by target id); most have none.
+    pub popup_app_tabs: HashMap<String, String>,
+    /// The popup the session is on now. Its page is `page` and `url`; the ones of the tab it left
+    /// wait in `parked`.
+    pub bound_popup: Option<String>,
+    pub parked: Option<(String, super::fake_page::Page)>,
     /// Every `windows.switchProfile` the fake got.
     pub switches: Vec<Value>,
     /// Every `Target.closeTarget` the fake got (the target id).
@@ -190,7 +200,7 @@ pub(super) struct State {
     /// gate): `(targetId, appTabId, url)`.
     pub new_tabs: Vec<(String, String, String)>,
     /// The `openerId` `Target.getTargets` reports for a popup (by target id); a popup not listed
-    /// here was opened by the bound tab ([`BOUND_TARGET`]).
+    /// here was opened by the bound tab ([`BOUND_TARGET`]), `""` reports no opener.
     pub popup_openers: HashMap<String, String>,
     /// `Target.getTargets` is refused.
     pub targets_fail: bool,
@@ -250,6 +260,8 @@ pub(super) struct State {
     pub get_urls: std::collections::VecDeque<Value>,
 }
 
+/// The target id of the user's own tab.
+pub(super) const USER_TARGET: &str = "TARGETUSER1";
 /// The `targetId` the bind reply gives the bound tab (the recorded one).
 pub(super) const BOUND_TARGET: &str = "E953865F9A012080E108AF815EA0A329";
 
@@ -319,6 +331,10 @@ impl Runner for FakeRunner {
             st.on_run = Some(hook);
         }
         let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
+        if st.popups_close_at_windows && arg(1) == "windows" {
+            st.popups_close_at_windows = false;
+            st.popups.clear();
+        }
         if st.up && st.hung {
             return Err(RunFailure::TimedOut);
         }
@@ -529,6 +545,21 @@ impl Runner for FakeRunner {
                     Some(at) => (rest[..at].to_vec(), rest[at + 1..].to_vec()),
                     None => (rest.clone(), Vec::new()),
                 };
+                // The popup the session is on closed: nothing runs in another tab instead.
+                let gone = st
+                    .bound_popup
+                    .as_ref()
+                    .is_some_and(|t| st.popups.iter().all(|(id, _)| id != t));
+                if gone
+                    && !matches!(cmd.first(), Some(&"tab" | &"close"))
+                    && !cmd.contains(&"browser")
+                {
+                    return Ok(Output {
+                        code: 1,
+                        stdout: r#"{"success":false,"data":null,"error":"That tab was closed","code":"tab_gone"}"#.into(),
+                        stderr: String::new(),
+                    });
+                }
                 if let Some(reply) = st.page_reply(&cmd, &values) {
                     return reply;
                 }
@@ -556,7 +587,8 @@ impl Runner for FakeRunner {
                         {
                             reply["data"]["tabs"] = json!([{"tabId": "t9", "appTabId": id, "targetId": "TARGETUSER1", "title": title, "url": url, "type": "page", "active": true, "openedBySession": false}]);
                         }
-                        for (target, url) in &st.popups {
+                        // Ardia leaves out a page on `about:blank` the session did not open.
+                        for (target, url) in st.popups.iter().filter(|(_, u)| u != "about:blank") {
                             reply["data"]["tabs"].as_array_mut().unwrap().push(json!({"tabId": format!("t-{target}"), "appTabId": null, "label": null, "targetId": target, "title": "Popup", "url": url, "type": "page", "active": false, "openedBySession": false, "openedBy": null, "usedBy": []}));
                         }
                         for n in 0..st.nameless_popups {
@@ -565,6 +597,10 @@ impl Runner for FakeRunner {
                         ok(reply.to_string())
                     }
                     ["tab", id] => {
+                        st.leave_popup();
+                        if let Some(reply) = st.bind_popup(id) {
+                            return reply;
+                        }
                         if st.asleep > 0 {
                             st.asleep -= 1;
                             return Ok(Output {
@@ -591,6 +627,7 @@ impl Runner for FakeRunner {
                                 let mut reply = json_of(BIND);
                                 let bound = st.bind_wrong.take().unwrap_or_else(|| id.to_string());
                                 reply["data"]["appTabId"] = json!(bound);
+                                reply["data"]["targetId"] = json!(USER_TARGET);
                                 reply["data"]["url"] = json!(st.url);
                                 reply["data"]["title"] = json!(title);
                                 return ok(reply.to_string());

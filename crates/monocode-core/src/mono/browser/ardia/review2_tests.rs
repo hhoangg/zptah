@@ -372,19 +372,16 @@ fn a_link_with_a_target_to_a_blocked_origin_is_not_opened_anywhere() {
 }
 
 #[test]
-fn a_popup_is_closed_the_window_profile_put_back_and_the_mono_told() {
+fn a_popup_joins_the_conversation_the_window_profile_is_put_back_and_the_mono_told() {
     let a = act();
     a.on(page_with_links());
     let (error, text) = a.call("browser_click", json!({"ref": "e52"}));
     assert!(!error, "{text}");
-    assert!(
-        text.contains("opened a new window") && text.contains("zptah closed it"),
-        "{text}"
-    );
+    assert!(text.contains("opened a popup: tab POPUP0001"), "{text}");
     assert!(text.contains("https://popup.example/x"), "{text}");
     let st = a.r.runner.lock();
-    assert!(st.popups.is_empty(), "the new window is gone");
-    assert_eq!(st.target_closes, vec!["POPUP0001".to_owned()]);
+    assert_eq!(st.popups.len(), 1, "the popup stays");
+    assert!(st.target_closes.is_empty());
     assert_eq!(
         st.switches,
         vec![json!({"window": "w-1", "profile": "default"})]
@@ -392,12 +389,11 @@ fn a_popup_is_closed_the_window_profile_put_back_and_the_mono_told() {
     assert_eq!(st.window_profile, "default");
     assert_eq!(st.tabs.len(), 1, "the session's own tab is untouched");
     drop(st);
-    let closed = a.rows_of("popup_closed");
-    assert_eq!(closed.len(), 1);
+    assert_eq!(a.rows_of("popup_opened").len(), 1);
     assert_eq!(a.rows_of("window_profile_restored").len(), 1);
     assert!(a.rows_of("browser_click")[0]
         .summary
-        .contains("closed 1 new window"));
+        .contains("the page opened 1 popup"));
 }
 
 #[test]
@@ -406,11 +402,11 @@ fn the_address_of_a_popup_is_redacted_for_the_mono_and_the_audit() {
     a.on(page_with_links());
     let (error, text) = a.call("browser_click", json!({"ref": "e54"}));
     assert!(!error, "{text}");
-    assert!(text.contains("opened a new window"), "{text}");
+    assert!(text.contains("opened a popup"), "{text}");
     assert!(!text.contains("abc123secret456"), "{text}");
     let conn = rusqlite::Connection::open(&a.db).unwrap();
     let urls: Vec<String> = conn
-        .prepare("SELECT url FROM mono_browser_audit WHERE tool='popup_closed'")
+        .prepare("SELECT url FROM mono_browser_audit WHERE tool='popup_opened'")
         .unwrap()
         .query_map([], |row| row.get::<_, String>(0))
         .unwrap()
@@ -425,6 +421,11 @@ fn the_close_call_has_its_options_before_the_dashes_and_the_method_after() {
     let a = act();
     a.on(page_with_links());
     a.call("browser_click", json!({"ref": "e52"}));
+    let (error, text) = a.call(
+        "browser_tabs",
+        json!({"action": "close", "tab": "POPUP0001"}),
+    );
+    assert!(!error, "{text}");
     let argv =
         a.r.runner
             .lock()
@@ -453,33 +454,8 @@ fn the_close_call_has_its_options_before_the_dashes_and_the_method_after() {
 }
 
 #[test]
-fn a_target_that_is_a_tab_is_never_closed() {
-    let a = act();
-    a.on(page_with_links());
-    a.r.runner.lock().on_cmd = Some((
-        "click".into(),
-        Box::new(|st| {
-            st.new_tabs.push((
-                "TABTARGET01".into(),
-                "tab-other-7".into(),
-                "https://x.example/".into(),
-            ))
-        }),
-    ));
-    let (error, text) = a.call("browser_click", json!({"ref": "e52"}));
-    assert!(!error, "{text}");
-    let st = a.r.runner.lock();
-    assert_eq!(
-        st.target_closes,
-        vec!["POPUP0001".to_owned()],
-        "only the window without a tab id"
-    );
-    assert!(st.new_tabs.iter().any(|t| t.0 == "TABTARGET01"));
-}
-
-#[test]
-fn a_popup_that_cannot_be_closed_is_reported_to_the_mono() {
-    let a = act();
+fn a_popup_that_may_not_be_kept_and_cannot_be_closed_is_reported_to_the_mono() {
+    let a = act_with(BrowserLevel::Act, blocked("https://popup.example"));
     a.on(page_with_links());
     a.r.runner.lock().close_target_fails = true;
     let (error, text) = a.call("browser_click", json!({"ref": "e52"}));

@@ -2261,9 +2261,9 @@ fn an_act_whose_time_ran_out_before_it_was_sent_says_it_was_not_started() {
     a.on_login();
     a.answer(None);
     // A click that asks nothing. The time runs out on the last command before the act, the
-    // listing of the windows (this hook runs on the calling thread).
+    // listing of the page targets (this hook runs on the calling thread).
     a.r.runner.lock().on_run = Some(Box::new(|args: &[String]| {
-        if args.iter().any(|a| a == "list") && args.iter().any(|a| a == "tab") {
+        if args.iter().any(|a| a == "Target.getTargets") {
             std::mem::forget(budget::enter(Duration::ZERO));
         }
     }));

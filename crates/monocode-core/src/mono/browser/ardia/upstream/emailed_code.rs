@@ -811,6 +811,12 @@ impl ArdiaUpstream {
         // whatever happened there.
         let read = self.open_mail(id, mail_tab, &host);
         if let Err(why) = self.bind(id, &tab) {
+            // The popup with the field closed while the mail was read: back to its opener, so
+            // that no later step meant for the popup runs in the tab of the mail.
+            self.conv(id, |c| c.bound = Some(tab.clone()));
+            if let Some(left) = self.left_popup(id, &tab) {
+                return Err(format!("{LEFT_POPUP}\n{}", left.note));
+            }
             // The mail may be the current tab now: no later key press may land in it.
             self.conv(id, |c| {
                 c.bound = None;

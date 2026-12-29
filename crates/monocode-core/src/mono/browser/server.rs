@@ -117,7 +117,13 @@ impl BrowserServers {
             .get(mono_id)
             .cloned();
         if let Some(controller) = controller {
-            controller.end_mono_in_background(mono_id, None);
+            // The upstream, while there is one, also knows of popups that opened late.
+            match super::ardia::upstream::upstream_for(mono_id)
+                .filter(|up| Arc::ptr_eq(up.controller(), &controller))
+            {
+                Some(up) => up.end_mono_in_background(),
+                None => controller.end_mono_in_background(mono_id, None),
+            }
         }
     }
     /// Drops every gate (the app quits).

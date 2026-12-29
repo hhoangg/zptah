@@ -136,6 +136,42 @@ fn with_data(fixture: &str, edit: impl FnOnce(&mut Value)) -> Result<Output, Run
 }
 
 impl State {
+    /// The session selects another tab: the page of the popup is put away.
+    pub(super) fn leave_popup(&mut self) {
+        let Some(popup) = self.bound_popup.take() else {
+            return;
+        };
+        if let Some(entry) = self.popups.iter_mut().find(|(id, _)| *id == popup) {
+            entry.1 = self.url.clone();
+        }
+        if let Some((url, page)) = self.parked.take() {
+            self.url = url;
+            self.page = page;
+        }
+    }
+
+    /// `tab <targetId>`: Ardia finds a popup by its target id and names no app tab for it.
+    pub(super) fn bind_popup(&mut self, id: &str) -> Option<Result<Output, RunFailure>> {
+        let known = self.popup_openers.contains_key(id) || id.starts_with("POPUP");
+        let Some((_, url)) = self.popups.iter().find(|(t, _)| t == id).cloned() else {
+            return known.then(|| {
+                refused(
+                    r#"{"success":false,"data":null,"error":"Tab not found","code":"tab_not_found"}"#,
+                )
+            });
+        };
+        let page = self.pages.get(&url).cloned().unwrap_or_default();
+        self.parked = Some((
+            std::mem::replace(&mut self.url, url.clone()),
+            std::mem::replace(&mut self.page, page),
+        ));
+        self.bound_popup = Some(id.to_owned());
+        let app_tab = self.popup_app_tabs.get(id);
+        Some(ok(
+            json!({"success": true, "data": {"tabId": "t7", "appTabId": app_tab, "targetId": id, "title": "Popup", "url": url}, "error": null}),
+        ))
+    }
+
     /// The reply to a `browse` command that deals with the fake page, or `None` for a command
     /// this module does not know.
     pub(super) fn page_reply(
@@ -267,17 +303,43 @@ impl State {
                         r#"{"success":false,"data":null,"error":"cdp is unavailable","code":"command_failed"}"#,
                     ));
                 }
+                self.late_popups
+                    .iter_mut()
+                    .for_each(|p| p.0 = p.0.saturating_sub(1));
+                let (due, later) = std::mem::take(&mut self.late_popups)
+                    .into_iter()
+                    .partition(|p| p.0 == 0);
+                self.late_popups = later;
+                let due: Vec<(usize, String, String)> = due;
+                self.popups
+                    .extend(due.into_iter().map(|(_, id, url)| (id, url)));
+                let own_url = self.parked.as_ref().map_or(&self.url, |(url, _)| url);
                 // The shape measured on Ardia 0.7.0: `data.result.targetInfos[]`.
                 let mut infos = vec![
-                    json!({"targetId": super::tests::BOUND_TARGET, "type": "page", "title": "Page", "url": self.url, "attached": true}),
+                    json!({"targetId": super::tests::BOUND_TARGET, "type": "page", "title": "Page", "url": own_url, "attached": true}),
                     json!({"targetId": "BACKGROUNDPAGE0001", "type": "background_page", "title": "Extension", "url": "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bg.html", "attached": false}),
                 ];
+                if let Some((_, url, title)) = &self.user_tab {
+                    infos.push(json!({"targetId": super::tests::USER_TARGET, "type": "page", "title": title, "url": url, "attached": false}));
+                }
                 for (target, url) in &self.popups {
                     let opener = self
                         .popup_openers
                         .get(target)
                         .map_or(super::tests::BOUND_TARGET, String::as_str);
-                    infos.push(json!({"targetId": target, "type": "page", "title": "Popup", "url": url, "attached": false, "openerId": opener, "canAccessOpener": true}));
+                    let url = if self.bound_popup.as_ref() == Some(target) {
+                        &self.url
+                    } else {
+                        url
+                    };
+                    let mut info = json!({"targetId": target, "type": "page", "title": "Popup", "url": url, "attached": false, "openerId": opener, "canAccessOpener": true});
+                    if opener.is_empty() {
+                        info.as_object_mut().unwrap().remove("openerId");
+                    }
+                    infos.push(info);
+                }
+                for _ in 0..self.nameless_popups {
+                    infos.push(json!({"type": "page", "title": "Popup", "url": "https://nameless.example/"}));
                 }
                 for (target, _, url) in &self.new_tabs {
                     infos.push(json!({"targetId": target, "type": "page", "title": "Tab", "url": url, "attached": false, "openerId": super::tests::BOUND_TARGET}));
@@ -439,6 +501,18 @@ impl State {
             );
         }
         let url = self.url.clone();
+        // The last step of a login in a popup: it tells its opener (which moves on) and closes.
+        if let (true, Some(to)) = (cmd == "click", el.attrs.get("logs_in_opener")) {
+            let popup = self.bound_popup.clone();
+            self.popups.retain(|(id, _)| Some(id) != popup.as_ref());
+            let page = self.pages.get(to).cloned().unwrap_or_default();
+            self.parked = Some((to.clone(), page));
+            if el.attrs.contains_key("reply_is_lost") {
+                return refused(
+                    r#"{"success":false,"data":null,"error":"That tab was closed","code":"tab_gone"}"#,
+                );
+            }
+        }
         match cmd {
             "click"
                 if !el.attrs.contains_key("target")
@@ -482,7 +556,17 @@ impl State {
                         .cloned()
                         .unwrap_or_default();
                     let n = self.popups.len() + self.target_closes.len() + 1;
-                    self.popups.push((format!("POPUP{n:04}"), url));
+                    let id = format!("POPUP{n:04}");
+                    let opener = match (&self.bound_popup, el.attrs.contains_key("noopener")) {
+                        (_, true) => Some(String::new()),
+                        (Some(popup), _) => Some(popup.clone()),
+                        _ if self.bound_user => Some(super::tests::USER_TARGET.to_owned()),
+                        _ => None,
+                    };
+                    if let Some(opener) = opener {
+                        self.popup_openers.insert(id.clone(), opener);
+                    }
+                    self.popups.push((id, url));
                     self.window_profile = super::tests::PROFILE.to_owned();
                 }
                 with_data(CLICK_ADD, |d| {

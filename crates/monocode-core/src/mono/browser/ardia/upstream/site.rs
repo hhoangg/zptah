@@ -488,11 +488,11 @@ impl ArdiaUpstream {
             .ok_or_else(|| SiteError::new(ErrorCode::Refused, "no browser channel"))?;
         let unavailable = |m: String| SiteError::new(ErrorCode::Unavailable, clean(&m));
         self.ready(id).map_err(unavailable)?;
-        // Never in the user's own tab: when the conversation works in it, the read gets a new tab
-        // of its own.
+        // Never in the user's own tab or in a popup (a login window would be lost): when the
+        // conversation works in one, the read gets a new tab of its own.
         let in_user_tab = self
             .conv(id, |c| c.bound.clone())
-            .is_some_and(|tab| self.is_user_tab(id, &tab));
+            .is_some_and(|tab| self.is_user_tab(id, &tab) || self.is_popup(id, &tab));
         if in_user_tab {
             self.open(id, url).map_err(unavailable)?;
         } else {

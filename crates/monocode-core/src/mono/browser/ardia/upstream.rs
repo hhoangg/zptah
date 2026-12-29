@@ -157,6 +157,31 @@ fn may_repeat(tool: &str) -> bool {
     commands::may_repeat(tool)
 }
 
+/// A call that acts on, or moves, the page the Mono is looking at. When its popup closed, such a
+/// call is not run in the tab the conversation went back to.
+fn needs_its_tab(tool: &str) -> bool {
+    commands::row(tool).is_some_and(|row| {
+        matches!(
+            row.handler,
+            Handler::Act
+                | Handler::EmailedCode
+                | Handler::Pointer
+                | Handler::FlowRun
+                | Handler::Read(
+                    ReadTool::Navigate
+                        | ReadTool::Back
+                        | ReadTool::Forward
+                        | ReadTool::Reload
+                        | ReadTool::Scroll
+                )
+        )
+    })
+}
+
+/// What such a call answers.
+const LEFT_POPUP: &str =
+    "Not done: the popup this call was meant for is not open any more, and nothing was done in another tab.";
+
 /// Counts a tool call as running for as long as it lives.
 struct Flight<'a> {
     upstream: &'a ArdiaUpstream,
@@ -259,6 +284,17 @@ struct Conv {
     /// The `targetId` of every tab this conversation bound, from the bind reply (the `openerId` a
     /// popup of that tab names).
     targets: HashMap<String, String>,
+    /// The Mono's recent acts, one per tab: what a popup is tied to (see [`popups`]).
+    marks: Vec<popups::ActMark>,
+    /// Per popup: the risk of the act that opened it. Whether its page is the answer to a form
+    /// sent with POST is not known (the reply of the act tells only about its own tab), so a
+    /// reload of an entry a form made asks, with this risk.
+    popup_risk: HashMap<String, BTreeSet<Category>>,
+    /// Per popup: the address that was reloaded without a card because no form made it (the
+    /// history calls it `reload` from then on).
+    popup_plain: HashMap<String, String>,
+    /// What happened to the popups since the last reply, for the next one.
+    popup_notes: String,
     /// The user's own tab the Mono asked for and the user approved (never closed, only unbound).
     user_tab: Option<String>,
     /// The user's tabs already approved in this conversation, by tab id and the site the tab
@@ -307,6 +343,8 @@ impl Conv {
     fn forget_posts(&mut self, tab: &str) {
         self.post_entries.remove(tab);
         self.on_post.remove(tab);
+        self.popup_risk.remove(tab);
+        self.popup_plain.remove(tab);
     }
 }
 
@@ -322,6 +360,8 @@ pub struct ArdiaUpstream {
     level: Mutex<Option<BrowserLevel>>,
     shots: AtomicU64,
     bind_delay: Duration,
+    /// See [`Self::popup_guard`].
+    popup_work: Mutex<()>,
     /// The staging folder already swept of leftovers (see `sweep_staging`).
     swept: Mutex<Option<PathBuf>>,
     /// The site adapters and public channels of `site_read`.
@@ -461,6 +501,7 @@ impl ArdiaUpstream {
             level: Mutex::new(None),
             shots: AtomicU64::new(0),
             bind_delay,
+            popup_work: Mutex::new(()),
             swept: Mutex::new(None),
             sites: Mutex::new(site::SiteSetup::default()),
             site_rules: Mutex::new(Default::default()),
@@ -493,10 +534,38 @@ impl ArdiaUpstream {
             for conversation in ended {
                 self.remove_staged(conversation);
             }
-            self.convs().clear();
-            self.controller
-                .end_mono_in_background(&self.mono_id, Some(&old_profile));
+            let acted: Vec<(i64, Vec<popups::ActMark>)> = self
+                .convs()
+                .drain()
+                .map(|(id, c)| (id, c.marks))
+                .filter(|(_, marks)| !marks.is_empty())
+                .collect();
+            if acted.is_empty() {
+                self.controller
+                    .end_mono_in_background(&self.mono_id, Some(&old_profile));
+            } else {
+                let me = self.clone();
+                std::thread::spawn(move || {
+                    me.collect_of_ended(acted);
+                    me.controller.end_mono(&me.mono_id, Some(&old_profile));
+                });
+            }
         }
+    }
+    /// Ends every session of this Mono on a thread (its browser was turned off, or it is gone),
+    /// with the popups its last acts opened.
+    pub fn end_mono_in_background(self: &Arc<Self>) {
+        let acted: Vec<(i64, Vec<popups::ActMark>)> = self
+            .convs()
+            .iter_mut()
+            .map(|(id, c)| (*id, std::mem::take(&mut c.marks)))
+            .filter(|(_, marks)| !marks.is_empty())
+            .collect();
+        let me = self.clone();
+        std::thread::spawn(move || {
+            me.collect_of_ended(acted);
+            me.controller.end_mono(&me.mono_id, None);
+        });
     }
     /// Deletes the leftover private copies in the staging folder, once per folder: a conversation
     /// that ended while the app was closed, or crashed, never removed its copies. Kept: the
@@ -598,11 +667,12 @@ impl ArdiaUpstream {
         self.controller
             .session_tabs_in(&self.session(conversation), &self.config().profile)
     }
-    /// A tab zptah opened for this conversation (in the Mono's current profile). Only these are
-    /// ever closed.
+    /// A tab zptah opened for this conversation (in the Mono's current profile), or a popup one
+    /// of its tabs opened. Only these are ever closed.
     fn owns(&self, conversation: i64, tab: &str) -> bool {
         self.controller
             .owns_tab(&self.session(conversation), &self.config().profile, tab)
+            || self.is_popup(conversation, tab)
     }
     /// The user's own tab the conversation was given ([`act`]): never closed, only unbound.
     fn is_user_tab(&self, conversation: i64, tab: &str) -> bool {
@@ -636,6 +706,8 @@ impl ArdiaUpstream {
 
     /// Closes the conversation's tabs and forgets it.
     pub fn end_conversation(&self, conversation: i64) {
+        let ending = self.popup_guard();
+        self.collect_before_end(conversation);
         // A conversation that only worked in the user's own tab has no tab of its own to close,
         // but its session still holds a binding to release.
         let used_user_tab = self.conv(conversation, |c| {
@@ -644,6 +716,7 @@ impl ArdiaUpstream {
         self.controller
             .end_session_releasing(&self.session(conversation), used_user_tab);
         self.convs().remove(&conversation);
+        drop(ending);
         self.controller.turn_ended(&self.turn_key(conversation));
         self.end_trust(conversation);
         // The private copies of uploaded files go when the conversation ends, not right after
@@ -660,6 +733,8 @@ impl ArdiaUpstream {
     pub fn stop_turn(&self, conversation: i64) {
         let cancel = self.conv(conversation, |c| {
             c.stopped = true;
+            // The user takes over: only the act that is running still looks for its popups.
+            c.marks.retain(popups::ActMark::is_running);
             c.cancel.clone()
         });
         cancel.cancel();
@@ -713,7 +788,19 @@ impl ArdiaUpstream {
         #[cfg(test)]
         let limit = self.call_limit.lock().unwrap().unwrap_or(limit);
         let watchdog = Watchdog::start(cancel, limit);
-        let mut outcome = self.dispatch(conversation, name, args);
+        // The popups first: one that closed takes the conversation back to its opener, and a call
+        // meant for the popup is not run there.
+        let left = self.follow_popups(conversation);
+        let mut outcome = if left && needs_its_tab(name) {
+            let refused = Err(LEFT_POPUP.to_owned());
+            // Every use of the emailed code tool is in the action log, this one too.
+            if name == emailed_code::TOOL {
+                self.log_code_use(conversation, "", "", false, &refused);
+            }
+            refused
+        } else {
+            self.dispatch(conversation, name, args)
+        };
         // The one place that decides whether a call is repeated: when Ardia went away during a
         // call that only reads or moves the view, check again (which starts Ardia where zptah
         // can) and run it once more. An act call is NEVER repeated, whether the command was sent
@@ -769,6 +856,13 @@ impl ArdiaUpstream {
             ));
         } else if outcome.is_ok() {
             self.controller.note_ok();
+        }
+        let notes = self.conv(conversation, |c| std::mem::take(&mut c.popup_notes));
+        if !notes.is_empty() {
+            outcome = match outcome {
+                Ok(text) => Ok(format!("{}\n### Popups\n{notes}", text.trim_end())),
+                Err(error) => Err(format!("{error}\n{notes}")),
+            };
         }
         // A vault value typed earlier in this conversation never comes back in a later result
         // (a page read, a snapshot of form values, an eval, the console, a flow's output).
@@ -941,7 +1035,9 @@ impl ArdiaUpstream {
     /// Renews the hold on the conversation's tabs (every call does).
     fn hold(&self, id: i64) -> Result<(), String> {
         let session = self.session(id);
-        let tabs = self.own_tabs(id);
+        let mut tabs = self.own_tabs(id);
+        // A popup is held only when Ardia lists it as a tab.
+        tabs.extend(self.popups_of(id).into_iter().filter_map(|p| p.app_tab));
         if tabs.is_empty() {
             return Ok(());
         }
@@ -970,16 +1066,24 @@ impl ArdiaUpstream {
 
     /// Binds the session to one of its own tabs, waiting for a sleeping tab to load.
     fn bind(&self, id: i64, tab: &str) -> Result<Value, String> {
+        // A popup is named by its target id, and Ardia may know no app tab id for it.
+        let popup = self.is_popup(id, tab);
+        let named = if popup { "targetId" } else { "appTabId" };
         for attempt in 1..=BIND_TRIES {
             self.hold(id)?;
             match self.browse(id, &["tab", tab], &[]) {
                 // Binding by id works for any tab, so the reply must name the tab that was asked
                 // for: never act in another one.
-                Ok(data) if data["appTabId"].as_str() != Some(tab) => {
+                Ok(data) if data[named].as_str() != Some(tab) => {
                     self.conv(id, |c| c.bound = None);
                     return Err("Ardia bound a different tab than the one asked for, so nothing was done in it. Open a page with browser_open.".into());
                 }
                 Ok(data) => {
+                    if let Some(app_tab) =
+                        data["appTabId"].as_str().filter(|t| popup && !t.is_empty())
+                    {
+                        self.controller.name_popup(&self.session(id), tab, app_tab);
+                    }
                     self.conv(id, |c| {
                         c.bound = Some(tab.to_owned());
                         // Chromium's error page is not a page the tab was on: the last real one stays.
@@ -994,7 +1098,12 @@ impl ArdiaUpstream {
                     });
                     return Ok(data);
                 }
-                Err(failure) if failure.code() == Some("tab_asleep") && attempt < BIND_TRIES => {
+                // A popup that has no address at all yet is not found either.
+                Err(failure)
+                    if (failure.code() == Some("tab_asleep")
+                        || (popup && failure.code() == Some("tab_not_found")))
+                        && attempt < BIND_TRIES =>
+                {
                     std::thread::sleep(self.bind_delay);
                 }
                 Err(failure) => return Err(self.fail(id, failure)),
@@ -1006,7 +1115,7 @@ impl ArdiaUpstream {
     /// A new tab in the Mono's profile, bound to the conversation's session.
     fn open_tab(&self, id: i64, url: &str) -> Result<(String, Value), String> {
         let session = self.session(id);
-        if self.own_tabs(id).len() >= MAX_TABS {
+        if self.own_tabs(id).len() + self.popups_of(id).len() >= MAX_TABS {
             return Err(format!("This conversation already has {MAX_TABS} tabs open. Use browser_navigate in one of them, or close one with browser_tabs."));
         }
         let profile = self.config().profile;
@@ -1051,7 +1160,8 @@ impl ArdiaUpstream {
                 return Ok(tab);
             }
         }
-        match self.own_tabs(id).last().cloned() {
+        let popup = || self.popups_of(id).last().map(|p| p.target.clone());
+        match self.own_tabs(id).last().cloned().or_else(popup) {
             Some(tab) => {
                 self.bind(id, &tab)?;
                 Ok(tab)
@@ -1069,12 +1179,23 @@ impl ArdiaUpstream {
         if self.conv(id, |c| c.halted.contains(&tab)) {
             return Err("This tab was stopped for the rest of the turn because it reached a page this Mono may not use. Do not go back to it.".into());
         }
+        // Never run in whatever tab the session is on after its popup closed (a card may have
+        // waited meanwhile).
+        if let Some(gone) = self.gone_before_act(id, &tab, None) {
+            return Err(gone);
+        }
         self.hold(id)?;
         let data = match self.browse(id, cmd, values) {
             Err(failure) if failure.code() == Some("no_session_tab") => {
-                // The browse session lost its tab (Ardia restarted): bind it again, once.
-                self.conv(id, |c| c.bound = None);
-                let tab = self.bound_tab(id)?;
+                // The browse session lost its tab (Ardia restarted): bind it again, once. A
+                // popup itself, never another tab instead of it.
+                let tab = if self.is_popup(id, &tab) {
+                    self.bind(id, &tab)?;
+                    tab
+                } else {
+                    self.conv(id, |c| c.bound = None);
+                    self.bound_tab(id)?
+                };
                 self.browse(id, cmd, values)
                     .map(|d| (d, tab))
                     .map_err(|f| self.fail(id, f))?
@@ -1121,6 +1242,11 @@ impl ArdiaUpstream {
         action: &str,
         target: Option<&str>,
     ) -> Result<(), String> {
+        // A popup that has no address yet: no site was reached, and nothing is done in it.
+        if popups::about_blank(url) && self.is_popup(id, tab) {
+            self.conv(id, |c| c.page = url.to_owned());
+            return Ok(());
+        }
         // Chromium's error page: the address did not load. The tab is not stopped (nothing was
         // reached that this Mono may not use) and nothing of the page is read.
         if load_failed(url) {
@@ -1288,8 +1414,13 @@ impl ArdiaUpstream {
             c.halted.insert(tab.to_owned());
             std::mem::take(&mut c.page)
         });
-        let session = self.session(id);
-        let closed = self.owns(id, tab) && self.controller.close_tab(&session, tab).is_ok();
+        let book = self.popups_of(id);
+        let popup = book.iter().any(|p| p.target == tab);
+        let closed = self.owns(id, tab) && self.close_owned(id, tab).is_ok();
+        // A closed popup leaves the conversation in the tab that opened it.
+        let left = (closed && popup)
+            .then(|| self.leave(id, &book, &[tab.to_owned()]))
+            .flatten();
         // The user's own tab is never closed: it is left open and unbound.
         let unbound_user_tab = self.is_user_tab(id, tab);
         if closed || unbound_user_tab {
@@ -1317,7 +1448,7 @@ impl ArdiaUpstream {
             ),
         );
         format!(
-            "Stopped: after {action} the page was on {}. {why} Further calls in this tab are refused for the rest of the turn{}. What was read was withheld.",
+            "Stopped: after {action} the page was on {}. {why} Further calls in this tab are refused for the rest of the turn{}. What was read was withheld.{}",
             if url.is_empty() {
                 "a page that could not be read".to_owned()
             } else {
@@ -1330,6 +1461,7 @@ impl ArdiaUpstream {
             } else {
                 ""
             },
+            left.map(|l| format!("\n{}", l.note)).unwrap_or_default(),
         )
     }
 
@@ -1646,7 +1778,6 @@ impl ArdiaUpstream {
     }
 
     fn tabs(&self, id: i64, args: &Value) -> Result<String, String> {
-        let session = self.session(id);
         let tab = args["tab"].as_str().unwrap_or("").trim().to_owned();
         match args["action"].as_str().unwrap_or("list") {
             "list" => {
@@ -1691,6 +1822,9 @@ impl ArdiaUpstream {
                         defense::redact_url_secrets(&one_line(entry["url"].as_str().unwrap_or(""))),
                     ));
                 }
+                let popups = self.popup_lines(id);
+                any |= !popups.is_empty();
+                out.push_str(&popups);
                 if !any {
                     out.push_str("No tab is open in this conversation.\n");
                 }
@@ -1715,6 +1849,10 @@ impl ArdiaUpstream {
                 if action == "select" {
                     let data = self.bind(id, &tab)?;
                     let url = data["url"].as_str().unwrap_or("").to_owned();
+                    if url.trim().is_empty() && self.is_popup(id, &tab) {
+                        self.audit(id, "browser_tabs", "", "select a popup with no address yet");
+                        return Ok(format!("### Result\nYou are in the popup {tab}. It has no address yet: wait a moment, then take a browser_snapshot.\n"));
+                    }
                     return self.page_reply(id, &tab, "browser_tabs", &url, "", String::new());
                 }
                 // The user's own tab is never closed: closing it lets go of it.
@@ -1737,9 +1875,13 @@ impl ArdiaUpstream {
                         "Let go of tab {tab}. It is the user's tab, so it stays open.\n"
                     ));
                 }
-                self.controller
-                    .close_tab(&session, &tab)
-                    .map_err(|f| self.fail(id, f))?;
+                let book = self.popups_of(id);
+                self.close_owned(id, &tab).map_err(|f| self.fail(id, f))?;
+                if book.iter().any(|p| p.target == tab) {
+                    self.audit(id, "browser_tabs", "", "close popup");
+                    let left = self.leave(id, &book, std::slice::from_ref(&tab));
+                    return Ok(left.map(|l| l.note).unwrap_or_default());
+                }
                 self.conv(id, |c| {
                     if c.bound.as_deref() == Some(tab.as_str()) {
                         c.bound = None;
@@ -1854,6 +1996,7 @@ impl Upstream for ArdiaUpstream {
         self.conv(session, |c| c.active = false);
         self.end_run_cards(session);
         self.controller.turn_ended(&self.turn_key(session));
+        self.turn_popups_over(session);
     }
     fn injection_found(&self, session: i64, page: &str) {
         self.flag_injection(session, page);
@@ -1931,7 +2074,7 @@ pub(super) fn tool_definitions(uploads: bool) -> Vec<Value> {
         tool("browser_snapshot", "Page snapshot", "The accessibility snapshot of the tab: roles and names with an [ref=eN] for each element. interactive shows only controls and links; selector (CSS) limits it to one part of the page. A full snapshot also lists, under \"Clickable (no role)\", elements with no role that a click can reach (a div with a handler or a background image) as [ref=gN] with their size: use a gN ref only with browser_click, browser_hover or browser_drag, never with browser_type, browser_fill or browser_press, and prefer an eN ref when the element has one. It also records the size of the viewport for browser_mouse (see browser_screenshot).", object(json!({"interactive": {"type": "boolean"}, "selector": {"type": "string", "description": "CSS selector of the part to snapshot."}}), json!([]))),
         tool("browser_read", "Read the page text", "The main text of the tab. Cheaper than a snapshot for articles and documents. selector (CSS) reads one part.", object(json!({"selector": {"type": "string"}}), json!([]))),
         tool("browser_screenshot", "Screenshot", "Save a screenshot of the tab into this Mono's output folder and return its path and the size of the viewport in CSS pixels. browser_mouse and browser_drag take coordinates in those CSS pixels of the viewport (not device pixels); take a screenshot or a snapshot of the page first.", object(json!({}), json!([]))),
-        tool("browser_tabs", "This conversation's tabs", "list the tabs this conversation opened, new (open a tab at url), select or close one of them by its tab id. adopt_active asks the user to let you work in the tab they have open now (only when they asked you to use their own tab); closing that tab only lets go of it. Other tabs of the user are never shown or touched.", object(json!({"action": {"type": "string", "enum": ["list", "new", "select", "close", "adopt_active"]}, "tab": {"type": "string", "description": "A tab id from list."}, "url": {"type": "string"}}), json!(["action"]))),
+        tool("browser_tabs", "This conversation's tabs", "list the tabs this conversation opened, new (open a tab at url), select or close one of them by its tab id. A popup a page opened (a \"Continue with Google\" window) is listed as `popup opened by <tab>`: select it to work in it; when it closes you are back in the tab that opened it. adopt_active asks the user to let you work in the tab they have open now (only when they asked you to use their own tab); closing that tab only lets go of it. Never use adopt_active to reach a popup. Other tabs of the user are never shown or touched.", object(json!({"action": {"type": "string", "enum": ["list", "new", "select", "close", "adopt_active"]}, "tab": {"type": "string", "description": "A tab id from list."}, "url": {"type": "string"}}), json!(["action"]))),
         tool("browser_console", "Console messages", "The console messages the page printed.", object(json!({}), json!([]))),
         tool("browser_errors", "Page errors", "The errors the page raised.", object(json!({}), json!([]))),
         tool("browser_scroll", "Scroll", "Scroll the page.", object(json!({"direction": {"type": "string", "enum": ["up", "down", "left", "right"]}, "amount": {"type": "integer", "description": "Pixels, default 600."}}), json!([]))),
