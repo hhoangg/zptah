@@ -950,6 +950,7 @@ impl ArdiaUpstream {
         };
         // The tab URL and title, the origin rules for the page the action happens on.
         let read = self.fresh_read_rows(id, tab, &plan, true)?;
+        self.popup_blank(id, tab, &read.url)?;
         let ctx_plan = &plan;
         // The blind-click guard (spec 6.4): the Mono must have looked at this very page.
         let looked = self
@@ -1140,11 +1141,51 @@ impl ArdiaUpstream {
 
         // 6. The press.
         let device: Vec<DevicePoint> = aims.iter().map(|a| calibration.map.apply(a.css)).collect();
-        let watch = self.watch_before(id, tab);
+        let cmds: Vec<Cmd> = match call {
+            Call::One {
+                gesture: Gesture::Click,
+                ..
+            } => adapter::click_cmds(Button::Left),
+            Call::One {
+                gesture: Gesture::Right,
+                ..
+            } => adapter::click_cmds(Button::Right),
+            Call::One {
+                gesture: Gesture::Double,
+                ..
+            } => adapter::double_click_cmds(device[0]).map_err(|e| format!("Not done: {e}."))?,
+            // A hover only moves, and the move was done and verified above.
+            Call::One { .. } => Vec::new(),
+            Call::Drag { .. } => adapter::drag_cmds(device[0], device[1])
+                .map_err(|e| format!("Not done: {e}."))?
+                .into_iter()
+                .collect(),
+        };
+        let mut watch = self.watch_before(id, tab, popups::act_risk(&read.url, &ev));
+        if let Some(text) = self.gone_before_act(id, tab, Some(&watch)) {
+            self.point_row(
+                id,
+                call,
+                name,
+                &read,
+                Some(&ev),
+                decision,
+                &format!("{}; the popup closed first, nothing was pressed", ev.reason),
+                approval_id,
+                Some(resolved_line),
+                &summary,
+            );
+            return Err(text);
+        }
+        watch.wait = matches!(
+            call,
+            Call::One {
+                gesture: Gesture::Click | Gesture::Double,
+                ..
+            }
+        );
         let mut drag_done: Option<DragDone> = None;
         let effects = if let Call::Drag { .. } = call {
-            let cmds =
-                adapter::drag_cmds(device[0], device[1]).map_err(|e| format!("Not done: {e}."))?;
             match self.drag_press(
                 id,
                 &cmds,
@@ -1160,6 +1201,14 @@ impl ArdiaUpstream {
                 }
                 Err(DragFail { stop, released }) => {
                     let effects = self.watch_after(id, tab, watch);
+                    // Never pressed: whatever opens now is not the Mono's doing.
+                    if released.is_empty() && !matches!(stop, DragStop::Unknown(_)) {
+                        self.act_did_not_run(id, tab);
+                    }
+                    let told = |text: String| match effects.lines() {
+                        lines if lines.is_empty() => text,
+                        lines => format!("{text}\n{lines}"),
+                    };
                     let joined = |text: String| {
                         if released.is_empty() {
                             text
@@ -1181,16 +1230,14 @@ impl ArdiaUpstream {
                                 Some(resolved_line.clone()),
                                 &ctx.plan.summary,
                             );
+                            told(text)
+                        }
+                        DragStop::Said(text) => told(if released.is_empty() {
                             text
-                        }
-                        DragStop::Said(text) => {
-                            if released.is_empty() {
-                                text
-                            } else {
-                                format!("{text} {released}")
-                            }
-                        }
-                        DragStop::Changed(why) => joined(self.changed(
+                        } else {
+                            format!("{text} {released}")
+                        }),
+                        DragStop::Changed(why) => told(joined(self.changed(
                             id,
                             call,
                             &ctx,
@@ -1199,7 +1246,7 @@ impl ArdiaUpstream {
                             &approval_id,
                             &resolved_line,
                             why,
-                        )),
+                        ))),
                         DragStop::Failed { failure, index } => self.after_failed_command(
                             id,
                             call,
@@ -1216,25 +1263,8 @@ impl ArdiaUpstream {
                 }
             }
         } else {
-            let cmds: Vec<Cmd> = match call {
-                Call::One {
-                    gesture: Gesture::Click,
-                    ..
-                } => adapter::click_cmds(Button::Left),
-                Call::One {
-                    gesture: Gesture::Right,
-                    ..
-                } => adapter::click_cmds(Button::Right),
-                Call::One {
-                    gesture: Gesture::Double,
-                    ..
-                } => {
-                    adapter::double_click_cmds(device[0]).map_err(|e| format!("Not done: {e}."))?
-                }
-                // A hover only moves, and the move was done and verified above.
-                Call::One { .. } | Call::Drag { .. } => Vec::new(),
-            };
             let mut pressed = false;
+            let mut ran = false;
             for (n, cmd) in cmds.iter().enumerate() {
                 let word = cmd.words.get(1).copied();
                 if let Err(failure) = self.send_cmd(id, cmd) {
@@ -1248,6 +1278,9 @@ impl ArdiaUpstream {
                         String::new()
                     };
                     let effects = self.watch_after(id, tab, watch);
+                    if !ran && !down_unknown {
+                        self.act_did_not_run(id, tab);
+                    }
                     return Err(self.after_failed_command(
                         id,
                         call,
@@ -1262,7 +1295,10 @@ impl ArdiaUpstream {
                     ));
                 }
                 match word {
-                    Some(adapter::DOWN) => pressed = true,
+                    Some(adapter::DOWN) => {
+                        pressed = true;
+                        ran = true;
+                    }
                     Some(adapter::UP) => pressed = false,
                     _ => {}
                 }
@@ -1270,7 +1306,29 @@ impl ArdiaUpstream {
             self.watch_after(id, tab, watch)
         };
 
-        // 7. Where the tab is now, as after every act.
+        // 7. Where the tab is now, as after every act. A popup the press closed has no page left.
+        let popup_closed = || {
+            let done = format!("- Ran {name}: {resolved_line}.\n{}", effects.lines());
+            let reply = self.popup_closed_reply(id, tab, name, &done)?;
+            self.point_row(
+                id,
+                call,
+                name,
+                &read,
+                Some(&ev),
+                decision,
+                &ev.reason,
+                approval_id.clone(),
+                Some(resolved_line.clone()),
+                &format!("{summary}; the popup it ran in closed"),
+            );
+            Some(reply)
+        };
+        if effects.tab_closed {
+            if let Some(reply) = popup_closed() {
+                return reply;
+            }
+        }
         let after = match self.url_now(id) {
             Ok(url) if !url.is_empty() => url,
             Ok(_) => match self.settle(id, tab, "", false) {
@@ -1283,25 +1341,19 @@ impl ArdiaUpstream {
                         None,
                     ))
                 }
-                Err(_) => return Err(self.halt_unknown(id, tab, &read.url, name)),
+                Err(_) => {
+                    return popup_closed()
+                        .unwrap_or_else(|| Err(self.halt_unknown(id, tab, &read.url, name)))
+                }
             },
-            Err(_) => return Err(self.halt_unknown(id, tab, &read.url, name)),
+            Err(_) => {
+                return popup_closed()
+                    .unwrap_or_else(|| Err(self.halt_unknown(id, tab, &read.url, name)))
+            }
         };
         let navigated = after != read.url;
         let mut row_summary = format!("{summary}; url after {}", audit_url(&after));
-        if !effects.closed.is_empty() {
-            row_summary = format!(
-                "{row_summary}; closed {} new window(s) the page opened",
-                effects.closed.len()
-            );
-        }
-        if effects.profile_restored {
-            row_summary = format!("{row_summary}; put the window back on its profile");
-        }
-        if effects.needs_attention() {
-            row_summary =
-                format!("{row_summary}; a window the page opened may have been left open");
-        }
+        row_summary.push_str(&effects.summary());
         self.point_row(
             id,
             call,

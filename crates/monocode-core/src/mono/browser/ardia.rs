@@ -49,6 +49,8 @@ mod nits_tests;
 #[cfg(test)]
 mod pointer_tests;
 #[cfg(test)]
+mod popup_tests;
+#[cfg(test)]
 mod review2_tests;
 #[cfg(test)]
 mod review3_tests;

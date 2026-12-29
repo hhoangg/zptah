@@ -892,7 +892,20 @@ impl ArdiaUpstream {
         let cmd: Vec<&str> = cmd.iter().map(String::as_str).collect();
         let values: Vec<&str> = values.iter().map(String::as_str).collect();
         let summary = Self::run_summary(req, cls);
-        let watch = self.watch_before(id, &tab);
+        let watch = self.watch_before(id, &tab, Self::flow_resend_risk(cls, [before.as_str()]));
+        if let Some(text) = self.gone_before_act(id, &tab, Some(&watch)) {
+            self.flow_row(
+                id,
+                "flow_run",
+                Some(cls),
+                &before,
+                &format!("{summary}; not started"),
+                approval.decision,
+                "the popup closed first, nothing was sent",
+                approval.card.clone(),
+            );
+            return Err(text);
+        }
         let sent = self.flow_browse(id, &cmd, &values, FLOW_TIMEOUT);
         let row = |url: &str, text: &str, reason: &str| {
             self.flow_row(
@@ -912,6 +925,7 @@ impl ArdiaUpstream {
                 // Refused: usually nothing ran, but a flow can stop midway, so the page is
                 // looked at all the same.
                 let effects = self.watch_after(id, &tab, watch);
+                self.act_did_not_run(id, &tab);
                 let note = format!(
                     "{}{}",
                     clean(&message),
@@ -955,6 +969,7 @@ impl ArdiaUpstream {
                     self.conv(id, |c| c.lost = false);
                 }
                 if not_started {
+                    self.act_did_not_run(id, &tab);
                     row(
                         &before,
                         &format!("{summary}; not started"),
@@ -977,6 +992,45 @@ impl ArdiaUpstream {
             }
         };
         let effects = self.watch_after(id, &tab, watch);
+        // What ran must be what was approved: the flow, its site and its steps.
+        let mismatch = Self::run_mismatch(req, cls, &data);
+        let steps: Vec<&Value> = data["steps"].as_array().into_iter().flatten().collect();
+        let failed = data["ok"] == false || steps.iter().any(|s| s["ok"] == false);
+        let done = format!(
+            "- {} flow \"{}\" in a popup: {} step(s){}.\n{}",
+            if failed { "Stopped" } else { "Ran" },
+            short(&req.name, 64),
+            steps.len(),
+            if failed {
+                ", at least one failed"
+            } else {
+                ", all ok"
+            },
+            effects.lines()
+        );
+        if let Some(reply) = self.popup_closed_reply(id, &tab, "flow_run", &done) {
+            let Some(detail) = mismatch else {
+                row(
+                    &before,
+                    &format!(
+                        "{summary}; {}the popup it ran in closed",
+                        if failed { "a step failed, " } else { "" }
+                    ),
+                    "the page after the flow is gone",
+                );
+                return reply;
+            };
+            row(
+                &before,
+                &format!("{summary}; flow changed during run"),
+                &format!("flow changed during run: {detail}"),
+            );
+            return Err(format!(
+                "The flow that ran is not the flow the user approved (it changed while it ran: {}). What it did is not known. Tell the user.\n{}",
+                short(&detail, 120),
+                reply.unwrap_or_else(|error| error)
+            ));
+        }
         let (after, polled) = match self.after_flow(id, &tab, &before) {
             Ok(after) => after,
             Err(stop) => {
@@ -988,8 +1042,7 @@ impl ArdiaUpstream {
                 return Err(stop);
             }
         };
-        // What ran must be what was approved: the flow, its site and its steps.
-        if let Some(detail) = Self::run_mismatch(req, cls, &data) {
+        if let Some(detail) = mismatch {
             row(
                 &before,
                 &format!("{summary}; flow changed during run"),
@@ -1013,23 +1066,13 @@ impl ArdiaUpstream {
         // A reload (or a step back or forward) of a page a flow loaded with a POST may send the
         // form again.
         self.note_flow_posts(id, &tab, &data, (&before, &after), cls);
-        let steps: Vec<&Value> = data["steps"].as_array().into_iter().flatten().collect();
-        let failed = data["ok"] == false || steps.iter().any(|s| s["ok"] == false);
         let mut summary = format!(
             "{summary}; {} step(s){}; url after {}",
             steps.len(),
             if failed { ", a step failed" } else { "" },
             audit_url(&after)
         );
-        if !effects.closed.is_empty() {
-            summary = format!(
-                "{summary}; closed {} new window(s) the page opened",
-                effects.closed.len()
-            );
-        }
-        if effects.needs_attention() {
-            summary = format!("{summary}; a window the page opened may have been left open");
-        }
+        summary.push_str(&effects.summary());
         self.flow_row(
             id,
             "flow_run",

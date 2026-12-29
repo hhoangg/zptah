@@ -140,7 +140,7 @@ Linux and Windows: no auto-launch in v1 (section 12b).
   command's grace and a keep-alive that ends after the card).
 - **Work budget.** The `ardia` commands of one call share `gate::WORK_BUDGET` (7 min: a 5 min flow,
   a 1 min wait for a running quit, a 20 s launch and a 30 s reserve). Each command's timeout is cut
-  to what is left minus the reserve, which only the cleanup of the call (closing popups, a tab
+  to what is left minus the reserve, which only the cleanup of the call (looking for popups, a tab
   that did not load) may use. Once spent, no command starts: the call fails with "not started"
   and advice (try again, then quit and reopen Ardia). The wait for a card does not count
   (`ardia/budget.rs`).
@@ -200,6 +200,23 @@ Migration: none. The extension was never used outside development (confirmed by 
   passes (another session's tab, another Mono's, or one the user opened) is rejected with a tool
   error and audited. `browser_tabs` lists only the set. "Session tabs" below means the tabs the
   gate opened.
+- **Popups.** A window or tab that a page opens because of an act of the Mono joins the set of that
+  conversation, under its DevTools target id (Ardia gives most popups no `tab-...` id, and
+  `ardia browse tab <targetId>` selects one). It is never moved or reopened, so `window.opener` and
+  `postMessage` logins can finish. All of this must hold, and focus, title and time alone never
+  count: its `openerId` is the tab the Mono acted in (or a popup of that act), it was not there
+  before the act, and it was seen within 60 s of it and before the turn ended or was stopped. An act
+  that Ardia refused opens nothing. In the user's own tab only the act's own call
+  counts. Known limit: a window the user opens by hand from the Mono's own tab, during the turn and
+  within 60 s of an act there, can not be told apart and is taken. Anything else is left alone and the Mono is told that a window appeared, without its
+  address. A popup counts towards the 8 tabs. One over the limit, on a page this Mono may not use,
+  or opened when the user pressed Stop is closed. A popup without an address (`about:blank`) can be
+  read but not acted in: its content comes from the opener and no site is known. When a popup
+  closes, the conversation goes back to its opener, and an act meant for the popup is not run there.
+  Whether the page of a popup answers a POST form is not known, so reloading an entry a form made
+  asks as unclear, with the risk of the act that opened the popup.
+  Popups close with the conversation, the Mono, a profile change and the stale-session sweep.
+- After the card of `adopt_active` is approved, the tab must still be on the site the card named.
 
 ## 5. Tools
 
@@ -654,8 +671,11 @@ Act inputs (measured 2026-11-28, local test pages):
   that `ardia tabs` does not list (`appTabId: null` in `tab list`, `changes` reports nothing),
   and switched the user's window to the Mono's profile. The gate reads the link's `target`
   before a click and loads such a link in the session's own tab instead (after the origin check);
-  after every act it closes any new page target without an `appTabId` (`cdp Target.closeTarget`,
-  gate-internal) and puts the window back on the profile it showed before.
+  after every act it looks for new page targets (section 4, "Popups") and puts the window back on
+  the profile it showed before. Until 2026-12-29 it closed them, which broke logins in a popup.
+- Read from the strings of the `ardia` CLI 0.11.0 on 2026-12-29, not run: `tab list` leaves out a
+  page on `about:blank` the session did not open, and `tab <id>` also takes a target id. So the
+  gate looks for popups with `Target.getTargets`, never with `tab list`.
 
 Flows (section 7):
 
