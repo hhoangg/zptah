@@ -674,6 +674,7 @@ impl ArdiaUpstream {
         }
         self.hold(id)?;
         let read = self.fresh_read(id, &tab, &plan)?;
+        self.popup_blank(id, &tab, &read.url)?;
         if plan.vault_origin.is_some() {
             vault_target_allowed(&read)?;
         }
@@ -820,6 +821,8 @@ impl ArdiaUpstream {
             .inspect_err(|_| {
                 row("the page could not be read again");
             })?;
+        self.popup_blank(id, tab, &again.url)
+            .inspect_err(|_| row("the page changed"))?;
         // A vault fill still needs a secret field on the page read again (a fill on another site
         // went through the CredentialEntry card).
         if plan.vault_origin.is_some() {
@@ -1224,16 +1227,52 @@ impl ArdiaUpstream {
                 plan.op,
                 Op::Click | Op::Press | Op::Select | Op::Check | Op::Type | Op::Fill | Op::Hover
             ))
-        .then(|| self.watch_before(id, &read.tab));
+        .then(|| self.watch_before(id, &read.tab, popups::act_risk(&read.url, ev)));
+        if let Some(text) = self.gone_before_act(id, &read.tab, watch.as_ref()) {
+            self.row(
+                id,
+                &plan.tool,
+                &read.url,
+                &plan.summary,
+                user_tab,
+                Some(ev),
+                decision,
+                &format!("{reason}; the popup closed first, nothing was sent"),
+                approval_id,
+            );
+            return Err(text);
+        }
         let sent = if plan.vault_origin.is_some() && cmd == plan.cmd {
             self.browse_secret(id, &cmd, &value_refs)
         } else {
             self.browse(id, &cmd, &value_refs)
         };
+        // A popup that closed while the action ran (the last step of a login does that).
+        let popup_closed = |done: &str| {
+            let reply = self.popup_closed_reply(id, &read.tab, &plan.tool, done)?;
+            self.row(
+                id,
+                &plan.tool,
+                &read.url,
+                &format!("{}; the popup it ran in closed", plan.summary),
+                user_tab,
+                Some(ev),
+                decision,
+                &reason,
+                approval_id.clone(),
+            );
+            Some(reply)
+        };
+        let ran = plan.tool.trim_start_matches("browser_");
         let data = match sent {
             Ok(data) => data,
+            Err(Failure::Refused { .. }) if self.popup_is_gone(id, &read.tab) => {
+                let done = format!("- The popup closed while {ran} ran, so it may or may not have been done there. Do not repeat it.\n");
+                return popup_closed(&done).unwrap_or_else(|| Err(LEFT_POPUP.to_owned()));
+            }
             Err(Failure::Refused { code, message, .. }) => {
                 // The command refused: it did not run.
+                self.act_did_not_run(id, &read.tab);
                 let text = if is_stale_code(code.as_deref()) {
                     CHANGED.to_owned()
                 } else if code.as_deref() == Some("not_visible") {
@@ -1272,6 +1311,9 @@ impl ArdiaUpstream {
                     .map(|watch| self.watch_after(id, &read.tab, watch))
                     .unwrap_or_default()
                     .lines();
+                if not_started {
+                    self.act_did_not_run(id, &read.tab);
+                }
                 let unreachable = matches!(other, Failure::Unreachable(_));
                 let _ = self.fail(id, other);
                 if unreachable {
@@ -1303,10 +1345,26 @@ impl ArdiaUpstream {
             }
         };
 
-        let effects = watch
-            .map(|watch| self.watch_after(id, &read.tab, watch))
-            .unwrap_or_default();
         let changes = &data["changes"];
+        let effects = watch
+            .map(|mut watch| {
+                // A click that changed nothing here may have opened a window that is still on
+                // its way.
+                let quiet = changes["document"] != "new"
+                    && changes["url"].is_null()
+                    && ["added", "removed", "changed"]
+                        .iter()
+                        .all(|key| changes[*key].as_array().is_none_or(Vec::is_empty));
+                watch.wait = quiet && matches!(plan.op, Op::Click | Op::Press);
+                self.watch_after(id, &read.tab, watch)
+            })
+            .unwrap_or_default();
+        let popup_done = || popup_closed(&format!("- Ran {ran}.\n{}", effects.lines()));
+        if effects.tab_closed {
+            if let Some(reply) = popup_done() {
+                return reply;
+            }
+        }
         // The URL after the action. A page that can not be read is a hit: where the tab is now is
         // not known, so it is stopped like a blocked page. When `get url` fails but the act's own
         // reply says where the tab went (`changes.url.to`), that address is used.
@@ -1358,13 +1416,23 @@ impl ArdiaUpstream {
                     ));
                 }
                 Err(_) => {
+                    if let Some(reply) = popup_done() {
+                        return reply;
+                    }
                     unknown(self);
                     return Err(self.halt_unknown(id, &read.tab, &read.url, &plan.tool));
                 }
             },
             Err(_) => match changes["url"]["to"].as_str().filter(|u| !u.is_empty()) {
-                Some(reported) if self.not_stopped(id).is_ok() => reported.to_owned(),
+                Some(reported)
+                    if self.not_stopped(id).is_ok() && !self.popup_is_gone(id, &read.tab) =>
+                {
+                    reported.to_owned()
+                }
                 _ => {
+                    if let Some(reply) = popup_done() {
+                        return reply;
+                    }
                     unknown(self);
                     return Err(self.halt_unknown(id, &read.tab, &read.url, &plan.tool));
                 }
@@ -1454,18 +1522,7 @@ impl ArdiaUpstream {
         if in_this_tab.is_some() {
             summary = format!("{summary}; the link opens a new window: loaded in this tab");
         }
-        if !effects.closed.is_empty() {
-            summary = format!(
-                "{summary}; closed {} new window(s) the page opened",
-                effects.closed.len()
-            );
-        }
-        if effects.profile_restored {
-            summary = format!("{summary}; put the window back on its profile");
-        }
-        if effects.needs_attention() {
-            summary = format!("{summary}; a window the page opened may have been left open");
-        }
+        summary.push_str(&effects.summary());
         self.row(
             id,
             &plan.tool,
@@ -1627,7 +1684,11 @@ impl ArdiaUpstream {
             .controller
             .sessions()
             .iter()
-            .any(|s| self.controller.session_tabs(s).contains(&tab));
+            .any(|s| self.controller.session_tabs(s).contains(&tab))
+            || {
+                let popups = self.controller.popup_ids();
+                popups.contains(&tab) || popups.contains(&active.target)
+            };
         if zptah_tab {
             self.audit(
                 id,
@@ -1738,6 +1799,43 @@ impl ArdiaUpstream {
         self.not_stopped(id)?;
         // Only now is that exact id bound, and the reply must say it is the one that was bound.
         let bound = self.bind(id, &tab)?;
+        // The card named a site: a tab that went to another one while it waited is not the tab
+        // the user handed over.
+        let reported = bound["url"].as_str().unwrap_or("");
+        let now = match self.settle(id, &tab, reported, false) {
+            Ok(url) => url.unwrap_or_default(),
+            Err(_) => String::new(),
+        };
+        let site = registrable_domain_of(&now).unwrap_or_else(|| now.clone());
+        let target = bound["targetId"].as_str().unwrap_or("");
+        // `windows` names no target id, so a popup of a conversation shows only now.
+        let popup = self.controller.popup_ids().contains(target);
+        if popup || site != approved_key.1 {
+            self.conv(id, |c| {
+                c.bound = None;
+                c.targets.remove(&tab);
+                c.page.clear();
+            });
+            self.row(
+                id,
+                "browser_tabs",
+                &url,
+                "adopt the user's active tab",
+                true,
+                None,
+                AuditDecision::Blocked,
+                if popup {
+                    "the tab is a popup of a conversation"
+                } else {
+                    "the tab is not on the site the user approved any more"
+                },
+                approval_card,
+            );
+            if popup {
+                return Err("The tab in front is a popup a page of a conversation opened, not the user's own tab, so it was not taken. If it is yours, browser_tabs list shows it and select goes to it.".into());
+            }
+            return Err("The user's tab went to another site than the one on the card, so it was not taken. Ask the user, then call adopt_active again.".into());
+        }
         // The user handed this tab over: its site is part of the task.
         self.note_user_domain(id, &url);
         self.conv(id, |c| {
@@ -1755,10 +1853,7 @@ impl ArdiaUpstream {
             "the user's tab joined the conversation (it is never closed)",
             approval_card,
         );
-        let shown = bound["url"]
-            .as_str()
-            .filter(|u| !u.is_empty())
-            .unwrap_or(&url);
+        let shown = now.as_str();
         let page = bound["title"].as_str().unwrap_or(&title);
         self.page_reply(
             id,
@@ -2016,16 +2111,17 @@ impl ArdiaUpstream {
         let Some(tab) = self.conv(id, |c| c.bound.clone()) else {
             return Ok(None);
         };
-        let (recorded, on_post, halted, page) = self.conv(id, |c| {
+        let (recorded, on_post, opened_by, halted, page) = self.conv(id, |c| {
             (
                 c.post_entries.get(&tab).cloned().unwrap_or_default(),
                 c.on_post.get(&tab).cloned(),
+                c.popup_risk.get(&tab).cloned(),
                 c.halted.contains(&tab),
                 c.page.clone(),
             )
         });
         // The fast path: nothing of this tab was ever a POST answer (a halted tab fails later).
-        if (recorded.is_empty() && on_post.is_none()) || halted {
+        if (recorded.is_empty() && on_post.is_none() && opened_by.is_none()) || halted {
             return Ok(None);
         }
         let mut form_risk: BTreeSet<Category> = BTreeSet::new();
@@ -2035,20 +2131,36 @@ impl ArdiaUpstream {
                 // no address): its reload asks.
                 let entry = recorded.get(fresh::without_fragment(&url));
                 let current = on_post.as_ref().filter(|_| command == "reload");
-                let known = entry.is_some() || current.is_some();
+                // A popup: whether the form that opened it was a POST is not known.
+                let opened = opened_by.as_ref().filter(|_| match transition.as_str() {
+                    "form_submit" => true,
+                    "reload" => {
+                        self.conv(id, |c| c.popup_plain.get(&tab).cloned()).as_ref() != Some(&url)
+                    }
+                    _ => false,
+                });
+                let known = entry.is_some() || current.is_some() || opened.is_some();
                 // A reload of the page that came from the POST keeps asking even when the entry
                 // no longer says it was reached by a form (a reload changes that).
                 // A reload that was allowed makes Chrome call the entry `reload`.
                 let by_form =
                     matches!(transition.as_str(), "form_submit" | "reload") || current.is_some();
                 if !(known && by_form) {
+                    if command == "reload" && opened_by.is_some() {
+                        self.conv(id, |c| c.popup_plain.insert(tab.clone(), url));
+                    }
                     return Ok(None);
                 }
                 form_risk.extend(entry.into_iter().flatten().copied());
                 form_risk.extend(current.into_iter().flatten().copied());
+                form_risk.extend(opened.into_iter().flatten().copied());
                 url
             }
-            None => match on_post.as_ref().filter(|_| command == "reload") {
+            None => match on_post
+                .as_ref()
+                .or(opened_by.as_ref())
+                .filter(|_| command == "reload")
+            {
                 Some(current) => {
                     form_risk.extend(current.iter().copied());
                     page.clone()

@@ -281,12 +281,12 @@ fn the_gate_passes_whether_the_turn_was_typed_to_the_upstream() {
 // ---- 3, 4, 5, 6: popups ----
 
 #[test]
-fn only_a_popup_the_bound_tab_opened_is_closed_and_its_opener_is_read_with_get_targets() {
+fn only_a_popup_the_bound_tab_opened_is_taken_and_its_opener_is_read_with_get_targets() {
     let a = act();
     a.on(page_with_links());
     let (error, text) = a.call("browser_click", json!({"ref": "e52"}));
     assert!(!error, "{text}");
-    assert_eq!(a.r.runner.lock().target_closes, ["POPUP0001"]);
+    assert_eq!(a.rows_of("popup_opened").len(), 1);
     let argv =
         a.r.runner
             .lock()
@@ -316,7 +316,10 @@ fn only_a_popup_the_bound_tab_opened_is_closed_and_its_opener_is_read_with_get_t
     assert!(!error, "{text}");
     assert!(b.r.runner.lock().target_closes.is_empty());
     assert!(text.contains("left it alone"), "{text}");
-    assert!(b.rows_of("popup_closed").is_empty());
+    assert!(!text.contains("popup.example"), "not described: {text}");
+    assert!(b.rows_of("popup_opened").is_empty());
+    let (_, list) = b.call("browser_tabs", json!({"action": "list"}));
+    assert!(!list.contains("POPUP0001"), "{list}");
 }
 
 #[test]
@@ -413,19 +416,16 @@ fn type_fill_and_hover_are_watched_for_popups_too() {
         ));
         let (error, text) = a.call(tool, args);
         assert!(!error, "{tool}: {text}");
-        assert!(
-            a.r.runner.lock().target_closes.contains(&id.to_owned()),
-            "{tool}: the popup was not closed"
-        );
+        assert!(text.contains(&format!("tab {id}")), "{tool}: {text}");
     }
 }
 
 #[test]
 fn what_could_not_be_listed_before_the_act_is_told_after_it() {
-    // `tab list` fails.
+    // The targets can not be read.
     let a = act();
     a.on(page_with_links());
-    a.r.runner.lock().tab_list_fails = true;
+    a.r.runner.lock().targets_fail = true;
     let (error, text) = a.call("browser_click", json!({"ref": "e9"}));
     assert!(!error, "{text}");
     assert!(text.contains("may have been left open"), "{text}");

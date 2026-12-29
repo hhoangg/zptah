@@ -1331,7 +1331,15 @@ fn a_value_never_becomes_an_option() {
     );
     assert_eq!(yes_count(&sent[0]), 0);
     // What can not be a name or a value is refused before any process runs.
-    let before = b.r.runner.calls().len();
+    // (The gate's own look for popups after the last act is a fixed command: it is not counted.)
+    let ran = || {
+        let calls = b.r.runner.calls();
+        calls
+            .iter()
+            .filter(|call| !call.contains("Target.getTargets"))
+            .count()
+    };
+    let before = ran();
     for args in [
         json!({"name": "--yes"}),
         json!({"name": "../x"}),
@@ -1349,7 +1357,7 @@ fn a_value_never_becomes_an_option() {
         let (error, text) = run(&b, args.clone());
         assert!(error, "{args}: {text}");
     }
-    assert_eq!(b.r.runner.calls().len(), before, "no process ran");
+    assert_eq!(ran(), before, "no process ran");
     // The model: `--yes` is the caller's, every option is before `--`, the name after it.
     let (cmd, values) = model::run_argv(
         NAME,

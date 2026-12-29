@@ -37,6 +37,7 @@ const MAX_END_ROUNDS: usize = 5;
 
 mod health;
 mod own_tab;
+mod popups;
 #[cfg(test)]
 pub(crate) use health::restart_once;
 pub use health::{
@@ -45,6 +46,7 @@ pub use health::{
     STALE_SESSION_MINUTES,
 };
 pub use own_tab::{Bound, SingleTab};
+pub use popups::{plain_target_id, PageTargets, Popup};
 
 // ---- readiness ----
 
@@ -193,6 +195,8 @@ struct Inner {
     /// Own tabs by `ardia browse` session name, each with the profile it was opened in: a tab of
     /// an old profile is never used again after the Mono picks another.
     sessions: HashMap<String, Vec<(String, String)>>,
+    /// The windows and tabs the pages of a session opened themselves (see [`popups`]).
+    popups: HashMap<String, Vec<Popup>>,
     /// The Mono each session belongs to, so a Mono's sessions can all be ended by its id.
     session_monos: HashMap<String, String>,
     /// Every tab id zptah opened and has not closed, kept in a file.
@@ -308,6 +312,7 @@ impl Controller {
                 takeover: false,
                 cleanup_due: true,
                 sessions: HashMap::new(),
+                popups: HashMap::new(),
                 session_monos: HashMap::new(),
                 persisted: BTreeSet::new(),
                 state_file: None,
@@ -1080,6 +1085,7 @@ impl Controller {
     fn forget_sessions(&self) {
         let mut inner = self.lock();
         inner.sessions.clear();
+        inner.popups.clear();
         inner.session_monos.clear();
         inner.cleanup_due = true;
         // Every tab is a leftover now (closed by `close_leftovers`).
@@ -1109,6 +1115,14 @@ impl Controller {
             return;
         }
         for session in self.sessions() {
+            for popup in self.session_popups(&session, None) {
+                if std::time::Instant::now() >= deadline {
+                    return;
+                }
+                if let Err(Failure::Unreachable(_)) = self.close_popup(&session, &popup.target) {
+                    return;
+                }
+            }
             for id in self.session_tabs(&session) {
                 if std::time::Instant::now() >= deadline {
                     return;
@@ -1173,9 +1187,11 @@ impl Controller {
             .get(session)
             .is_some_and(|tabs| tabs.iter().any(|(t, p)| t == id && p == profile))
     }
-    /// The sessions that have tabs.
+    /// The sessions that have tabs or popups.
     pub fn sessions(&self) -> Vec<String> {
-        self.lock().sessions.keys().cloned().collect()
+        let inner = self.lock();
+        let all: BTreeSet<&String> = inner.sessions.keys().chain(inner.popups.keys()).collect();
+        all.into_iter().cloned().collect()
     }
     /// Ends every session of one Mono (its browser was turned off, its profile changed or it was
     /// removed): closes the tabs zptah opened and releases the holds. `profile: Some(old)` closes
@@ -1187,9 +1203,7 @@ impl Controller {
             inner
                 .session_monos
                 .iter()
-                .filter(|(session, mono)| {
-                    mono.as_str() == mono_id && inner.sessions.contains_key(*session)
-                })
+                .filter(|(session, mono)| mono.as_str() == mono_id && inner.has_tabs(session))
                 .map(|(session, _)| session.clone())
                 .collect()
         };
@@ -1247,9 +1261,12 @@ impl Controller {
     /// rounds at most.
     fn end_session_in(&self, session: &str, profile: Option<&str>, release: bool) {
         let mut tabs = self.tabs_to_end(session, profile);
-        if tabs.is_empty() && !(release && profile.is_none()) {
+        let has_popups = !self.session_popups(session, profile).is_empty();
+        if tabs.is_empty() && !has_popups && !(release && profile.is_none()) {
             return;
         }
+        // The popups first: the browse session that closes them is still there.
+        let popups_closed = self.close_popups(session, profile);
         // The browse session and its holds go only when the whole session ends: a profile change
         // leaves the new profile's tabs working.
         if profile.is_none() {
@@ -1278,7 +1295,10 @@ impl Controller {
         if inner.sessions.get(session).is_some_and(|t| t.is_empty()) {
             inner.sessions.remove(session);
         }
-        if profile.is_none() {
+        if profile.is_none() && !popups_closed {
+            // One is still open: the session is ended again at the next good check or sweep.
+            inner.pending_end.insert(session.to_owned());
+        } else if profile.is_none() {
             inner.pending_end.remove(session);
             inner.session_used.remove(session);
         }
@@ -1299,8 +1319,14 @@ impl Controller {
                 return;
             }
             inner.cleanup_due = false;
-            let tracked: HashSet<&String> =
-                inner.sessions.values().flatten().map(|(t, _)| t).collect();
+            let popups = inner.popups.values().flatten();
+            let tracked: HashSet<&String> = inner
+                .sessions
+                .values()
+                .flatten()
+                .map(|(t, _)| t)
+                .chain(popups.filter_map(|p| p.app_tab.as_ref()))
+                .collect();
             inner
                 .persisted
                 .iter()

@@ -433,6 +433,7 @@ impl Controller {
         inner
             .sessions
             .keys()
+            .chain(inner.popups.keys())
             .chain(inner.session_used.keys())
             .cloned()
             .collect()
@@ -497,7 +498,7 @@ impl Controller {
     pub(super) fn finish_pending_ends(&self) {
         let pending: Vec<String> = self.lock().pending_end.iter().cloned().collect();
         for session in pending {
-            if self.session_tabs(&session).is_empty() {
+            if !self.lock().has_tabs(&session) {
                 self.lock().pending_end.remove(&session);
             } else {
                 self.end_session(&session);
@@ -513,7 +514,7 @@ impl Controller {
         let is_stale = |inner: &Inner, session: &str| {
             inner.pending_end.contains(session)
                 || inner.session_used.get(session).is_some_and(|(used, turn)| {
-                    inner.sessions.contains_key(session)
+                    inner.has_tabs(session)
                         && !inner.busy.contains(turn)
                         && now.saturating_sub(*used) >= STALE_SESSION_MINUTES * 60_000
                 })
@@ -545,7 +546,7 @@ impl Controller {
             }
             eprintln!("[ardia] closing the tabs of an ended or unused browser session");
             self.end_session(session);
-            if self.session_tabs(session).is_empty() {
+            if !self.lock().has_tabs(session) {
                 self.lock().pending_end.remove(session);
             }
         }
