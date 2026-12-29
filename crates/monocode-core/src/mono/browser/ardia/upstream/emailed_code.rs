@@ -290,7 +290,7 @@ fn without_safety_advice(text: &str) -> String {
             let asked = ["didn't request", "did not request"]
                 .iter()
                 .any(|p| s.contains(p));
-            !(asked && s.contains("change your password"))
+            !(asked && s.contains("change your password") && !s.contains("request to"))
                 && ![
                     "wasn't you",
                     "was not you",
@@ -674,8 +674,14 @@ impl ArdiaUpstream {
     fn keep_form(&self, id: i64, form: SentForm) {
         self.conv(id, |c| {
             c.sent_forms.push(form);
-            let extra = c.sent_forms.len().saturating_sub(MAX_REQUESTS);
-            c.sent_forms.drain(..extra);
+            let now = crate::time::now_ms();
+            c.sent_forms
+                .retain(|f| now.saturating_sub(f.at_ms) <= WINDOW_MS);
+            // The oldest goes first, one that refuses a code last.
+            while c.sent_forms.len() > MAX_REQUESTS {
+                let at = c.sent_forms.iter().position(|f| !f.excluded).unwrap_or(0);
+                c.sent_forms.remove(at);
+            }
         });
     }
 
@@ -697,18 +703,33 @@ impl ArdiaUpstream {
     /// `browser_fill_emailed_code`. Every use is in the action log, refused or done, without the
     /// code.
     pub(super) fn fill_emailed_code(&self, id: i64, args: &Value) -> Result<String, String> {
-        use crate::mono::action_log::{Entry, Outcome};
-        self.act_allowed(id, TOOL)?;
         self.conv(id, |c| c.code_sent = false);
         let mut place = (String::new(), String::new());
-        let result = if self.full_auto_now() {
-            self.move_code(id, args, &mut place)
-        } else {
-            Err(format!("{TOOL} works at the Full auto level only. Ask the user to enter the code themselves, then continue."))
-        };
-        let (site, from) = place;
+        let result = self.act_allowed(id, TOOL).and_then(|_| {
+            if self.full_auto_now() {
+                self.move_code(id, args, &mut place)
+            } else {
+                Err(format!("{TOOL} works at the Full auto level only. Ask the user to enter the code themselves, then continue."))
+            }
+        });
+        let sent = self.conv(id, |c| c.code_sent);
+        self.log_code_use(id, &place.0, &place.1, sent, &result);
+        result
+    }
+
+    /// One row of the action log for a use of [`TOOL`]: the site, the sender's host and how it
+    /// ended.
+    pub(super) fn log_code_use(
+        &self,
+        id: i64,
+        site: &str,
+        from: &str,
+        sent: bool,
+        result: &Result<String, String>,
+    ) {
+        use crate::mono::action_log::{Entry, Outcome};
         let Some(database) = self.config().database else {
-            return result;
+            return;
         };
         let now = crate::time::now_ms();
         let row = Entry::new(
@@ -721,16 +742,13 @@ impl ArdiaUpstream {
             None,
         )
         .held_by(Some(crate::mono::autonomy::Class::Browser));
-        let row = match &result {
+        let row = match result {
             Ok(_) => row.with(now, Outcome::Done),
             // The code left for the page, and what became of it is not known.
-            Err(reason) if self.conv(id, |c| c.code_sent) => {
-                row.finished(now, &Err(reason.clone()))
-            }
+            Err(reason) if sent => row.finished(now, &Err(reason.clone())),
             Err(reason) => row.refused(now, reason),
         };
         let _ = crate::store::append_mono_action_at(&database, &row);
-        result
     }
 
     /// `place`: the site and the sender, for the log.

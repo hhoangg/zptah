@@ -411,6 +411,8 @@ pub trait Upstream: Send + Sync {
     /// are the ones enforced now. An upstream that judges actions itself follows them on its next
     /// call, and an open card checks the level again after the user answered.
     fn policy_changed(&self, _policy: &Policy) {}
+    /// The policy refused a call of `tool` in app session `session`: it never reaches [`Self::post`].
+    fn denied(&self, _session: i64, _tool: &str, _reason: &str) {}
 }
 
 thread_local! {
@@ -799,7 +801,12 @@ impl Inner {
     fn authorize(&self, name: &str, args: &Value) -> Result<(), Value> {
         let policy = self.lock_state().policy.clone();
         match policy.evaluate(name, args) {
-            Verdict::Deny(reason) => Err(tool_text(reason, true)),
+            Verdict::Deny(reason) => {
+                let upstream = self.lock_state().upstream.clone();
+                let session = RunContext::current().map_or(0, |run| run.session_id);
+                upstream.denied(session, name, &reason);
+                Err(tool_text(reason, true))
+            }
             Verdict::Allow => Ok(()),
         }
     }

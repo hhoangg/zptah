@@ -1296,6 +1296,9 @@ impl ArdiaUpstream {
                 let stopped = matches!(other, Failure::Cancelled);
                 // The call's time was spent before the command: nothing was sent.
                 let not_started = matches!(other, Failure::BudgetSpent);
+                if !not_started {
+                    self.note_sent_form(id, plan, read, ev, around, true, sent_at);
+                }
                 // A window the act may have opened is closed all the same, also after a Stop
                 // (the cleanup ignores it), and what could not be undone is told.
                 let cleanup = watch
@@ -1337,6 +1340,9 @@ impl ArdiaUpstream {
             .map(|watch| self.watch_after(id, &read.tab, watch))
             .unwrap_or_default();
         let changes = &data["changes"];
+        // Before anything below can return: the form was sent, whatever page follows.
+        let writes = fresh::writes_of(changes);
+        self.note_sent_form(id, plan, read, ev, around, !writes.is_empty(), sent_at);
         // The URL after the action. A page that can not be read is a hit: where the tab is now is
         // not known, so it is stopped like a blocked page. When `get url` fails but the act's own
         // reply says where the tab went (`changes.url.to`), that address is used.
@@ -1410,8 +1416,6 @@ impl ArdiaUpstream {
                 .map(str::to_owned)
                 .unwrap_or_else(|| read.title.clone())
         };
-        let writes = fresh::writes_of(changes);
-        self.note_sent_form(id, plan, read, ev, around, !writes.is_empty(), sent_at);
         // A reload (or a step back or forward) of a page that was the answer to a form sent with
         // POST may send the form again. Only a main document loaded with a write counts: the
         // beacons and XHR a page fires on every click do not.

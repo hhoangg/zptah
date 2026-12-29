@@ -3,6 +3,7 @@
 use super::act_tests::*;
 use super::fake_page::{El, Page};
 use super::tests::*;
+use crate::mono::browser::gate::{Gate, Policy};
 use crate::mono::browser::risk::Category;
 use crate::mono::browser::trust::approval::UserAnswer;
 use crate::mono::browser::trust::remote::answerable_remotely;
@@ -544,6 +545,19 @@ fn the_other_levels_are_unchanged() {
         let (error, _) = fill(&a);
         assert!(error, "{level:?}");
         assert!(a.sent().is_empty() && a.r.runner.lock().stdin_inputs.is_empty());
+        assert_eq!(log(&a).len(), 1, "{level:?}: the refusal is logged");
+        // The gate refuses it before the tool runs, and that is logged too.
+        let gate = Gate::start(a.up.clone(), Policy::ardia(level, vec![]), "code-level").unwrap();
+        let route = gate.route_for(Some(7));
+        let args = json!({"ref": "e4", "mail_tab": MAIL_TAB});
+        let reply = gate_call(&gate, &route, TOOL, args);
+        assert_eq!(reply["isError"], true, "{reply}");
+        let rows = log(&a);
+        assert_eq!(rows.len(), 2, "{level:?}");
+        assert!(rows
+            .iter()
+            .all(|r| r.outcome == crate::mono::action_log::Outcome::Refused));
+        no_trace(&a);
     }
     // Plain typing stays refused at both levels; only Full auto points to the tool.
     for (level, points) in [(BrowserLevel::Act, false), (BrowserLevel::FullAuto, true)] {

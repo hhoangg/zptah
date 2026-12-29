@@ -895,6 +895,9 @@ impl ArdiaUpstream {
         let watch = self.watch_before(id, &tab);
         // A form may be sent on any site the flow goes to.
         self.note_unread_form(id, &before, "");
+        for (url, _) in model::urls_of(&cls.flow) {
+            self.note_unread_form(id, &url, "");
+        }
         for ev in &cls.evals {
             self.note_unread_form(id, &format!("https://{}/", ev.site), "");
             for url in &ev.sends_to {

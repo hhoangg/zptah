@@ -451,14 +451,19 @@ pub fn verb(action: &str, input: &Value, lang: Lang) -> String {
         "browser.emailedCode" => {
             let site = clip(input["site"].as_str().unwrap_or_default(), 120);
             let from = clip(input["from"].as_str().unwrap_or_default(), 120);
+            let (site_en, site_vi) = if site.is_empty() {
+                ("a page", "một trang")
+            } else {
+                (site.as_str(), site.as_str())
+            };
             let (from_en, from_vi) = if from.is_empty() {
                 (String::new(), String::new())
             } else {
                 (format!(" (mail from {from})"), format!(" (thư từ {from})"))
             };
             (
-                format!("type an emailed one-time code into {site}{from_en}"),
-                format!("nhập mã một lần gửi qua email vào {site}{from_vi}"),
+                format!("type an emailed one-time code into {site_en}{from_en}"),
+                format!("nhập mã một lần gửi qua email vào {site_vi}{from_vi}"),
             )
         }
         "sessions.start" => ("start a coding session".into(), "mở một session".into()),

@@ -1769,6 +1769,11 @@ impl ArdiaUpstream {
 }
 
 impl Upstream for ArdiaUpstream {
+    fn denied(&self, session: i64, tool: &str, reason: &str) {
+        if tool == emailed_code::TOOL {
+            self.log_code_use(session, "", "", false, &Err(reason.to_owned()));
+        }
+    }
     fn post(
         &self,
         _url: &str,
