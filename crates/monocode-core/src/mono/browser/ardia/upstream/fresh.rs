@@ -688,6 +688,7 @@ mod tests {
             "e-1",
             "button",
             "e12345678",
+            "f1e8",
         ] {
             assert!(parse_ref(bad).is_err(), "{bad}");
         }

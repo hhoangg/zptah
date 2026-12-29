@@ -82,7 +82,7 @@ the code and types it on the path of a vault value: stdin, scrubbed from every l
 - **Refused**: no form sent by the Mono on this site in the last 15 minutes; a mail older than that form; a sender of
   another site; a page that is not https, or is a banking, payment, government, checkout, password, two-step
   verification or recovery page, or the sign-in of a mailbox; a mail about one of those; a field that is not a one-time
-  code field; a mail with no code or more than one. The page checks run on the fresh read and again after a card.
+  code field, or is inside a frame; a mail with no code or more than one. The page checks run on the fresh read and again after a card.
 - **Asks** (credential entry: at every level, never granted, answered on the computer only): a mail site other than
   Gmail, or a sender or time zptah could not read; a page and a sender that only share a name above them (they may be
   two customers of one service); a click at a point or a flow run on the site in that time (zptah did not read what it

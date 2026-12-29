@@ -419,6 +419,30 @@ fn a_page_that_may_be_a_customers_asks() {
 }
 
 #[test]
+fn a_field_in_a_frame_and_a_frame_itself_get_nothing() {
+    let a = Case::default().ready();
+    let mut page = signup_page(SITE);
+    page.full = Some(
+        "- heading \"Create your account\" [ref=e1]\n- Iframe [ref=e7]\n  - textbox \"Verification code\" [ref=e4]".into(),
+    );
+    a.set_page(page);
+    a.snapshot();
+    let (error, text) = fill(&a);
+    assert!(error && text.contains("in a frame"), "{text}");
+    // The ref Ardia gives a field in a frame, and the frame's own.
+    let mut page = signup_page(SITE);
+    page.elements
+        .push(El::new("e7", "Iframe", "Verification code"));
+    a.set_page(page);
+    a.snapshot();
+    for r in ["f1e8", "e7"] {
+        let (error, text) = a.call(TOOL, json!({"ref": r, "mail_tab": MAIL_TAB}));
+        assert!(error, "{r}: {text}");
+    }
+    assert!(a.sent().is_empty() && a.cards().is_empty());
+}
+
+#[test]
 fn a_browser_rule_about_credentials_blocks_it() {
     let mut a = Case::default().ready();
     a.cfg.rules = crate::mono::browser::soul_rules::parse(

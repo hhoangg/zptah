@@ -1008,6 +1008,12 @@ impl ArdiaUpstream {
         if !ctx.found {
             return Err(no("zptah could not read the page around the field. Take a new browser_snapshot and try again"));
         }
+        // Refs in a frame (`f1e8`) are not taken at all; this holds if Ardia ever names them `eN`.
+        if ctx.in_frame {
+            return Err(no(
+                "the field is in a frame, which is another page. The user enters the code there",
+            ));
+        }
         let labels = read
             .form
             .submits

@@ -31,6 +31,8 @@ pub struct PageContext {
     /// refs said: the text around it can not be trusted to belong to it.
     pub mismatch: bool,
     pub in_dialog: bool,
+    /// The element is inside a frame: part of another page, maybe of another site.
+    pub in_frame: bool,
     /// The name and the text of the dialog the element is in.
     pub dialog_text: String,
     /// The other buttons of that dialog.
@@ -165,6 +167,9 @@ pub fn context_of(text: &str, target: &str, role: &str, name: &str) -> PageConte
             indent = nodes[i].indent;
         }
     }
+    ctx.in_frame = ancestors
+        .iter()
+        .any(|i| matches!(nodes[*i].role.as_str(), "iframe" | "frame"));
     let dialog = ancestors
         .iter()
         .copied()
