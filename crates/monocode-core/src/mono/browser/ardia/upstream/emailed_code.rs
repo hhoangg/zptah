@@ -290,7 +290,10 @@ fn without_safety_advice(text: &str) -> String {
             let asked = ["didn't request", "did not request"]
                 .iter()
                 .any(|p| s.contains(p));
-            !(asked && s.contains("change your password") && !s.contains("request to"))
+            !(asked
+                && s.contains("change your password")
+                && !s.contains("request to")
+                && !excluded_text(&s.replace("change your password", "")))
                 && ![
                     "wasn't you",
                     "was not you",

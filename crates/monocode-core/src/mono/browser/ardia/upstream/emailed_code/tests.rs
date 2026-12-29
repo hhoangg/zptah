@@ -196,6 +196,8 @@ fn texts_about_a_password_or_recovery_are_told_from_a_sign_up() {
     assert!(excluded_text(advice) && !excluded_text(&without_safety_advice(advice)));
     let change = "If you didn't request to change your password, ignore this mail.";
     assert!(excluded_text(&without_safety_advice(change)));
+    let both = "If you didn't request a password reset, change your password.";
+    assert!(excluded_text(&without_safety_advice(both)));
     let reset = "If you did not ask to reset your password, ignore this mail.";
     assert!(excluded_text(&without_safety_advice(reset)));
     assert!(says("A payment of 10 USD", &MONEY_PHRASES));
