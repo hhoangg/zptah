@@ -194,6 +194,7 @@ fn act_disables_only_the_always_blocked_tools_for_both_harnesses() {
     if !super::uploads_available() {
         expected.push("browser_upload".to_owned());
     }
+    expected.extend(ardia::upstream::FULL_AUTO_TOOLS.map(String::from));
     assert_eq!(disabled, expected);
     for tool in ardia::upstream::ACT_TOOLS
         .iter()

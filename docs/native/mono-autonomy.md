@@ -29,6 +29,8 @@ and shown read only on the desktop (Mono settings > Browser > Hard rule) and the
 Not a rule about what a Mono may do, but a protection of the secrets: **passwords and one-time codes are typed only from
 the zptah Vault.** A Mono types into a password or one-time code field only with `browser_fill_secret` (below), so the
 value never passes through the Mono. Any other typing into a password, one-time code or recovery code field is refused.
+One exception, at the browser's Full auto level only (#365): `browser_fill_emailed_code` types a code a site just emailed
+(see "Emailed one-time codes").
 A password the user gives in the chat the Mono saves with `vault.add` (with its site) and then types from the vault.
 
 ## The zptah Vault
@@ -70,6 +72,31 @@ One vault for the whole app; every Mono can use every entry.
 - Known limits: the Mono's own `vault.add` or `vault.update` call holds the value it saves, so that value is in the
   Mono's transcript (the action log never holds it and a retry receipt fingerprints only its length). The in-memory copies made while
   typing are not all zeroized.
+
+## Emailed one-time codes
+
+`browser_fill_emailed_code {ref, mail_tab}` (`browser/ardia/upstream/emailed_code.rs`), offered and allowed at Full auto
+only. `ref` is the code field on the current tab, `mail_tab` the tab where the mail is open. zptah reads the mail, picks
+the code and types it on the path of a vault value: stdin, scrubbed from every later browser result, no screenshots.
+
+- **Refused**: no form sent by the Mono on this site in the last 15 minutes; a mail older than that form; a sender of
+  another site; a page that is not https, or is a banking, payment, government, checkout, password, two-step
+  verification or recovery page, or the sign-in of a mailbox; a mail about one of those; a field that is not a one-time
+  code field, or is inside a frame; a mail with no code or more than one. The page checks run on the fresh read and again after a card.
+- **Asks** (credential entry: at every level, never granted, answered on the computer only): a mail site other than
+  Gmail, or a sender or time zptah could not read; a page and a sender that only share a name above them (they may be
+  two customers of one service); a click at a point or a flow run on the site in that time (zptah did not read what it
+  sent); a page or mail that looks like an injection. A browser rule about `credential_entry` applies too.
+- **Sender**: the `email` attribute of the name in Gmail's message header, never the body. It is confirmed when it is the
+  page's host (without `www.`) or a name under it, or when the page is a usual name of the sender's site (`app.`,
+  `login.`, `accounts.` and the like). The time comes from Gmail's message id.
+- **Trusted sites** change none of the refusals and none of these cards: trusting a page says nothing about whose code it
+  is given.
+- **Log**: `browser.emailedCode` (class Browser) with the site and the sender's domain, done or refused, never the code.
+- **Known limits**: the Mono may see the code in the inbox list or by reading the mail itself, so it can be in its
+  transcript. A code split over several one-character fields is not supported. A From address can be forged; that only
+  puts the forger's own code on the real site. Gmail's page structure and message id are not a documented interface: when
+  they change, zptah asks or refuses.
 
 ## What else holds
 
@@ -125,4 +152,5 @@ Every app action of a Mono that changes something writes rows to the Mono's acti
 - PWA: the Mono's profile > Action log (`mono.actionLog`, a read for any device whose selection holds the Mono),
   filtered by class and outcome.
 
-Browser actions keep their own trail (Settings > Browser), which this log does not repeat.
+Browser actions keep their own trail (Settings > Browser), which this log does not repeat, except an emailed code
+(`browser.emailedCode`).

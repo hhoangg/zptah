@@ -36,6 +36,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
 mod act;
+mod emailed_code;
 mod flow;
 pub(super) mod flow_model;
 mod flow_risk;
@@ -50,6 +51,8 @@ mod site;
 pub(super) mod uploads;
 mod user_tab;
 
+#[cfg(test)]
+pub(super) use emailed_code::GMAIL_SCRIPT;
 #[cfg(test)]
 pub(crate) use flow::FLOW_TIMEOUT;
 #[cfg(test)]
@@ -106,6 +109,9 @@ pub const ACT_TOOLS: [&str; 11] = [
     "flow_save",
 ];
 
+/// Offered and allowed at Full auto only (#365).
+pub const FULL_AUTO_TOOLS: [&str; 1] = [emailed_code::TOOL];
+
 /// The pointer tools (phase 1 of the full gate): act at coordinates, offered and allowed at the act
 /// level and above only. `browser_click` and `browser_hover` also reach the pointer path when they
 /// get a `g` ref, a point, `double` or `button` (see `pointer::takes_pointer_path`).
@@ -158,6 +164,7 @@ fn needs_its_tab(tool: &str) -> bool {
         matches!(
             row.handler,
             Handler::Act
+                | Handler::EmailedCode
                 | Handler::Pointer
                 | Handler::FlowRun
                 | Handler::Read(
@@ -325,6 +332,10 @@ struct Conv {
     /// later browser result of the conversation is scrubbed of them, since a one-time code field
     /// is often plain text and a "show password" toggle shows a password field.
     vault_typed: Vec<zeroize::Zeroizing<String>>,
+    /// The forms the Mono sent lately (in memory only), for `browser_fill_emailed_code`.
+    sent_forms: Vec<emailed_code::SentForm>,
+    /// The code of the running `browser_fill_emailed_code` was sent to the page.
+    code_sent: bool,
 }
 
 impl Conv {
@@ -781,7 +792,12 @@ impl ArdiaUpstream {
         // meant for the popup is not run there.
         let left = self.follow_popups(conversation);
         let mut outcome = if left && needs_its_tab(name) {
-            Err(LEFT_POPUP.to_owned())
+            let refused = Err(LEFT_POPUP.to_owned());
+            // Every use of the emailed code tool is in the action log, this one too.
+            if name == emailed_code::TOOL {
+                self.log_code_use(conversation, "", "", false, &refused);
+            }
+            refused
         } else {
             self.dispatch(conversation, name, args)
         };
@@ -885,7 +901,7 @@ impl ArdiaUpstream {
             Handler::Act if pointer::takes_pointer_path(name, args) => {
                 return self.pointer_tool(id, name, args)
             }
-            Handler::Act => return self.act_tool(id, name, args),
+            Handler::Act | Handler::EmailedCode => return self.act_tool(id, name, args),
             Handler::Pointer => return self.pointer_tool(id, name, args),
             Handler::Read(tool) => tool,
         };
@@ -910,7 +926,7 @@ impl ArdiaUpstream {
             // An image cannot be scrubbed: no screenshot once a vault value was typed in this
             // conversation.
             ReadTool::Screenshot if self.conv(id, |c| !c.vault_typed.is_empty()) => {
-                return Err("No screenshot in this conversation: a vault value was typed here, and a picture of the page could show it. Use browser_snapshot or browser_read, which hide it.".into())
+                return Err("No screenshot in this conversation: a vault value or a one-time code was typed here, and a picture of the page could show it. Use browser_snapshot or browser_read, which hide it.".into())
             }
             ReadTool::Screenshot => self.screenshot(id)?,
             ReadTool::Tabs => self.tabs(id, args)?,
@@ -984,6 +1000,17 @@ impl ArdiaUpstream {
         }
     }
 
+    /// A text for the audit without the vault values and codes typed in the conversation: a page
+    /// may put one in its address (`/verify/<code>`).
+    fn without_typed(&self, id: i64, text: String) -> String {
+        match self.convs().get(&id) {
+            Some(c) => c.vault_typed.iter().fold(text, |text, value| {
+                crate::mono::vault::scrub(text, value.as_str())
+            }),
+            None => text,
+        }
+    }
+
     fn audit(&self, id: i64, tool: &str, url: &str, summary: &str) {
         let config = self.config();
         let Some(database) = config.database else {
@@ -993,8 +1020,12 @@ impl ArdiaUpstream {
             ts_ms: crate::time::now_ms(),
             session_id: id,
             tool: tool.trim_start_matches("browser_").to_owned(),
-            url: audit_url(url),
-            summary: summary.chars().take(200).collect(),
+            url: self.without_typed(id, audit_url(url)),
+            summary: self
+                .without_typed(id, summary.to_owned())
+                .chars()
+                .take(200)
+                .collect(),
         };
         let _ = MonoBrowserStore::at(database).record(&self.mono_id, &entry);
     }
@@ -1880,6 +1911,11 @@ impl ArdiaUpstream {
 }
 
 impl Upstream for ArdiaUpstream {
+    fn denied(&self, session: i64, tool: &str, reason: &str) {
+        if tool == emailed_code::TOOL {
+            self.log_code_use(session, "", "", false, &Err(reason.to_owned()));
+        }
+    }
     fn post(
         &self,
         _url: &str,
@@ -2051,6 +2087,7 @@ pub(super) fn tool_definitions(uploads: bool) -> Vec<Value> {
         act("browser_type", "Type text", "Type text into a field, key by key. For a saved password or code use browser_fill_secret. `ref` is an eN ref: a gN ref is not accepted.", object(json!({"ref": target, "text": {"type": "string"}, "purpose": purpose, "declared_risk": declared}), json!(["ref", "text"]))),
         act("browser_fill", "Fill a field", "Set the value of a field. For a saved password or code use browser_fill_secret. `ref` is an eN ref: a gN ref is not accepted.", object(json!({"ref": target, "text": {"type": "string"}, "purpose": purpose, "declared_risk": declared}), json!(["ref", "text"]))),
         act("browser_fill_secret", "Fill a field from the vault", "Type the value of a zptah Vault entry into a password or one-time code field, on the entry's own site only (an entry with no site is never typed). zptah types it itself: you never see the value, and it is scrubbed from every later result of this conversation (no screenshot is taken after it). `entry` is the entry's name or id from `app vault.list`. `ref` is an eN ref of the password or code field: a gN ref is not accepted.", object(json!({"ref": target, "entry": {"type": "string", "description": "The vault entry's name or id."}, "purpose": purpose, "declared_risk": declared}), json!(["ref", "entry"]))),
+        act("browser_fill_emailed_code", "Fill a one-time code from a mail", "Type the one-time code a site just emailed the user into the code field of that site, for a sign-up or sign-in the user asked for. Send the site's form first (browser_click), open the mail in another tab of this conversation (browser_open), select the site's tab again and take a browser_snapshot, then call this with `ref` (the eN ref of the one-time code field) and `mail_tab` (the tab id of the open mail). zptah reads the code from the mail and types it itself: never put the code in an argument, a reply, a note or memory. It checks that the sender of the mail is the site of the field and asks the user when it can not tell (it reads the sender in Gmail only). Refused for a payment, a banking site, changing a password, two-step verification, account recovery and signing in to a mailbox.", object(json!({"ref": target, "mail_tab": {"type": "string", "description": "The tab id (browser_tabs list) where the mail with the code is open."}, "purpose": purpose, "declared_risk": declared}), json!(["ref", "mail_tab"]))),
         act("browser_press", "Press a key", "Press a key (Enter, Tab, Escape, ArrowDown, Control+Enter ...). Give `ref` (an eN ref from a browser_snapshot, never a gN ref) to press it in that element: zptah then judges that element and its form. Without `ref` the key goes to whatever has the focus, which zptah reads first. Enter can submit a form. A character key is only sent when zptah can tell the target is not a password field.", object(json!({"key": {"type": "string"}, "ref": target, "purpose": purpose, "declared_risk": declared}), json!(["key"]))),
         act("browser_select", "Choose an option", "Choose an option of a select or dropdown by its text or value.", object(json!({"ref": target, "value": {"type": "string"}, "purpose": purpose, "declared_risk": declared}), json!(["ref", "value"]))),
         act("browser_check", "Check or uncheck", "Tick (checked true, the default) or untick (checked false) a checkbox or radio.", object(json!({"ref": target, "checked": {"type": "boolean"}, "purpose": purpose, "declared_risk": declared}), json!(["ref"]))),

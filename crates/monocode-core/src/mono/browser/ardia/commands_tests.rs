@@ -2,7 +2,7 @@
 //! is pinned to literal tables, and the registry is checked against its consumers both ways.
 use super::commands::{self, Class, Handler, LevelRule, ReadTool, ROWS};
 use super::upstream::flow_model::{kind_of, StepKind, KIND_HEADS};
-use super::upstream::{tool_definitions, ACT_TOOLS, TOOLS};
+use super::upstream::{tool_definitions, ACT_TOOLS, FULL_AUTO_TOOLS, TOOLS};
 use crate::mono::browser::gate::{Policy, Verdict, APPROVAL_TOOL};
 use crate::mono::browser::trust::{tier_of, BrowserLevel, Tier};
 use crate::mono::browser::{defense, ALWAYS_BLOCKED_TOOLS};
@@ -152,13 +152,16 @@ fn disabled_tools_are_the_old_lists_plus_the_pointer_tools() {
         if !uploads {
             act.push("browser_upload");
         }
-        assert_eq!(BrowserLevel::Act.disabled_tools_ardia_for(uploads), act);
+        let mut at_act = act.clone();
+        at_act.extend(FULL_AUTO_TOOLS);
+        assert_eq!(BrowserLevel::Act.disabled_tools_ardia_for(uploads), at_act);
         assert_eq!(
             BrowserLevel::FullAuto.disabled_tools_ardia_for(uploads),
             act
         );
         let mut read_only = act.clone();
         read_only.extend(OLD_ACT);
+        read_only.extend(FULL_AUTO_TOOLS);
         read_only.extend(POINTER);
         read_only.push(APPROVAL_TOOL);
         read_only.push(defense::DECLARE_TOOL);
@@ -238,6 +241,7 @@ fn every_row_has_one_handler_and_every_handler_has_one_row() {
     assert_eq!(count(Handler::FlowRun), 1);
     assert_eq!(count(Handler::FlowSave), 1);
     assert_eq!(count(Handler::Pointer), POINTER.len());
+    assert_eq!(count(Handler::EmailedCode), 1);
     // Every `ReadTool` is the handler of exactly one row (the `match` lists every variant, so a
     // new variant does not compile until it is added here).
     let all = [
@@ -286,7 +290,7 @@ fn every_row_has_one_handler_and_every_handler_has_one_row() {
         9,
         "the element actions"
     );
-    assert_eq!(ROWS.len(), all.len() + 9 + 2 + POINTER.len() + 1);
+    assert_eq!(ROWS.len(), all.len() + 9 + 2 + POINTER.len() + 2);
     // Every row is found by its own name, and aliases do not collide with names or each other.
     let mut seen: BTreeSet<&str> = names.clone();
     for r in ROWS {
@@ -384,6 +388,7 @@ fn the_level_table_holds_for_every_row_and_level() {
             // classifier finds anything.
             "site_list" | "site_read" | "site_check" => [Run, Run, Run],
             t if OLD_ACT.contains(&t) || POINTER.contains(&t) => [Deny, Risk, Risk],
+            "browser_fill_emailed_code" => [Deny, Deny, Risk],
             t => panic!("no expectation for {t}"),
         }
     };
@@ -465,9 +470,18 @@ fn tool_definitions_match_the_registry() {
             defined.len(),
             "no tool is defined twice"
         );
-        // Every defined tool is offered at Act, and at ReadOnly exactly when its row allows it.
+        // Every defined tool is offered at Full auto; at Act all but the Full auto only ones, and
+        // at ReadOnly exactly when its row allows it.
         for name in &defined {
-            assert!(policy(BrowserLevel::Act, uploads).offers(name), "{name}");
+            assert!(
+                policy(BrowserLevel::FullAuto, uploads).offers(name),
+                "{name}"
+            );
+            assert_eq!(
+                policy(BrowserLevel::Act, uploads).offers(name),
+                !FULL_AUTO_TOOLS.contains(&name.as_str()),
+                "{name}"
+            );
             let r = commands::row(name).unwrap();
             assert_eq!(
                 policy(BrowserLevel::ReadOnly, uploads).offers(name),

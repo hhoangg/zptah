@@ -64,6 +64,8 @@ pub type Levels = [LevelRule; 3];
 
 const RUN: Levels = [LevelRule::Run, LevelRule::Run, LevelRule::Run];
 const ACT: Levels = [LevelRule::Deny, LevelRule::Risk, LevelRule::Risk];
+/// Full auto only: denied below it.
+const FULL_AUTO: Levels = [LevelRule::Deny, LevelRule::Deny, LevelRule::Risk];
 const ALWAYS_ASK: Levels = [LevelRule::Deny, LevelRule::AlwaysAsk, LevelRule::AlwaysAsk];
 /// An upload: always asks at Act; at Full auto the level answers it like any other risky step
 /// (a payment, a banking site, a rule of the user or a page-steered step still asks), after the
@@ -114,6 +116,8 @@ pub enum Handler {
     FlowSave,
     /// An element action (`act_tool`): click, type, fill, press, select, check, hover, upload.
     Act,
+    /// `browser_fill_emailed_code` (`act_tool`), Full auto only.
+    EmailedCode,
     /// A tool of the live-checked group.
     Read(ReadTool),
     /// An action at coordinates (`pointer_tool`).
@@ -388,6 +392,18 @@ pub const ROWS: &[ToolRow] = &[
         repeatable: false,
         needs_uploads: false,
     },
+    // ---- Full auto only (`upstream::FULL_AUTO_TOOLS`) ----
+    ToolRow {
+        name: "browser_fill_emailed_code",
+        aliases: &[],
+        class: Class::Act,
+        classifier: "browser_type",
+        handler: Handler::EmailedCode,
+        resolves_target: true,
+        levels: FULL_AUTO,
+        repeatable: false,
+        needs_uploads: false,
+    },
     // ---- the pointer tools (phase 1): offered and allowed at Act and Full auto only ----
     pointer_row("browser_mouse", "browser_click"),
     pointer_row("browser_drag", "browser_drag"),
@@ -454,10 +470,10 @@ pub fn defined(uploads: bool) -> Vec<&'static str> {
         .collect()
 }
 
-/// The tools a harness must not offer at ReadOnly: every row the level denies, in registry order.
-pub fn denied_at_read_only() -> impl Iterator<Item = &'static str> {
+/// The tools a harness must not offer at `level`: every row the level denies, in registry order.
+pub fn denied_at(level: BrowserLevel) -> impl Iterator<Item = &'static str> {
     ROWS.iter()
-        .filter(|r| r.levels[level_index(BrowserLevel::ReadOnly)] == LevelRule::Deny)
+        .filter(move |r| r.rule(level) == LevelRule::Deny)
         .map(|r| r.name)
 }
 

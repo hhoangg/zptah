@@ -906,6 +906,18 @@ impl ArdiaUpstream {
             );
             return Err(text);
         }
+        // A form may be sent on any site the flow goes to.
+        self.note_unread_form(id, &before, "");
+        for (url, _) in model::urls_of(&cls.flow) {
+            let url = model::substitute(&url, &req.params);
+            self.note_unread_form(id, &url, "");
+        }
+        for ev in &cls.evals {
+            self.note_unread_form(id, &format!("https://{}/", ev.site), "");
+            for url in &ev.sends_to {
+                self.note_unread_form(id, url, "");
+            }
+        }
         let sent = self.flow_browse(id, &cmd, &values, FLOW_TIMEOUT);
         let row = |url: &str, text: &str, reason: &str| {
             self.flow_row(
@@ -1042,6 +1054,7 @@ impl ArdiaUpstream {
                 return Err(stop);
             }
         };
+        self.note_unread_form(id, &after, "");
         if let Some(detail) = mismatch {
             row(
                 &before,

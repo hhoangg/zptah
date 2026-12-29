@@ -29,6 +29,8 @@ mod bundled_reads_tests;
 #[cfg(test)]
 mod commands_tests;
 #[cfg(test)]
+mod emailed_code_tests;
+#[cfg(test)]
 mod fake_page;
 #[cfg(test)]
 mod final_tests;

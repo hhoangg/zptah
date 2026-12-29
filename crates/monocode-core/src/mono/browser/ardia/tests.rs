@@ -178,6 +178,8 @@ pub(super) struct State {
     pub window_profile: String,
     /// Page targets `tab list` shows that have no `appTabId` (a popup): `(targetId, url)`.
     pub popups: Vec<(String, String)>,
+    /// Every popup closes at the next `windows` read: between an act's checks and its command.
+    pub popups_close_at_windows: bool,
     /// Popups that open late: each `Target.getTargets` counts one down, at 0 it is in `popups`.
     pub late_popups: Vec<(usize, String, String)>,
     /// The app tab id Ardia gives a popup (by target id); most have none.
@@ -238,6 +240,15 @@ pub(super) struct State {
     pub flow_changes_each_show: bool,
     /// A `flow save` is refused with this message.
     pub flow_save_refused: Option<String>,
+    // ---- two tabs with a page each (see `emailed_code_tests`) ----
+    /// The address and the page of a tab. Binding a tab that is here shows its page.
+    pub tab_pages: HashMap<String, (String, super::fake_page::Page)>,
+    /// The tab bound last, when `tab_pages` is used.
+    pub shown_tab: String,
+    /// What the fixed Gmail script answers (`url` is filled in from the tab).
+    pub gmail: Option<Value>,
+    /// The text `read` answers.
+    pub read_text: Option<String>,
     // ---- a page that has not committed yet (see `load_failed_tests`) ----
     /// What the bind reply reports as `url` (`Value::Null`: no address yet).
     pub bind_url: Option<Value>,
@@ -320,6 +331,10 @@ impl Runner for FakeRunner {
             st.on_run = Some(hook);
         }
         let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
+        if st.popups_close_at_windows && arg(1) == "windows" {
+            st.popups_close_at_windows = false;
+            st.popups.clear();
+        }
         if st.up && st.hung {
             return Err(RunFailure::TimedOut);
         }
@@ -476,6 +491,12 @@ impl Runner for FakeRunner {
                 }
                 let mut reply = json_of(TABS_OPEN);
                 reply["results"][0]["tabs"][0] = json!(id);
+                if !st.tab_pages.is_empty() {
+                    // The tab left keeps the address it had.
+                    let now = (st.url.clone(), st.page.clone());
+                    let left = std::mem::replace(&mut st.shown_tab, id);
+                    st.tab_pages.insert(left, now);
+                }
                 st.url = arg(2).to_owned();
                 ok(reply.to_string())
             }
@@ -612,6 +633,17 @@ impl Runner for FakeRunner {
                                 return ok(reply.to_string());
                             }
                         }
+                        if !st.tab_pages.is_empty() {
+                            let now = (st.url.clone(), st.page.clone());
+                            let left = std::mem::replace(&mut st.shown_tab, id.to_string());
+                            if let Some(kept) = st.tab_pages.get_mut(&left) {
+                                *kept = now;
+                            }
+                            if let Some((url, page)) = st.tab_pages.get(*id).cloned() {
+                                st.url = url;
+                                st.page = page;
+                            }
+                        }
                         let mut reply = json_of(BIND);
                         reply["data"]["appTabId"] = json!(id);
                         reply["data"]["url"] = json!(st.url);
@@ -662,6 +694,9 @@ impl Runner for FakeRunner {
                     ["read", ..] => {
                         let mut reply = json_of(READ);
                         reply["data"]["finalUrl"] = json!(st.url);
+                        if let Some(text) = &st.read_text {
+                            reply["data"]["content"] = json!(text);
+                        }
                         ok(reply.to_string())
                     }
                     ["console"] => ok(CONSOLE.into()),
@@ -1861,13 +1896,16 @@ fn only_read_tools_are_offered_and_listed() {
     // The upstream defines the read tools and the act tools; the gate lists the act tools only
     // at the act level (see `act_tests`). This Mono has no private folder for uploaded copies, so
     // `browser_upload` is not listed (see `flow_fix_tests`).
-    let expected: Vec<String> = TOOLS
+    let mut expected: Vec<String> = TOOLS
         .iter()
         .chain(&ACT_TOOLS)
         .chain(&POINTER_TOOLS)
         .filter(|t| **t != "browser_upload")
         .map(|t| t.to_string())
         .collect();
+    // Listed by the gate at Full auto only.
+    let after = expected.iter().position(|t| t == "browser_fill_secret");
+    expected.insert(after.unwrap() + 1, FULL_AUTO_TOOLS[0].into());
     assert_eq!(names, expected);
     // A Mono that only reads runs no act tool.
     let (error, text) = call(&up, "browser_click", json!({"ref": "e1"}));

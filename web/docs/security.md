@@ -456,7 +456,9 @@ read and change the browser under these rules, decided on the desktop by compari
   not seen. A level describes a request; it is not a reason to approve one without asking.
 - **Passwords and codes**: typing into a password, one-time code or recovery code field stays refused, except a value taken
   from the Vault below with `browser_fill_secret`: only into a password or one-time code field, at once on the entry's own
-  site and after the owner's approval on the computer anywhere else, without the Mono seeing the value (PR #323, replacing the earlier per-Mono password site list, which is removed).
+  site and after the owner's approval on the computer anywhere else, without the Mono seeing the value (PR #323, replacing the earlier per-Mono password site list, which is removed),
+  and at Full auto a one-time code the same site just emailed, with `browser_fill_emailed_code` (#365; the checks are in
+  [`docs/native/mono-autonomy.md`](../../docs/native/mono-autonomy.md), "Emailed one-time codes").
 - A profile is named by id and must be one the desktop already knows (Ardia's list or one saved on a Mono); its name comes from the
   desktop. A path, a secret or any other key is refused.
 - Every applied change is written to `mobile-audit.jsonl` (`mono_browser_changed`), to the Mono's browser activity log, and shown as a

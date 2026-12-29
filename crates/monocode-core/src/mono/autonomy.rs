@@ -3,8 +3,9 @@
 //! the one hard rule is the browser gate's.
 //!
 //! One [`HARD_RULES`] entry remains (#316), enforced by the browser gate: payments always ask.
-//! Passwords and one-time codes are typed only from the zptah Vault ([`NO_CREDENTIALS`], a
-//! protection of the secrets rather than a rule about what a Mono may do). Every app action runs,
+//! Passwords and one-time codes are typed only from the zptah Vault, except a code just emailed at
+//! the browser's Full auto level ([`NO_CREDENTIALS`], a protection of the secrets rather than a
+//! rule about what a Mono may do). Every app action runs,
 //! one the table does not declare too, habit runs and heartbeats included, and the action log
 //! records each one. Any other limit is the owner's own, in the Mono's soul or memory.
 //!
@@ -269,8 +270,8 @@ pub const PAYMENTS_ASK: HardRule = HardRule {
 /// secrets, so a password or code never passes through the Mono. Shown with the Vault.
 pub const NO_CREDENTIALS: HardRule = HardRule {
     id: "no-credentials",
-    title: "Passwords and one-time codes are typed only from the zptah Vault.",
-    enforced: "In the browser a Mono types into a password or one-time code field only with browser_fill_secret, from a vault entry, without seeing the value; on a site other than the entry's you are asked first, on the computer. A password you give a Mono in the chat it saves to the vault first. Any other typing into such a field, or into a recovery code field, is refused at every browser level.",
+    title: "Passwords are typed only from the zptah Vault, and so are one-time codes, except one just emailed at Full auto.",
+    enforced: "In the browser a Mono types into a password or one-time code field only with browser_fill_secret, from a vault entry, without seeing the value; on a site other than the entry's you are asked first, on the computer. A password you give a Mono in the chat it saves to the vault first. At Full auto only, browser_fill_emailed_code also types a code the same site just emailed, from the mail the Mono opened. Any other typing into such a field, or into a recovery code field, is refused at every browser level.",
 };
 /// Every hard rule, in the order the settings show them.
 pub const HARD_RULES: [HardRule; 1] = [PAYMENTS_ASK];
@@ -446,6 +447,25 @@ pub fn verb(action: &str, input: &Value, lang: Lang) -> String {
                 ),
             }
         }
+        // Typed by the browser, not an app action: the sender's site and the page's, never the code.
+        "browser.emailedCode" => {
+            let site = clip(input["site"].as_str().unwrap_or_default(), 120);
+            let from = clip(input["from"].as_str().unwrap_or_default(), 120);
+            let (site_en, site_vi) = if site.is_empty() {
+                ("a page", "một trang")
+            } else {
+                (site.as_str(), site.as_str())
+            };
+            let (from_en, from_vi) = if from.is_empty() {
+                (String::new(), String::new())
+            } else {
+                (format!(" (mail from {from})"), format!(" (thư từ {from})"))
+            };
+            (
+                format!("type an emailed one-time code into {site_en}{from_en}"),
+                format!("nhập mã một lần gửi qua email vào {site_vi}{from_vi}"),
+            )
+        }
         "sessions.start" => ("start a coding session".into(), "mở một session".into()),
         "sessions.send" => (
             format!("send a message to session {session}"),
@@ -607,7 +627,7 @@ pub fn section() -> String {
         out.push_str(&format!("- {}\n", rule.title));
     }
     out.push_str("Ask the owner only about money and about the rules the owner gave you (in your soul or memory); do everything else yourself and report, in habit runs and heartbeats too.\n");
-    out.push_str("Saved logins and other secrets are in the zptah Vault, shared by every Mono: `app vault.list` shows names only, `browser_fill_secret` types an entry into a field without you seeing it, and `app vault.add`/`vault.update`/`vault.remove` change it (a value you save is never shown back). A vault value is typed into a password or one-time code field; on a site other than the one its entry was saved for the owner is asked first. Any other typing of a password or code is refused, and only the owner moves an entry to another site. Pass a value with `--input -` (stdin), never in `--json` on the command line. Entry notes are visible to every Mono: never put a secret in one. Never print a secret, and never copy one into notes, memory, chat or a session. A password the user gives you in the chat you save to the vault (`vault.add` with its site) and then type with `browser_fill_secret`.\n");
+    out.push_str("Saved logins and other secrets are in the zptah Vault, shared by every Mono: `app vault.list` shows names only, `browser_fill_secret` types an entry into a field without you seeing it, and `app vault.add`/`vault.update`/`vault.remove` change it (a value you save is never shown back). A vault value is typed into a password or one-time code field; on a site other than the one its entry was saved for the owner is asked first. At the browser's Full auto level `browser_fill_emailed_code` types a code the same site just emailed. Any other typing of a password or code is refused, and only the owner moves an entry to another site. Pass a value with `--input -` (stdin), never in `--json` on the command line. Entry notes are visible to every Mono: never put a secret in one. Never print a secret, and never copy one into notes, memory, chat or a session. A password the user gives you in the chat you save to the vault (`vault.add` with its site) and then type with `browser_fill_secret`.\n");
     out.push_str("</autonomy>");
     out
 }
