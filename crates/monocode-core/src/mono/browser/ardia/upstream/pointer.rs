@@ -947,6 +947,7 @@ impl ArdiaUpstream {
             uncheck: false,
             newline: false,
             vault_origin: None,
+            emailed: None,
         };
         // The tab URL and title, the origin rules for the page the action happens on.
         let read = self.fresh_read_rows(id, tab, &plan, true)?;
@@ -1141,6 +1142,16 @@ impl ArdiaUpstream {
         // 6. The press.
         let device: Vec<DevicePoint> = aims.iter().map(|a| calibration.map.apply(a.css)).collect();
         let watch = self.watch_before(id, tab);
+        // A hover sends no form.
+        if !matches!(
+            call,
+            Call::One {
+                gesture: Gesture::Move,
+                ..
+            }
+        ) {
+            self.note_unread_form(id, &read.url, &read.title);
+        }
         let mut drag_done: Option<DragDone> = None;
         let effects = if let Call::Drag { .. } = call {
             let cmds =
@@ -2031,6 +2042,7 @@ impl ArdiaUpstream {
             uncheck: false,
             newline: false,
             vault_origin: None,
+            emailed: None,
         };
         let judged = self.evaluate_rows(id, &plan, &read, None, true)?;
         let mut ev = judged.ev;

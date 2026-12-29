@@ -168,6 +168,11 @@ impl Policy {
         if row.rule(self.trust) == ardia::commands::LevelRule::Deny
             || (adopts && self.trust == BrowserLevel::ReadOnly)
         {
+            if self.trust != BrowserLevel::ReadOnly {
+                return Verdict::Deny(format!(
+                    "{tool} is available at the Full auto level only. Tell the user what to do."
+                ));
+            }
             return Verdict::Deny(format!(
                 "{tool} is not available: this Mono can only read the browser. Tell the user what to do, or that the browser level must be raised."
             ));

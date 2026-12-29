@@ -4,7 +4,7 @@
 //! still ask: a payment or card number (the global hard rule), a rule the user wrote to be asked,
 //! the Mono's own approval request, saving a flow into the store all Monos share, a flow that
 //! also acts on an untrusted site or has a step zptah cannot read, and taking over the user's own
-//! open tab. Refusals (passwords, one-time codes, blocked origins, file checks of an upload)
+//! open tab. Refusals (passwords, one-time codes, the checks of an emailed code, blocked origins, file checks of an upload)
 //! still apply. A single step that may lead to an address zptah could not read is answered like any
 //! other; a flow with a host left open is not known to stay on trusted sites, so it asks.
 //!

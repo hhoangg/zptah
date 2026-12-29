@@ -264,7 +264,8 @@ impl ArdiaUpstream {
                     AuditDecision::Invariant,
                     why,
                     format!(
-                        "Not allowed: {why}. Ask the user to enter it themselves, then continue."
+                        "Not allowed: {why}. Ask the user to enter it themselves, then continue.{}",
+                        self.emailed_code_hint(&name, &read.attrs)
                     ),
                 ));
             }
@@ -613,6 +614,7 @@ impl ArdiaUpstream {
                 action.page_heading = &heading;
                 action.page_vi = vi;
                 action.typed = plan.typed.as_deref();
+                action.emailed_code = plan.emailed.is_some();
                 action.declared.extend(declared.iter().copied());
                 action.ext = if plan.op == Op::Hover {
                     BTreeSet::new()

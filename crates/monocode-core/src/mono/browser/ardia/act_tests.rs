@@ -2356,7 +2356,7 @@ fn the_monos_own_approval_request_always_asks_on_a_trusted_site() {
 
 // ---- the zptah Vault ----
 
-fn vault_rows(a: &Act) -> Vec<crate::mono::action_log::Entry> {
+pub(super) fn vault_rows(a: &Act) -> Vec<crate::mono::action_log::Entry> {
     let conn = rusqlite::Connection::open(&a.db).unwrap();
     let Ok(mut stmt) = conn.prepare("SELECT json FROM mono_actions_log WHERE mono_id = ?1") else {
         return Vec::new();

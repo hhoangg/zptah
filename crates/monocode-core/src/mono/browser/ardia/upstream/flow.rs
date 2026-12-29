@@ -893,6 +893,14 @@ impl ArdiaUpstream {
         let values: Vec<&str> = values.iter().map(String::as_str).collect();
         let summary = Self::run_summary(req, cls);
         let watch = self.watch_before(id, &tab);
+        // A form may be sent on any site the flow goes to.
+        self.note_unread_form(id, &before, "");
+        for ev in &cls.evals {
+            self.note_unread_form(id, &format!("https://{}/", ev.site), "");
+            for url in &ev.sends_to {
+                self.note_unread_form(id, url, "");
+            }
+        }
         let sent = self.flow_browse(id, &cmd, &values, FLOW_TIMEOUT);
         let row = |url: &str, text: &str, reason: &str| {
             self.flow_row(
@@ -988,6 +996,7 @@ impl ArdiaUpstream {
                 return Err(stop);
             }
         };
+        self.note_unread_form(id, &after, "");
         // What ran must be what was approved: the flow, its site and its steps.
         if let Some(detail) = Self::run_mismatch(req, cls, &data) {
             row(

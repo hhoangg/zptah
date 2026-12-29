@@ -216,6 +216,13 @@ impl State {
                 }))
             }
             (["eval"], _) => panic!("an eval without --isolated: the page's own world can lie"),
+            (["eval", "--isolated"], [script]) if *script == super::upstream::GMAIL_SCRIPT => {
+                let mut mail = self.gmail.clone().unwrap_or(json!({"open": false}));
+                mail["url"] = json!(self.url);
+                Some(ok(
+                    json!({"success": true, "data": {"origin": self.url, "result": mail.to_string()}, "error": null}),
+                ))
+            }
             (["eval", "--isolated"], [script]) if *script != super::upstream::FOCUS_SCRIPT => {
                 assert!(
                     super::pointer::scripts::is_pointer_gate_script(script),

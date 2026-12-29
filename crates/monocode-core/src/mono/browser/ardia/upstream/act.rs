@@ -115,6 +115,9 @@ pub(super) struct Plan {
     /// A vault fill: the site of the entry. The page must be that site and the target a password
     /// or one-time code field, and the value goes to Ardia on stdin, never in the argv.
     pub vault_origin: Option<String>,
+    /// A code taken from a mail ([`super::emailed_code`]): typed like a vault value, with its own
+    /// checks of the page.
+    pub emailed: Option<super::emailed_code::Emailed>,
 }
 
 /// Where a vault value may be typed: into a password or one-time code field whose kind zptah
@@ -139,7 +142,7 @@ pub(super) fn vault_elsewhere(plan: &Plan, url: &str) -> bool {
     })
 }
 
-fn build_plan(tool: &str, args: &Value) -> Result<Plan, String> {
+pub(super) fn build_plan(tool: &str, args: &Value) -> Result<Plan, String> {
     let ref_ = || -> Result<String, String> {
         let raw = args["ref"]
             .as_str()
@@ -169,6 +172,7 @@ fn build_plan(tool: &str, args: &Value) -> Result<Plan, String> {
         uncheck: false,
         newline: false,
         vault_origin: None,
+        emailed: None,
     };
     let with_ref = |plan: &mut Plan, r: String| {
         plan.values.push(format!("@{r}"));
@@ -475,6 +479,12 @@ impl ArdiaUpstream {
         row.profile = row
             .profile
             .or_else(|| config.act.as_ref().and_then(|a| a.profile.clone()));
+        for text in [&mut row.url, &mut row.summary, &mut row.reason] {
+            *text = self.without_typed(row.session_id, std::mem::take(text));
+        }
+        row.resolved = row
+            .resolved
+            .map(|text| self.without_typed(row.session_id, text));
         row.summary = row.summary.chars().take(1200).collect();
         let _ = store.record_decision(&self.mono_id, &row);
     }
@@ -591,6 +601,9 @@ impl ArdiaUpstream {
         if name == "browser_fill_secret" {
             return self.fill_secret(id, args);
         }
+        if name == super::emailed_code::TOOL {
+            return self.fill_emailed_code(id, args);
+        }
         let plan = build_plan(name, args)?;
         self.act_plan(id, name, plan)
     }
@@ -659,7 +672,7 @@ impl ArdiaUpstream {
         result
     }
 
-    fn act_plan(&self, id: i64, name: &str, mut plan: Plan) -> Result<String, String> {
+    pub(super) fn act_plan(&self, id: i64, name: &str, mut plan: Plan) -> Result<String, String> {
         let act = self.act_allowed(id, name)?;
         self.not_stopped(id)?;
         let files = if plan.op == Op::Upload {
@@ -674,6 +687,9 @@ impl ArdiaUpstream {
         }
         self.hold(id)?;
         let read = self.fresh_read(id, &tab, &plan)?;
+        if let Some(emailed) = &plan.emailed {
+            self.code_target_allowed(id, emailed, &read)?;
+        }
         if plan.vault_origin.is_some() {
             vault_target_allowed(&read)?;
         }
@@ -820,6 +836,12 @@ impl ArdiaUpstream {
             .inspect_err(|_| {
                 row("the page could not be read again");
             })?;
+        if let Some(emailed) = &plan.emailed {
+            if let Err(why) = self.code_target_allowed(id, emailed, &again) {
+                row("the page or the level changed");
+                return Err(why);
+            }
+        }
         // A vault fill still needs a secret field on the page read again (a fill on another site
         // went through the CredentialEntry card).
         if plan.vault_origin.is_some() {
@@ -1028,6 +1050,9 @@ impl ArdiaUpstream {
             desc,
             ev.categories.iter().copied().collect(),
         );
+        if let Some(emailed) = &plan.emailed {
+            facts.action = emailed.card();
+        }
         facts.url = read.url.clone();
         facts.in_dialog = read.ctx.in_dialog || read.modal;
         facts.dialog_text = Some(clean(&read.ctx.dialog_text)).filter(|t| !t.is_empty());
@@ -1225,6 +1250,11 @@ impl ArdiaUpstream {
                 Op::Click | Op::Press | Op::Select | Op::Check | Op::Type | Op::Fill | Op::Hover
             ))
         .then(|| self.watch_before(id, &read.tab));
+        let around = self.around_form(id, plan, read);
+        let sent_at = crate::time::now_ms();
+        if plan.emailed.is_some() {
+            self.conv(id, |c| c.code_sent = true);
+        }
         let sent = if plan.vault_origin.is_some() && cmd == plan.cmd {
             self.browse_secret(id, &cmd, &value_refs)
         } else {
@@ -1381,6 +1411,7 @@ impl ArdiaUpstream {
                 .unwrap_or_else(|| read.title.clone())
         };
         let writes = fresh::writes_of(changes);
+        self.note_sent_form(id, plan, read, ev, around, !writes.is_empty(), sent_at);
         // A reload (or a step back or forward) of a page that was the answer to a form sent with
         // POST may send the form again. Only a main document loaded with a write counts: the
         // beacons and XHR a page fires on every click do not.

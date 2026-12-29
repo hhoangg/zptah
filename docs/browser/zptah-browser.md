@@ -60,11 +60,32 @@ Set per Mono in its Browser settings:
   password, two-step verification or recovery, a rule you wrote as `ask`, taking over your own open tab, sending a form again (reload,
   back or forward onto a form's answer), saving a flow, a click or drag where zptah cannot tell what
   is under the point, and any step a page seems to be steering (a suspected prompt injection, or
-  data read on another site). It still never types passwords or one-time codes. Choosing it shows a
+  data read on another site). It still never types passwords. It types a one-time code only when a
+  site just emailed it to you (see "Emailed one-time codes" below). Choosing it shows a
   warning: text on a page can trick a Mono, so use it only with an Ardia profile kept for this Mono,
   without your personal or work accounts.
 
 There is no "ask before every action" level.
+
+## Emailed one-time codes
+
+At **Full auto** only, a Mono can finish a sign-up or sign-in that emails you a code
+(`browser_fill_emailed_code`). It sends the site's form, opens the mail in a second tab, and names
+the code field and the tab of the mail. zptah reads the code from the mail and types it.
+
+- The sender has to be of the same site as the page. zptah takes the sender from the header Gmail
+  shows, never from the text of the mail. A sender of another site is refused, so a site that sends
+  its codes through another company's address is refused too: type that code yourself.
+- zptah asks you with a card when it cannot tell: any mail site other than Gmail, or a header, a
+  time or a relation of two domains it could not read, or text that seems to steer the Mono. You answer it on the computer, every time.
+- The mail has to come after a form the Mono sent on that site, in the last 15 minutes.
+- Never for a payment, on a banking, payment or government site, for a password change, two-step
+  verification or account recovery, or to sign in to a mailbox (Google, Microsoft, Apple, Yahoo and
+  the like). A page that calls itself two-step verification counts, also at sign-in.
+- Marking a site as trusted changes none of this.
+- The code is not in the Mono's tool call, its results or the logs, and no screenshot is taken in
+  that conversation afterwards. The Mono may still have seen the code when it looked for the mail:
+  an inbox shows the first words of each mail.
 
 ## What asks
 
@@ -92,8 +113,8 @@ Mono used, the step fails and the Mono takes a new snapshot. Then it decides:
   Mono asking you directly, saving a flow, taking over your own open tab, and a flow that acts on a
   site you did not trust, whose site has a parameter left out, or with a step zptah cannot read. The
   limit of three clicks in one turn at points zptah cannot see into holds there too.
-- The Mono never types passwords or one-time codes. zptah refuses it, with no approval that
-  overrides it, and on a login page it asks before typing into a field it cannot identify.
+- The Mono never types passwords or one-time codes itself. zptah refuses it, with no approval that
+  overrides it (a value of the zptah Vault, and at Full auto an emailed code, is typed by zptah), and on a login page it asks before typing into a field it cannot identify.
 - Navigation a page starts by itself (a script, a redirect) to a blocked site is caught after the
   call: further browser calls in that tab stop for the turn, a tab the Mono opened is closed
   (your own tab is unbound, never closed) and the audit log records it.

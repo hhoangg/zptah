@@ -112,7 +112,7 @@ impl BrowserLevel {
         match self {
             Self::ReadOnly => "Looks only: opens pages, reads them, takes screenshots, reads the console and scrolls. It cannot click, drag, type or submit, including clicking at a point of the page.",
             Self::Act => "Reads, clicks, types, fills forms on its own, and asks you first only before risky steps such as payments, deletions, sending, posting and account changes. It also clicks and drags at points of the page and clicks elements that have no role; when it cannot tell what is at a point, it asks. It never types passwords or one-time codes, and an upload always asks.",
-            Self::FullAuto => "Does everything Act for me does, and approves risky steps itself: sending, posting, uploading files, downloading, deleting and saving a new flow run without asking you, and so does sending a form again (reloading, or going back or forward onto the page a form answered) unless that page looks like an order, checkout, payment, booking or purchase, a banking or payment site, or an account-security page. An upload still sends only files from the Mono's project or output folder or a path you wrote in the conversation, never dotfiles, credentials or app data, and within the size limit. A saved flow still never keeps uploads, file paths or hidden secrets, and every save is logged. A payment, a card number, a banking or payment site, a change to a password, two-step verification or account recovery, taking over your own open browser tab, replacing a saved flow, sending a form again on an order, checkout, payment, booking, purchase, banking or account-security page, a click or drag at a point where zptah cannot tell what is there (a blind pointer), a browser rule you wrote to be asked, and any step a web page seems to be steering (a suspected prompt injection, or data taken from another site) still ask you, every time, and it still never types passwords or one-time codes. Every step it approves is written to the activity log.",
+            Self::FullAuto => "Does everything Act for me does, and approves risky steps itself: sending, posting, uploading files, downloading, deleting and saving a new flow run without asking you, and so does sending a form again (reloading, or going back or forward onto the page a form answered) unless that page looks like an order, checkout, payment, booking or purchase, a banking or payment site, or an account-security page. An upload still sends only files from the Mono's project or output folder or a path you wrote in the conversation, never dotfiles, credentials or app data, and within the size limit. A saved flow still never keeps uploads, file paths or hidden secrets, and every save is logged. A payment, a card number, a banking or payment site, a change to a password, two-step verification or account recovery, taking over your own open browser tab, replacing a saved flow, sending a form again on an order, checkout, payment, booking, purchase, banking or account-security page, a click or drag at a point where zptah cannot tell what is there (a blind pointer), a browser rule you wrote to be asked, and any step a web page seems to be steering (a suspected prompt injection, or data taken from another site) still ask you, every time, and it still never types passwords. A one-time code a site just emailed you it types by itself, for a sign-up or sign-in: from the mail it opened, into the site that sent it, right after it sent that site's form. It asks you when it cannot confirm the sender (it reads the sender in Gmail only), and never does it for a payment, a banking site, a password change, two-step verification, account recovery or signing in to a mailbox. Every step it approves is written to the activity log.",
         }
     }
 
@@ -183,8 +183,8 @@ impl BrowserLevel {
         if !uploads {
             tools.extend(super::ardia::commands::upload_tools());
         }
+        tools.extend(super::ardia::commands::denied_at(self));
         if self == Self::ReadOnly {
-            tools.extend(super::ardia::commands::denied_at_read_only());
             tools.push(super::defense::DECLARE_TOOL);
         }
         tools
@@ -326,6 +326,9 @@ pub struct Action<'a> {
     /// The action may send the page to an address that could not be read. It is no reason to ask
     /// by itself: a step found risky then counts as one on a sensitive site.
     pub destination_unknown: bool,
+    /// A one-time code from a mail is typed: a browser rule about credential entry applies, though
+    /// the step does not ask by itself.
+    pub emailed_code: bool,
 }
 
 impl<'a> Action<'a> {
@@ -346,6 +349,7 @@ impl<'a> Action<'a> {
             ext: BTreeSet::new(),
             sends_to: Vec::new(),
             destination_unknown: false,
+            emailed_code: false,
         }
     }
 }
@@ -861,13 +865,17 @@ impl TrustState {
         let mut soul: BTreeSet<Category> = BTreeSet::new();
         let mut reason = String::new();
         if tier != Tier::Read {
+            let mut ruled = gate.clone();
+            if a.emailed_code {
+                ruled.insert(Category::CredentialEntry);
+            }
             let facts = ActionFacts {
                 kind,
                 element_text: &element_text,
                 url: on_url,
                 send,
                 post,
-                categories: &gate,
+                categories: &ruled,
             };
             let matched = cfg.rules.matching(&facts);
             if let Some(line) = matched.blocked {
