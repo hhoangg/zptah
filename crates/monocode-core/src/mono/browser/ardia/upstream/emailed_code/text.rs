@@ -229,7 +229,10 @@ const NOT_MINE: &str = r"(?x)
     |\x20(?:didnt|did\x20not)(?:\x20\S+)?\x20(?:request|ask|make|start|initiate|attempt|expect|sign\x20up|try|create\x20(?:an|this|the|your|a\x20new)(?:\x20\S+)?\x20account|create\x20this)\x20
     |\x20khong(?:\x20\S+)?\x20(?:yeu\x20cau|thuc\x20hien)\x20";
 /// What to do then: "change your password", "we recommend turning on two-factor authentication".
-const ADVICE: &str = r"(?:chang(?:e|ing)|reset(?:ting)?|updat(?:e|ing)|secur(?:e|ing)|protect(?:ing)?|review(?:ing)?|check(?:ing)?|enabl(?:e|ing)|turn(?:ing)? on|contact(?:ing)?|visit|go to|sign(?:ing)? out|log(?:ging)? out|recover(?:ing)?|regain(?:ing)?|doi|thay doi|dat lai|bat|lien he|kiem tra|bao ve|khoi phuc) ";
+const ADVICE: &str = r"(?:chang(?:e|ing)|reset(?:ting)?|updat(?:e|ing)|secur(?:e|ing)|protect(?:ing)?|enabl(?:e|ing)|turn(?:ing)? on|recover(?:ing)?|regain(?:ing)?|doi|thay doi|dat lai|bat|bao ve|khoi phuc) ";
+/// The words that may stand before the verb. Only these: "someone may be trying to reset your
+/// password" and "contact us to stop resetting it" say what the mail is about.
+const LEADS_IN: &str = r"(?:(?:and|or|then|so|but|please|you|we|should|must|can|may|might|want|need|to|strongly|highly|recommend|suggest|advise|that|immediately|also|now|first|click|tap|here|the|link|button|below|log|sign|in|into|your|account|safely|ignore|disregard|this|it|email|mail|message|contact|us|support|hay|vui|long|xin|ban|nen|can|nhanh|chong|ngay|lap|tuc|dang|nhap|va|hoac) )*";
 /// What such a clause says when it is no advice but tells what the mail is for.
 const NO_ADVICE: &str = r" (?:password (?:reset|change|recovery)|account recovery|requests? to|requested|(?:ignore|disregard)(?: \S+){1,2} reset|otherwise|if you did|if it was|neu la ban|nguoc lai|yeu cau (?:dat lai|doi|thay doi|khoi phuc|lay lai)) ";
 /// A clause that takes a code to do what it says.
@@ -247,7 +250,7 @@ pub(super) fn without_safety_advice(text: &str, code: &str) -> String {
     static PURPOSE: OnceLock<Regex> = OnceLock::new();
     let not_mine = re(&NOT_ME, NOT_MINE);
     let purpose = re(&PURPOSE, NO_ADVICE);
-    let advice = STARTS.get_or_init(|| pattern(&format!(r"^ (?:\S+ ){{0,8}}?{ADVICE}")));
+    let advice = STARTS.get_or_init(|| pattern(&format!("^ {LEADS_IN}{ADVICE}")));
     // "Change your password if this wasn't you."
     let before = re(
         &BEFORE,
