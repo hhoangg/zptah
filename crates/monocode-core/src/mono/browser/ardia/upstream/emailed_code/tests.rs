@@ -1,3 +1,4 @@
+use super::text::*;
 use super::*;
 
 fn mail(subject: &str, body: &str) -> Mail {
@@ -193,13 +194,13 @@ fn texts_about_a_password_or_recovery_are_told_from_a_sign_up() {
     assert!(!excluded_label("Change email") && !excluded_label("Đổi email"));
     assert!(excluded_label("Change password") && excluded_label("Change email or password"));
     let advice = "Your code is 123456. If this wasn\u{2019}t you, change your password.";
-    assert!(excluded_text(advice) && !excluded_text(&without_safety_advice(advice)));
+    assert!(excluded_text(advice) && !excluded_text(&without_safety_advice(advice, "123456")));
     let change = "If you didn't request to change your password, ignore this mail.";
-    assert!(excluded_text(&without_safety_advice(change)));
+    assert!(excluded_text(&without_safety_advice(change, "123456")));
     let both = "If you didn't request a password reset, change your password.";
-    assert!(excluded_text(&without_safety_advice(both)));
+    assert!(excluded_text(&without_safety_advice(both, "123456")));
     let reset = "If you did not ask to reset your password, ignore this mail.";
-    assert!(excluded_text(&without_safety_advice(reset)));
+    assert!(excluded_text(&without_safety_advice(reset, "123456")));
     assert!(says("A payment of 10 USD", &MONEY_PHRASES));
     assert!(says("Mã giao dịch", &MONEY_PHRASES));
     assert!(!says("Welcome to the shop", &MONEY_PHRASES));
@@ -212,4 +213,312 @@ fn a_code_is_hidden_however_a_page_splits_it() {
         assert!(all.iter().any(|s| s == shown), "{shown}");
     }
     assert_eq!(spellings("1234"), ["1234"]);
+}
+
+#[test]
+fn a_route_that_lets_a_device_or_an_app_in_never_gets_a_code() {
+    for url in [
+        "https://shop.example/login/device",
+        "https://shop.example/device",
+        "https://shop.example/devices/new",
+        "https://shop.example/deviceLogin",
+        "https://shop.example/device_code/confirm",
+        "https://shop.example/activate/tv",
+        "https://shop.example/oauth/authorize?client_id=1",
+        "https://shop.example/oauth2/consent",
+        "https://shop.example/authorize-app",
+        "https://shop.example/connect/app",
+        "https://shop.example/apps/connect",
+        "https://shop.example/link",
+        "https://shop.example/en-us/link",
+        "https://shop.example/tv",
+        "https://shop.example/account/link-account",
+        "https://shop.example/lien-ket-tai-khoan",
+        "https://shop.example/kich-hoat-thiet-bi",
+        "https://shop.example/enter?user_code=1",
+        "https://shop.example/index.php?route=login/device",
+        "https://shop.example/#/login/device",
+        "https://device.shop.example/enter",
+        "https://shop.example/login/%64evice",
+        "https://shop.example/k%C3%ADch-ho%E1%BA%A1t-thi%E1%BA%BFt-b%E1%BB%8B",
+        "https://shop.example/activate/account/device",
+        "https://shop.example/activate/androidtv",
+        "https://shop.example/fr/link",
+        "https://shop.example/tv2",
+        "https://shop.example/tvsignin",
+        "https://shop.example/cli/login",
+        "https://shop.example/auth/cli",
+        "https://shop.example/reset%2Dp%61ssword",
+    ] {
+        assert!(excluded_url(url), "{url}");
+    }
+    for url in [
+        "https://shop.example/account/activate",
+        "https://shop.example/activate/account",
+        "https://shop.example/activate-your-account",
+        "https://shop.example/verify-email",
+        "https://shop.example/magic-link",
+        "https://shop.example/signup?device=phone&device_id=7",
+        "https://shop.example/login?return_to=/login/device",
+        "https://app.shop.example/signup/confirm",
+        "https://shop.example/kich-hoat-tai-khoan",
+    ] {
+        assert!(!excluded_url(url), "{url}");
+    }
+    // A bare `/activate` is a TV's, unless the page says it activates the account.
+    for (url, title, refused) in [
+        ("https://shop.example/activate", "Enter the code", true),
+        ("https://shop.example/vi/activate", "Shop", true),
+        ("https://shop.example/#/activate", "Shop", true),
+        ("https://shop.example/activate/roku", "Shop", true),
+        ("https://shop.example/activate/account", "Shop", false),
+        (
+            "https://shop.example/activate",
+            "Activate your account",
+            false,
+        ),
+        (
+            "https://shop.example/kich-hoat",
+            "K\u{ed}ch ho\u{1ea1}t t\u{e0}i kho\u{1ea3}n",
+            false,
+        ),
+        ("https://shop.example/account/activate", "Shop", false),
+    ] {
+        assert_eq!(activates_device(url, &[title]), refused, "{url} {title}");
+    }
+}
+
+#[test]
+fn texts_that_let_a_device_an_app_or_an_account_in_are_told_from_a_sign_up() {
+    for text in [
+        "Authorize your device",
+        "Connect a device",
+        "Activate your Shop TV",
+        "Pair a new device",
+        "Device activation",
+        "Your device code",
+        "Enter the code displayed on your TV",
+        "New device authorization",
+        "New device code",
+        "Sign in to your TV",
+        "Log in to Acme CLI",
+        "Allow Acme to use your account",
+        "Allow Acme access to your files",
+        "Đăng nhập trên TV",
+        "Cho phép Acme truy cập tài khoản của bạn",
+        "Authorize application",
+        "Connect an app",
+        "Acme CI would like to access your account",
+        "Authorize Acme CI to access your account",
+        "Link your account",
+        "Link your Google account",
+        "Uỷ quyền thiết bị",
+        "Kết nối thiết bị mới",
+        "Kích hoạt thiết bị",
+        "Mã thiết bị của bạn",
+        "Kết nối ứng dụng",
+        "Liên kết tài khoản",
+        "Cấp quyền truy cập",
+    ] {
+        assert!(lets_in(text), "{text}");
+    }
+    assert!(title_lets_in("Authorization request"));
+    assert!(title_lets_in("Authorize Acme") && !lets_in("Authorize Acme"));
+    for text in [
+        "Activate your account",
+        "Verify your email",
+        "Confirm your email address",
+        "Verify your email on this device",
+        "We noticed a sign-in from a new device",
+        "New device sign-in",
+        "Remember this device",
+        "This code will allow you to access your account",
+        "Enter this code to grant access",
+        "Authorization code",
+        "I agree to allow Shop to use my data for marketing",
+        "By signing up you allow us to use your data",
+        "Click the link. Your account will be ready.",
+        "Open the link in the app",
+        "Continue with Google",
+        "Create an account to get started",
+        "Kích hoạt tài khoản của bạn",
+        "Nhấp vào liên kết kích hoạt tài khoản",
+        "Xác minh email của bạn",
+        "Đăng nhập trên thiết bị mới",
+    ] {
+        assert!(!title_lets_in(text), "{text}");
+    }
+}
+
+/// What `move_code` decides about a mail with this body.
+fn mail_refused(body: &str) -> bool {
+    let mail = mail("Your Shop code", body);
+    let (code, around) = code_in(&mail).expect(body);
+    let about = format!("{}\n{around}", mail.subject);
+    excluded_text(&without_safety_advice(&about, &code))
+        || says(&about, &MONEY_PHRASES)
+        || lets_in(&about)
+        || reset_notice(body, &code)
+}
+
+#[test]
+fn a_reset_mail_is_told_wherever_it_says_so() {
+    let far = "Thank you for being with us. ".repeat(20);
+    for body in [
+        "Use code 123456 to reset your password, or contact us if this wasn't you.",
+        "Use code 123456 to reset your password, or contact us if this wasn\u{2019}t you.",
+        "To change your password enter code 123456, if this was not you ignore it.",
+        "If this wasn't you, change your password with code 123456.",
+        "Dùng mã 123456 để đặt lại mật khẩu, hoặc liên hệ chúng tôi nếu không phải bạn.",
+        &format!("We received a request to reset your password. {far}\nYour code is 123456."),
+        &format!("Reset your password\n{far}\nYour code is 123456."),
+        &format!("Your code is 123456.\n{far}\nThis code will reset your Shop password."),
+        &format!("Your code is 123456.\n{far}\nSomebody asked us, on the page of the shop, to reset\nyour password."),
+        &format!("Chúng tôi nhận được yêu cầu đặt lại mật khẩu.\n{far}\nMã của bạn là 123456."),
+        "123456 is your code.\nForgot your password? Enter the code above to choose a new one.",
+        "123456 is your code.\nForgot your password?\nEnter the code above to choose a new one.",
+        "Enter this code to set a new password: 123456",
+        "Use code 123456 to create a new password.",
+        "Dùng mã 123456 để lấy lại mật khẩu.",
+        "Dùng mã 123456 để tạo mật khẩu mới.",
+        "If this wasn't you, reset your password below:\n\n123456\nThis is your code.",
+        "Didn't make this request? Reset your password now.\nYour code: 123456",
+        "If you didn't request this, reset your password. Code: 123456",
+        "Your code is 123456. If this wasn't you, ignore this request to reset your password.",
+        "Your code is 123456. If this wasn't you, leave it, otherwise go on to reset your password.",
+        &format!("Forgot your password?\n{far}\nYour code is 123456."),
+        &format!("A request was received for me@shop.example to reset your password.\n{far}\nYour code is 123456."),
+        "Your code is 123456. If you did not request this password reset, please contact support.",
+        "Your code is 123456. If you didn't request this password change, contact us immediately.",
+        "Your code is 123456. Didn't request this password reset? Contact us.",
+        "Your code is 123456. You did not create a password when you joined, so please reset your password now.",
+        "Your code is 123456. If you didn't request this, contact support to cancel the password reset.",
+        "Your code is 123456. If you didn't request this code, your password change will not be completed.",
+        "Your code is 123456. If you did not create a password when you joined, please reset your password now.",
+        "Your code is 123456. Forgot your password? No worries, just type it on the page.",
+        "Your code is 123456. Forgot your password? It happens. Go back to the page to pick a new one.",
+        "Mã của bạn là 123456. Nếu không phải bạn đặt lại mật khẩu, hãy liên hệ chúng tôi.",
+        &format!("Enter the code below to reset your password and do not share it with anyone.\n{far}\nYour code is 123456."),
+        // Money is no advice either.
+        "Your code is 123456. If you didn't request this, contact us immediately to stop the payment.",
+        "Your code is 123456. If you did not make this request, contact your bank to block the transaction.",
+        "Mã của bạn là 123456. Nếu bạn không yêu cầu, liên hệ ngân hàng để hủy giao dịch.",
+        &format!("Enter this code to authorize your device.\n{far}\nYour code is 123456."),
+    ] {
+        assert!(mail_refused(body), "{body}");
+    }
+}
+
+#[test]
+fn a_sign_up_mail_with_a_standard_footer_is_no_reset_mail() {
+    let far = "Thank you for being with us. ".repeat(20);
+    for footer in [
+        "If this wasn't you, change your password.",
+        "If this wasn\u{2019}t you, please reset your password and turn on two-factor authentication.",
+        "If this wasn't you change your password immediately.",
+        "Change your password if this wasn't you.",
+        "Wasn't you? Change your password.",
+        "If this wasn't you, we strongly recommend changing your password.",
+        "If this wasn't you, you may want to change your password.",
+        "If this wasn't you, click here to reset your password.",
+        "If this wasn't you, log in and change your password.",
+        "Nếu không phải bạn, hãy nhanh chóng đổi mật khẩu.",
+        "This code will allow you to access your account.",
+        "If this wasn't you, please ignore this email or change your password.",
+        "If this wasn't you, you can ignore this email, but we recommend that you change your password.",
+        "If you didn't request this, ignore this email or change your password.",
+        "If this wasn't you, click the link below to reset your password.",
+        "If you didn't request this, change your password.",
+        "If you didn't request this code, you can safely ignore this email.",
+        "If you did not create an account, no further action is required.",
+        "Forgot your password?",
+        "You can change your password at any time in your settings.",
+        "We will never ask you for your password.",
+        "Later you can link your devices and invite friends.",
+        "To reset your password, click here.",
+        "Never share this code, even if someone asks to reset your password.",
+        "Nếu không phải bạn, hãy đổi mật khẩu.",
+        "Nếu bạn không yêu cầu mã này, hãy bỏ qua email này.",
+    ] {
+        for body in [
+            format!("Welcome to Shop.\nActivate your account.\nYour code is 123456.\n{footer}"),
+            format!("Your code is 123456.\n{far}\n{footer}\nHelp | Unsubscribe"),
+        ] {
+            // Far from the code a tip about the password is only that; beside it, it refuses.
+            let tip = ["You can change", "To reset", "Never share", "Later you can"];
+            if tip.iter().any(|t| footer.starts_with(t)) && !body.contains(&far) {
+                continue;
+            }
+            assert!(!mail_refused(&body), "{body}");
+        }
+    }
+}
+
+#[test]
+fn a_short_code_is_hidden_only_where_it_stands_alone() {
+    let hide = |text: &str| scrub_code(text.into(), "1234", false);
+    for text in [
+        "[ref=e1234] price $12345",
+        "- button \"Buy\" [ref=e1234]",
+        "$1234 or $1234.50 or 1234 USD or 1,234 or 1234.5 or VND 1234 or 1234 \u{111}",
+        "https://shop.example/item/1234?page=2",
+        "https://shop.example/a?id=1234&b=1",
+        "/orders/1234",
+        "http://localhost:1234/ and shop.example:1234",
+        "me.1234@shop.example",
+        "555-1234 and SKU-1234 and x1234y and 91234",
+    ] {
+        assert_eq!(hide(text), text);
+    }
+    for (text, want) in [
+        ("1234", "[vault value]"),
+        ("Your code is 1234.", "Your code is [vault value]."),
+        ("[ref=e4]: 1234", "[ref=e4]: [vault value]"),
+        (
+            "Is it 1234? Code:1234",
+            "Is it [vault value]? Code:[vault value]",
+        ),
+        ("{\"v\":\"1234\"}", "{\"v\":\"[vault value]\"}"),
+        ("code\\n1234\\nbye", "code\\n[vault value]\\nbye"),
+        (
+            "/verify/1234 ?code=1234",
+            "/verify/[vault value] ?code=[vault value]",
+        ),
+        ("code_1234", "code_[vault value]"),
+        ("%3Fcode%3D1234", "%3Fcode%3D[vault value]"),
+        ("Code 1234/valid", "Code [vault value]/valid"),
+        ("[1234,5678]", "[[vault value],5678]"),
+        (
+            "m\u{e3} \u{1f511}1234\u{1f511}",
+            "m\u{e3} \u{1f511}[vault value]\u{1f511}",
+        ),
+        ("e1234 1234 1234", "e1234 [vault value] [vault value]"),
+    ] {
+        assert_eq!(hide(text), want);
+    }
+    // The logs show no address with the code either.
+    assert_eq!(
+        scrub_code("https://shop.example/a/1234 ref e1234".into(), "1234", true),
+        "https://shop.example/a/[vault value] ref e1234"
+    );
+    assert_eq!(
+        scrub_code(
+            "https://shop.example/?next=%2Fa%2F1234".into(),
+            "1234",
+            true
+        ),
+        "https://shop.example/?next=%2Fa%2F[vault value]"
+    );
+    // A longer code is hidden everywhere, as before.
+    assert_eq!(
+        scrub_code("x123456y".into(), "123456", false),
+        "x[vault value]y"
+    );
+}
+
+#[test]
+fn a_reminder_at_the_top_of_a_mail_is_no_reset() {
+    assert!(!mail_refused(
+        "Don't forget to verify!\nYour code is 123456."
+    ));
 }

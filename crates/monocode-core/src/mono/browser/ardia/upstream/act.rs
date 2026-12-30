@@ -686,8 +686,9 @@ impl ArdiaUpstream {
             return Err("This tab was stopped for the rest of the turn because it reached a page this Mono may not use. Do not go back to it.".into());
         }
         self.hold(id)?;
-        let read = self.fresh_read(id, &tab, &plan)?;
+        let mut read = self.fresh_read(id, &tab, &plan)?;
         self.popup_blank(id, &tab, &read.url)?;
+        read.around = self.around_form(id, &plan, &read);
         if let Some(emailed) = &plan.emailed {
             self.code_target_allowed(id, emailed, &read)?;
         }
@@ -709,6 +710,11 @@ impl ArdiaUpstream {
                     // The card may have waited minutes: the page can have changed meanwhile.
                     self.hold(id)?;
                     let shown = Some(card.as_str());
+                    // A real card may have waited minutes, so what the page says is read again too:
+                    // before the check below, which stays the last look at the page.
+                    if !card.is_empty() {
+                        self.around_again(id, &plan, &mut read, &judged.ev);
+                    }
                     self.recheck(id, &tab, &plan, &read, &judged, shown, files.as_deref())?;
                     let granted = self
                         .with_trust(id, |state, _| state.commit(&judged.ev, answer))
@@ -1246,8 +1252,6 @@ impl ArdiaUpstream {
         }
         let value_refs: Vec<&str> = values.iter().map(String::as_str).collect();
         let reason = ev.reason.clone();
-        // Read before the popup check below, which has to stay right before the command.
-        let around = self.around_form(id, plan, read);
         // What the act may do outside the tab (a new window, the window's profile).
         let watch = (in_this_tab.is_none()
             && matches!(
@@ -1299,7 +1303,7 @@ impl ArdiaUpstream {
             Ok(data) => data,
             Err(Failure::Refused { .. }) if self.popup_is_gone(id, &read.tab) => {
                 // It may have been sent before the popup closed.
-                self.note_sent_form(id, plan, read, ev, around, true, sent_at);
+                self.note_sent_form(id, plan, read, ev, true, sent_at);
                 let done = format!("- The popup closed while {ran} ran, so it may or may not have been done there. Do not repeat it.\n");
                 return popup_closed(&done).unwrap_or_else(|| Err(LEFT_POPUP.to_owned()));
             }
@@ -1339,7 +1343,7 @@ impl ArdiaUpstream {
                 // The call's time was spent before the command: nothing was sent.
                 let not_started = matches!(other, Failure::BudgetSpent);
                 if !not_started {
-                    self.note_sent_form(id, plan, read, ev, around, true, sent_at);
+                    self.note_sent_form(id, plan, read, ev, true, sent_at);
                 }
                 // A window the act may have opened is closed all the same, also after a Stop
                 // (the cleanup ignores it), and what could not be undone is told.
@@ -1384,7 +1388,7 @@ impl ArdiaUpstream {
         let changes = &data["changes"];
         // Before anything below can return: the form was sent, whatever page follows.
         let writes = fresh::writes_of(changes);
-        self.note_sent_form(id, plan, read, ev, around, !writes.is_empty(), sent_at);
+        self.note_sent_form(id, plan, read, ev, !writes.is_empty(), sent_at);
         let effects = watch
             .map(|mut watch| {
                 // A click that changed nothing here may have opened a window that is still on

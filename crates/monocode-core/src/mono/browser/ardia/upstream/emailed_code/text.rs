@@ -1,0 +1,550 @@
+//! What a page, a route or a mail says, for `browser_fill_emailed_code`: whether it lets a device,
+//! an app or another account in, whether a mail is a reset notice, and how a code is hidden.
+//!
+//! Words are compared folded (lowercase, no diacritics, no apostrophes) and clause by clause, so
+//! "Click the link. Your account is ready" is not "link your account".
+use super::{re, SECURITY_PHRASES};
+use crate::mono::browser::risk::normalize::normalize;
+use regex::Regex;
+use std::sync::OnceLock;
+
+/// The clauses of a text: between punctuation and line ends, each as `" word word "`.
+fn clauses(text: &str) -> Vec<String> {
+    text.lines()
+        .flat_map(|line| normalize(line).segments)
+        .map(|words| {
+            let words: Vec<&str> = words.iter().map(|w| w.plain.as_str()).collect();
+            format!(" {} ", words.join(" ").to_lowercase())
+        })
+        .collect()
+}
+
+// ---- letting a device, an app or another account in ----
+
+/// A device let into an account: whoever made the code gets the account, so the code is not only
+/// the business of the site that sent it.
+const DEVICE: &str = r"(?x)
+    \x20(?:authori[sz](?:e|ing)|activat(?:e|ing)|connect(?:ing)?|link(?:ing)?|pair(?:ing)?|register(?:ing)?|approv(?:e|ing)|add(?:ing)?|verify(?:ing)?|confirm(?:ing)?)
+      (?:\x20(?:a|an|the|this|that|your|my|new|another|other|smart))*(?:\x20\S+)?\x20(?:devices?|tvs?|terminals?|cli)\x20
+    |\x20(?:shown|displayed|appears|appearing|see)\x20on\x20(?:your|another|the\x20other)(?:\x20\S+)?\x20(?:devices?|tvs?|terminals?|screen|app)\x20
+    |\x20(?:uy\x20quyen|cap\x20quyen|cho\x20phep|kich\x20hoat|lien\x20ket|ket\x20noi|ghep\x20noi|ghep\x20doi|xac\x20thuc|xac\x20minh|dang\x20ky|them)
+      (?:\x20(?:cac|mot|nhung|them|voi|cho|toi|den))*\x20(?:thiet\x20bi|tivi|tv)\x20
+    |\x20ma\x20(?:kich\x20hoat\x20|xac\x20thuc\x20|xac\x20minh\x20)?thiet\x20bi\x20";
+/// "Device login", "device code"; not "new device sign-in", which a sign-in alert says.
+const DEVICE_NAMED: &str = r" devices? (?:authori[sz]ation|activation|login|log in|sign in|signin|codes?|pairing|linking|verification|registration|flow) ";
+const NEW_DEVICE_SIGN_IN: &str =
+    r" (?:new|unknown|unrecogni[sz]ed|different|another) devices? (?:login|log in|sign in|signin) ";
+/// "Sign in to your TV", "log in to Acme CLI".
+const SIGN_IN_THERE: &str = r" (?:sign in|log in|login|connect|dang nhap) (?:to|on|tren|vao)(?: \S+){0,3} (?:tvs?|tivi|terminals?|cli) ";
+
+/// The same anywhere in a mail: fewer words, since a welcome mail says "connect your devices" too.
+const BODY_DEVICE: &str = r" (?:(?:authori[sz](?:e|ing)|activat(?:e|ing)|pair(?:ing)?|approv(?:e|ing))(?: (?:a|an|the|this|that|your|my|new|another|other))*(?: \S+)? (?:devices?|tvs?|terminals?|cli)|devices? (?:authori[sz]ation|activation|codes?|pairing|linking)|(?:uy quyen|cap quyen|kich hoat|lien ket|ghep noi|ghep doi)(?: (?:cac|mot|nhung|voi|cho))* (?:thiet bi|tivi|tv)|ma (?:kich hoat )?thiet bi) ";
+
+/// "This code allows you to access your account": the user themselves.
+const YOURSELF: &str = r" (?:(?:allows?|lets?|allowing|letting) (?:you|us)|cho phep ban) ";
+
+/// An app, or another account, let into an account.
+const APP: &str = r"(?x)
+    \x20(?:authori[sz](?:e|ing)|activat(?:e|ing)|connect(?:ing)?|link(?:ing)?|approv(?:e|ing))
+      (?:\x20(?:a|an|the|this|that|your|my|new|another|other))*(?:\x20\S+)?\x20(?:apps?|applications?|integrations?|clients?)\x20
+    |\x20(?:connect(?:ing)?|link(?:ing)?)(?:\x20(?:a|an|the|this|that|your|my|new|another|other))*(?:\x20\S+)?\x20accounts?\x20
+    |\x20authori[sz]ed\x20(?:oauth\x20)?(?:apps?|applications?)\x20
+    |\x20(?:oauth|third\x20party)\x20(?:apps?|applications?|access|authori[sz]ation|consent)\x20
+    |\x20(?:wants?|would\x20like|is\x20requesting|requests|is\x20asking)(?:\x20for)?\x20(?:to\x20access|access\x20to|permission)\x20
+    |\x20(?:wants|would\x20like)\x20to\x20connect\x20to\x20
+    |\x20(?:allow|allowing|approve|authori[sz]e)(?:\x20\S+){0,3}\x20access\x20
+    |\x20grant(?:ing)?(?:\x20\S+){1,3}\x20access\x20|\x20grant(?:ing)?\x20access\x20to\x20
+    |\x20(?:allow|authori[sz]e|let)(?:\x20\S+){1,3}\x20to\x20(?:use|manage|view|read|control)(?:\x20\S+){0,3}\x20(?:accounts?)\x20
+    |\x20cho\x20phep(?:\x20\S+){1,3}\x20truy\x20cap\x20
+    |\x20(?:uy\x20quyen|cap\x20quyen|cho\x20phep|kich\x20hoat|lien\x20ket|ket\x20noi)(?:\x20(?:cac|mot|nhung|them|voi|cho|toi|den))*\x20ung\x20dung\x20
+    |\x20(?:lien\x20ket|ket\x20noi)(?:\x20(?:cac|mot|nhung|them|voi|cho|toi|den))*\x20tai\x20khoan\x20
+    |\x20cap\x20quyen(?:\x20\S+){0,2}\x20truy\x20cap\x20";
+
+fn lets_device_in(clause: &str) -> bool {
+    static DEVICES: OnceLock<Regex> = OnceLock::new();
+    static NAMED: OnceLock<Regex> = OnceLock::new();
+    static NEW: OnceLock<Regex> = OnceLock::new();
+    static THERE: OnceLock<Regex> = OnceLock::new();
+    let alert = re(&NEW, NEW_DEVICE_SIGN_IN);
+    re(&DEVICES, DEVICE).is_match(clause)
+        || re(&THERE, SIGN_IN_THERE).is_match(clause)
+        || re(&NAMED, DEVICE_NAMED).is_match(&alert.replace_all(clause, " "))
+}
+
+/// Whether a text is about authorizing, activating or connecting a device or an app, or linking
+/// an account. "Activate your account" and "a new device signed in" are not.
+pub(super) fn lets_in(text: &str) -> bool {
+    static APPS: OnceLock<Regex> = OnceLock::new();
+    static SELF: OnceLock<Regex> = OnceLock::new();
+    clauses(text).iter().any(|c| {
+        lets_device_in(c) || re(&APPS, APP).is_match(&re(&SELF, YOURSELF).replace_all(c, " "))
+    })
+}
+
+/// [`lets_in`] for a title, a heading or a button, where "Authorize Acme" says it all.
+pub(super) fn title_lets_in(text: &str) -> bool {
+    const STARTS: [&str; 6] = [
+        " authorize ",
+        " authorise ",
+        " authorization ",
+        " authorisation ",
+        " uy quyen ",
+        " cap quyen ",
+    ];
+    lets_in(text)
+        || clauses(text)
+            .iter()
+            // The label of a code field.
+            .filter(|c| !c.starts_with(" authorization code "))
+            .any(|c| STARTS.iter().any(|s| c.starts_with(s)))
+}
+
+/// Whether a page says it activates the account (or the email address) of a sign-up.
+fn activates_account(text: &str) -> bool {
+    static ACTIVATES: OnceLock<Regex> = OnceLock::new();
+    let re = re(
+        &ACTIVATES,
+        r" (?:activat(?:e|ing)|kich hoat)(?: \S+){0,2} (?:account|email|profile|membership|tai khoan) | (?:account|email) activation ",
+    );
+    clauses(text).iter().any(|c| re.is_match(c))
+}
+
+/// A path as a person reads it: `/login/%64evice` is `/login/device`.
+pub(super) fn decoded(path: &str) -> String {
+    let plain = path.replace(['&', '=', '+', ';'], " ");
+    url::form_urlencoded::parse(format!("p={plain}").as_bytes())
+        .next()
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or(plain)
+}
+
+/// The words of a route: `/login/deviceCode` is `" login device code "`.
+fn route_words(path: &str) -> String {
+    let path = decoded(path);
+    let mut spaced = String::with_capacity(path.len() + 8);
+    let mut lower = false;
+    for c in path.chars() {
+        if c.is_uppercase() && lower {
+            spaced.push(' ');
+        }
+        lower = c.is_lowercase() || c.is_ascii_digit();
+        // A letter's own marks (a decomposed `\u{ed}`) stay with it.
+        let part = c.is_alphanumeric() || unicode_normalization::char::is_combining_mark(c);
+        spaced.push(if part { c } else { ' ' });
+    }
+    super::folded(&spaced)
+}
+
+/// A route without its language (`/en-us/link`, `/fr/link`).
+fn without_language(words: &str) -> String {
+    static LANGUAGE: OnceLock<Regex> = OnceLock::new();
+    re(&LANGUAGE, r"^ (?:[a-z]{2} [a-z]{2}|[a-z]{2}) (\S)")
+        .replace(words, " $1")
+        .into_owned()
+}
+
+/// Whether a route is one where a device or an app is authorized, or an account is linked.
+fn route_lets_in(path: &str) -> bool {
+    static ROUTES: OnceLock<Regex> = OnceLock::new();
+    static WHOLE: OnceLock<Regex> = OnceLock::new();
+    let words = route_words(path);
+    re(
+        &ROUTES,
+        r"(?x)
+        \x20(?:devices?\S*|authori[sz]e|authori[sz]ation|user\x20?code|pairing|thiet\x20bi|uy\x20quyen|cap\x20quyen)\x20
+        |\x20oauth2?(?:\x20\S+)*\x20(?:auth|allow|approve|grant|consent)\x20
+        |\x20(?:link|connect|pair)(?:\x20(?:a|an|the|your|new))?\x20(?:accounts?|apps?|tvs?|clients?)\x20
+        |\x20activate(?:\x20(?:a|an|the|your|new))?\x20(?:apps?|\S*tvs?|clients?)\x20
+        |\x20(?:accounts?|apps?|integrations?)\x20(?:link|linking|connect)\x20
+        |\x20cli\x20(?:login|auth|signin|sign\x20in|link)\x20|\x20(?:login|auth|signin|sign\x20in)\x20cli\x20
+        |\x20(?:lien\x20ket|ket\x20noi)\x20(?:tai\x20khoan|ung\x20dung)\x20",
+    )
+    .is_match(&words)
+        || re(
+            &WHOLE,
+            r"^ (?:link|connect|pair|cli|(?:my|android|smart)?tv(?:\d*|signin|login|activate|link)) $",
+        )
+        .is_match(&without_language(&words))
+}
+
+/// [`route_lets_in`] for an address: its path, a route kept in the query (`?route=login/device`)
+/// and the code of a device request (`?user_code=`).
+pub(super) fn address_lets_in(url: &url::Url, kept: &[(String, String)]) -> bool {
+    const ROUTE_KEYS: [&str; 7] = ["route", "page", "view", "action", "step", "flow", "r"];
+    const HOSTS: [&str; 4] = ["device", "devices", "activate", "pair"];
+    let host = url.host_str().unwrap_or("").to_lowercase();
+    host.split_once('.')
+        .is_some_and(|(name, rest)| HOSTS.contains(&name) && rest.contains('.'))
+        || route_lets_in(url.path())
+        || kept.iter().any(|(key, value)| {
+            let key = key.to_lowercase();
+            matches!(key.as_str(), "user_code" | "usercode" | "device_code")
+                || (value.contains('/') || ROUTE_KEYS.contains(&key.as_str()))
+                    && route_lets_in(value)
+        })
+}
+
+/// Whether the page is `/activate` or under it (`/activate/roku`): where a TV or a device is let
+/// in, unless the address or the page (`texts`) says that it activates the account.
+pub(super) fn activates_device(url: &str, texts: &[&str]) -> bool {
+    static ROUTE: OnceLock<Regex> = OnceLock::new();
+    static OWN: OnceLock<Regex> = OnceLock::new();
+    let bare = |path: &str| {
+        let words = without_language(&route_words(path));
+        re(&ROUTE, r"^ (?:activate|kich hoat) ").is_match(&words)
+            && !re(
+                &OWN,
+                r" (?:accounts?|email|e mail|users?|profile|membership|tai khoan) ",
+            )
+            .is_match(&words)
+    };
+    url::Url::parse(url)
+        .is_ok_and(|u| bare(u.path()) || u.fragment().is_some_and(|f| f.contains('/') && bare(f)))
+        && !texts.iter().any(|t| activates_account(t))
+}
+
+// ---- reset notices and safety advice ----
+
+/// The sentences of a text. A dot inside an address ends none.
+fn sentences(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let last = chars.peek().is_none_or(|(_, next)| next.is_whitespace());
+        if c == '\n' || matches!(c, '.' | '!' | '?') && last {
+            out.push(&text[from..at + c.len_utf8()]);
+            from = at + c.len_utf8();
+        }
+    }
+    if from < text.len() {
+        out.push(&text[from..]);
+    }
+    out
+}
+
+/// "If this wasn't you", "if you didn't request this".
+const NOT_MINE: &str = r"(?x)
+    \x20(?:wasnt|was\x20not|isnt|is\x20not)\x20you\x20|\x20khong\x20phai(?:\x20la)?\x20ban\x20
+    |\x20(?:didnt|did\x20not)(?:\x20\S+)?\x20(?:request|ask|make|start|initiate|attempt|expect|sign\x20up|try|create\x20(?:an|this|the|your|a\x20new)(?:\x20\S+)?\x20account|create\x20this)\x20
+    |\x20khong(?:\x20\S+)?\x20(?:yeu\x20cau|thuc\x20hien)\x20";
+/// What to do then: "change your password", "we recommend turning on two-factor authentication".
+const ADVICE: &str = r"(?:chang(?:e|ing)|reset(?:ting)?|updat(?:e|ing)|secur(?:e|ing)|protect(?:ing)?|review(?:ing)?|check(?:ing)?|enabl(?:e|ing)|turn(?:ing)? on|contact(?:ing)?|visit|go to|sign(?:ing)? out|log(?:ging)? out|recover(?:ing)?|regain(?:ing)?|doi|thay doi|dat lai|bat|lien he|kiem tra|bao ve|khoi phuc) ";
+/// What such a clause says when it is no advice but tells what the mail is for.
+const NO_ADVICE: &str = r" (?:password (?:reset|change|recovery)|account recovery|requests? to|requested|(?:ignore|disregard)(?: \S+){1,2} reset|otherwise|if you did|if it was|neu la ban|nguoc lai|yeu cau (?:dat lai|doi|thay doi|khoi phuc|lay lai)) ";
+/// A clause that takes a code to do what it says.
+const TAKES_CODE: &str = r" (?:use|using|with|enter|entering|type|nhap|dung|su dung|voi)(?: \S+){0,4} (?:codes?|passcode|otp|pin|ma|\S*\d{3,}\S*) ";
+
+/// A mail without its "if this wasn't you, change your password" advice. Only the advice goes:
+/// what the rest of the sentence says ("use this code to reset your password, or ...") stays, and
+/// so does a sentence that has the code, or is followed by it.
+pub(super) fn without_safety_advice(text: &str, code: &str) -> String {
+    static NOT_ME: OnceLock<Regex> = OnceLock::new();
+    static STARTS: OnceLock<Regex> = OnceLock::new();
+    static BEFORE: OnceLock<Regex> = OnceLock::new();
+    static AFTER: OnceLock<Regex> = OnceLock::new();
+    static TAKES: OnceLock<Regex> = OnceLock::new();
+    static PURPOSE: OnceLock<Regex> = OnceLock::new();
+    let not_mine = re(&NOT_ME, NOT_MINE);
+    let purpose = re(&PURPOSE, NO_ADVICE);
+    let advice = STARTS.get_or_init(|| pattern(&format!(r"^ (?:\S+ ){{0,8}}?{ADVICE}")));
+    // "Change your password if this wasn't you."
+    let before = re(
+        &BEFORE,
+        r"^ (?:(?:and|or|please|hay|vui long) )*(?:(?:change|reset|update) your(?: \S+)? password|(?:doi|thay doi|dat lai) mat khau)(?: (?:now|immediately|right away|at once|ngay))? (if|neu) ",
+    );
+    // The same with no comma: "if this wasn't you change your password".
+    let after = AFTER.get_or_init(|| {
+        pattern(&format!(
+            r"( (?:wasnt|was not|isnt|is not) you| khong phai(?: la)? ban (?:hay|vui long|xin)| (?:request|make) (?:this|it)(?: (?:code|email|mail|message|request))?) (?:(?:please|then|you should|immediately) )*{ADVICE}.*$"
+        ))
+    });
+    let takes = re(&TAKES, TAKES_CODE);
+    let has_code = |s: &str| -> bool {
+        let s: String = s.chars().filter(|c| !matches!(c, ' ' | '-')).collect();
+        !code.is_empty() && s.contains(code)
+    };
+    let all = sentences(text);
+    let mut out = String::with_capacity(text.len());
+    // "Wasn't you? Change your password."
+    let mut asked = false;
+    for (n, sentence) in all.iter().enumerate() {
+        let parts = clauses(sentence);
+        if parts.is_empty() {
+            out.push_str(sentence);
+            continue;
+        }
+        let question = sentence.trim_end().ends_with('?');
+        // "You did not create a password" is a statement, not a condition.
+        let at = parts.iter().position(|c| {
+            not_mine.is_match(c) && (question || c.contains(" if ") || c.contains(" neu "))
+        });
+        let from = if asked { Some(0) } else { at.map(|i| i + 1) };
+        let Some(from) = from else {
+            out.push_str(sentence);
+            continue;
+        };
+        asked = question && at == Some(parts.len() - 1);
+        let next = all[n + 1..].iter().find(|s| !clauses(s).is_empty());
+        let keeps = sentence.trim_end().ends_with(':')
+            || has_code(sentence)
+            || next.is_some_and(|s| has_code(s))
+            || parts.iter().any(|c| takes.is_match(c))
+            || parts[from..].iter().any(|c| purpose.is_match(c));
+        if keeps {
+            out.push_str(sentence);
+            continue;
+        }
+        for (i, clause) in parts.iter().enumerate() {
+            if i >= from && advice.is_match(clause) {
+                continue;
+            }
+            let mut kept = clause.clone();
+            if Some(i) == at {
+                kept = before.replace(&kept, " $1 ").into_owned();
+                // Not when it says what the mail is for.
+                if let Some(m) = not_mine.find(&kept) {
+                    let tail = format!(" {}", &kept[m.end()..]);
+                    if !purpose.is_match(&tail) {
+                        kept = after.replace(&kept, "$1 ").into_owned();
+                    }
+                }
+            }
+            out.push_str(kept.trim());
+            out.push_str(", ");
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn pattern(text: &str) -> Regex {
+    Regex::new(text).expect("a fixed pattern")
+}
+
+/// The text after a code without a bare "Forgot your password?", a link of a standard footer: only
+/// when nothing but other short footer lines follow it.
+pub(super) fn without_forgot_link(text: &str) -> String {
+    static LINK: OnceLock<Regex> = OnceLock::new();
+    static GOES_ON: OnceLock<Regex> = OnceLock::new();
+    static FOOTER: OnceLock<Regex> = OnceLock::new();
+    let link = re(
+        &LINK,
+        r"^ (?:forgot|forgotten|quen)(?: \S+){0,2} (?:password|mat khau) $",
+    );
+    let goes_on = re(
+        &GOES_ON,
+        r" (?:codes?|it|one|enter|type|pick|using|choose|set|create|above|ma|nhap|dung|su dung) ",
+    );
+    let footer = re(
+        &FOOTER,
+        r" (?:unsubscribe|privacy|terms|copyright|all rights reserved|huy dang ky) ",
+    );
+    let all = sentences(text);
+    let mut out = String::with_capacity(text.len());
+    for (n, sentence) in all.iter().enumerate() {
+        let bare = matches!(clauses(sentence).as_slice(), [one] if link.is_match(one));
+        let ends = all[n + 1..].concat().lines().map(super::folded).all(|l| {
+            !goes_on.is_match(&l) && (l.split_whitespace().count() <= 5 || footer.is_match(&l))
+        });
+        if !(bare && ends) {
+            out.push_str(sentence);
+        }
+    }
+    out
+}
+
+/// A plain-text mail breaks its lines at a fixed width: a long line goes on in the next one.
+fn unwrapped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let line = line.trim();
+        out.push_str(line);
+        let ends = line.is_empty() || line.ends_with(['.', '!', '?', ':', ';']);
+        out.push(if !ends && line.chars().count() >= 50 {
+            ' '
+        } else {
+            '\n'
+        });
+    }
+    out
+}
+
+const RESETS: &str = r" (?:(?:reset|resets|resetting|recover|recovering|restore|restoring)(?: \S+){0,3} (?:password|passcode|passphrase)s?|(?:recover|recovering|restore|regain|unlock)(?: \S+){0,3} accounts?|(?:set|setting|create|creating|choose|choosing|pick)(?: \S+){0,2} new (?:password|passcode|passphrase)|password (?:reset|recovery)|account recovery|(?:dat lai|khoi phuc|lay lai|cap lai)(?: \S+){0,2} mat khau|tao(?: \S+)? mat khau moi|khoi phuc(?: \S+){0,2} tai khoan) ";
+const CHANGES: &str = r" (?:(?:change|changing)(?: \S+){0,3} (?:password|passcode|passphrase)s?|password change|(?:doi|thay doi)(?: \S+){0,2} mat khau) ";
+const ASKED_FOR: &str = r" (?:requests?|requested|asked|codes?|otp|passcode|yeu cau|ma) ";
+const TOLD_HOW: &str = r" (?:received?|link|below|button|enter|follow|steps|instructions|nhan duoc|lien ket|nhap|su dung|nhan vao) ";
+const NEVER_SHARE: &str =
+    r" (?:(?:never|not|dont) (?:share|give|tell|forward|send)|khong chia se) ";
+const FORGETS: &str = r" (?:forget|forgot|forgotten|quen) ";
+
+/// Whether the body of a mail says somewhere that it is there to reset a password, recover an
+/// account or let a device in. The footer of an ordinary mail names a password too ("Forgot your
+/// password?", "change your password at any time"), so naming it is not enough: the sentence has
+/// to say it was asked for, or how it is done, or be the headline.
+pub(super) fn reset_notice(body: &str, code: &str) -> bool {
+    static RESET: OnceLock<Regex> = OnceLock::new();
+    static CHANGE: OnceLock<Regex> = OnceLock::new();
+    static ASKED: OnceLock<Regex> = OnceLock::new();
+    static HOW: OnceLock<Regex> = OnceLock::new();
+    static FORGET: OnceLock<Regex> = OnceLock::new();
+    static DEVICE_CELL: OnceLock<Regex> = OnceLock::new();
+    static SHARES: OnceLock<Regex> = OnceLock::new();
+    let whole = unwrapped(body);
+    let body = without_safety_advice(&whole, code);
+    // One of the first lines, and nothing else on it: "Reset your password".
+    let headline = body
+        .lines()
+        .map(super::folded)
+        .filter(|l| !l.trim().is_empty())
+        .take(3)
+        .enumerate()
+        .filter(|(_, l)| l.split_whitespace().count() <= 5)
+        .any(|(n, l)| {
+            re(&RESET, RESETS).is_match(&l)
+                || re(&CHANGE, CHANGES)
+                    .find(&l)
+                    .is_some_and(|m| m.start() == 0)
+                || n == 0
+                    && re(&FORGET, FORGETS).is_match(&l)
+                    && (l.contains(" password") || l.contains(" mat khau"))
+                || SECURITY_PHRASES
+                    .iter()
+                    .any(|p| l.contains(&format!(" {p} ")))
+        });
+    if headline
+        || clauses(&whole)
+            .iter()
+            .any(|c| re(&DEVICE_CELL, BODY_DEVICE).is_match(c))
+    {
+        return true;
+    }
+    let says_so = sentences(&body).into_iter().any(|sentence| {
+        let s = super::folded(sentence);
+        // "Never share this code, even if someone asks you to reset your password."
+        let named = re(&RESET, RESETS)
+            .find(&s)
+            .or_else(|| re(&CHANGE, CHANGES).find(&s));
+        let shares = re(&SHARES, NEVER_SHARE).find(&s);
+        if matches!((shares, named), (Some(a), Some(b)) if a.start() < b.start()) {
+            return false;
+        }
+        let resets = re(&RESET, RESETS).is_match(&s);
+        if !resets && !re(&CHANGE, CHANGES).is_match(&s) {
+            return false;
+        }
+        re(&ASKED, ASKED_FOR).is_match(&s)
+            || resets && re(&HOW, TOLD_HOW).is_match(&s) && !re(&FORGET, FORGETS).is_match(&s)
+    });
+    says_so
+}
+
+// ---- hiding a code ----
+
+/// Codes shorter than this are also parts of refs, prices and addresses.
+const SHORT: usize = 6;
+const HIDDEN: &str = "[vault value]";
+
+/// Hides a code in a text. A short one only where it stands by itself: not inside a longer word or
+/// number (`e1234`, `12345`, `1234.50`), not as a price, and not in an address, unless the word
+/// before it names it (`?code=1234`, `/verify/1234`). With `addresses` (the logs) it is hidden in
+/// an address too.
+pub(in crate::mono::browser::ardia::upstream) fn scrub_code(
+    text: String,
+    code: &str,
+    addresses: bool,
+) -> String {
+    if code.chars().count() >= SHORT || code.is_empty() {
+        return crate::mono::vault::scrub(text, code);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for (at, _) in text.match_indices(code) {
+        let (before, after) = (&text[..at], &text[at + code.len()..]);
+        if at >= done && stands_alone(before, after, addresses) {
+            out.push_str(&text[done..at]);
+            out.push_str(HIDDEN);
+            done = at + code.len();
+        }
+    }
+    out.push_str(&text[done..]);
+    out
+}
+
+fn stands_alone(before: &str, after: &str, addresses: bool) -> bool {
+    static NAMED: OnceLock<Regex> = OnceLock::new();
+    static ESCAPE: OnceLock<Regex> = OnceLock::new();
+    static MONEY_BEFORE: OnceLock<Regex> = OnceLock::new();
+    static MONEY_AFTER: OnceLock<Regex> = OnceLock::new();
+    static PORT: OnceLock<Regex> = OnceLock::new();
+    static ENCODED: OnceLock<Regex> = OnceLock::new();
+    // Only the end of what stands before is looked at.
+    let mut from = before.len().saturating_sub(300);
+    while !before.is_char_boundary(from) {
+        from += 1;
+    }
+    let before = &before[from..];
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let (last, next) = (before.chars().next_back(), after.chars().next());
+    // `\n1234` in JSON: the letter belongs to the escape.
+    let escape = re(&ESCAPE, r"\\(?:[nrtbf]|u[0-9a-fA-F]{4})$").is_match(before);
+    if word(next) {
+        return false;
+    }
+    if re(
+        &NAMED,
+        r"(?i)(?:code|otp|pin|token|verify|verification|confirm|mã|xac-?nhan)(?:[=/:_-]|%(?:3d|2f|3a))$",
+    )
+    .is_match(before)
+    {
+        return true;
+    }
+    // `%2F1234`: the letter belongs to an encoded slash.
+    let encoded = re(&ENCODED, r"%[0-9a-fA-F]{2}$").is_match(before);
+    if word(last) && !escape && !encoded {
+        return false;
+    }
+    // A part of a longer number: 1,234 or 1234.50 or 555-1234.
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    let run = after
+        .chars()
+        .skip(1)
+        .take_while(char::is_ascii_digit)
+        .count();
+    if last.is_some_and(|c| ".-/:".contains(c)) && digit(before.chars().rev().nth(1))
+        || next.is_some_and(|c| ".-/:".contains(c)) && run > 0
+        // `1234,50`, not the list `1234,5678`.
+        || next == Some(',') && (1..=2).contains(&run)
+    {
+        return addresses && last == Some('/');
+    }
+    if re(
+        &MONEY_BEFORE,
+        r"(?i)(?:[$€£¥₫]|\b(?:USD|EUR|GBP|VND))[ \u{a0}]?$",
+    )
+    .is_match(before)
+        || re(
+            &MONEY_AFTER,
+            r"(?i)^[ \u{a0}]?(?:[$€£¥₫%]|(?:USD|EUR|GBP|VND|đ|đồng)\b)",
+        )
+        .is_match(after)
+    {
+        return false;
+    }
+    if addresses {
+        return true;
+    }
+    // The run of characters it is in: an address has a slash, an at sign or a port.
+    let ends = |c: char| c.is_whitespace() || "\"'`()[]{}<>|\\".contains(c);
+    let head = before.rsplit(ends).next().unwrap_or("");
+    let tail = after.split(ends).next().unwrap_or("");
+    let port = re(&PORT, r"(?i)(?:localhost|[\w-]+\.[\w.-]+):$").is_match(head);
+    // `order-1234` is one word.
+    let joined = |c: Option<char>, then: Option<char>| c == Some('-') && word(then);
+    !(port
+        || head.contains(['/', '@', '?', '%'])
+        || tail.starts_with('@')
+        || !head.is_empty() && tail.starts_with('/')
+        || joined(last, before.chars().rev().nth(1))
+        || joined(next, after.chars().nth(1)))
+}

@@ -81,7 +81,12 @@ the code and types it on the path of a vault value: stdin, scrubbed from every l
 
 - **Refused**: no form sent by the Mono on this site in the last 15 minutes; a mail older than that form; a sender of
   another site; a page that is not https, or is a banking, payment, government, checkout, password, two-step
-  verification or recovery page, or the sign-in of a mailbox; a mail about one of those; a field that is not a one-time
+  verification or recovery page, a page that lets a device, an app or another account in (`/login/device`, "Authorize
+  your device", "Link your account", also in Vietnamese), or the sign-in of a mailbox; a mail about one of those, where a
+  reset notice counts anywhere in the body and "if this wasn't you, change your password" or "Forgot your password?" in
+  a footer does not; "Activate your account" and "Verify your email" are ordinary sign-ups, while a "Device verification" page at a
+  sign-in is refused like the other device pages, and so is `/activate/...` when neither the address nor the page says
+  that it activates the account; a field that is not a one-time
   code field, or is inside a frame; a mail with no code or more than one. The page checks run on the fresh read and again after a card.
 - **Asks** (credential entry: at every level, never granted, answered on the computer only): a mail site other than
   Gmail, or a sender or time zptah could not read; a page and a sender that only share a name above them (they may be
@@ -94,8 +99,12 @@ the code and types it on the path of a vault value: stdin, scrubbed from every l
   is given.
 - **Log**: `browser.emailedCode` (class Browser) with the site and the sender's domain, done or refused, never the code.
 - **Known limits**: the Mono may see the code in the inbox list or by reading the mail itself, so it can be in its
-  transcript. A code split over several one-character fields is not supported. A From address can be forged; that only
-  puts the forger's own code on the real site. Gmail's page structure and message id are not a documented interface: when
+  transcript. A code split over several one-character fields is not supported. A From address can be forged, and a site
+  that mails comments or invitations sends a stranger's text from its real address: that puts the stranger's code on the
+  real site. A device or app authorization code would give them the user's account, so such pages are refused; they are
+  told by their address and words, and one that says neither is not recognised. A code shorter than 6 characters is
+  hidden in later results only where it stands alone, not in a ref, a price or an address, unless the word before it
+  names it (`?code=1234`); the logs hide it in addresses too. Gmail's page structure and message id are not a documented interface: when
   they change, zptah asks or refuses.
 
 ## What else holds

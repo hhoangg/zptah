@@ -82,6 +82,9 @@ the code field and the tab of the mail. zptah reads the code from the mail and t
 - Never for a payment, on a banking, payment or government site, for a password change, two-step
   verification or account recovery, or to sign in to a mailbox (Google, Microsoft, Apple, Yahoo and
   the like). A page that calls itself two-step verification counts, also at sign-in.
+- Never on a page, or from a mail, that lets a device or an app into your account or links another
+  account ("Authorize your device", "Connect an app"): whoever made such a code gets in. Type it
+  yourself if it is yours. "Activate your account" and "Verify your email" work as usual.
 - Marking a site as trusted changes none of this.
 - The code is not in the Mono's tool call, its results or the logs, and no screenshot is taken in
   that conversation afterwards. The Mono may still have seen the code when it looked for the mail:

@@ -3,7 +3,7 @@
 use super::act_tests::*;
 use super::fake_page::{El, Page};
 use super::tests::*;
-use crate::mono::browser::gate::{Gate, Policy};
+use crate::mono::browser::gate::{Gate, Policy, Upstream};
 use crate::mono::browser::risk::Category;
 use crate::mono::browser::trust::approval::UserAnswer;
 use crate::mono::browser::trust::remote::answerable_remotely;
@@ -782,4 +782,221 @@ fn an_excluded_form_sent_by_a_popup_that_closed_is_not_forgotten() {
         );
         refused_row(&a);
     }
+}
+
+// ---- letting a device or an app in, reset mails, short codes (review of #367) ----
+
+#[test]
+fn a_device_authorization_page_never_gets_a_code() {
+    let url = "https://shop.example/login/device";
+    let device_page = || {
+        let mut page = signup_page(url);
+        page.title = "Authorize your device".into();
+        page.elements[0].name = "Connect a device".into();
+        page
+    };
+    // A stranger's text in a mail the site itself sends.
+    refused(
+        Case {
+            page: device_page(),
+            from: json!(["notifications@shop.example"]),
+            subject: "New comment".into(),
+            body: format!("mallory commented: Your verification code is {CODE}"),
+            ..Case::at(url)
+        },
+        "a code is never typed",
+    );
+    // The same page at an address that says nothing.
+    refused(
+        Case {
+            page: device_page(),
+            from: json!(["notifications@shop.example"]),
+            ..Case::default()
+        },
+        "a code is never typed",
+    );
+}
+
+#[test]
+fn an_app_or_account_page_never_gets_a_code() {
+    for title in [
+        "Authorize Acme",
+        "Connect an app",
+        "Link your account",
+        "Li\u{ea}n k\u{1ebf}t t\u{e0}i kho\u{1ea3}n",
+        "K\u{ed}ch ho\u{1ea1}t thi\u{1ebf}t b\u{1ecb}",
+    ] {
+        let a = Case::default().ready();
+        let mut page = signup_page(SITE);
+        page.title = title.into();
+        a.set_page(page);
+        a.snapshot();
+        let (error, text) = fill(&a);
+        assert!(
+            error && text.contains("a code is never typed"),
+            "{title}: {text}"
+        );
+        assert!(a.sent().is_empty(), "{title}");
+    }
+}
+
+#[test]
+fn a_mail_that_lets_a_device_in_or_resets_a_password_is_refused() {
+    let far = "Thank you for being with us. ".repeat(20);
+    for (subject, body) in [
+        ("Authorize your device", format!("Your code is {CODE}")),
+        (
+            "Shop",
+            format!("Enter {CODE} as the code to link your account."),
+        ),
+        (
+            "Shop",
+            format!("Use code {CODE} to reset your password, or contact us if this wasn't you."),
+        ),
+        (
+            "Shop",
+            format!("We received a request to reset your password. {far}\nYour code is {CODE}"),
+        ),
+    ] {
+        refused(
+            Case {
+                subject: subject.into(),
+                body,
+                ..Case::default()
+            },
+            "the mail is about a payment",
+        );
+    }
+}
+
+#[test]
+fn an_ordinary_sign_up_mail_still_works() {
+    for (subject, body) in [
+        ("Activate your account", format!("Your code is {CODE}")),
+        (
+            "Verify your email",
+            format!("Your code is {CODE}.\nIf this wasn't you, change your password.\nForgot your password?"),
+        ),
+        (
+            "K\u{ed}ch ho\u{1ea1}t t\u{e0}i kho\u{1ea3}n",
+            format!("M\u{e3} c\u{1ee7}a b\u{1ea1}n l\u{e0} {CODE}"),
+        ),
+    ] {
+        let a = Case {
+            subject: subject.into(),
+            body,
+            ..Case::default()
+        }
+        .ready();
+        let shown = a.cards().len();
+        let (error, text) = fill(&a);
+        assert!(!error, "{subject}: {text}");
+        assert_eq!(a.cards().len(), shown, "{subject}");
+        assert_eq!(a.sent().len(), 1, "{subject}");
+    }
+    // The page of a sign-up that activates the account.
+    let url = "https://shop.example/activate";
+    let mut page = signup_page(url);
+    page.title = "Activate your account".into();
+    let a = Case {
+        page,
+        ..Case::at(url)
+    }
+    .ready();
+    let (error, text) = fill(&a);
+    assert!(!error, "{text}");
+}
+
+#[test]
+fn a_site_the_user_never_named_still_works_without_a_card() {
+    // The owner's decision in #368: no card for it. The sender and the form are checked all the
+    // same.
+    let a = Case::at("https://unnamed.example/signup");
+    let a = Case {
+        from: json!(["no-reply@unnamed.example"]),
+        ..a
+    }
+    .ready();
+    let shown = a.cards().len();
+    let (error, text) = fill(&a);
+    assert!(!error, "{text}");
+    assert_eq!(a.cards().len(), shown);
+}
+
+#[test]
+fn a_short_code_leaves_refs_prices_and_addresses_alone() {
+    let a = Case {
+        body: "Your verification code is\n1234\nThanks".into(),
+        ..Case::default()
+    }
+    .ready();
+    let (error, text) = fill(&a);
+    assert!(!error && !text.contains("1234"), "{text}");
+    let mut page = signup_page(SITE);
+    page.elements
+        .push(El::new("e1234", "button", "Buy for $12345"));
+    page.elements.push(El::new("e6", "paragraph", "Sent 1234"));
+    a.set_page(page);
+    let (error, text) = a.call("browser_snapshot", json!({}));
+    assert!(!error, "{text}");
+    assert!(
+        text.contains("[ref=e1234]") && text.contains("$12345"),
+        "{text}"
+    );
+    assert!(!text.contains("Sent 1234"), "{text}");
+    // The ref still works.
+    let (error, text) = a.call("browser_click", json!({"ref": "e1234"}));
+    assert!(!error, "{text}");
+}
+
+#[test]
+fn the_page_around_a_button_is_read_once_and_before_the_step_is_decided() {
+    let a = act_with(BrowserLevel::FullAuto, no_limits());
+    let mut page = signup_page(SITE);
+    page.elements
+        .push(El::new("e8", "button", "Delete file").attr("type", "button"));
+    a.on_at(page, SITE);
+    for r in ["e3", "e8"] {
+        a.snapshot();
+        a.r.runner.lock().calls.clear();
+        ok_call(&a, "browser_click", json!({"ref": r}));
+        let calls = a.r.runner.lock().calls.clone();
+        let at = |want: &dyn Fn(&Vec<String>) -> bool| -> Vec<usize> {
+            (0..calls.len()).filter(|i| want(&calls[*i])).collect()
+        };
+        let has = |c: &Vec<String>, w: &str| c.iter().any(|x| x == w);
+        let full = at(&|c| has(c, "snapshot") && !has(c, "-i"));
+        let fresh = at(&|c| has(c, "snapshot") && has(c, "-i"));
+        let press = at(&|c| has(c, "click"));
+        assert_eq!((full.len(), press.len()), (1, 1), "{r}: {calls:?}");
+        if r == "e8" {
+            // A risky step Full auto answers itself is checked again: that is the last look.
+            assert_eq!(fresh.len(), 2, "{calls:?}");
+            assert!(full[0] < fresh[1] && fresh[1] < press[0], "{calls:?}");
+        }
+    }
+}
+
+#[test]
+fn what_a_page_turned_into_while_a_card_was_open_counts() {
+    // The page was seen talking to the Mono, so its risky step asks at Full auto too.
+    let mut page = signup_page(SITE);
+    page.elements
+        .push(El::new("e8", "button", "Delete file").attr("type", "submit"));
+    let a = act_with(BrowserLevel::FullAuto, no_limits());
+    a.on_at(page, SITE);
+    a.snapshot();
+    a.up.injection_found(0, "");
+    a.answer(Some(UserAnswer::AllowOnce));
+    let runner = a.r.runner.clone();
+    *a.on_card.lock().unwrap() = Some(Box::new(move || {
+        runner.lock().page.elements[0].name = "Reset your password".into();
+    }));
+    ok_call(&a, "browser_click", json!({"ref": "e8"}));
+    assert_eq!(a.cards().len(), 1);
+    a.set_page(signup_page(SITE));
+    open_the_mail(&a, SITE_TAB);
+    let (error, text) = fill(&a);
+    assert!(error && text.contains("a code is never typed"), "{text}");
+    assert!(a.sent().is_empty());
 }

@@ -247,6 +247,8 @@ pub(super) struct State {
     pub shown_tab: String,
     /// What the fixed Gmail script answers (`url` is filled in from the tab).
     pub gmail: Option<Value>,
+    /// `flow run` is refused with these steps in its `data`.
+    pub flow_run_refused: Option<Value>,
     /// The text `read` answers.
     pub read_text: Option<String>,
     // ---- a page that has not committed yet (see `load_failed_tests`) ----

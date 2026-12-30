@@ -41,6 +41,10 @@ pub(super) struct Read {
     /// text) would press, by cleaned label: asked for when a label is a bare word (Continue, OK,
     /// Confirm, Xác nhận ...) that takes its meaning from its surroundings.
     pub submit_ctx: HashMap<String, PageContext>,
+    /// At Full auto, what the page says around a button that may send a form
+    /// ([`ArdiaUpstream::around_form`]). It decides nothing about this step: it is remembered with
+    /// the form.
+    pub around: Option<PageContext>,
     /// The `snapshot -i` was scoped to an open dialog.
     pub modal: bool,
     /// For a key with no ref: what has the focus (`None`: not asked).
