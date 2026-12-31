@@ -57,10 +57,16 @@ pub trait Driver {
     fn show(&self, url: &str) -> Result<(), String>;
     /// The interactive snapshot's refs: `{eN: {role, name}}`.
     fn refs(&self) -> Result<Value, String>;
+    /// The address the sender's tab is on now.
+    fn url(&self) -> Result<String, String>;
     fn type_text(&self, target: &str, text: &str) -> Result<(), String>;
     fn press(&self, target: &str, key: &str) -> Result<(), String>;
     fn click(&self, target: &str) -> Result<(), String>;
     fn pause(&self, how_long: Duration);
+    /// How long the composer may take to appear.
+    fn composer_wait(&self) -> Duration {
+        COMPOSER_WAIT
+    }
     /// How long keys may still be typed.
     fn left(&self) -> Duration {
         Duration::MAX
@@ -77,30 +83,33 @@ pub fn client_url(team_id: &str, channel: &str, thread_ts: Option<&str>) -> Stri
     }
 }
 
-/// The message composer among the snapshot's refs: the textbox Slack names "Message …" (or
-/// "Reply …" in a thread pane).
+/// The message composer among the snapshot's refs: the textbox Slack names "Reply …" in a thread
+/// pane, "Message …" in a channel. Only the kind asked for: the channel box is on the page next to
+/// an open thread (and can render first), and a reply box of an earlier thread can still be open
+/// next to the channel.
 pub fn find_composer(refs: &Value, thread: bool) -> Option<String> {
-    let mut best: Option<(u8, String)> = None;
-    for (id, item) in refs.as_object()? {
-        if item["role"].as_str() != Some("textbox") {
-            continue;
-        }
-        let name = item["name"].as_str().unwrap_or("").to_ascii_lowercase();
-        let rank = match (
-            thread,
-            name.starts_with("reply"),
-            name.starts_with("message"),
-        ) {
-            (true, true, _) => 2,
-            (false, _, true) => 2,
-            (_, _, true) | (_, true, _) => 1,
-            _ => continue,
-        };
-        if best.as_ref().is_none_or(|(r, _)| rank > *r) {
-            best = Some((rank, id.clone()));
-        }
-    }
-    best.map(|(_, id)| id)
+    let want = if thread { "reply" } else { "message" };
+    refs.as_object()?
+        .iter()
+        .find(|(_, item)| {
+            item["role"].as_str() == Some("textbox")
+                && item["name"]
+                    .as_str()
+                    .is_some_and(|name| name.to_ascii_lowercase().starts_with(want))
+        })
+        .map(|(id, _)| id.clone())
+}
+
+/// Whether the page at `current` is the thread of the client address `wanted`. Only the
+/// `/thread/…` end is compared: it names the channel and the thread.
+fn shows_thread(current: &str, wanted: &str) -> bool {
+    let tail = wanted.find("/thread/").map_or(wanted, |at| &wanted[at..]);
+    current
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('/')
+        .ends_with(tail)
 }
 
 /// The suggestion in Slack's mention list that is Dot: an option whose name holds `handle` as a
@@ -219,14 +228,22 @@ pub fn type_message_tracked(
     driver.show(url)?;
     let started = Instant::now();
     let composer = loop {
-        if let Some(found) = find_composer(&driver.refs()?, thread) {
+        let found = find_composer(&driver.refs()?, thread);
+        // The tab is reused: a reply box counts only while the page is on the asked thread.
+        let elsewhere = thread && found.is_some() && !shows_thread(&driver.url()?, url);
+        if let Some(found) = found.filter(|_| !elsewhere) {
             break found;
         }
         if driver.left() < TYPING_MIN {
             return Err(NO_TIME.into());
         }
-        if started.elapsed() >= COMPOSER_WAIT {
-            return Err("The Slack message box did not appear. Sign in to Slack (app.slack.com) in Ardia and try again.".into());
+        if started.elapsed() >= driver.composer_wait() {
+            return Err(match (thread, elsewhere) {
+                (_, true) => "Slack did not show the asked thread, so nothing was typed.",
+                (true, false) => "The thread's reply box did not appear in Slack, so nothing was typed. Sign in to Slack (app.slack.com) in Ardia and try again.",
+                (false, false) => "The Slack message box did not appear. Sign in to Slack (app.slack.com) in Ardia and try again.",
+            }
+            .into());
         }
         driver.pause(Duration::from_secs(1));
     };
@@ -516,6 +533,12 @@ impl Driver for Ardia {
             .map_err(|f| failure("read the Slack page", f))
     }
 
+    fn url(&self) -> Result<String, String> {
+        self.browse(&["get", "url"], &[])
+            .map(|data| data["url"].as_str().unwrap_or_default().to_owned())
+            .map_err(|f| failure("read the Slack page's address", f))
+    }
+
     fn type_text(&self, target: &str, text: &str) -> Result<(), String> {
         self.browse(&["type"], &[target, text])
             .map(drop)
@@ -601,6 +624,10 @@ mod tests {
     struct Fake {
         steps: RefCell<Vec<String>>,
         refs: Vec<Value>,
+        /// The address the tab is stuck on; `None`: the one last shown.
+        stuck_on: Option<String>,
+        /// The wait for the composer is over after the first look.
+        no_wait: bool,
         down: bool,
     }
 
@@ -625,6 +652,15 @@ mod tests {
                 .cloned()
                 .unwrap_or_default())
         }
+        fn url(&self) -> Result<String, String> {
+            Ok(self.stuck_on.clone().unwrap_or_else(|| {
+                self.steps
+                    .borrow()
+                    .iter()
+                    .find_map(|s| s.strip_prefix("show ").map(str::to_owned))
+                    .unwrap_or_default()
+            }))
+        }
         fn type_text(&self, target: &str, text: &str) -> Result<(), String> {
             self.steps
                 .borrow_mut()
@@ -642,6 +678,13 @@ mod tests {
             Ok(())
         }
         fn pause(&self, _: Duration) {}
+        fn composer_wait(&self) -> Duration {
+            if self.no_wait {
+                Duration::ZERO
+            } else {
+                COMPOSER_WAIT
+            }
+        }
     }
 
     fn composer() -> Value {
@@ -831,10 +874,105 @@ mod tests {
         });
         assert_eq!(find_composer(&refs, true).as_deref(), Some("e9"));
         assert_eq!(find_composer(&refs, false).as_deref(), Some("e2"));
+        assert_eq!(find_composer(&channel_box(), true), None);
+        let reply_only = json!({"e9": {"role": "textbox", "name": "Reply…"}});
+        assert_eq!(find_composer(&reply_only, false), None);
         assert_eq!(
             find_composer(&json!({"e3": {"role": "textbox", "name": "Search"}}), false),
             None
         );
+    }
+
+    fn channel_box() -> Value {
+        json!({"e7": {"role": "textbox", "name": "Message all-zptah-dot"}})
+    }
+
+    /// The thread pane next to its channel.
+    fn both_boxes() -> Value {
+        json!({
+            "e7": {"role": "textbox", "name": "Message all-zptah-dot"},
+            "e9": {"role": "textbox", "name": "Reply…"}
+        })
+    }
+
+    #[test]
+    fn a_thread_reply_waits_for_the_reply_box_when_the_channel_box_renders_first() {
+        let url = client_url("T1", "C1", Some("1.000002"));
+        let fake = Fake {
+            refs: vec![channel_box(), channel_box(), both_boxes()],
+            ..Fake::default()
+        };
+        type_message(&fake, &url, true, "dot", "again").unwrap();
+        assert_eq!(
+            fake.steps.into_inner(),
+            vec![
+                format!("show {url}"),
+                "refs".into(),
+                "refs".into(),
+                "refs".into(),
+                "type @e9 again".into(),
+                "press @e9 Enter".into(),
+            ]
+        );
+    }
+
+    #[test]
+    fn without_a_reply_box_nothing_is_typed() {
+        let url = client_url("T1", "C1", Some("1.000002"));
+        let fake = Fake {
+            refs: vec![channel_box()],
+            no_wait: true,
+            ..Fake::default()
+        };
+        let mut typing = false;
+        let err = type_message_tracked(&fake, &url, true, "dot", "again", &mut typing).unwrap_err();
+        assert!(err.contains("reply box did not appear"), "{err}");
+        assert!(!typing);
+        assert!(!fake
+            .steps
+            .into_inner()
+            .iter()
+            .any(|s| s.starts_with("type") || s.starts_with("press")));
+    }
+
+    #[test]
+    fn a_reply_box_of_another_thread_is_not_typed_in() {
+        let url = client_url("T1", "C1", Some("1.000002"));
+        let fake = Fake {
+            refs: vec![both_boxes()],
+            stuck_on: Some(client_url("T1", "C1", Some("1.000001"))),
+            no_wait: true,
+            ..Fake::default()
+        };
+        let mut typing = false;
+        let err = type_message_tracked(&fake, &url, true, "dot", "again", &mut typing).unwrap_err();
+        assert!(err.contains("did not show the asked thread"), "{err}");
+        assert!(!typing);
+        assert!(!fake
+            .steps
+            .into_inner()
+            .iter()
+            .any(|s| s.starts_with("type") || s.starts_with("press")));
+        // The thread is named by the end of the address, whatever surrounds it.
+        assert!(shows_thread(&format!("{url}/?cdn_fallback=1"), &url));
+        assert!(shows_thread(
+            "https://app.slack.com/client/E9/C1/thread/C1-1.000002",
+            &url
+        ));
+        assert!(!shows_thread(&client_url("T1", "C1", None), &url));
+    }
+
+    #[test]
+    fn a_new_message_goes_to_the_channel_box_past_an_old_thread_pane() {
+        let reply_only = json!({"e9": {"role": "textbox", "name": "Reply…"}});
+        let fake = Fake {
+            refs: vec![reply_only, both_boxes()],
+            ..Fake::default()
+        };
+        type_message(&fake, "u", false, "dot", "do X").unwrap();
+        let steps = fake.steps.into_inner();
+        assert!(!steps.iter().any(|s| s.contains("e9")), "{steps:?}");
+        assert_eq!(steps.last().map(String::as_str), Some("press @e7 Enter"));
     }
 
     #[test]

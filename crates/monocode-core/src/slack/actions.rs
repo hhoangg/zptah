@@ -310,12 +310,7 @@ fn send_to_dot(
             let follow_up = thread_ts.is_some();
             let thread = thread_ts.unwrap_or_else(|| ts.clone());
             register(ctx, owner, &channel, &ts, &thread, None, None)?;
-            let mut answer = json!({"channel": channel, "ts": ts, "threadTs": thread, "via": "browser", "mentioned": mentioned});
-            // A follow-up in Dot's thread is typed without a mention (Dot answers it anyway).
-            if !mentioned && !follow_up {
-                answer["note"] = json!("Slack did not turn the handle into a mention, so Dot may not answer. Check the message in Slack.");
-            }
-            return Ok(answer);
+            return Ok(browser_answer(&channel, &ts, &thread, mentioned, follow_up));
         }
         Ok(Typed::MaybeSent(error)) => {
             return Err(format!("Typing the message in Slack failed part way ({}), so it may have been sent or left as a draft. Look in Slack before sending again; it was not posted by the bot.", super::redact(&error)));
@@ -343,6 +338,26 @@ fn send_to_dot(
         "browserError": super::redact(&browser_error),
         "note": "Sent by the bot with the [Mono] prefix because the browser send failed. Dot ignores bot posts except in its recurring task (every 30 minutes), so expect the reply within about 35 minutes; it arrives as a [Slack] turn.",
     }))
+}
+
+/// The answer for a message typed as the owner. A follow-up in Dot's thread is typed without a
+/// mention (Dot answers it anyway), so its note says that `mentioned: false` is no fault.
+fn browser_answer(
+    channel: &str,
+    ts: &str,
+    thread: &str,
+    mentioned: bool,
+    follow_up: bool,
+) -> Value {
+    let mut answer = json!({"channel": channel, "ts": ts, "threadTs": thread, "via": "browser", "mentioned": mentioned});
+    if !mentioned {
+        answer["note"] = json!(if follow_up {
+            "mentioned: false is expected for a reply in Dot's thread: it is typed without a mention and Dot answers it anyway."
+        } else {
+            "Slack did not turn the handle into a mention, so Dot may not answer. Check the message in Slack."
+        });
+    }
+    answer
 }
 
 /// What the bot posts for Dot when the browser send failed. Dot's recurring task answers posts that
@@ -732,6 +747,19 @@ mod tests {
             super::super::api::request_timeout().as_secs(),
             SLACK_REQUEST_SECS
         );
+    }
+
+    #[test]
+    fn a_thread_reply_without_a_mention_is_said_to_be_expected() {
+        let note = |mentioned, follow_up| {
+            browser_answer("C1", "2.0", "1.0", mentioned, follow_up)["note"]
+                .as_str()
+                .map(str::to_owned)
+        };
+        assert!(note(false, true).unwrap().contains("is expected"));
+        assert!(note(false, false).unwrap().contains("may not answer"));
+        assert_eq!(note(true, false), None);
+        assert_eq!(note(true, true), None);
     }
 
     #[test]

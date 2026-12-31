@@ -176,6 +176,9 @@ impl Driver for Timed {
     fn refs(&self) -> Result<Value, String> {
         Ok(json!({"e7": {"role": "textbox", "name": "Reply…"}}))
     }
+    fn url(&self) -> Result<String, String> {
+        Ok(URL.into())
+    }
     fn type_text(&self, _: &str, _: &str) -> Result<(), String> {
         Ok(())
     }
