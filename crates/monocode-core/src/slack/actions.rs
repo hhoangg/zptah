@@ -484,14 +484,8 @@ fn by_browser(
     let call = controller.begin_call(browser_send::TURN);
     let mut typing = false;
     browser_send::expect_own(channel, thread_ts, &owner_id, body);
-    let typed = browser_send::type_message_tracked(
-        &driver,
-        &url,
-        thread_ts.is_some(),
-        &handle,
-        body,
-        &mut typing,
-    );
+    let typed =
+        browser_send::type_message_tracked(&driver, &url, thread_ts, &handle, body, &mut typing);
     drop(call);
     controller.turn_ended(browser_send::TURN);
     // The tab's idle time counts from the end of the send.
