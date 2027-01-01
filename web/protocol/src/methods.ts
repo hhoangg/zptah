@@ -1115,6 +1115,8 @@ export const METHODS = {
    * when the server does not hold it yet, and answers with the object name and the key. The device downloads
    * `GET /api/transfers/:desktopId/:object?device=ID` and decrypts in the browser. `asset` asks for an image an html or
    * markdown file lists in `assets`; an html file is answered as its sanitized document, as for `chat.mentionedFile`.
+   * A video or sound file is `kind: "binary"` with its own `mime` (video/mp4, video/quicktime, video/webm, audio/mpeg,
+   * audio/mp4, audio/aac, audio/wav, audio/ogg, audio/flac); an older desktop answers `application/octet-stream`.
    * `conversationId` is only needed for a relative `path`.
    */
   "file.prepare": method({
