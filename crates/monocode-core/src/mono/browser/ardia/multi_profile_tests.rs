@@ -295,3 +295,30 @@ fn an_approval_given_after_the_profile_was_taken_away_does_nothing() {
     assert!(error, "{text}");
     assert!(a.sent().is_empty(), "{:?}", a.sent());
 }
+
+#[test]
+fn a_session_that_moves_to_another_profiles_tab_returns_nothing_and_says_so_in_the_log() {
+    let a = both();
+    opened(&a, NEWS, None);
+    opened(&a, SHOP, Some("Main"));
+    // The session is on the Main tab; the load leaves it on the Secondary one.
+    a.r.runner.lock().strays_to = Some("tab-fake-1".into());
+    let (error, text) = a.call(
+        "browser_navigate",
+        json!({"url": "https://private.example/"}),
+    );
+    assert!(
+        error && text.contains("not on this conversation's tab"),
+        "{text}"
+    );
+    assert!(!text.contains("private.example"), "{text}");
+    let tool: String = rusqlite::Connection::open(&a.db)
+        .unwrap()
+        .query_row(
+            "SELECT tool FROM mono_browser_audit ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(tool, "wrong_tab");
+}

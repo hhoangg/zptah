@@ -780,6 +780,7 @@ impl ArdiaUpstream {
         self.not_stopped(id)?;
         self.ready(id)?;
         let tab = self.bound_tab(id)?;
+        self.ensure_on(id, &tab)?;
         if mail_tab == tab {
             return Err(no("`mail_tab` is the current tab. Select the tab with the code field first (browser_tabs select, then a new browser_snapshot), and name the tab of the open mail in `mail_tab`"));
         }
@@ -820,7 +821,14 @@ impl ArdiaUpstream {
 
         // The mail is read in its own tab; the page's tab is the current one again after it,
         // whatever happened there.
-        let read = self.open_mail(id, mail_tab, &host);
+        let read = self.open_mail(id, mail_tab, &host).and_then(|read| {
+            // A code read in another tab than the named one could be another account's.
+            match self.on_tab(id, mail_tab) {
+                Ok(true) => Ok(read),
+                Ok(false) => Err(self.left_tab(id, "while the mail was read")),
+                Err(failure) => Err(self.fail(id, failure)),
+            }
+        });
         if let Err(why) = self.bind(id, &tab) {
             // The popup with the field closed while the mail was read: back to its opener, so
             // that no later step meant for the popup runs in the tab of the mail.

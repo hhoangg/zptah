@@ -24,7 +24,6 @@ const TABS_OPEN: &str = include_str!("fixtures/tabs_open.json");
 const TABS_CLOSE: &str = include_str!("fixtures/tabs_close.json");
 const BIND: &str = include_str!("fixtures/browse_tab_bind.json");
 const ASLEEP: &str = include_str!("fixtures/browse_tab_asleep.json");
-const OPEN: &str = include_str!("fixtures/browse_open.json");
 const SNAPSHOT: &str = include_str!("fixtures/browse_snapshot.json");
 const READ: &str = include_str!("fixtures/browse_read.json");
 const TAB_LIST: &str = include_str!("fixtures/browse_tab_list.json");
@@ -70,6 +69,18 @@ pub(super) struct State {
     pub bind_timeouts: usize,
     /// `tabs close` does not answer in time.
     pub close_times_out: bool,
+    /// The tab the browse session is on.
+    pub session_tab: Option<String>,
+    /// A snapshot leaves the session on this tab.
+    pub moves_on_snapshot: Option<String>,
+    /// After a page load the session is on this tab instead (Ardia moved it).
+    pub strays_to: Option<String>,
+    /// `Page.navigate` answers this `errorText`, and the page stays as it was.
+    pub load_error: Option<String>,
+    /// A click leaves the session on this tab.
+    pub moves_on_click: Option<String>,
+    /// `tab list` marks no tab `active`: the session's page is one Ardia leaves out.
+    pub unlisted: bool,
     /// `tabs close` refuses and the tab stays.
     pub close_refused: bool,
     /// How many binds answer that the page has not attached yet.
@@ -286,6 +297,33 @@ pub(super) enum CreateFails {
 pub(super) const USER_TARGET: &str = "TARGETUSER1";
 /// The `targetId` the bind reply gives the bound tab (the recorded one).
 pub(super) const BOUND_TARGET: &str = "E953865F9A012080E108AF815EA0A329";
+
+impl State {
+    /// `active` is the tab the session is on, listed also when Ardia would otherwise leave it out.
+    fn mark_session_tab(&self, reply: &mut Value) {
+        let Some(on) = self.session_tab.clone() else {
+            return;
+        };
+        let exists = self.tabs.contains(&on)
+            || self.popups.iter().any(|(t, _)| *t == on)
+            || self.user_tab.as_ref().is_some_and(|(t, ..)| *t == on)
+            || on == "tab-user-own";
+        let tabs = reply["data"]["tabs"].as_array_mut().unwrap();
+        let mut found = false;
+        for tab in tabs.iter_mut() {
+            let is_it =
+                exists && (tab["appTabId"] == on.as_str() || tab["targetId"] == on.as_str());
+            tab["active"] = json!(is_it);
+            if is_it {
+                tab["openedBySession"] = json!(false);
+                found = true;
+            }
+        }
+        if exists && !found {
+            tabs.push(json!({"tabId": "t-on", "appTabId": on, "targetId": on, "title": "Tab", "url": self.url, "type": "page", "active": true, "openedBySession": false}));
+        }
+    }
+}
 
 pub(super) struct FakeRunner {
     pub state: Mutex<State>,
@@ -587,7 +625,8 @@ impl Runner for FakeRunner {
                 ok(reply.to_string())
             }
             "browse" => {
-                if st.gone_on_next_browse {
+                // Ardia goes away during a command, not during the check before it.
+                if st.gone_on_next_browse && !args.iter().any(|a| a == "list") {
                     st.gone_on_next_browse = false;
                     if !st.daemon_only {
                         st.up = false;
@@ -626,10 +665,50 @@ impl Runner for FakeRunner {
                         stderr: String::new(),
                     });
                 }
+                // `cdp --target T -- Page.navigate {url}` loads the page in the named tab.
+                if cmd.first() == Some(&"cdp") && values.first() == Some(&"Page.navigate") {
+                    assert_eq!(cmd[1], "--target", "{args:?}");
+                    let params: Value = serde_json::from_str(values[1]).unwrap();
+                    let url = params["url"].as_str().unwrap();
+                    let landed = st.redirects.get(url).cloned().unwrap_or(url.to_owned());
+                    if st.load_error.is_none() {
+                        st.url = landed;
+                    }
+                    if let Some(first) = st.open_url.clone() {
+                        st.get_urls.push_front(first);
+                    }
+                    if let Some(stray) = st.strays_to.take() {
+                        st.session_tab = Some(stray);
+                    }
+                    let mut result = json!({"frameId": "frame-1", "loaderId": "loader-1"});
+                    if let Some(why) = st.load_error.clone() {
+                        result["errorText"] = json!(why);
+                    }
+                    return browse_ok(json!({ "result": result }));
+                }
+                if cmd.first() == Some(&"wait") {
+                    return browse_ok(json!({"waited": "load"}));
+                }
+                assert_ne!(
+                    cmd.first(),
+                    Some(&"open"),
+                    "`browse open` is never sent: {args:?}"
+                );
+                if cmd.first() == Some(&"click") {
+                    if let Some(other) = st.moves_on_click.take() {
+                        st.session_tab = Some(other);
+                    }
+                }
+                if cmd.first() == Some(&"snapshot") {
+                    if let Some(other) = st.moves_on_snapshot.take() {
+                        st.session_tab = Some(other);
+                    }
+                }
                 if let Some(reply) = st.page_reply(&cmd, &values) {
                     return reply;
                 }
                 match cmd.as_slice() {
+                    ["get", "title"] => browse_ok(json!({"title": "Example Domain"})),
                     ["tab", "list"] => {
                         if st.tab_list_fails {
                             return Ok(Output {
@@ -640,7 +719,7 @@ impl Runner for FakeRunner {
                         }
                         // The recorded list: the first entry is the tab the session is bound to.
                         let mut reply = json_of(TAB_LIST);
-                        if let Some(id) = st.tabs.last() {
+                        if let Some(id) = st.session_tab.as_ref().or(st.tabs.last()) {
                             reply["data"]["tabs"][0]["appTabId"] = json!(id);
                         }
                         if let Some(url) = &st.listed_url {
@@ -660,9 +739,16 @@ impl Runner for FakeRunner {
                         for n in 0..st.nameless_popups {
                             reply["data"]["tabs"].as_array_mut().unwrap().push(json!({"tabId": format!("t-nameless-{n}"), "appTabId": null, "label": null, "title": "Popup", "url": "https://nameless.example/", "type": "page", "active": false, "openedBySession": false, "openedBy": null, "usedBy": []}));
                         }
+                        st.mark_session_tab(&mut reply);
+                        if st.unlisted {
+                            for tab in reply["data"]["tabs"].as_array_mut().unwrap() {
+                                tab["active"] = json!(false);
+                            }
+                        }
                         ok(reply.to_string())
                     }
                     ["tab", id] => {
+                        st.session_tab = Some(id.to_string());
                         st.leave_popup();
                         if let Some(reply) = st.bind_popup(id) {
                             return reply;
@@ -689,6 +775,7 @@ impl Runner for FakeRunner {
                         }
                         if st.wrong_binds > 0 {
                             st.wrong_binds -= 1;
+                            st.session_tab = Some("tab-user-own".into());
                             let mut reply = json_of(BIND);
                             reply["data"]["appTabId"] = json!("tab-user-own");
                             return ok(reply.to_string());
@@ -745,14 +832,6 @@ impl Runner for FakeRunner {
                             Some(url) => url,
                             None => json!(st.url),
                         };
-                        ok(reply.to_string())
-                    }
-                    ["open"] => {
-                        let url = values[0];
-                        let landed = st.redirects.get(url).cloned().unwrap_or(url.to_owned());
-                        st.url = landed.clone();
-                        let mut reply = json_of(OPEN);
-                        reply["data"]["url"] = st.open_url.clone().unwrap_or(json!(landed));
                         ok(reply.to_string())
                     }
                     ["snapshot", ..] => {
@@ -1571,7 +1650,7 @@ fn open_makes_a_tab_in_the_profile_holds_it_and_binds_it() {
     );
     assert_eq!(
         r.runner
-            .count("browse --session zptah-mono-1-0 --json open"),
+            .count("browse --session zptah-mono-1-0 --json cdp --target"),
         0
     );
     assert_no_cards(&up);
@@ -1591,7 +1670,7 @@ fn navigate_without_a_tab_opens_one_in_the_profile_instead_of_sending_open() {
     assert!(!error);
     assert_eq!(r.runner.count("tabs open"), 1);
     assert_eq!(
-        r.runner.count("zptah-mono-1-0 --json open"),
+        r.runner.count("zptah-mono-1-0 --json cdp --target"),
         0,
         "no browse open without a bound tab"
     );
@@ -1602,7 +1681,11 @@ fn navigate_without_a_tab_opens_one_in_the_profile_instead_of_sending_open() {
     );
     assert!(!error && text.contains("example.com/b"), "{text}");
     assert_eq!(r.runner.count("tabs open"), 1);
-    assert_eq!(r.runner.count("open -- https://example.com/b"), 1);
+    assert_eq!(
+        r.runner
+            .count(r#"Page.navigate {"url":"https://example.com/b"#),
+        1
+    );
     assert_no_cards(&up);
 }
 
@@ -3087,6 +3170,112 @@ fn a_page_that_has_not_attached_yet_is_bound_again_on_the_same_tab() {
     assert!(r.runner.lock().tabs.is_empty());
 }
 
+/// The page loads and page commands sent so far (not the binds and lists).
+fn page_loads(r: &Rig) -> Vec<String> {
+    r.runner
+        .calls()
+        .into_iter()
+        .filter(|c| c.contains("Page.navigate"))
+        .collect()
+}
+
+fn two_tabs(r: &Rig) -> std::sync::Arc<ArdiaUpstream> {
+    let up = upstream(r, no_limits(), None);
+    for url in ["https://example.com/a", "https://example.com/b"] {
+        let (error, text) = call(&up, "browser_open", json!({ "url": url }));
+        assert!(!error, "{text}");
+    }
+    up
+}
+
+#[test]
+fn navigate_loads_the_page_in_the_bound_tab_and_never_uses_open() {
+    let r = rig(true);
+    let up = two_tabs(&r);
+    let (error, text) = call(
+        &up,
+        "browser_navigate",
+        json!({"url": "https://example.com/c"}),
+    );
+    assert!(!error, "{text}");
+    let loads = page_loads(&r);
+    assert_eq!(loads.len(), 1, "{loads:?}");
+    assert!(loads[0].contains("cdp --target tab-fake-2"), "{loads:?}");
+    assert_eq!(r.runner.count("tabs open"), 2);
+}
+
+#[test]
+fn a_lost_binding_is_restored_to_the_same_tab_before_the_page_is_loaded() {
+    let r = rig(true);
+    let up = two_tabs(&r);
+    r.runner.lock().session_tab = Some("tab-fake-1".into());
+    let before = r.runner.count("tab tab-fake-2");
+    let (error, text) = call(
+        &up,
+        "browser_navigate",
+        json!({"url": "https://example.com/c"}),
+    );
+    assert!(!error, "{text}");
+    assert_eq!(r.runner.count("tab tab-fake-2"), before + 1);
+    assert!(page_loads(&r)[0].contains("--target tab-fake-2"));
+}
+
+#[test]
+fn a_binding_that_can_not_be_restored_sends_nothing() {
+    let r = rig(true);
+    let up = two_tabs(&r);
+    {
+        let mut st = r.runner.lock();
+        st.session_tab = Some("tab-fake-1".into());
+        st.wrong_binds = 99;
+    }
+    let (error, text) = call(
+        &up,
+        "browser_navigate",
+        json!({"url": "https://example.com/c"}),
+    );
+    assert!(error, "{text}");
+    assert!(page_loads(&r).is_empty());
+    assert_eq!(r.runner.count("tabs open"), 2, "no other tab instead");
+}
+
+#[test]
+fn a_page_that_ends_up_in_another_tab_is_not_read_or_reported() {
+    let r = rig(true);
+    let up = two_tabs(&r);
+    r.runner.lock().strays_to = Some("tab-fake-1".into());
+    let reads = r.runner.count("get url");
+    let (error, text) = call(
+        &up,
+        "browser_navigate",
+        json!({"url": "https://private.example/"}),
+    );
+    assert!(
+        error && text.contains("not on this conversation's tab"),
+        "{text}"
+    );
+    assert!(!text.contains("private.example"), "{text}");
+    // Only the read that is part of the load itself, and its result is dropped.
+    assert_eq!(r.runner.count("get url"), reads + 1);
+    assert_eq!(
+        r.runner.count("tabs close"),
+        0,
+        "no tab is closed on a guess"
+    );
+}
+
+#[test]
+fn a_read_from_a_session_that_moves_during_it_returns_nothing() {
+    let r = rig(true);
+    let up = two_tabs(&r);
+    r.runner.lock().moves_on_snapshot = Some("tab-fake-1".into());
+    let (error, text) = call(&up, "browser_snapshot", json!({}));
+    assert!(
+        error && text.contains("not on this conversation's tab"),
+        "{text}"
+    );
+}
+
 #[test]
 fn a_new_tab_that_ardia_does_not_close_stays_known() {
     let r = rig(true);
@@ -3101,4 +3290,17 @@ fn a_new_tab_that_ardia_does_not_close_stays_known() {
     r.runner.lock().detached = 0;
     let (error, listed) = call(&up, "browser_tabs", json!({"action": "list"}));
     assert!(!error && listed.contains("tab-fake-1"), "{listed}");
+}
+
+#[test]
+fn a_page_that_did_not_load_is_not_reported_as_opened() {
+    let r = rig(true);
+    let up = two_tabs(&r);
+    r.runner.lock().load_error = Some("net::ERR_ABORTED".into());
+    let (error, text) = call(
+        &up,
+        "browser_navigate",
+        json!({"url": "https://example.com/c"}),
+    );
+    assert!(error && text.contains("did not load"), "{text}");
 }

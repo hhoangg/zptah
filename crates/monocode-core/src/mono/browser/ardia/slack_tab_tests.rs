@@ -94,9 +94,13 @@ fn two_apps_sharing_one_ardia_each_have_their_own_slack_session() {
 fn only_a_reused_tab_is_sent_to_the_address_again() {
     let r = slack_rig();
     send(&r).unwrap();
-    assert_eq!(r.runner.count("open --"), 0, "a new tab already loads it");
+    assert_eq!(
+        r.runner.count("Page.navigate"),
+        0,
+        "a new tab already loads it"
+    );
     send(&r).unwrap();
-    assert_eq!(r.runner.count("open --"), 1);
+    assert_eq!(r.runner.count("Page.navigate"), 1);
 }
 
 #[test]
@@ -325,7 +329,7 @@ fn a_new_tab_that_never_binds_is_closed_and_nothing_is_typed() {
     send(&r).unwrap_err();
     assert_eq!(open_tabs(&r), [USER_TAB]);
     assert!(tracked(&r).is_empty());
-    assert_eq!(r.runner.count("open --"), 0);
+    assert_eq!(r.runner.count("Page.navigate"), 0);
 }
 
 #[test]
@@ -373,4 +377,38 @@ fn the_tab_of_another_profile_is_closed_when_the_profile_changes() {
     other.show(URL).unwrap();
     assert_eq!(open_tabs(&r), [USER_TAB, "tab-fake-2"]);
     assert_eq!(tracked(&r), ["tab-fake-2"]);
+}
+
+#[test]
+fn nothing_is_read_or_typed_when_the_session_left_the_sender_tab() {
+    let r = slack_rig();
+    let driver = sender(&r, PROFILE);
+    driver.ready().unwrap();
+    driver.show(URL).unwrap();
+    // Ardia moved the session to the user's tab, which shows the same page.
+    r.runner.lock().session_tab = Some(USER_TAB.into());
+    driver.refs().unwrap_err();
+    driver.type_text("@e7", "hello").unwrap_err();
+    driver.press("@e7", "Enter").unwrap_err();
+    driver.click("@e7").unwrap_err();
+    for sent in [
+        "--json snapshot",
+        "--json type",
+        "--json press",
+        "--json click",
+    ] {
+        assert_eq!(r.runner.count(sent), 0, "{sent}");
+    }
+}
+
+#[test]
+fn a_tab_ardia_does_not_list_yet_is_waited_for_and_not_typed_in() {
+    let r = slack_rig();
+    let driver = sender(&r, PROFILE);
+    driver.ready().unwrap();
+    driver.show(URL).unwrap();
+    r.runner.lock().unlisted = true;
+    assert_eq!(driver.refs().unwrap(), Value::Null);
+    driver.type_text("@e7", "hello").unwrap_err();
+    assert_eq!(r.runner.count("--json type"), 0);
 }

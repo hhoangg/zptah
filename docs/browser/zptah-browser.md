@@ -217,6 +217,10 @@ the parameters in the check. A run that could change something asks once for the
 approval covers exactly that content: if the flow changes before the run, it is checked again. A
 flow with a password, an upload step or any file path is never run.
 
+Two kinds of flow are not run, because Ardia would run them in a new tab of its default profile, so
+possibly in another account than the tab's: a flow that only reads data, and a flow with a step that
+opens a page or a tab. The Mono does those steps with the browser tools instead.
+
 ## Structured site reads
 
 `site_list`, `site_read` and `site_check` read common sites through bundled read-only adapters and

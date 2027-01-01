@@ -692,6 +692,8 @@ impl ArdiaUpstream {
         };
         self.ready(id)?;
         let tab = self.bound_tab(id)?;
+        // Everything the decision is made from is read from this tab.
+        self.ensure_on(id, &tab)?;
         if self.conv(id, |c| c.halted.contains(&tab)) {
             return Err("This tab was stopped for the rest of the turn because it reached a page this Mono may not use. Do not go back to it.".into());
         }
@@ -1258,17 +1260,13 @@ impl ArdiaUpstream {
             values.truncate(1);
             values.extend(staged.iter().map(|p| p.to_string_lossy().into_owned()));
         }
-        let mut cmd = plan.cmd.clone();
+        let cmd = plan.cmd.clone();
         // A link that opens a window of its own is not clicked: its address is loaded in the
         // session's own tab (the origin check of the address was part of the decision).
         let in_this_tab = read
             .new_window
             .as_ref()
             .filter(|_| plan.op == Op::Click || press_effect(plan, read) == PressEffect::Presses);
-        if let Some(url) = in_this_tab {
-            cmd = vec!["open"];
-            values = vec![url.clone()];
-        }
         let value_refs: Vec<&str> = values.iter().map(String::as_str).collect();
         let reason = ev.reason.clone();
         // Read before the popup check below, which has to stay right before the command.
@@ -1298,7 +1296,9 @@ impl ArdiaUpstream {
             self.conv(id, |c| c.code_sent = true);
         }
         let sent_at = crate::time::now_ms();
-        let sent = if plan.vault_origin.is_some() && cmd == plan.cmd {
+        let sent = if let Some(url) = in_this_tab {
+            self.load_in(id, &read.tab, url)
+        } else if plan.vault_origin.is_some() {
             self.browse_secret(id, &cmd, &value_refs)
         } else {
             self.browse(id, &cmd, &value_refs)

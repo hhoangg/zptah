@@ -24,7 +24,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 fn open_calls(a: &Act) -> usize {
-    a.r.runner.count("--json open")
+    a.r.runner.count("-- Page.navigate")
 }
 
 // ---- 1: navigation parity ----

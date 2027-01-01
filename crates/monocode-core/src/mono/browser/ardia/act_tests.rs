@@ -1949,14 +1949,14 @@ fn the_users_adopted_tab_moves_like_any_tab_once_adopted() {
     assert_eq!(a.cards().len(), 1);
     // Policy: moving the adopted tab to an address outside the task asks no more than any
     // navigation (only the adoption itself asked).
-    let before = a.r.runner.count("--json open");
+    let before = a.r.runner.count("-- Page.navigate");
     let (error, text) = a.call(
         "browser_navigate",
         json!({"url": "https://elsewhere.example/x"}),
     );
     assert!(!error, "{text}");
     assert_eq!(a.cards().len(), 1, "no second card for the navigation");
-    assert_eq!(a.r.runner.count("--json open"), before + 1);
+    assert_eq!(a.r.runner.count("-- Page.navigate"), before + 1);
     // One of the Mono's own tabs moves without asking too, named by the task or not.
     let b = act();
     b.on_login();
