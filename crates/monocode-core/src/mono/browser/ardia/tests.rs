@@ -83,6 +83,8 @@ pub(super) struct State {
     pub pinned: HashSet<String>,
     /// `tabs.list` is refused, and `apply` is.
     pub list_refused: bool,
+    /// Runs once, while Ardia's answer to `tabs.list` is on its way.
+    pub(super) during_list: Option<Box<dyn FnOnce() + Send>>,
     pub apply_refused: bool,
     /// Every operation `apply` ran.
     pub applied: Vec<Value>,
@@ -524,6 +526,10 @@ impl Runner for FakeRunner {
                             })
                         })
                         .collect();
+                    if let Some(meanwhile) = st.during_list.take() {
+                        drop(st);
+                        meanwhile();
+                    }
                     ok(Value::Array(list).to_string())
                 }
                 "windows" => {

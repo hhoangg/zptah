@@ -127,9 +127,10 @@ pub(super) fn load(path: &std::path::Path) -> (BTreeSet<String>, BTreeMap<String
 }
 
 /// Whether the saved session of a conversation still exists.
-fn conversation_exists(database: Option<&std::path::Path>, conversation: i64) -> bool {
+/// (`None`: the database could not be read now).
+fn conversation_exists(database: Option<&std::path::Path>, conversation: i64) -> Option<bool> {
     let Some(database) = database else {
-        return false;
+        return Some(false);
     };
     rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .and_then(|conn| {
@@ -139,7 +140,7 @@ fn conversation_exists(database: Option<&std::path::Path>, conversation: i64) ->
                 |r| r.get::<_, bool>(0),
             )
         })
-        .unwrap_or(false)
+        .ok()
 }
 
 /// What [`Inner`] does with a tab that an earlier run left.
@@ -150,6 +151,8 @@ enum Left {
     Users,
     TakeBack,
     Close,
+    /// Not known now.
+    Later,
 }
 
 impl Inner {
@@ -311,21 +314,29 @@ impl Controller {
     /// the user pinned or moved out of the group. Called before zptah closes or reuses a tab by
     /// itself. `Err`: nothing is known, so nothing may be closed.
     pub fn let_go_of_users_tabs(&self) -> Result<Vec<TabRow>, Failure> {
-        let rows = self.tab_rows()?;
+        // Only what was known before the question is judged by the answer: a tab opened or grouped
+        // while Ardia answered is not in it yet.
+        let known: Vec<TabEntry> = {
+            let inner = self.lock();
+            let confirmed = inner.book.values().filter(|e| e.confirmed);
+            confirmed.cloned().collect()
+        };
+        let rows = self.tab_rows().inspect_err(|failure| {
+            if matches!(failure, Failure::Unreachable(_)) {
+                self.lock().up = false;
+            }
+        })?;
         let mut inner = self.lock();
-        let known: Vec<String> = inner
-            .book
-            .values()
-            .filter(|e| e.confirmed)
-            .map(|e| e.id.clone())
-            .collect();
         let mut changed = false;
-        for id in known {
+        for before in known {
+            let id = before.id.clone();
             let row = rows.iter().find(|r| r.id == id);
             let Some(entry) = inner.book.get_mut(&id) else {
                 continue;
             };
+            let same_group = (entry.grouped, &entry.group) == (before.grouped, &before.group);
             match row {
+                Some(row) if !same_group && !row.pinned => {}
                 Some(row) if !users_now(entry, row) => {
                     if entry.grouped && entry.group.is_none() && row.group.is_some() {
                         entry.group = row.group.clone();
@@ -445,12 +456,27 @@ impl Controller {
             save_tabs(&inner);
             sealed
         };
-        for id in sealed {
-            if let Err(Failure::Unreachable(_)) = self.close_booked(&id) {
-                self.mark_ended(&[id]);
-            }
+        if !sealed.is_empty() {
+            self.close_if_still_ours(&sealed);
         }
         self.release_hold(session);
+    }
+
+    /// Closes tabs of the book that are in no session any more, unless the user took one over.
+    /// Those Ardia could not be asked about wait for the next good look.
+    pub(super) fn close_if_still_ours(&self, ids: &[String]) {
+        if self.let_go_of_users_tabs().is_err() {
+            self.mark_ended(ids);
+            return;
+        }
+        for id in ids {
+            if !self.is_booked(id) {
+                continue;
+            }
+            if let Err(Failure::Unreachable(_)) = self.close_booked(id) {
+                self.mark_ended(std::slice::from_ref(id));
+            }
+        }
     }
 
     /// Their conversation is over but Ardia did not answer: closed at the next good look.
@@ -641,6 +667,7 @@ impl Controller {
                     save_tabs(&inner);
                 }
                 Left::TakeBack => self.take_back(&id),
+                Left::Later => done = false,
                 // The user looks at it right now: later.
                 Left::Close if viewed.as_deref() == Some(id.as_str()) => done = false,
                 Left::Close => {
@@ -959,14 +986,12 @@ fn judge(
     if entry.ended || entry.sealed || unused >= limit * MINUTE_MS {
         return Left::Close;
     }
-    let wanted = entry.free
-        || entry.owner == SLACK_OWNER
-        || entry
-            .conversation
-            .is_some_and(|c| conversation_exists(database, c));
-    if wanted {
-        Left::TakeBack
-    } else {
-        Left::Close
+    if entry.free || entry.owner == SLACK_OWNER {
+        return Left::TakeBack;
+    }
+    match entry.conversation.map(|c| conversation_exists(database, c)) {
+        Some(Some(true)) => Left::TakeBack,
+        Some(None) => Left::Later,
+        Some(Some(false)) | None => Left::Close,
     }
 }

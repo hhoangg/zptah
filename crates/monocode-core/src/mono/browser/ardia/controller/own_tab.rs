@@ -61,15 +61,25 @@ impl Controller {
     /// first is gone or closed; a tab that can not be closed stays tracked for the sweep.
     pub fn bind_single_tab(&self, want: &SingleTab) -> Result<Bound, String> {
         let session = want.session;
+        // One the user pinned or moved is theirs now, and the one they look at is left alone.
+        let mut viewed = None;
+        if !self.session_tabs(session).is_empty() {
+            self.let_go_of_users_tabs()
+                .map_err(|f| format!("Ardia could not list its tabs: {}", f.text()))?;
+            viewed = self.viewed_tab();
+        }
         let usable = self.session_tabs_in(session, want.profile);
         // The user picked another profile: the old one's tab is not used again.
         for tab in self.session_tabs(session) {
-            if !usable.contains(&tab) {
+            if !usable.contains(&tab) && viewed.as_ref() != Some(&tab) {
                 let _ = self.close_tab(session, &tab);
             }
         }
         let mut bound = false;
         for tab in usable {
+            if viewed.as_ref() == Some(&tab) {
+                continue;
+            }
             if bound {
                 let _ = self.close_tab(session, &tab);
                 continue;
@@ -94,6 +104,7 @@ impl Controller {
         if self.left_until(want.until) < OPEN_NEEDS {
             return Err(NO_TIME.into());
         }
+        self.make_room(session, &[]);
         let tab = self
             .keep_focus(|| self.cli.tabs_open(want.url, want.profile))
             .map_err(|f| format!("Ardia could not open a tab: {}", f.text()))?;

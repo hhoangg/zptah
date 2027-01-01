@@ -414,6 +414,9 @@ pub struct Document {
     pub updated_at: u64,
 }
 pub type Work = (Vec<Document>, Vec<Launch>);
+/// Starts the id of a message whose text a Mono wrote and the user clicked (a choice on its card):
+/// the user's action, but not their words.
+pub const CHOICE_ID: &str = "choice-";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {

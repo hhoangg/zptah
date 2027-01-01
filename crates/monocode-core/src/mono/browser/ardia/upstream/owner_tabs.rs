@@ -17,8 +17,12 @@ pub(super) struct Ask {
     pub list: bool,
     /// It asks to close tabs.
     pub close: bool,
-    /// It names the user's own tabs.
+    /// It names the user's own tabs: they may be listed too.
+    pub list_own: bool,
+    /// It asks to close the user's own tabs.
     pub own: bool,
+    /// It was carried over by a "yes" already, which works once.
+    pub carried: bool,
 }
 
 /// A later answer to a question about the tabs is at most this long.
@@ -32,13 +36,62 @@ fn is_about_tabs(text: &str) -> bool {
     static CELL: OnceLock<Regex> = OnceLock::new();
     regex(&CELL, r"(?i)\btabs?\b").is_match(text)
 }
-fn has_close_verb(text: &str) -> bool {
+/// What a close verb of `sentence` is about: the words after it that can still name its object.
+/// "Close the tabs of the Monos" is about tabs, "clear the filter in my tab" is not.
+fn close_objects(sentence: &str) -> Vec<&str> {
+    static VERB: OnceLock<Regex> = OnceLock::new();
+    static END: OnceLock<Regex> = OnceLock::new();
+    let verb = regex(
+        &VERB,
+        r"(?i)\b(close|closing|shut|clean|clear|tidy|remove|get rid of|đóng|dong|tắt|dọn|xoá|xóa)\b",
+    );
+    // A place, a next step, or another thing to do. "And" goes on only with more tabs.
+    let end = regex(
+        &END,
+        r"(?i)\b(in|on|from|inside|into|shown|showing|that shows|then|so|because|trong|trên|rồi|để|vì)\b|[,:]|\b(and|và)\s+(?:[^\s]+)",
+    );
+    let more = |words: &str| {
+        static MORE: OnceLock<Regex> = OnceLock::new();
+        regex(
+            &MORE,
+            r"(?i)^(and|và)\s+(the|my|all|any|every|other|those|these|also|mine|tabs?|các|những|mấy|cả|hết)$",
+        )
+        .is_match(words)
+    };
+    verb.find_iter(sentence)
+        .map(|verb| {
+            let rest = &sentence[verb.end()..];
+            let stop = end
+                .find_iter(rest)
+                .find(|m| !more(m.as_str()))
+                .map_or(rest.len(), |m| m.start());
+            &rest[..stop]
+        })
+        .collect()
+}
+/// "Why did you close my tabs?" asks for an explanation, not for a close.
+fn asks_why(sentence: &str) -> bool {
     static CELL: OnceLock<Regex> = OnceLock::new();
     regex(
         &CELL,
-        r"(?i)\b(close|closing|shut|clean|clear|tidy|remove|get rid of|đóng|dong|tắt|dọn|xoá|xóa)\b",
+        r"(?i)^\W*(why|when|how|who|did|have|has|were|was|tại sao|vì sao|sao|khi nào|ai)\b",
     )
-    .is_match(text)
+    .is_match(sentence)
+}
+/// "Your tabs": those of this conversation, which need no permission.
+fn names_only_this_monos(object: &str) -> bool {
+    static YOUR: OnceLock<Regex> = OnceLock::new();
+    static MORE: OnceLock<Regex> = OnceLock::new();
+    regex(
+        &YOUR,
+        r"(?i)\byour\s+(\w+\s+){0,2}tabs?\b|\btabs?\s+(của\s+)?em\b",
+    )
+    .is_match(object)
+        && !regex(
+            &MORE,
+            r"(?i)\b(all|other|others|every|monos?|các|khác|my|i)\b",
+        )
+        .is_match(object)
 }
 fn has_list_verb(text: &str) -> bool {
     static CELL: OnceLock<Regex> = OnceLock::new();
@@ -95,24 +148,46 @@ fn is_yes(text: &str) -> bool {
     .is_match(text)
 }
 
-/// What a message a person typed allows. `before`: what the message before it allowed.
+/// What a message a person typed allows. `before`: what the message before it allowed, when the
+/// Mono then had something about the tabs to ask.
 pub(super) fn ask_of(text: &str, before: Ask) -> Ask {
     let text = text.trim();
     if is_about_tabs(text) {
-        let forbidden = forbids_closing(text);
-        let close = has_close_verb(text) && !forbidden;
-        return Ask {
-            list: close || (has_list_verb(text) && !forbidden),
-            close,
-            own: names_own_tabs(text) && !leaves_something_out(text),
-        };
+        let mut ask = Ask::default();
+        if forbids_closing(text) {
+            return ask;
+        }
+        let whole = !leaves_something_out(text);
+        for sentence in text.split(['.', '!', '?', ';', '\n']) {
+            if has_list_verb(sentence) && is_about_tabs(sentence) {
+                ask.list = true;
+                ask.list_own |= whole && names_own_tabs(sentence);
+            }
+            if asks_why(sentence) {
+                continue;
+            }
+            for object in close_objects(sentence) {
+                if !is_about_tabs(object) || names_only_this_monos(object) {
+                    continue;
+                }
+                let own = whole && names_own_tabs(object);
+                ask.list = true;
+                ask.close = true;
+                ask.own |= own;
+                ask.list_own |= own;
+            }
+        }
+        return ask;
     }
     let answers = text.chars().count() <= SHORT_ANSWER
         && is_yes(text)
         && !leaves_something_out(text)
         && !forbids_closing(text);
-    if answers {
-        before
+    if answers && !before.carried && before != Ask::default() {
+        Ask {
+            carried: true,
+            ..before
+        }
     } else {
         Ask::default()
     }
@@ -128,11 +203,14 @@ impl ArdiaUpstream {
             let Some(words) = words.filter(|w| !w.trim().is_empty()) else {
                 // A turn nobody typed: what was asked before is over.
                 c.ask = Ask::default();
+                c.tabs_open_question = false;
                 c.busy_told.clear();
                 c.busy_answered.clear();
                 return;
             };
-            c.ask = ask_of(words, c.ask);
+            // A "yes" answers only a turn that listed tabs or left one open.
+            let asked = std::mem::take(&mut c.tabs_open_question);
+            c.ask = ask_of(words, if asked { c.ask } else { Ask::default() });
             // The tabs in use the user was told about, and has now answered.
             c.busy_answered = std::mem::take(&mut c.busy_told);
         });
@@ -141,7 +219,7 @@ impl ArdiaUpstream {
     /// Whether `scope` of `browser_tabs list` is allowed now.
     fn scope_allowed(&self, id: i64, scope: &str) -> Result<(), String> {
         let ask = self.conv(id, |c| c.ask);
-        if scope == "all" && !(ask.list && ask.own) {
+        if scope == "all" && !(ask.list && ask.list_own) {
             return Err("The user's own tabs are listed only when their latest message clearly means their own tabs (for example \"my tabs\"). Use scope monos, or ask them.".into());
         }
         if !ask.list {
@@ -153,6 +231,7 @@ impl ArdiaUpstream {
     /// `browser_tabs list` with `scope` monos (every tab zptah opened) or all (the user's too).
     pub(super) fn list_scope(&self, id: i64, scope: &str) -> Result<String, String> {
         self.scope_allowed(id, scope)?;
+        self.conv(id, |c| c.tabs_open_question = true);
         let rows = self.rows_now(id)?;
         let mut out = String::from("### Tabs zptah opened\n");
         let (mut ours, mut users) = (Vec::new(), Vec::new());
@@ -339,6 +418,9 @@ impl ArdiaUpstream {
                 }
             }
         }
+        if !left.is_empty() {
+            self.conv(id, |c| c.tabs_open_question = true);
+        }
         let mut out = String::from("### Result\n");
         out.push_str(&match closed.len() {
             0 => "No tab was closed.\n".to_owned(),
@@ -449,10 +531,37 @@ mod tests {
     }
 
     #[test]
+    fn a_close_verb_about_something_else_allows_nothing() {
+        for text in [
+            "check my tab and clear the filter",
+            "remove the dead code shown in my tab",
+            "why did you close my tabs?",
+            "close the issue and read my tab",
+            "close your tab",
+            "Close the issue. My tab shows the PR",
+        ] {
+            let got = ask(text);
+            assert!(!got.close && !got.own, "{text}: {got:?}");
+        }
+        for text in [
+            "can you close my tabs?",
+            "close the Monos' tabs and the tabs I opened",
+            "close your tabs and my tabs",
+        ] {
+            assert!(ask(text).own, "{text}");
+        }
+    }
+
+    #[test]
     fn a_short_yes_answers_the_question_before_and_nothing_else_does() {
         let asked = ask("close my tabs");
-        assert_eq!(ask_of("yes, close them", asked), asked);
-        assert_eq!(ask_of("ừ đóng hết đi", asked), asked);
+        let carried = Ask {
+            carried: true,
+            ..asked
+        };
+        assert_eq!(ask_of("yes, close them", asked), carried);
+        assert_eq!(ask_of("ừ đóng hết đi", asked), carried);
+        assert_eq!(ask_of("yes", carried), Ask::default(), "once");
         for text in [
             "no",
             "thanks",

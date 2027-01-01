@@ -537,8 +537,7 @@ impl Controller {
         if stale.is_empty() {
             return stale;
         }
-        // A tab the user made their own is let go of first, and one they look at is left for now.
-        let _ = self.let_go_of_users_tabs();
+        // One the user looks at is left for now (`end_session` lets go of those they took over).
         let viewed = self.viewed_tab();
         for session in &stale {
             let ending = self.lock().pending_end.contains(session);

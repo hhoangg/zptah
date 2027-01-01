@@ -375,6 +375,8 @@ struct Conv {
     ask: owner_tabs::Ask,
     /// Tabs in use the user is being told about, and those they answered about since.
     busy_told: HashSet<String>,
+    /// This turn listed tabs for the user, or could not close one: a short "yes" answers that.
+    tabs_open_question: bool,
     busy_answered: HashSet<String>,
 }
 
@@ -538,6 +540,10 @@ pub fn end_conversation_everywhere(conversation: i64) {
     });
 }
 
+/// How often, and how long apart, the tabs of a run whose last call still runs are tried again.
+const FREE_TRIES: usize = 30;
+const FREE_RETRY: Duration = Duration::from_secs(2);
+
 /// A habit run or a heartbeat of this conversation ended: its tabs are free for the Mono's next
 /// run. Runs on a thread, like [`end_conversation_everywhere`].
 pub fn free_conversation_everywhere(conversation: i64) {
@@ -552,7 +558,13 @@ pub fn free_conversation_everywhere(conversation: i64) {
     }
     std::thread::spawn(move || {
         for upstream in all {
-            upstream.free_conversation(conversation);
+            // The run's last call may still be ending.
+            for _ in 0..FREE_TRIES {
+                if upstream.free_conversation(conversation) {
+                    break;
+                }
+                std::thread::sleep(FREE_RETRY);
+            }
         }
     });
 }
@@ -1937,6 +1949,12 @@ impl ArdiaUpstream {
                 .or_else(|| c.opening.clone())
                 .or_else(|| c.profile.clone())
         });
+        // A tab the user pinned or moved out of the group since is theirs: another one is used.
+        if let Ok(tab) = self.bound_tab(id) {
+            if self.controller.tab_entry(&tab).is_some() {
+                let _ = self.controller.let_go_of_users_tabs();
+            }
+        }
         match self.bound_tab(id) {
             Err(_) => return self.open_in(id, url, last.as_deref(), false),
             // The user's own tab is never moved without the normal rules (spec section 4).

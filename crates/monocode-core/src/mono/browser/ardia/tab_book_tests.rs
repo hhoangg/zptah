@@ -656,3 +656,52 @@ fn the_title_of_a_page_this_mono_may_not_use_is_left_out() {
     assert!(!error && text.contains("bank.example"), "{text}");
     assert!(!text.contains("My account"), "{text}");
 }
+
+#[test]
+fn a_tab_opened_while_ardia_lists_its_tabs_stays_in_the_book() {
+    let r = rig(true);
+    let up = upstream(&r, no_limits(), None);
+    open(&up, 1, "https://one.example/");
+    let controller = r.controller.clone();
+    r.runner.lock().during_list = Some(Box::new(move || {
+        controller.add_tab("zptah-other", "mono-2", "default", "tab-new");
+    }));
+    r.controller.let_go_of_users_tabs().unwrap();
+    assert!(r.controller.tab_entry("tab-new").is_some());
+    assert!(r.controller.tab_entry("tab-fake-1").is_some());
+}
+
+#[test]
+fn a_tab_the_user_took_over_survives_every_way_a_session_ends() {
+    for way in ["conversation", "mono", "quit", "no answer"] {
+        let r = rig(true);
+        let up = upstream(&r, no_limits(), None);
+        open(&up, 1, "https://one.example/");
+        {
+            let mut st = r.runner.lock();
+            st.pinned.insert("tab-fake-1".into());
+            st.list_refused = way == "no answer";
+        }
+        match way {
+            "mono" => r.controller.end_mono("mono-1", None),
+            "quit" => r
+                .controller
+                .shutdown(std::time::Instant::now() + std::time::Duration::from_secs(5)),
+            _ => up.end_conversation(1),
+        }
+        assert_eq!(tabs(&r), ["tab-fake-1"], "{way}");
+    }
+}
+
+#[test]
+fn later_words_end_what_the_earlier_ones_allowed() {
+    let (r, asked, _other) = two_monos();
+    user_says(&asked, 1, "close my tabs and the tabs of the Monos");
+    asked.owner_words(1, Some("stop, keep my tabs"));
+    assert!(close(&asked, &["tab-fake-1", USERS], false).0);
+    // A "yes" to some other question wakes nothing up.
+    user_says(&asked, 1, "close the other tabs");
+    user_says(&asked, 1, "yes");
+    assert!(close(&asked, &["tab-fake-1"], false).0);
+    assert_eq!(tabs(&r).len(), 2);
+}

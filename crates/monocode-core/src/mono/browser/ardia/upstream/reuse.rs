@@ -135,14 +135,18 @@ impl ArdiaUpstream {
 
     /// The habit run of this conversation ended: its tabs are free for the Mono's next run. What
     /// the conversation may do (its grants, its scrubbed values) stays as it is.
-    pub fn free_conversation(&self, id: i64) {
+    /// `false`: a call of it still runs, so nothing was freed yet.
+    pub fn free_conversation(&self, id: i64) -> bool {
         let session = self.session(id);
         let known = self.convs().contains_key(&id);
         let idle = !self.convs().get(&id).is_some_and(|c| c.in_flight > 0);
         let has_tabs = !self.controller.session_tabs(&session).is_empty()
             || !self.controller.session_popups(&session, None).is_empty();
-        if !idle || !(known || has_tabs) {
-            return;
+        if !idle {
+            return false;
+        }
+        if !(known || has_tabs) {
+            return true;
         }
         let freeing = self.popup_guard();
         if known {
@@ -165,5 +169,6 @@ impl ArdiaUpstream {
         }
         drop(freeing);
         self.controller.turn_ended(&self.turn_key(id));
+        true
     }
 }

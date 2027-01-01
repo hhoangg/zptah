@@ -551,7 +551,8 @@ impl Controller {
         }
         self.lock().live = Some(info.clone());
         self.mark_up();
-        self.look_at_old_tabs(true);
+        // An Ardia that just started may still be restoring its windows.
+        self.look_at_old_tabs(false);
         self.finish_pending_ends();
         Ok(info)
     }
@@ -1149,6 +1150,10 @@ impl Controller {
             let _ = self.platform.quit();
             return;
         }
+        // Never one the user took over; when that is not known, the next run looks first.
+        if self.book().iter().any(|e| e.confirmed) && self.let_go_of_users_tabs().is_err() {
+            return;
+        }
         for session in self.sessions() {
             for popup in self.session_popups(&session, None) {
                 if std::time::Instant::now() >= deadline {
@@ -1283,11 +1288,14 @@ impl Controller {
             .filter(|e| e.owner == mono_id && profile.is_none_or(|p| e.profile == p))
             .filter(|e| e.closing.is_none() && (e.free || !e.confirmed))
             .collect();
-        for entry in loose {
-            self.mark_ended(std::slice::from_ref(&entry.id));
-            if entry.confirmed {
-                let _ = self.close_booked(&entry.id);
-            }
+        let (seen, unseen): (Vec<_>, Vec<_>) = loose.into_iter().partition(|e| e.confirmed);
+        let ids = |list: Vec<TabEntry>| list.into_iter().map(|e| e.id).collect::<Vec<_>>();
+        let (seen, unseen) = (ids(seen), ids(unseen));
+        if !unseen.is_empty() {
+            self.mark_ended(&unseen);
+        }
+        if !seen.is_empty() {
+            self.close_if_still_ours(&seen);
         }
     }
     /// [`Controller::end_mono`] on a thread, so a caller on the UI thread never waits for `ardia`.
@@ -1355,6 +1363,19 @@ impl Controller {
         if profile.is_none() {
             let _ = self.cli.browse(session, &["close"], &[]);
             self.release_hold(session);
+        }
+        // One the user pinned or moved out of the group is theirs now. When that can not be told,
+        // nothing is closed yet: the session is ended again at the next good check or sweep.
+        if !tabs.is_empty() {
+            if self.let_go_of_users_tabs().is_err() {
+                if profile.is_none() {
+                    self.lock().pending_end.insert(session.to_owned());
+                } else {
+                    self.mark_ended(&tabs);
+                }
+                return;
+            }
+            tabs = self.tabs_to_end(session, profile);
         }
         for _ in 0..MAX_END_ROUNDS {
             for id in &tabs {

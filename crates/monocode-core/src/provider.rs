@@ -1786,6 +1786,10 @@ const CLAUDE_READ_ONLY_ALLOWED: &str = "Read,Glob,Grep,Bash(git status *),Bash(g
 const CLAUDE_READ_ONLY_DENIED: &str =
     "Bash(rg *--pre*),Bash(rg *--hostname-bin*),Bash(git *--out*),Bash(git *--ext-diff*),Bash(git *--textconv*)";
 
+/// The user clicked a choice a Mono wrote: their action, not their words.
+fn is_choice(message_id: Option<&str>) -> bool {
+    message_id.is_some_and(|id| id.starts_with(crate::mono::CHOICE_ID))
+}
 /// Whether a person can answer a Mono's browser card in this run: not in a plan run, at read-only
 /// access or without controls. Auto and Full Access can: the cards exist because those modes never
 /// ask on their own.
@@ -1917,7 +1921,8 @@ fn run_operation(
         // of others to be closed. Slack, schedules, workflows, other Monos and the app never do.
         let typed = request.settings.attended
             && !request.settings.automated
-            && !request.settings.internal_message;
+            && !request.settings.internal_message
+            && !is_choice(request.settings.mono_message_id.as_deref());
         runtime.owner_words(request.settings.user_prompt.as_deref().filter(|_| typed));
         // The extension backend asks through its own cards (`mono::browser::trust::approval`):
         // nobody can answer one in a plan run, at read-only access or without controls.
@@ -2096,6 +2101,15 @@ fn run_operation(
                     while let Ok(control) = controls.try_recv() {
                         if let Decision::Steer(message) = control.decision {
                             let id = message.id.clone();
+                            // Later words replace what the earlier ones allowed ("stop, keep my
+                            // tabs").
+                            if let Some(runtime) = &browser {
+                                let typed = message.attended
+                                    && !message.automated
+                                    && !message.automatic_resume
+                                    && !is_choice(Some(&id));
+                                runtime.owner_words(typed.then_some(message.text.as_str()));
+                            }
                             match protocol.steer(message, &mut stdin) {
                                 Ok(events) => pending.extend(events),
                                 Err(error) => pending.push(Event::FollowUpFailed { id, error }),
