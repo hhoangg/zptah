@@ -1,6 +1,7 @@
 //! Usage statistics in the window: the one question, and what is counted from here.
 //! The rules live in `monocode_core::usage_stats`.
 use super::*;
+use crate::settings::Section;
 use monocode_core::usage_stats::{self, Actor, Event, Feature};
 
 pub(super) fn count_terminal(actor: Actor) {
@@ -58,9 +59,14 @@ impl Shell {
     }
 
     /// Asked until it is answered, and never again after. It sits with the notices and blocks
-    /// nothing; a build that cannot send never shows it.
+    /// nothing; a build that cannot send never shows it. Settings > Privacy hides it: the card
+    /// would cover the switch there, and that switch answers it.
     pub(super) fn usage_question(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !usage_stats::status().should_ask() {
+        let on_privacy = self
+            .settings
+            .as_ref()
+            .is_some_and(|settings| settings.read(cx).section == Section::Privacy);
+        if on_privacy || !usage_stats::status().should_ask() {
             return None;
         }
         Some(
@@ -131,17 +137,24 @@ mod tests {
         assert!(visual.debug_bounds("usage-question").is_some());
         assert!(!file.exists(), "nothing is written before the answer");
 
-        click(visual, "usage-share");
-        assert!(usage_stats::status().on());
-        assert!(visual.debug_bounds("usage-question").is_none());
-        assert!(usage_stats::preview().unwrap().contains("app_opened"));
-
+        // The card would cover the Privacy switch, so that page goes without it.
         window
             .update(visual, |shell, window, cx| {
                 shell.open_settings(Section::Privacy, window, cx)
             })
             .unwrap();
         visual.run_until_parked();
+        assert!(visual.debug_bounds("settings-toggle-usage-stats").is_some());
+        assert!(visual.debug_bounds("usage-question").is_none());
+        click(visual, "settings-nav-general");
+        assert!(visual.debug_bounds("usage-question").is_some());
+
+        click(visual, "usage-share");
+        assert!(usage_stats::status().on());
+        assert!(visual.debug_bounds("usage-question").is_none());
+        assert!(usage_stats::preview().unwrap().contains("app_opened"));
+
+        click(visual, "settings-nav-privacy");
         click(visual, "usage-preview");
         assert!(visual.debug_bounds("usage-payload").is_some());
 
