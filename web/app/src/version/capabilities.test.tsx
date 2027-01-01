@@ -38,6 +38,7 @@ describe("FEATURES", () => {
       monoDelete: "Deleting a Mono",
       monoBrowser: "A Mono's browser settings",
       monoBrowserSetup: "Browser setup from the web",
+      monoBrowserProfiles: "Several browser profiles for a Mono",
       mentionedFiles: "File previews",
       mentionedFiles2: "File previews of files made by commands",
       fileTransfer: "Opening any file from the web",

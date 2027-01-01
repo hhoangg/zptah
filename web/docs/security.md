@@ -415,6 +415,9 @@ read and change the browser under these rules, decided on the desktop by compari
   `POST /api/desktop/grants/:deviceId/mono-browser-ticket {ticket, monoId}`. The host verifies it with no lock held, reads the device
   again afterwards, and only then marks the call verified; a device's own copy of that mark is dropped. Full auto also needs
   `confirmFullAuto`, sent after the web showed the desktop's own `FULL_AUTO_WARNING`. A phone has no passkey, so it can only lower.
+- **Several profiles** (capability `monoBrowserProfiles`): `allowedProfileIds` is the whole list a Mono may use and `profileId` its
+  default. Allowing one more or changing the default is a raise; taking a non-default one off is a lowering. The card that a Mono's
+  `browser.requestProfile` opens is approved only on the computer; any Control device may deny it.
 - **Full access on a Mono's chat** (capability `monoFullAccess`): `session.configure` with `conversationId: mono:<id>` and
   `runtimeMode: full-access` is accepted only from a web device with Control, with `confirmFullAccess: true` (sent after the web showed its
   Full access warning) and a ticket of the same kind for that Mono (the ticket is bound to the Mono id the chat belongs to). The desktop

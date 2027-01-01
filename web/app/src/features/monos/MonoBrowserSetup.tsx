@@ -52,6 +52,10 @@ export function originOf(text: string): string | null {
 export function raises(before: Setting, change: BrowserChange): boolean {
   if (change.enabled === true && !before.enabled) return true;
   if (change.profileId !== undefined && change.profileId !== before.profileId) return true;
+  const had = before.allowedProfileIds ?? [before.profileId];
+  if ((change.allowedProfileIds ?? []).some((id) => !had.includes(id))) return true;
+  // Taking the default off passes it to another profile: that is choosing one.
+  if (change.allowedProfileIds && change.profileId === undefined && !change.allowedProfileIds.includes(before.profileId)) return true;
   if (change.trust !== undefined && RANK[change.trust] > RANK[before.trust]) return true;
   if ((change.removeBlocked ?? []).some((origin) => before.blockedOrigins.includes(origin))) return true;
   // An empty allowed list allows every site: a first entry narrows it. Only a list that restricts can be widened or opened.
@@ -113,6 +117,7 @@ export function MonoBrowserSection({ desktopId, monoId }: { desktopId: string; m
 function BrowserSettings({ desktopId, monoId, status }: { desktopId: string; monoId: string; status: MonoBrowserStatus | undefined }) {
   const settings = useLinkQuery("mono.browserSettings", { monoId }, { staleTime: 0, refetchOnMount: "always" });
   const setupCapability = useCapability("monoBrowserSetup");
+  const severalCapability = useCapability("monoBrowserProfiles");
   const send = useBrowserChange(desktopId, monoId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -132,6 +137,8 @@ function BrowserSettings({ desktopId, monoId, status }: { desktopId: string; mon
   const data = settings.data;
   const setting = data.setting;
   const canRaise = data.setupAllowed && setupCapability;
+  // An older desktop sends no list and refuses the key: it keeps the single choice.
+  const several = severalCapability ? setting.allowedProfileIds : undefined;
   const run = async (change: BrowserChange) => {
     setBusy(true);
     setError(null);
@@ -183,9 +190,19 @@ function BrowserSettings({ desktopId, monoId, status }: { desktopId: string; mon
           </label>
 
           <div className="flex flex-col gap-1">
-            <span className="text-label text-muted-text">Browser profile</span>
+            <span className="text-label text-muted-text">{several ? "Browser profiles" : "Browser profile"}</span>
             {data.profiles.length === 0 ? (
               <p className="text-small text-muted-text">The computer knows no Ardia profile yet. Open Ardia on the computer, then come back.</p>
+            ) : several ? (
+              <ProfileList
+                profiles={data.profiles}
+                allowed={several}
+                defaultId={setting.profileId}
+                enabled={setting.enabled}
+                busy={busy}
+                canRaise={canRaise}
+                onChange={(change) => void run(change)}
+              />
             ) : (
               <select
                 aria-label="Browser profile"
@@ -268,6 +285,52 @@ function BrowserSettings({ desktopId, monoId, status }: { desktopId: string; mon
         }}
       />
     </>
+  );
+}
+
+/** The profiles the Mono may use: tick several, one of them is the default. */
+function ProfileList({
+  profiles,
+  allowed,
+  defaultId,
+  enabled,
+  busy,
+  canRaise,
+  onChange,
+}: {
+  profiles: MonoBrowserSettingsResult["profiles"];
+  allowed: string[];
+  defaultId: string;
+  enabled: boolean;
+  busy: boolean;
+  canRaise: boolean;
+  onChange: (change: BrowserChange) => void;
+}) {
+  const toggle = (id: string, on: boolean) => onChange({ allowedProfileIds: on ? [...allowed, id] : allowed.filter((other) => other !== id) });
+  return (
+    <ul aria-label="Browser profiles">
+      {profiles.map((profile) => {
+        const checked = allowed.includes(profile.id);
+        // Taking one off only lowers, except the default, which passes to another. The last one stays while the browser is on.
+        const locked = checked ? allowed.length === 1 && (enabled || !canRaise) : !canRaise;
+        const removingDefault = checked && profile.id === defaultId;
+        return (
+          <li key={profile.id} className="flex min-h-11 items-center gap-2 px-2">
+            <label className="flex min-h-11 min-w-0 flex-1 items-center gap-3">
+              <input type="checkbox" checked={checked} disabled={busy || locked || (removingDefault && !canRaise)} onChange={(event) => toggle(profile.id, event.target.checked)} />
+              <span className="min-w-0 truncate text-row">{profile.name}</span>
+            </label>
+            {profile.id === defaultId ? (
+              <span className="text-meta text-muted-text">Default</span>
+            ) : checked ? (
+              <Button type="button" variant="ghost" disabled={busy || !canRaise} aria-label={`Make ${profile.name} the default`} onClick={() => onChange({ profileId: profile.id })}>
+                Make default
+              </Button>
+            ) : null}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 

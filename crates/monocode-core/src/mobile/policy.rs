@@ -1311,6 +1311,10 @@ pub fn device_capabilities(flags: &PolicyFlags, device: &Device) -> Vec<String> 
             if !hidden("monoBrowserSetup") {
                 list.push("monoBrowserSetup".to_owned());
             }
+            // `mono.browserUpdate` takes the list of profiles a Mono may use.
+            if !hidden("monoBrowserProfiles") {
+                list.push("monoBrowserProfiles".to_owned());
+            }
         }
         if device.permission == Permission::Control && !hidden("monoFullAccess") {
             list.push("monoFullAccess".to_owned());
@@ -3101,7 +3105,12 @@ mod tests {
         // Browser settings and a Mono's Full access: a web device with Control reads, lowers and
         // raises them with the default flags (no desktop opt-in); a read-only device or a phone
         // is never told it can.
-        for name in ["monoBrowser", "monoBrowserSetup", "monoFullAccess"] {
+        for name in [
+            "monoBrowser",
+            "monoBrowserSetup",
+            "monoBrowserProfiles",
+            "monoFullAccess",
+        ] {
             assert!(has(&web_control, name), "{name}");
             assert!(!has(&web_read, name) && !has(&phone, name), "{name}");
         }
