@@ -761,7 +761,7 @@ fn every_level_tells_the_mono_its_tabs_are_its_own_and_limited() {
             block.contains("`browser_tabs` lists only them"),
             "{trust:?}"
         );
-        assert!(block.contains("At most 8 stay open"), "{trust:?}");
+        assert!(block.contains("At most 4 stay open"), "{trust:?}");
     }
 }
 

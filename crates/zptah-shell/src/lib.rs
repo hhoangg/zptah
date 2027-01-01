@@ -392,6 +392,10 @@ pub fn run() {
     // Quitting and hiding Ardia go through AppKit, not Apple Events.
     #[cfg(target_os = "macos")]
     ardia_platform::register();
+    // Tabs an earlier run left in Ardia are looked at as soon as Ardia answers.
+    if let Ok(store) = db.lock() {
+        monocode_core::mono::browser::resume_tabs(&store);
+    }
     let platform = gpui_platform::current_platform(false);
     let title_raster = particle_text::GlyphRaster(platform.text_system());
     gpui::Application::with_platform(platform)

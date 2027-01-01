@@ -71,6 +71,21 @@ pub(super) struct State {
     /// How many binds name another tab than the one asked for, or time out.
     pub wrong_binds: usize,
     pub bind_timeouts: usize,
+    /// Ardia refuses to close these tabs although they are open.
+    pub close_refused: HashSet<String>,
+    /// These pages ask whether to leave them: the close is accepted and the tab stays.
+    pub close_asks: HashSet<String>,
+    /// The address of a tab in `tabs.list` (`None`: the shown one).
+    pub tab_urls: HashMap<String, String>,
+    /// The title, the group and the pin of a tab in `tabs.list`.
+    pub tab_titles: HashMap<String, String>,
+    pub tab_groups: HashMap<String, String>,
+    pub pinned: HashSet<String>,
+    /// `tabs.list` is refused, and `apply` is.
+    pub list_refused: bool,
+    pub apply_refused: bool,
+    /// Every operation `apply` ran.
+    pub applied: Vec<Value>,
     /// `tabs close` does not answer in time.
     pub close_times_out: bool,
     pub next_tab: u32,
@@ -471,12 +486,42 @@ impl Runner for FakeRunner {
                     ok(reply.to_string())
                 }
                 "tabs.release" => ok(json!({"released": true}).to_string()),
+                "tabs.list" if st.list_refused => Ok(Output {
+                    code: 1,
+                    stdout: String::new(),
+                    stderr: "tabs.list unavailable".into(),
+                }),
+                "apply" => {
+                    let params: Value = serde_json::from_str(arg(3)).unwrap();
+                    let op = params["ops"][0].clone();
+                    let known = st.tab_groups.values().any(|g| g == "g-zptah");
+                    if st.apply_refused || (op["op"] == "tab.move" && !known) {
+                        return ok(json!({"ok": false, "applied": 0, "results": [], "error": {"index": 0, "code": "bad_request", "message": "no such group"}}).to_string());
+                    }
+                    for tab in op["tabs"].as_array().unwrap() {
+                        st.tab_groups
+                            .insert(tab.as_str().unwrap().to_owned(), "g-zptah".into());
+                    }
+                    let mut result = json!({"op": op["op"], "tabs": op["tabs"]});
+                    if op["op"] == "group.create" {
+                        result["group"] = json!("g-zptah");
+                    }
+                    st.applied.push(op);
+                    ok(json!({"ok": true, "applied": 1, "results": [result]}).to_string())
+                }
                 "tabs.list" => {
                     let list: Vec<Value> = st
                         .tabs
                         .iter()
                         .map(|id| {
-                            json!({"id": id, "url": st.url, "profile": st.tab_profile.get(id).cloned().unwrap_or_else(|| "default".into())})
+                            json!({
+                                "id": id,
+                                "url": st.tab_urls.get(id).unwrap_or(&st.url),
+                                "title": st.tab_titles.get(id).cloned().unwrap_or_default(),
+                                "profile": st.tab_profile.get(id).cloned().unwrap_or_else(|| "default".into()),
+                                "pinned": st.pinned.contains(id).then_some("row"),
+                                "group": st.tab_groups.get(id),
+                            })
                         })
                         .collect();
                     ok(Value::Array(list).to_string())
@@ -573,9 +618,21 @@ impl Runner for FakeRunner {
                         stderr: "no such tab".into(),
                     });
                 }
-                st.tabs.retain(|t| *t != id);
+                if st.close_refused.contains(&id) {
+                    return Ok(Output {
+                        code: 1,
+                        stdout: String::new(),
+                        stderr: format!("tab {id} is still open."),
+                    });
+                }
                 let mut reply = json_of(TABS_CLOSE);
                 reply["results"][0]["tabs"][0] = json!(id);
+                if st.close_asks.contains(&id) {
+                    reply["results"][0]["outcomes"] = json!({ id: "asking" });
+                    return ok(reply.to_string());
+                }
+                st.tabs.retain(|t| *t != id);
+                st.tab_groups.remove(&id);
                 ok(reply.to_string())
             }
             "browse" => {
@@ -1762,7 +1819,7 @@ fn ending_the_conversation_releases_and_closes_its_tabs() {
     call(
         &up,
         "browser_open",
-        json!({"url": "https://example.com/two"}),
+        json!({"url": "https://example.com/two", "new_tab": true}),
     );
     assert_eq!(r.runner.lock().tabs.len(), 2);
     up.end_conversation(0);
@@ -1788,6 +1845,10 @@ fn tabs_left_by_an_earlier_run_are_closed_at_the_next_live_check() {
     let r = rig(true);
     // Ardia restored the tab after its relaunch, with the same id.
     r.runner.lock().tabs.push("tab-fake-1".into());
+    r.runner
+        .lock()
+        .tab_groups
+        .insert("tab-fake-1".into(), "g-zptah".into());
     r.controller.set_state_file(file.clone());
     r.controller.ensure_live(PROFILE).unwrap();
     assert!(r.runner.lock().tabs.is_empty(), "the leftover is closed");
@@ -2710,6 +2771,10 @@ fn quitting_the_app_asks_a_zptah_ardia_to_quit_first_and_leaves_its_tabs_for_the
     // The next run: Ardia restored the tab, the live check closes it.
     let next = rig(true);
     next.runner.lock().tabs.push("tab-fake-1".into());
+    next.runner
+        .lock()
+        .tab_groups
+        .insert("tab-fake-1".into(), "g-zptah".into());
     next.controller.set_state_file(file.clone());
     next.controller.ensure_live(PROFILE).unwrap();
     assert!(next.runner.lock().tabs.is_empty());
@@ -2721,7 +2786,11 @@ fn quitting_the_app_closes_only_its_own_tabs_in_the_users_ardia_within_the_bound
     r.controller.ensure_live(PROFILE).unwrap();
     let up = upstream(&r, no_limits(), None);
     call(&up, "browser_open", json!({"url": "https://example.com"}));
-    call(&up, "browser_open", json!({"url": "https://example.com/2"}));
+    call(
+        &up,
+        "browser_open",
+        json!({"url": "https://example.com/2", "new_tab": true}),
+    );
     // Out of time: nothing more is closed.
     r.controller.shutdown(std::time::Instant::now());
     assert_eq!(r.runner.lock().tabs.len(), 2);
@@ -2827,11 +2896,12 @@ fn a_tab_opened_before_a_failed_bind_stays_tracked_so_it_is_closed_later() {
     // The bind finds Ardia gone (and the close can not reach it either).
     r.runner.lock().gone_on_next_browse = true;
     let (error, _) = call(&up, "browser_open", json!({"url": "https://example.com"}));
-    // The retry started Ardia again and opened another tab: both are tracked.
+    // The retry started Ardia again. The first tab was never lost: it is closed or used again,
+    // and every tab that is open is tracked.
     assert!(!error);
     let tracked = r.controller.session_tabs("zptah-mono-1-0");
-    assert!(tracked.contains(&"tab-fake-1".to_owned()), "{tracked:?}");
-    assert!(tracked.contains(&"tab-fake-2".to_owned()), "{tracked:?}");
+    assert_eq!(tracked, r.runner.lock().tabs);
+    assert_eq!(tracked.len(), 1);
     up.end_conversation(0);
     assert!(r.runner.lock().tabs.is_empty());
 }

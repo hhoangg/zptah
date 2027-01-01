@@ -2,9 +2,9 @@
 //! checks, the on-demand launch, the idle quit, the "who started this Ardia" record and the list
 //! of tabs zptah opened are process-wide state (design spec sections 2, 2a, 4).
 use super::platform::{AppId, Platform, RealPlatform};
-use super::runner::{session_params, Cli, Failure, LineStream, ProcessRunner, Runner};
+use super::runner::{session_params, Cli, CloseReply, Failure, LineStream, ProcessRunner, Runner};
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
@@ -39,6 +39,7 @@ mod create_profile;
 mod health;
 mod own_tab;
 mod popups;
+mod tab_book;
 #[cfg(test)]
 pub(crate) use health::restart_once;
 pub use health::{
@@ -48,6 +49,10 @@ pub use health::{
 };
 pub use own_tab::{Bound, SingleTab};
 pub use popups::{plain_target_id, PageTargets, Popup};
+pub use tab_book::{
+    site_of, TabEntry, TabRow, Wanted, FREE_MINUTES, GROUP_NAME, MAX_ALL_TABS, MAX_TABS,
+    SLACK_OWNER,
+};
 
 // ---- readiness ----
 
@@ -202,6 +207,18 @@ struct Inner {
     session_monos: HashMap<String, String>,
     /// Every tab id zptah opened and has not closed, kept in a file.
     persisted: BTreeSet<String>,
+    /// What is known about each of them (see [`tab_book`]).
+    book: BTreeMap<String, TabEntry>,
+    /// Ids an earlier run left that Ardia did not list at the last look.
+    missing: BTreeSet<String>,
+    /// The next time the 15 s thread may ask whether Ardia is back.
+    reconcile_from_ms: u64,
+    /// The app's database, to tell whether a conversation still exists.
+    database: Option<PathBuf>,
+    /// The id of the zptah tab group by profile.
+    groups: HashMap<String, String>,
+    /// Sessions whose tabs are not kept awake (stopped or ended), until their next call.
+    unheld: HashSet<String>,
     state_file: Option<PathBuf>,
     watch_generation: u64,
     /// Stops the `ardia events` child of the current watcher.
@@ -274,6 +291,8 @@ pub struct Controller {
     create_lock: Mutex<()>,
     /// Held while the sweep closes a session's tabs ([`Controller::touch_tabs`] waits on it).
     sweep_lock: Mutex<()>,
+    /// One `tabs.hold` at a time: each replaces the list of the one before.
+    hold_lock: Mutex<()>,
     launch_wait: Duration,
     poll_every: Duration,
     me: Weak<Controller>,
@@ -318,6 +337,12 @@ impl Controller {
                 popups: HashMap::new(),
                 session_monos: HashMap::new(),
                 persisted: BTreeSet::new(),
+                book: BTreeMap::new(),
+                missing: BTreeSet::new(),
+                reconcile_from_ms: 0,
+                database: None,
+                groups: HashMap::new(),
+                unheld: HashSet::new(),
                 state_file: None,
                 watch_generation: 0,
                 watcher_stop: None,
@@ -348,6 +373,7 @@ impl Controller {
             launch_lock: Mutex::new(()),
             create_lock: Mutex::new(()),
             sweep_lock: Mutex::new(()),
+            hold_lock: Mutex::new(()),
             launch_wait,
             poll_every,
             me: me.clone(),
@@ -376,19 +402,18 @@ impl Controller {
     pub fn idle_minutes(&self) -> u32 {
         self.lock().idle_minutes
     }
-    /// Where the opened tab ids are kept. Reads what an earlier run left, so the next live check
-    /// closes those tabs.
+    /// Where the tab book is kept. Reads what an earlier run left: those tabs are taken back or
+    /// closed as soon as Ardia answers ([`Controller::book_tick`], or the next live check).
     pub fn set_state_file(&self, path: PathBuf) {
         let mut inner = self.lock();
         if inner.state_file.as_ref() == Some(&path) {
             return;
         }
-        let saved: Vec<String> = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .and_then(|v| serde_json::from_value(v["tabs"].clone()).ok())
-            .unwrap_or_default();
-        inner.persisted.extend(saved);
+        let (ids, book) = tab_book::load(&path);
+        inner.persisted.extend(ids);
+        for (id, entry) in book {
+            inner.book.entry(id).or_insert(entry);
+        }
         inner.instance = instance_tag(&path);
         inner.state_file = Some(path);
         inner.cleanup_due = true;
@@ -526,7 +551,7 @@ impl Controller {
         }
         self.lock().live = Some(info.clone());
         self.mark_up();
-        self.close_leftovers();
+        self.look_at_old_tabs(true);
         self.finish_pending_ends();
         Ok(info)
     }
@@ -1084,17 +1109,23 @@ impl Controller {
         Ok(())
     }
 
-    /// Ardia was quit: its tabs are not ours to use any more. The ids stay in the tab file, and
-    /// the next live check closes them (`cleanup_due`).
+    /// Ardia was quit: its tabs can not be used until they were looked at in the next one
+    /// (`cleanup_due`). They stay in the tab file.
     fn forget_sessions(&self) {
         let mut inner = self.lock();
+        let ending = std::mem::take(&mut inner.pending_end);
+        // Every tab is looked at again (`look_at_old_tabs`): taken back or closed.
+        for entry in inner.book.values_mut() {
+            entry.confirmed = false;
+            entry.ended |= entry.closing.take().is_some() || ending.contains(&entry.session);
+        }
         inner.sessions.clear();
         inner.popups.clear();
         inner.session_monos.clear();
         inner.cleanup_due = true;
-        // Every tab is a leftover now (closed by `close_leftovers`).
-        inner.pending_end.clear();
         inner.session_used.clear();
+        inner.groups.clear();
+        save_tabs(&inner);
     }
 
     /// The app quits. An Ardia zptah started is asked to quit first (instant): its tabs stay in
@@ -1131,9 +1162,16 @@ impl Controller {
                 if std::time::Instant::now() >= deadline {
                     return;
                 }
-                if self.close_tab(&session, &id).is_err() {
-                    return;
+                match self.close_tab(&session, &id) {
+                    Ok(()) | Err(Failure::Refused { .. }) => {}
+                    Err(_) => return,
                 }
+            }
+        }
+        let free = self.book().into_iter().filter(|e| e.free && e.confirmed);
+        for entry in free {
+            if std::time::Instant::now() >= deadline || self.close_booked(&entry.id).is_err() {
+                return;
             }
         }
     }
@@ -1141,6 +1179,7 @@ impl Controller {
     // ---- tabs zptah opened ----
 
     pub fn add_tab(&self, session: &str, mono_id: &str, profile: &str, id: &str) {
+        let now = self.now();
         let mut inner = self.lock();
         inner
             .session_monos
@@ -1150,17 +1189,32 @@ impl Controller {
             tabs.push((id.to_owned(), profile.to_owned()));
         }
         inner.persisted.insert(id.to_owned());
+        inner.book.insert(
+            id.to_owned(),
+            TabEntry {
+                id: id.to_owned(),
+                profile: profile.to_owned(),
+                owner: mono_id.to_owned(),
+                session: session.to_owned(),
+                opened_ms: now,
+                used_ms: now,
+                confirmed: true,
+                ..TabEntry::default()
+            },
+        );
         save_tabs(&inner);
     }
+    /// Forgets a tab of `session` that Ardia no longer has.
     pub fn remove_tab(&self, session: &str, id: &str) {
         let mut inner = self.lock();
-        if let Some(tabs) = inner.sessions.get_mut(session) {
-            tabs.retain(|(t, _)| t != id);
-            if tabs.is_empty() {
-                inner.sessions.remove(session);
-            }
+        let others = inner
+            .sessions
+            .iter()
+            .any(|(name, tabs)| name != session && tabs.iter().any(|(t, _)| t == id));
+        if others {
+            return;
         }
-        inner.persisted.remove(id);
+        inner.forget_tab(id);
         save_tabs(&inner);
     }
     /// Every tab zptah opened for `session`, in any profile, oldest first (what ending the
@@ -1222,6 +1276,19 @@ impl Controller {
         for session in sessions {
             self.end_session_in(&session, profile, false);
         }
+        // Free tabs, and those of an earlier run nobody looked at yet, are in no session.
+        let loose: Vec<TabEntry> = self
+            .book()
+            .into_iter()
+            .filter(|e| e.owner == mono_id && profile.is_none_or(|p| e.profile == p))
+            .filter(|e| e.closing.is_none() && (e.free || !e.confirmed))
+            .collect();
+        for entry in loose {
+            self.mark_ended(std::slice::from_ref(&entry.id));
+            if entry.confirmed {
+                let _ = self.close_booked(&entry.id);
+            }
+        }
     }
     /// [`Controller::end_mono`] on a thread, so a caller on the UI thread never waits for `ardia`.
     pub fn end_mono_in_background(&self, mono_id: &str, profile: Option<&str>) {
@@ -1231,21 +1298,14 @@ impl Controller {
             std::thread::spawn(move || me.end_mono(&mono_id, profile.as_deref()));
         }
     }
-    /// Closes one tab zptah opened. A tab Ardia no longer knows counts as closed.
+    /// Closes one tab zptah opened. A tab Ardia no longer has counts as closed. One that stays
+    /// open is an `Err(Refused)`: no call uses it any more, and its close is tried again later
+    /// ([`Controller::book_tick`]).
     pub fn close_tab(&self, session: &str, id: &str) -> Result<(), Failure> {
-        match self.cli.tabs_close(id) {
-            Ok(()) | Err(Failure::Refused { .. }) => {
-                self.remove_tab(session, id);
-                Ok(())
-            }
-            Err(other) => {
-                // Ardia was closed: the sweep waits until it answers again.
-                if matches!(other, Failure::Unreachable(_)) {
-                    self.lock().up = false;
-                }
-                Err(other)
-            }
+        if !self.session_tabs(session).iter().any(|t| t == id) {
+            return Ok(());
         }
+        self.close_booked(id)
     }
 
     /// Ends one browse session: releases its holds and closes the tabs zptah opened for it.
@@ -1272,6 +1332,17 @@ impl Controller {
     /// opened while this runs is closed too: the tabs are read again after each round, a few
     /// rounds at most.
     fn end_session_in(&self, session: &str, profile: Option<&str>, release: bool) {
+        // What an earlier run left of it is closed once Ardia was looked at.
+        let unseen: Vec<String> = self
+            .book()
+            .into_iter()
+            .filter(|e| e.session == session && !e.confirmed && e.closing.is_none())
+            .filter(|e| profile.is_none_or(|p| e.profile == p))
+            .map(|e| e.id)
+            .collect();
+        if !unseen.is_empty() {
+            self.mark_ended(&unseen);
+        }
         let mut tabs = self.tabs_to_end(session, profile);
         let has_popups = !self.session_popups(session, profile).is_empty();
         if tabs.is_empty() && !has_popups && !(release && profile.is_none()) {
@@ -1283,13 +1354,13 @@ impl Controller {
         // leaves the new profile's tabs working.
         if profile.is_none() {
             let _ = self.cli.browse(session, &["close"], &[]);
-            let _ = self
-                .cli
-                .call("tabs.release", &session_params(session, json!({})));
+            self.release_hold(session);
         }
         for _ in 0..MAX_END_ROUNDS {
             for id in &tabs {
-                if self.close_tab(session, id).is_err() {
+                let closed = self.close_tab(session, id);
+                // One that stays open is tried again on its own: the others still close.
+                if !matches!(closed, Ok(()) | Err(Failure::Refused { .. })) {
                     // Ardia is gone: the ids stay in the file, and the session is ended again at
                     // the next good check or sweep (never left open for good).
                     if profile.is_none() {
@@ -1320,44 +1391,6 @@ impl Controller {
     pub fn close_all_tabs(&self) {
         for session in self.sessions() {
             self.end_session(&session);
-        }
-    }
-
-    /// Tabs an earlier run left, or Ardia restored after a relaunch: closed once per launch.
-    fn close_leftovers(&self) {
-        let leftovers: Vec<String> = {
-            let mut inner = self.lock();
-            if !inner.cleanup_due {
-                return;
-            }
-            inner.cleanup_due = false;
-            let popups = inner.popups.values().flatten();
-            let tracked: HashSet<&String> = inner
-                .sessions
-                .values()
-                .flatten()
-                .map(|(t, _)| t)
-                .chain(popups.filter_map(|p| p.app_tab.as_ref()))
-                .collect();
-            inner
-                .persisted
-                .iter()
-                .filter(|id| !tracked.contains(id))
-                .cloned()
-                .collect()
-        };
-        for id in leftovers {
-            match self.cli.tabs_close(&id) {
-                Ok(()) | Err(Failure::Refused { .. }) => {
-                    let mut inner = self.lock();
-                    inner.persisted.remove(&id);
-                    save_tabs(&inner);
-                }
-                Err(_) => {
-                    self.lock().cleanup_due = true;
-                    return;
-                }
-            }
         }
     }
 }
@@ -1396,7 +1429,6 @@ enum QuitRefused {
     Failed(String),
 }
 
-/// Writes the tab ids through a temporary file, so a crash never leaves half a file.
 /// A short tag of the instance's state file path (its data folder).
 fn instance_tag(path: &std::path::Path) -> String {
     use sha2::{Digest, Sha256};
@@ -1404,6 +1436,7 @@ fn instance_tag(path: &std::path::Path) -> String {
     digest.iter().take(3).map(|b| format!("{b:02x}")).collect()
 }
 
+/// Writes the tab book through a temporary file, so a crash never leaves half a file.
 fn save_tabs(inner: &Inner) {
     let Some(path) = &inner.state_file else {
         return;
@@ -1412,8 +1445,11 @@ fn save_tabs(inner: &Inner) {
         let _ = std::fs::create_dir_all(dir);
     }
     let tabs: Vec<&String> = inner.persisted.iter().collect();
+    // `tabs` stays complete, so an older app still closes them.
+    let book: Vec<&TabEntry> = inner.book.values().collect();
+    let text = json!({"tabs": tabs, "book": book}).to_string();
     let temp = path.with_extension("json.tmp");
-    if std::fs::write(&temp, json!({"tabs": tabs}).to_string()).is_ok() {
+    if std::fs::write(&temp, text).is_ok() {
         let _ = std::fs::rename(&temp, path);
     }
 }
@@ -1468,10 +1504,23 @@ pub fn controller() -> &'static Arc<Controller> {
             };
             controller.idle_tick();
             controller.sweep_stale_sessions();
+            controller.book_tick();
             controller.update_tick();
         });
         controller
     })
+}
+
+/// The app starts: when an earlier run left tabs, they are looked at as soon as Ardia answers,
+/// without waiting for a browser call. Nothing happens when the file lists none. Ardia is never
+/// started for it.
+pub fn resume(file: PathBuf, database: PathBuf) {
+    if tab_book::load(&file).0.is_empty() {
+        return;
+    }
+    let controller = controller();
+    controller.set_database(database);
+    controller.set_state_file(file);
 }
 
 /// The app is quitting: closes the tabs zptah opened and quits an Ardia zptah started, waiting at

@@ -373,7 +373,7 @@ fn the_tab_is_closed_when_nothing_was_sent_for_the_stale_time() {
 }
 
 #[test]
-fn a_tab_left_by_an_earlier_run_is_closed_before_the_next_send() {
+fn a_tab_left_by_an_earlier_run_is_used_again_by_the_next_send() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("_ardia").join("tabs.json");
     let r = slack_rig();
@@ -382,10 +382,28 @@ fn a_tab_left_by_an_earlier_run_is_closed_before_the_next_send() {
 
     let next = slack_rig();
     next.runner.lock().tabs.push("tab-fake-1".into());
-    next.runner.lock().next_tab = 1;
+    {
+        let mut st = next.runner.lock();
+        st.next_tab = 1;
+        st.tab_groups.insert("tab-fake-1".into(), "g-zptah".into());
+    }
     sender(&next, PROFILE).keep_tabs_in(Some(&file));
     send(&next).unwrap();
-    assert_eq!(open_tabs(&next), [USER_TAB, "tab-fake-2"]);
+    assert_eq!(open_tabs(&next), [USER_TAB, "tab-fake-1"]);
+    assert_eq!(next.runner.count("tabs open"), 0);
+
+    // One unused for more than the stale time is closed, not taken back.
+    let late = slack_rig();
+    late.runner.lock().tabs.push("tab-fake-1".into());
+    {
+        let mut st = late.runner.lock();
+        st.next_tab = 1;
+        st.tab_groups.insert("tab-fake-1".into(), "g-zptah".into());
+    }
+    late.minutes(STALE_SESSION_MINUTES);
+    sender(&late, PROFILE).keep_tabs_in(Some(&file));
+    send(&late).unwrap();
+    assert_eq!(open_tabs(&late), [USER_TAB, "tab-fake-2"]);
 }
 
 #[test]

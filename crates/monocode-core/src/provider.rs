@@ -1913,6 +1913,12 @@ fn run_operation(
             request.settings.user_prompt.as_deref().unwrap_or(""),
             !request.settings.automated,
         );
+        // Stricter: only what a person typed or sent themselves in this turn may ask for the tabs
+        // of others to be closed. Slack, schedules, workflows, other Monos and the app never do.
+        let typed = request.settings.attended
+            && !request.settings.automated
+            && !request.settings.internal_message;
+        runtime.owner_words(request.settings.user_prompt.as_deref().filter(|_| typed));
         // The extension backend asks through its own cards (`mono::browser::trust::approval`):
         // nobody can answer one in a plan run, at read-only access or without controls.
         runtime.set_can_answer(can_answer_browser_cards(

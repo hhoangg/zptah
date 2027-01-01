@@ -75,7 +75,10 @@ impl Controller {
                 continue;
             }
             match self.bind_own(want, &tab) {
-                Ok(()) => bound = true,
+                Ok(()) => {
+                    self.tab_shows(&tab, want.url);
+                    bound = true;
+                }
                 Err(Unbound::Gone) => self.remove_tab(session, &tab),
                 Err(Unbound::NoArdia(why)) => return Err(why),
                 Err(Unbound::Unusable(why)) => {
@@ -95,6 +98,8 @@ impl Controller {
             .keep_focus(|| self.cli.tabs_open(want.url, want.profile))
             .map_err(|f| format!("Ardia could not open a tab: {}", f.text()))?;
         self.add_tab(session, want.owner, want.profile, &tab);
+        self.tab_shows(&tab, want.url);
+        self.group_tab(&tab, want.profile);
         let bound = self.bind_own(want, &tab);
         bound.map(|()| Bound::Opened).map_err(|why| match why {
             Unbound::Gone => "Ardia closed the new tab right away.".to_owned(),
@@ -115,10 +120,8 @@ impl Controller {
                 return Err(Unbound::NoArdia(NO_TIME.into()));
             }
             // The hold names a tab that is gone, and keeps a live one awake.
-            let params = session_params(session, json!({"tabs": [tab], "seconds": HOLD_SECONDS}));
-            if let Ok(reply) = self.cli.call("tabs.hold", &params) {
-                let gone = reply["gone"].as_array();
-                if gone.is_some_and(|gone| gone.iter().any(|id| id == tab)) {
+            if let Ok(gone) = self.hold_tabs(session) {
+                if gone.iter().any(|id| id == tab) {
                     return Err(Unbound::Gone);
                 }
             }

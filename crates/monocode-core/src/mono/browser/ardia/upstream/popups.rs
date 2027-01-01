@@ -556,13 +556,15 @@ impl ArdiaUpstream {
             let refused = !blank(&page.url)
                 && !load_failed(&page.url)
                 && self.config().origins.check(&page.url).is_err();
-            let full = self.own_tabs(id).len() + self.popups_of(id).len() >= MAX_TABS;
+            // Popups come with a click and are needed at once (a login), so a tab makes room for
+            // one; only a page that keeps opening them is stopped.
+            let full = self.popups_of(id).len() >= super::super::controller::MAX_TABS;
             let why = if refused {
                 Some("this Mono may not use that page")
             } else if self.not_stopped(id).is_err() {
                 Some("the browser was stopped")
             } else if full {
-                Some("this conversation already has 8 tabs open; close one with browser_tabs and try again")
+                Some("this conversation already has 4 popups open; close one with browser_tabs and try again")
             } else {
                 None
             };

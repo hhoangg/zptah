@@ -99,7 +99,10 @@ impl Case {
             st.read_text = Some(format!("From: no-reply@shop.example\n{}", self.body));
         }
         a.up.note_user_domain(0, &self.mail_url);
-        let (error, text) = a.call("browser_open", json!({"url": self.mail_url}));
+        let (error, text) = a.call(
+            "browser_open",
+            json!({"url": self.mail_url, "new_tab": true}),
+        );
         assert!(!error, "{text}");
         let (error, text) = a.call("browser_tabs", json!({"action": "select", "tab": SITE_TAB}));
         assert!(!error, "{text}");
