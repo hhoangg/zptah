@@ -601,6 +601,22 @@ pub fn chief_root(store: &Store) -> PathBuf {
         .map(Path::to_path_buf)
         .unwrap_or_else(|| std::env::temp_dir().join(format!("monocode-test-{}", new_id())))
 }
+/// The name of every saved Mono, by id. It only reads, unlike [`Roster::load`].
+pub fn saved_names(store: &Store) -> std::collections::HashMap<String, String> {
+    store
+        .setting("mono-roster")
+        .ok()
+        .flatten()
+        .and_then(|text| serde_json::from_str::<Roster>(&text).ok())
+        .map(|roster| {
+            roster
+                .monos
+                .iter()
+                .map(|m| (m.id.clone(), m.label()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
 /// The Chief's soul and memory, seeded like a Mono's. `root` is [`chief_root`].
 pub fn load_chief_files(root: &Path) -> Result<files::AgentFiles, String> {
     load_files_for(root, chief::FILES_ID)
@@ -697,19 +713,34 @@ pub fn system_instructions_supported(kind: crate::provider::Kind) -> bool {
 }
 
 /// Whether this turn can leave a Mono's rules to the system instructions.
-/// Claude's are sent with every process, but Codex keeps the developer
-/// instructions a thread started with and ignores new ones on resume. A
-/// resumed Codex thread that last saw other rules, such as an app CLI path
-/// from a build since moved or removed, gets the current ones in the message.
+/// Codex keeps the developer instructions a thread started with, and Claude Code
+/// (since 2.1.3xx) records the system prompt at a conversation's first request and
+/// sends that record again on every resume, whatever a later launch passes, until
+/// the conversation is compacted. So a resumed conversation that last saw other
+/// rules, such as another Dot or an app CLI path from a build since moved, gets
+/// the current ones in the message, once.
 pub fn rules_in_system(
     kind: crate::provider::Kind,
     resuming: bool,
     held_rules: Option<&str>,
     rules: &str,
 ) -> bool {
-    system_instructions_supported(kind)
-        && (!resuming || kind != crate::provider::Kind::Codex || held_rules == Some(rules))
+    system_instructions_supported(kind) && (!resuming || held_rules == Some(rules))
 }
+
+/// What the receipt of a turn keeps of the rules it sent. Claude's has a mark: receipts from
+/// before it say that a resumed conversation got new rules, which it never did.
+pub fn rules_receipt(kind: crate::provider::Kind, rules: &str) -> String {
+    let hash = files::content_hash(rules);
+    if kind == crate::provider::Kind::Claude {
+        format!("{hash}-resent")
+    } else {
+        hash
+    }
+}
+
+/// Before rules that come with a message: an older text of them may still be in the system prompt.
+pub(crate) const RULES_NOW: &str = "These are your rules now. They replace every earlier version, also the one in your system prompt: a name, id, channel or action that differs there is out of date.\n\n";
 
 /// The context a Mono's turn carries in the user's message: its soul and
 /// memory, which change between turns, and its standing rules too when the
@@ -727,7 +758,7 @@ pub fn context(
     let rules = if rules_in_system {
         String::new()
     } else {
-        format!("{}\n\n", instructions(mono, executable))
+        format!("{RULES_NOW}{}\n\n", instructions(mono, executable))
     };
     format!(
         "<monocode_context>\nzptah adds this context, not the user. Act on it without quoting or describing it.\n\n{rules}<soul>\n{}\n</soul>\n\n<memory>\n{}\nTopic notes: {}\n</memory>{playbook}{checkpoint}{board}{autonomy}{emoji}\n</monocode_context>",
