@@ -26,6 +26,17 @@ pub struct Member {
     pub name: String,
     pub username: String,
     pub bot: bool,
+    /// The address of its picture at Slack.
+    pub picture: Option<String>,
+}
+
+/// A picture address is fetched only from where Slack keeps them.
+fn picture_of(value: &Value) -> Option<String> {
+    let text = value.pointer("/profile/image_48")?.as_str()?;
+    let url = url::Url::parse(text).ok()?;
+    let host = url.host_str()?;
+    let slacks = host.ends_with(".slack-edge.com") || host == "secure.gravatar.com";
+    (url.scheme() == "https" && slacks).then(|| text.to_owned())
 }
 
 impl Member {
@@ -38,6 +49,7 @@ impl Member {
             name: api::shown_name(value)?,
             username: value["name"].as_str().unwrap_or_default().to_owned(),
             bot: value["is_bot"].as_bool() == Some(true),
+            picture: picture_of(value),
             id,
         })
     }

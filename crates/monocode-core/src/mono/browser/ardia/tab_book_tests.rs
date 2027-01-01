@@ -720,3 +720,19 @@ fn a_yes_allows_only_the_own_tabs_the_user_was_told_about() {
     assert!(!error, "{text}");
     assert_eq!(tabs(&r), ["tab-users-second"]);
 }
+
+#[test]
+fn going_to_an_address_leaves_the_tab_the_user_looks_at_alone() {
+    let r = rig(true);
+    let up = upstream(&r, no_limits(), None);
+    open(&up, 1, "https://one.example/");
+    *r.platform.active.lock().unwrap() = true;
+    r.runner.lock().user_tab = Some(("tab-fake-1".into(), String::new(), String::new()));
+    let args = json!({"url": "https://two.example/"});
+    let (error, text) = within(&up, 1, "browser_navigate", args.clone());
+    assert!(!error, "{text}");
+    assert_eq!(opens(&r), 2, "in a new tab");
+    *r.platform.active.lock().unwrap() = false;
+    assert!(!within(&up, 1, "browser_navigate", args).0);
+    assert_eq!(opens(&r), 2, "Ardia is not in front: its own tab is used");
+}

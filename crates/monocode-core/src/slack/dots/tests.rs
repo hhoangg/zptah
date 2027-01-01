@@ -382,3 +382,21 @@ fn a_silence_ends_with_an_answer_elsewhere_or_after_a_day() {
     s.asked("C1", "1.0", "1.9", 2_000, false);
     assert!(!s.still_asked(&old));
 }
+
+#[test]
+fn a_reply_in_an_expired_thread_of_a_dot_is_refused_not_posted_by_the_bot() {
+    let s = state();
+    let at = |channel, thread| Ask {
+        channel: Some(channel),
+        thread_ts: Some(thread),
+        ..Ask::default()
+    };
+    let err = chosen(&s, at("C1", "0.5")).unwrap_err();
+    assert!(err.contains("not watched any more"), "{err}");
+    assert_eq!(chosen(&s, at("C3", "0.5")), Ok(None), "no Dot works there");
+    let person = Ask {
+        mention: Some("UPAL"),
+        ..at("C1", "0.5")
+    };
+    assert_eq!(chosen(&s, person), Ok(None));
+}

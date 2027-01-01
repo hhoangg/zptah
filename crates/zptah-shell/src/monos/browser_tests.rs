@@ -64,6 +64,8 @@ pub(super) struct Fake {
     /// What creating a profile answers, and every name it was asked for.
     pub(super) create: StdMutex<Result<(), String>>,
     pub(super) creates: StdMutex<Vec<String>>,
+    /// How often Ardia was opened for the user.
+    pub(super) opened: StdMutex<usize>,
     pub(super) started: StdMutex<u32>,
     pub(super) quit_calls: StdMutex<u32>,
     pub(super) idle: StdMutex<Vec<u32>>,
@@ -84,6 +86,7 @@ impl Default for Fake {
             quit: StdMutex::new(Ok(())),
             create: StdMutex::new(Ok(())),
             creates: StdMutex::new(Vec::new()),
+            opened: StdMutex::new(0),
             started: StdMutex::new(0),
             quit_calls: StdMutex::new(0),
             idle: StdMutex::new(Vec::new()),
@@ -118,6 +121,10 @@ impl ArdiaProfileOps for Fake {
             list.push(made.clone());
         }
         Ok(made)
+    }
+    fn ardia_open(&self) -> Result<(), String> {
+        *self.opened.lock().unwrap() += 1;
+        Ok(())
     }
 }
 impl BrowserOps for Fake {
@@ -1891,6 +1898,15 @@ fn a_dots_texts_save_themselves_and_every_step_shows(cx: &mut TestAppContext) {
             _ => "slack-step-6",
         });
     }
+    page.tap("slack-open-ardia");
+    for _ in 0..400 {
+        page.visual.run_until_parked();
+        if *page.ops.opened.lock().unwrap() == 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(*page.ops.opened.lock().unwrap(), 1);
     let [name, instructions, plugins] = page
         .window
         .update(&mut page.visual, |view, _, _| view.dot_text_fields())

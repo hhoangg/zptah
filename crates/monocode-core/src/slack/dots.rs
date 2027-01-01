@@ -309,6 +309,18 @@ impl State {
                 ));
             }
             (None, Some(given)) => given,
+            // A Dot's thread that is not watched any more: the bot's post would reach nobody.
+            (None, None)
+                if ask
+                    .thread_ts
+                    .is_some_and(|ts| self.watch_in(ask.channel, ts).is_none())
+                    && self
+                        .dots
+                        .iter()
+                        .any(|d| ask.channel == Some(d.channel.as_str())) =>
+            {
+                return Err("This thread in a Dot's channel is not watched any more, so an answer would not reach you. Start a new one (no threadTs) for the Dot, or set mention to write to a person as the bot.".into());
+            }
             (None, None) if ask.channel.is_some() => return Ok(None),
             (None, None) if ask.thread_ts.is_some() => {
                 return Err("Provide channel: this thread is not watched".into());

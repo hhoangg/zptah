@@ -61,7 +61,7 @@ of afterwards, never closed.
 - **A close that Ardia refuses** is not counted as closed: it is tried again after 1, 5 and 15
   minutes.
 - **Your tabs** are never navigated, closed or counted by any of this. Neither is a zptah tab you are
-  looking at.
+  looking at: the Mono goes on in another tab.
 
 **Ask a Mono to close tabs.** In chat you can have it list and close its own tabs, those of other Monos
 ("close the other Monos' tabs") and, only when you mean your own, yours ("close my YouTube tabs").

@@ -29,6 +29,8 @@ pub trait ArdiaProfileOps: Send + Sync {
     fn ardia_profiles(&self) -> Result<Vec<ArdiaProfile>, Readiness>;
     /// Makes a new, separate profile (see `Controller::create_profile`).
     fn ardia_create_profile(&self, name: &str) -> Result<ArdiaProfile, String>;
+    /// Opens Ardia in front of the user, who clicked for it.
+    fn ardia_open(&self) -> Result<(), String>;
 }
 
 /// Why no profile can be made now, given the last list Ardia answered with.

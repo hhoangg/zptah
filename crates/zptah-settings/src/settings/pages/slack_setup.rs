@@ -13,7 +13,8 @@ use crate::{
     theme::*,
 };
 use gpui::{
-    AnyElement, Context, Entity, SharedString, Subscription, Task, Window, div, prelude::*, px,
+    AnyElement, Context, Entity, Image, ImageFormat, SharedString, Subscription, Task, Window, div,
+    img, prelude::*, px,
 };
 use monocode_core::{
     git_credentials::Secret,
@@ -29,6 +30,7 @@ use monocode_core::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -38,6 +40,8 @@ use std::{
 
 /// A text field saves itself this long after the last key.
 const SAVE_AFTER: Duration = Duration::from_millis(700);
+/// The best matches come first; the rest of a large workspace shows names only.
+const MAX_PICTURES: usize = 24;
 
 /// The open Dot's page.
 pub(in crate::settings) struct DotPage {
@@ -45,6 +49,11 @@ pub(in crate::settings) struct DotPage {
     pub checks: Option<Checks>,
     checking: Option<Task<()>>,
     people: Option<Result<People, String>>,
+    /// The bots' pictures, by address.
+    pictures: HashMap<String, Arc<Image>>,
+    picturing: Option<Task<()>>,
+    /// Another Dot was just chosen: the test is the next thing to do.
+    test_next: bool,
     channels: Option<Result<Vec<(String, String)>, String>>,
     /// The step something runs for, and what.
     busy: Option<(Step, SharedString)>,
@@ -189,6 +198,9 @@ impl SettingsView {
             checks: None,
             checking: None,
             people: None,
+            pictures: HashMap::new(),
+            picturing: None,
+            test_next: false,
             channels: None,
             busy: None,
             said: None,
@@ -245,9 +257,55 @@ impl SettingsView {
                         page.channels = Some(channels.map_err(|e| slack::redact(&e)));
                     }
                     this.note_checks(id, checks);
+                    this.load_pictures(cx);
                 }
                 this.refresh_slack_info(cx);
             });
+        }));
+    }
+
+    /// Fetches the pictures of the first bots that have none yet. One that fails is left out.
+    fn load_pictures(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = self.slack.page.as_mut() else {
+            return;
+        };
+        let Some(Ok(people)) = &page.people else {
+            return;
+        };
+        let wanted: Vec<String> = people
+            .bots
+            .iter()
+            .take(MAX_PICTURES)
+            .filter_map(|m| m.picture.clone())
+            .filter(|url| !page.pictures.contains_key(url))
+            .collect();
+        if wanted.is_empty() {
+            return;
+        }
+        let (send, found) = async_channel::unbounded();
+        let _ = std::thread::Builder::new()
+            .name("slack-pictures".into())
+            .spawn(move || {
+                for url in wanted {
+                    let Ok(bytes) = monocode_core::inbox::avatar_png(&url) else {
+                        continue;
+                    };
+                    // The page was closed.
+                    if send.send_blocking((url, bytes)).is_err() {
+                        return;
+                    }
+                }
+            });
+        page.picturing = Some(cx.spawn(async move |this, cx| {
+            while let Ok((url, bytes)) = found.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(page) = this.slack.page.as_mut() {
+                        let image = Image::from_bytes(ImageFormat::Png, bytes);
+                        page.pictures.insert(url, Arc::new(image));
+                        cx.notify();
+                    }
+                });
+            }
         }));
     }
 
@@ -513,6 +571,10 @@ impl SettingsView {
             ));
             cx.notify();
             return;
+        }
+        if !dot.user_id.is_empty() && dot.user_id != user {
+            page.test_next = true;
+            page.asked = None;
         }
         let mut fields = json!({"dotUserId": user, "handle": member.name});
         // Who clicked Allow is the owner, unless a user token says so already.
@@ -836,6 +898,23 @@ impl SettingsView {
             button.into_any_element(),
             self.slack_button("slack-sign-in", "Check sign-in", cx, Self::check_sign_in),
         ];
+        if let Some(ops) = self.profile_ops.clone() {
+            controls.push(self.slack_button(
+                "slack-open-ardia",
+                "Open Ardia",
+                cx,
+                move |this, cx| {
+                    let ops = ops.clone();
+                    this.step_work(
+                        Step::Browser,
+                        "Opening Ardia…",
+                        move |_| ops.ardia_open(),
+                        |_, (), _| Some("Sign in to Slack there, then Check sign-in.".into()),
+                        cx,
+                    )
+                },
+            ));
+        }
         controls.extend(reason.map(|why| slack_text(why, false)));
         let created = self.slack.page.as_ref().and_then(|p| p.created.as_ref());
         controls.extend(created.map(|name| {
@@ -992,6 +1071,11 @@ impl SettingsView {
             }
             None => return self.step_row(4, Step::Dot, "Your Dot", Vec::new()),
         };
+        let pictures = self.slack.page.as_ref().map(|p| p.pictures.clone());
+        let picture = |member: &setup::Member| {
+            let image = pictures.as_ref()?.get(member.picture.as_ref()?)?;
+            Some(img(image.clone()).size_4().rounded_sm().into_any_element())
+        };
         let choices = |members: &[setup::Member], current: &str| {
             let mut out: Vec<(String, SharedString, Option<AnyElement>)> = members
                 .iter()
@@ -1002,7 +1086,7 @@ impl SettingsView {
                     } else {
                         format!("@{}", m.name)
                     };
-                    (m.id.clone(), label.into(), None)
+                    (m.id.clone(), label.into(), picture(m))
                 })
                 .collect();
             if current.is_empty() {
@@ -1137,12 +1221,28 @@ impl SettingsView {
 
     fn test_row(&mut self, dot: &Dot, cx: &mut Context<Self>) -> AnyElement {
         let mut controls = Vec::new();
+        if dot.usable() && self.slack.page.as_ref().is_some_and(|p| p.test_next) {
+            controls.push(
+                div()
+                    .debug_selector(|| "slack-test-next".into())
+                    .child(slack_text(
+                        "You replaced this Dot. Send a test message to see that the new one answers.",
+                        true,
+                    ))
+                    .into_any_element(),
+            );
+        }
         if dot.usable() {
             controls.push(self.slack_button(
                 "slack-test-dot",
                 "Send a test message",
                 cx,
-                |this, cx| this.ask_dot(setup::TEST_QUESTION, false, cx),
+                |this, cx| {
+                    if let Some(page) = this.slack.page.as_mut() {
+                        page.test_next = false;
+                    }
+                    this.ask_dot(setup::TEST_QUESTION, false, cx)
+                },
             ));
             controls.push(slack_text("The message is typed as you, in this Dot's channel only. Slack's rules do not clearly allow typing for you by a program.", false));
         }

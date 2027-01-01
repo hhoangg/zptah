@@ -1993,6 +1993,10 @@ impl ArdiaUpstream {
         if let Ok(tab) = self.bound_tab(id) {
             if self.controller.tab_entry(&tab).is_some() {
                 let _ = self.controller.let_go_of_users_tabs();
+                // The one they look at now is not moved either.
+                if self.controller.viewed_tab().as_deref() == Some(tab.as_str()) {
+                    return self.open_in(id, url, last.as_deref(), false);
+                }
             }
         }
         match self.bound_tab(id) {

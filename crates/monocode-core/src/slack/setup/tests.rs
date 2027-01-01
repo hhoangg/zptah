@@ -283,3 +283,17 @@ fn the_listener_is_heard_only_in_the_tested_channel() {
     say("CPROBE", "7.0");
     assert!(probe.heard("7.0"));
 }
+
+#[test]
+fn a_picture_comes_only_from_slack() {
+    let of = |url: &str| picture_of(&json!({"profile": {"image_48": url}}));
+    assert!(of("https://avatars.slack-edge.com/a_48.png").is_some());
+    for url in [
+        "http://avatars.slack-edge.com/a.png",
+        "https://slack-edge.com.evil.example/a.png",
+        "http://127.0.0.1/a.png",
+        "",
+    ] {
+        assert_eq!(of(url), None, "{url}");
+    }
+}

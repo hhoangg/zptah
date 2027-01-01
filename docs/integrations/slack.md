@@ -131,7 +131,8 @@ These are the results of testing against a real Dot in a real workspace:
 Open **Settings → Integrations → Slack → Add Dot**. Six rows check themselves and save at once; you
 can leave and come back.
 
-1. **Slack in Ardia.** Choose the Ardia profile where you are signed in to Slack (or make one), then
+1. **Slack in Ardia.** Choose the Ardia profile where you are signed in to Slack (or make one).
+   **Open Ardia** shows it so you can sign in. Then
    **Check sign-in**. **Only profile** works while Ardia has one; before zptah makes a second, it
    saves the first one for your Dots. Checking opens Slack in a tab of its own there and looks which workspace it is.
 2. **Slack app.** Open Slack's page, generate an **app configuration token** and paste its Access
