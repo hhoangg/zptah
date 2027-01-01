@@ -35,6 +35,7 @@ const WATCH_RETRIES: u32 = 3;
 /// How many times ending a session looks again for tabs opened while it was closing them.
 const MAX_END_ROUNDS: usize = 5;
 
+mod create_profile;
 mod health;
 mod own_tab;
 mod popups;
@@ -269,6 +270,8 @@ pub struct Controller {
     quit_done: Condvar,
     /// One live check or launch at a time, so two Monos never start Ardia twice.
     launch_lock: Mutex<()>,
+    /// One profile creation at a time ([`Controller::create_profile`]).
+    create_lock: Mutex<()>,
     /// Held while the sweep closes a session's tabs ([`Controller::touch_tabs`] waits on it).
     sweep_lock: Mutex<()>,
     launch_wait: Duration,
@@ -343,6 +346,7 @@ impl Controller {
             }),
             quit_done: Condvar::new(),
             launch_lock: Mutex::new(()),
+            create_lock: Mutex::new(()),
             sweep_lock: Mutex::new(()),
             launch_wait,
             poll_every,

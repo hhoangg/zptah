@@ -55,6 +55,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "worktrees.create"=>"branch base existing project",
         "app.update"=>"mode",
         "projects.add"=>"path name",
+        "ardia.createProfile"=>"name",
         "terminals.list"=>"project",
         "terminals.open"=>"label action command cwd place beside direction reveal project",
         "terminals.send"=>"id text key project",

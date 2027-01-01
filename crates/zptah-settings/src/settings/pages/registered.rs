@@ -69,6 +69,9 @@ impl PageHost for Host<'_, '_> {
     fn chief(&self) -> Option<AnyView> {
         self.view.chief.clone()
     }
+    fn ardia_profiles(&self) -> Option<AnyView> {
+        self.view.ardia_profiles.clone()
+    }
     fn site_adapters(&self) -> Option<AnyView> {
         self.view.site_adapters.clone()
     }

@@ -44,6 +44,31 @@ tabs are never touched, except when you ask the Mono to work in the tab you have
 Act level the Mono can ask for that, you approve it with the address shown, and the tab is let go
 of afterwards, never closed.
 
+## A new Ardia profile
+
+A second account needs a second profile. **New Ardia profile…** is in three places:
+
+- **Settings > Browser > Ardia profiles**, the main one. It lists Ardia's profiles, the Monos that
+  use each and whether the Slack Dot contact does. While Ardia is closed or Control is off it shows
+  the profiles saved on this computer, and the button is disabled with the reason.
+- **Settings > Integrations > Slack**, beside the Dot contact's profile picker.
+- The Ardia profile card of a Mono's Browser tab.
+
+A Mono can also make one with the app action `ardia.createProfile {name}`, which returns
+`{id,name}`. All of them ask Ardia for an empty profile: only the name is sent, so it shares no
+cookies, history or extensions with any other profile. Sign in to it in Ardia.
+
+- Nothing selects the new profile: the Mono and the Dot contact keep the one they had. Only you
+  choose which profile a Mono uses.
+- The name is 1 to 200 characters, and a name that is taken (ignoring case) is refused.
+- Ardia must be running with Control on; zptah does not start it for this. The button is disabled
+  otherwise. An Ardia without `profiles.create` is reported as "Update Ardia".
+- When Ardia's reply is lost, zptah lists the profiles before it reports a failure, so trying again
+  does not make a second one.
+- `ardia.createProfile` is for Monos only and is written to the activity log.
+- If **Settings > Integrations > Slack > Ardia profile** is empty, it means "the only profile".
+  With a second profile, enter the one signed in to Slack there.
+
 ## Levels
 
 Set per Mono in its Browser settings:

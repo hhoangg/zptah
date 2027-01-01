@@ -6,6 +6,7 @@
 //! are in `browser_ardia.rs`.
 use super::panels::{card, heading, switch_setting, switch_track};
 use super::*;
+use crate::ardia_profiles::ArdiaProfileOps;
 use crate::{
     cloud_dialog_ui::alert,
     popover::{ChoiceEvent, Choices, Popover},
@@ -184,11 +185,9 @@ pub(super) const SUBTITLE: &str = "Let this Mono use Ardia, with the sessions yo
 /// What runs or looks up Ardia. The real one asks the process-wide Ardia controller; every method
 /// except the lookups (`ardia_owned`, `ardia_can_launch`, `browser_working`) and `stop_browser` blocks on an `ardia` process, so the
 /// page calls them off the UI thread.
-pub trait BrowserOps: Send + Sync {
+pub trait BrowserOps: ArdiaProfileOps {
     /// The readiness of the Mono's profile (see `Controller::report`). Never launches Ardia.
     fn ardia_report(&self, profile: &str) -> Report;
-    /// The profiles of the running Ardia.
-    fn ardia_profiles(&self) -> Result<Vec<ArdiaProfile>, Readiness>;
     /// Starts a closed Ardia in the background. `Ok(true)`: zptah started it now.
     fn ardia_start(&self) -> Result<bool, Readiness>;
     /// Closes the session tabs and quits an Ardia that zptah started.
@@ -224,12 +223,18 @@ pub trait BrowserOps: Send + Sync {
 #[cfg(not(any(test, feature = "test-support")))]
 struct RealOps;
 #[cfg(not(any(test, feature = "test-support")))]
+impl ArdiaProfileOps for RealOps {
+    fn ardia_profiles(&self) -> Result<Vec<ArdiaProfile>, Readiness> {
+        ardia::controller().profiles()
+    }
+    fn ardia_create_profile(&self, name: &str) -> Result<ArdiaProfile, String> {
+        ardia::controller().create_profile(name)
+    }
+}
+#[cfg(not(any(test, feature = "test-support")))]
 impl BrowserOps for RealOps {
     fn ardia_report(&self, profile: &str) -> Report {
         ardia::controller().report(profile)
-    }
-    fn ardia_profiles(&self) -> Result<Vec<ArdiaProfile>, Readiness> {
-        ardia::controller().profiles()
     }
     fn ardia_start(&self) -> Result<bool, Readiness> {
         ardia::controller().start_now()
@@ -269,6 +274,15 @@ impl BrowserOps for RealOps {
 #[cfg(any(test, feature = "test-support"))]
 struct InertOps;
 #[cfg(any(test, feature = "test-support"))]
+impl ArdiaProfileOps for InertOps {
+    fn ardia_profiles(&self) -> Result<Vec<ArdiaProfile>, Readiness> {
+        Err(Readiness::NotRunning)
+    }
+    fn ardia_create_profile(&self, _name: &str) -> Result<ArdiaProfile, String> {
+        Err(Readiness::NotRunning.message())
+    }
+}
+#[cfg(any(test, feature = "test-support"))]
 impl BrowserOps for InertOps {
     fn ardia_report(&self, _profile: &str) -> Report {
         Report {
@@ -277,9 +291,6 @@ impl BrowserOps for InertOps {
             cached: None,
             owner: monocode_core::mono::browser::ardia::Owner::Nobody,
         }
-    }
-    fn ardia_profiles(&self) -> Result<Vec<ArdiaProfile>, Readiness> {
-        Err(Readiness::NotRunning)
     }
     fn ardia_start(&self) -> Result<bool, Readiness> {
         Err(Readiness::NotRunning)
@@ -330,6 +341,10 @@ pub struct BrowserUi {
     pub(super) trusted_error: Option<String>,
 }
 impl BrowserUi {
+    /// The list and the creation of Ardia's profiles, for pages outside this crate.
+    pub fn profile_ops(&self) -> Arc<dyn ArdiaProfileOps> {
+        self.ops.clone()
+    }
     pub(super) fn new() -> Self {
         Self {
             ops: default_ops(),
@@ -403,6 +418,7 @@ impl Monos {
             return;
         };
         self.browser_approval_page_refresh(cx);
+        self.browser_ui.ardia.created = None;
         let store = self.browser_store().ok();
         let ui = &mut self.browser_ui;
         ui.audit = store

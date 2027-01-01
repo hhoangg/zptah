@@ -1,9 +1,11 @@
 //! The Browser page of a Mono's settings: its states, the Ardia readiness, profile and idle quit,
 //! and the safety rules. Nothing here runs or looks up Ardia; `Fake` stands in for it.
+use super::ardia_profiles_page::ArdiaProfilesSettings;
 use super::browser_sites::{SiteAdaptersSettings, SiteScope};
 use super::browser_ui::BrowserOps;
 use super::workflows_ui::tests::click;
 use super::*;
+use crate::ardia_profiles::ArdiaProfileOps;
 use crate::monos::tests::{Setup, setup};
 use crate::settings::{Section, SettingsView};
 use gpui::{TestAppContext, VisualTestContext};
@@ -12,6 +14,7 @@ use monocode_core::mono::browser::ardia::{ArdiaProfile, Owner, Readiness, Report
 use monocode_core::mono::browser::sites::rules::{self, HealthState, ToolStatus, YtDlp};
 use monocode_core::mono::browser::sites::{Registry, SiteRules};
 use monocode_core::mono::browser::{self, BrowserLevel, MonoBrowser, MonoBrowserStore};
+use monocode_core::slack::watch;
 use std::sync::{Arc, Mutex as StdMutex};
 
 /// Scrolls the Browser page until `selector` is well inside it, then clicks it: the cards below
@@ -54,6 +57,9 @@ pub(super) struct Fake {
     pub(super) can_launch: StdMutex<bool>,
     pub(super) start: StdMutex<Result<bool, Readiness>>,
     pub(super) quit: StdMutex<Result<(), String>>,
+    /// What creating a profile answers, and every name it was asked for.
+    pub(super) create: StdMutex<Result<(), String>>,
+    pub(super) creates: StdMutex<Vec<String>>,
     pub(super) started: StdMutex<u32>,
     pub(super) quit_calls: StdMutex<u32>,
     pub(super) idle: StdMutex<Vec<u32>>,
@@ -72,6 +78,8 @@ impl Default for Fake {
             can_launch: StdMutex::new(true),
             start: StdMutex::new(Ok(true)),
             quit: StdMutex::new(Ok(())),
+            create: StdMutex::new(Ok(())),
+            creates: StdMutex::new(Vec::new()),
             started: StdMutex::new(0),
             quit_calls: StdMutex::new(0),
             idle: StdMutex::new(Vec::new()),
@@ -91,13 +99,27 @@ impl Fake {
         *self.report.lock().unwrap() = report;
     }
 }
+impl ArdiaProfileOps for Fake {
+    fn ardia_profiles(&self) -> Result<Vec<ArdiaProfile>, Readiness> {
+        self.profiles.lock().unwrap().clone()
+    }
+    fn ardia_create_profile(&self, name: &str) -> Result<ArdiaProfile, String> {
+        self.creates.lock().unwrap().push(name.to_owned());
+        self.create.lock().unwrap().clone()?;
+        let made = ArdiaProfile {
+            id: "p-new-1".into(),
+            name: name.trim().to_owned(),
+        };
+        if let Ok(list) = self.profiles.lock().unwrap().as_mut() {
+            list.push(made.clone());
+        }
+        Ok(made)
+    }
+}
 impl BrowserOps for Fake {
     fn ardia_report(&self, profile: &str) -> Report {
         self.reports_for.lock().unwrap().push(profile.to_owned());
         self.report.lock().unwrap().clone()
-    }
-    fn ardia_profiles(&self) -> Result<Vec<ArdiaProfile>, Readiness> {
-        self.profiles.lock().unwrap().clone()
     }
     fn ardia_start(&self) -> Result<bool, Readiness> {
         *self.started.lock().unwrap() += 1;
@@ -257,6 +279,13 @@ impl Page {
             .read_with(&self.visual, |m, _| m.fields.get(key).cloned())
             .unwrap_or_else(|| panic!("no field {key}"));
         field.update(&mut self.visual, |f, cx| f.set_text(text.to_owned(), cx));
+        self.settle();
+    }
+    fn type_new_profile(&mut self, name: &str) {
+        let field = self.s.manager.read_with(&self.visual, |m, cx| {
+            m.browser_new_profile_name(cx).expect("the dialog is open")
+        });
+        field.update(&mut self.visual, |f, cx| f.set_text(name.to_owned(), cx));
         self.settle();
     }
     fn secrets(&self) -> MonoBrowserStore {
@@ -534,6 +563,57 @@ fn the_picker_lists_ardias_profiles_and_choosing_one_saves_its_id_and_name(
     assert!(!page.ui(|u| u.select_is_open()));
     page.choose("default");
     assert_eq!(page.setting().unwrap().ardia_profile, "default");
+}
+
+#[gpui::test]
+fn new_ardia_profile_makes_one_lists_it_and_keeps_the_monos_profile(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    page.enable();
+    page.choose("p-work-1");
+    assert!(!page.on("ardia-new-profile-dialog"));
+    page.click("mono-browser-new-profile");
+    assert!(page.on("ardia-new-profile-dialog") && page.on("ardia-new-profile-dialog"));
+    page.type_new_profile("Second account");
+    page.click("ardia-new-profile-create");
+
+    assert_eq!(*page.ops.creates.lock().unwrap(), ["Second account"]);
+    assert!(!page.on("ardia-new-profile-dialog"));
+    assert!(page.on("mono-browser-new-profile-created"));
+    assert_eq!(page.ui(|u| u.ardia.listed().len()), 3);
+    let setting = page.setting().unwrap();
+    assert_eq!(
+        (
+            setting.ardia_profile.as_str(),
+            setting.ardia_profile_name.as_str()
+        ),
+        ("p-work-1", "Work"),
+        "the new profile is not selected"
+    );
+}
+
+#[gpui::test]
+fn a_refused_new_profile_keeps_the_dialog_with_the_reason(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    *page.ops.create.lock().unwrap() = Err("An Ardia profile called 'Work' already exists.".into());
+    page.enable();
+    page.click("mono-browser-new-profile");
+    page.type_new_profile("Work");
+    page.click("ardia-new-profile-create");
+    assert!(page.on("ardia-new-profile-dialog") && page.on("ardia-new-profile-error"));
+    assert!(!page.on("mono-browser-new-profile-created"));
+    page.click("ardia-new-profile-cancel");
+    assert!(!page.on("ardia-new-profile-dialog"));
+}
+
+#[gpui::test]
+fn new_ardia_profile_is_disabled_while_ardia_is_closed(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    *page.ops.profiles.lock().unwrap() = Err(Readiness::NotRunning);
+    page.enable();
+    assert!(page.on("mono-browser-new-profile"), "shown, but disabled");
+    page.click("mono-browser-new-profile");
+    assert!(!page.on("ardia-new-profile-dialog"));
+    assert!(page.ops.creates.lock().unwrap().is_empty());
 }
 
 #[gpui::test]
@@ -1324,9 +1404,19 @@ struct Global {
     visual: VisualTestContext,
     window: gpui::WindowHandle<SettingsView>,
     ops: Arc<Fake>,
+    profiles: gpui::Entity<ArdiaProfilesSettings>,
 }
 
 fn open_global(cx: &mut TestAppContext, start: Section) -> Global {
+    open_global_with(cx, start, |_, _| {})
+}
+
+/// [`open_global`] after `prepare` set up the Monos and the fake.
+fn open_global_with(
+    cx: &mut TestAppContext,
+    start: Section,
+    prepare: impl FnOnce(&Setup, &Fake),
+) -> Global {
     let s = setup(cx);
     cx.update(|cx| {
         cx.set_reduce_motion(true);
@@ -1337,7 +1427,11 @@ fn open_global(cx: &mut TestAppContext, start: Section) -> Global {
     let ops = Arc::new(Fake::default());
     s.manager
         .update(cx, |m, _| m.browser_ui.use_fakes(ops.clone()));
+    prepare(&s, &ops);
     let manager = s.manager.clone();
+    let profiles = cx.new(|cx| ArdiaProfilesSettings::new(s.manager.clone(), cx));
+    let (page, fake) = (profiles.clone(), ops.clone());
+    let store = crate::settings::cloud_env::StoreHandle(s.store.clone());
     let window = cx.update(|cx| {
         cx.open_window(
             gpui::WindowOptions {
@@ -1352,10 +1446,14 @@ fn open_global(cx: &mut TestAppContext, start: Section) -> Global {
                     let mut view = SettingsView::new(
                         start,
                         crate::settings::Preferences::default(),
-                        crate::settings::SettingsContext::default(),
+                        crate::settings::SettingsContext {
+                            store: Some(store),
+                            ..Default::default()
+                        },
                         cx,
                     );
                     view.stop_discovery_for_test();
+                    view.set_ardia_profiles(page.into(), fake, cx);
                     let sites = cx.new(|cx| SiteAdaptersSettings::new(manager.clone(), cx));
                     view.set_site_adapters(sites.into(), cx);
                     view
@@ -1372,6 +1470,7 @@ fn open_global(cx: &mut TestAppContext, start: Section) -> Global {
         visual,
         window,
         ops,
+        profiles,
     }
 }
 
@@ -1548,4 +1647,212 @@ fn the_global_page_checks_adapters_shows_health_and_saves_defaults(cx: &mut Test
     assert!(mono_error.is_none(), "the Mono's page is not told");
     assert!(page.on("global-sites-error"));
     assert!(!rules::global_rules().options.contains_key("hn.top"));
+}
+
+#[gpui::test]
+fn a_mono_creates_an_ardia_profile_and_keeps_its_own(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let ops = Arc::new(Fake::default());
+    s.manager
+        .update(cx, |m, _| m.browser_ui.use_fakes(ops.clone()));
+    let before = s.manager.read_with(cx, |m, _| {
+        m.roster.get(&s.id).and_then(|m| m.browser.clone())
+    });
+    let made = crate::monos::tests::call_now(
+        &s,
+        "profile-1",
+        "ardia.createProfile",
+        serde_json::json!({"name": "Second account"}),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(
+        made,
+        serde_json::json!({"id": "p-new-1", "name": "Second account"})
+    );
+    assert_eq!(*ops.creates.lock().unwrap(), ["Second account"]);
+    let after = s.manager.read_with(cx, |m, _| {
+        m.roster.get(&s.id).and_then(|m| m.browser.clone())
+    });
+    assert_eq!(before, after, "the Mono's browser setting is the owner's");
+    // Written to the Mono's action log.
+    let logged = || {
+        locked(&s.store)
+            .unwrap()
+            .mono_actions(
+                &s.id,
+                &monocode_core::mono::action_log::Filter {
+                    limit: 50,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .any(|e| e.action == "ardia.createProfile")
+    };
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if logged() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(logged());
+}
+
+// ---- Settings > Browser > Ardia profiles, and the Slack Dot contact ----
+
+/// Sets the Dot contact with `profile`.
+fn set_dot(s: &Setup, profile: &str) {
+    watch::Shared::for_store(&locked(&s.store).unwrap())
+        .unwrap()
+        .update(|state| {
+            state.dot.user_id = "U0123ABCD".into();
+            state.dot.browser_profile = profile.into();
+        })
+        .unwrap();
+}
+
+fn open_used(cx: &mut TestAppContext, start: Section, dot: &str, closed: bool) -> Global {
+    let dot = dot.to_owned();
+    let mut page = open_global_with(cx, start, move |s, ops| {
+        set_dot(s, &dot);
+        if closed {
+            *ops.profiles.lock().unwrap() = Err(Readiness::NotRunning);
+        }
+    });
+    page.manager(|m, cx| {
+        let id = m.roster.monos[0].id.clone();
+        m.roster.get_mut(&id).unwrap().browser = Some(MonoBrowser {
+            enabled: true,
+            ardia_profile: "p-work-1".into(),
+            ardia_profile_name: "Work".into(),
+            ..Default::default()
+        });
+        cx.notify();
+    });
+    page
+}
+
+impl Global {
+    fn rows(&self) -> Vec<(String, bool, bool)> {
+        self.profiles.read_with(&self.visual, |page, cx| {
+            page.rows(cx)
+                .into_iter()
+                .map(|row| (row.name, !row.monos.is_empty(), row.dot))
+                .collect()
+        })
+    }
+    fn dot_profile(&self) -> String {
+        watch::Shared::for_store(&locked(&self.s.store).unwrap())
+            .unwrap()
+            .snapshot()
+            .dot
+            .browser_profile
+    }
+    fn type_name(&mut self, field: gpui::Entity<crate::input::Input>, text: &str) {
+        field.update(&mut self.visual, |f, cx| f.set_text(text.to_owned(), cx));
+        self.visual.run_until_parked();
+        self.visual.refresh().unwrap();
+    }
+}
+
+#[gpui::test]
+fn the_ardia_profiles_page_says_who_uses_each_profile(cx: &mut TestAppContext) {
+    let mut page = open_used(cx, Section::ArdiaProfiles, "work", false);
+    assert!(page.on("ardia-profiles-page"));
+    assert_eq!(
+        page.rows(),
+        [
+            ("Personal".to_owned(), false, false),
+            ("Work".to_owned(), true, true)
+        ]
+    );
+    let used = page
+        .profiles
+        .read_with(&page.visual, |p, cx| p.rows(cx)[1].used_by());
+    assert!(used.starts_with("Used by "), "{used}");
+    assert!(!page.on("ardia-profiles-reason"));
+}
+
+#[gpui::test]
+fn the_ardia_profiles_page_shows_saved_profiles_and_no_button_while_ardia_is_closed(
+    cx: &mut TestAppContext,
+) {
+    let mut page = open_used(cx, Section::ArdiaProfiles, "Old one", true);
+    assert_eq!(
+        page.rows(),
+        [
+            ("Work".to_owned(), true, false),
+            ("Old one".to_owned(), false, true)
+        ]
+    );
+    assert!(page.on("ardia-profiles-reason"));
+    page.tap("ardia-profiles-new");
+    assert!(!page.on("ardia-new-profile-dialog"));
+}
+
+#[gpui::test]
+fn a_profile_made_on_the_ardia_profiles_page_is_listed(cx: &mut TestAppContext) {
+    let mut page = open_used(cx, Section::ArdiaProfiles, "work", false);
+    page.tap("ardia-profiles-new");
+    let field = page
+        .profiles
+        .read_with(&page.visual, |p, cx| p.new_profile_name(cx))
+        .expect("the dialog is open");
+    page.type_name(field, "Second account");
+    page.tap("ardia-new-profile-create");
+    assert_eq!(*page.ops.creates.lock().unwrap(), ["Second account"]);
+    assert!(!page.on("ardia-new-profile-dialog"));
+    assert!(page.on("ardia-profiles-created"));
+    assert_eq!(
+        page.rows().last(),
+        Some(&("Second account".to_owned(), false, false))
+    );
+}
+
+#[gpui::test]
+fn saving_the_dot_contact_keeps_a_profile_that_is_not_listed(cx: &mut TestAppContext) {
+    for closed in [false, true] {
+        let mut page = open_used(cx, Section::Integrations, "Old one", closed);
+        page.scroll_to("settings-select-slack-dot-profile");
+        assert!(page.on("settings-select-slack-dot-profile"));
+        assert_eq!(page.dot_profile(), "Old one", "opening changes nothing");
+        page.tap("slack-dot-save");
+        assert_eq!(page.dot_profile(), "Old one");
+    }
+}
+
+#[gpui::test]
+fn the_dot_picker_saves_the_choice_and_empty_means_the_only_profile(cx: &mut TestAppContext) {
+    // Saved by name: the picker shows it as the listed "Work".
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    page.tap("settings-select-slack-dot-profile");
+    // Only profile, Personal, Work.
+    page.tap("settings-option-slack-dot-profile-1");
+    assert_eq!(page.dot_profile(), "Work", "not before Save");
+    page.tap("slack-dot-save");
+    assert_eq!(page.dot_profile(), "default");
+    page.tap("settings-select-slack-dot-profile");
+    page.tap("settings-option-slack-dot-profile-0");
+    page.tap("slack-dot-save");
+    assert_eq!(page.dot_profile(), "");
+}
+
+#[gpui::test]
+fn a_profile_made_from_the_dot_contact_is_not_selected(cx: &mut TestAppContext) {
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    page.tap("slack-dot-new-profile");
+    let field = page
+        .window
+        .update(&mut page.visual, |view, _, cx| {
+            view.dot_new_profile_name(cx)
+        })
+        .unwrap()
+        .expect("the dialog is open");
+    page.type_name(field, "Second account");
+    page.tap("ardia-new-profile-create");
+    assert_eq!(*page.ops.creates.lock().unwrap(), ["Second account"]);
+    assert!(!page.on("ardia-new-profile-dialog"));
+    assert_eq!(page.dot_profile(), "Work");
 }

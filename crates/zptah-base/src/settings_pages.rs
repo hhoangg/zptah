@@ -69,6 +69,8 @@ pub trait PageHost {
     fn emoji_library(&self) -> Option<AnyView>;
     /// The Chief's own page view, once the app installed it.
     fn chief(&self) -> Option<AnyView>;
+    /// The Ardia profiles page view, once the app installed it.
+    fn ardia_profiles(&self) -> Option<AnyView>;
     /// The Site adapters page view, once the app installed it.
     fn site_adapters(&self) -> Option<AnyView>;
     /// The Trusted sites page view, once the app installed it.

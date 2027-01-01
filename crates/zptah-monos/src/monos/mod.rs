@@ -2,6 +2,7 @@
 //! overview, settings and floating windows.
 pub mod ask_sweep;
 pub use zptah_base::avatar;
+pub mod ardia_profiles_page;
 pub mod browser_approval;
 pub mod browser_ardia;
 pub mod browser_sites;
@@ -2715,6 +2716,7 @@ impl gpui::Render for Monos {
             )
             .children(self.settings_modal(&mono, window, cx))
             .children(self.reset_modal(window, cx))
+            .children(self.browser_new_profile_modal())
             .children(self.emoji_select_popover(cx))
             .children(self.browser_select_popover(cx))
             .children(self.picker_surface(cx))

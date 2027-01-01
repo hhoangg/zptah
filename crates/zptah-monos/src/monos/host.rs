@@ -2054,6 +2054,34 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
                 .detach();
                 return;
             }
+            // A new, separate profile. The Mono's own profile setting is not touched.
+            "ardia.createProfile" => {
+                let name = input["name"].as_str().unwrap_or_default().to_owned();
+                let mono = mono.label();
+                let ops = self.browser_ui.ops.clone();
+                cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let result = ops.ardia_create_profile(&name);
+                            let outcome = match &result {
+                                Ok(_) => "ok".to_owned(),
+                                Err(error) => format!("failed: {error}"),
+                            };
+                            monocode_core::mobile::audit::record_app_action(
+                                "ardia.createProfile",
+                                &mono,
+                                name.trim(),
+                                &outcome,
+                            );
+                            result.map(|made| json!({"id": made.id, "name": made.name}))
+                        })
+                        .await;
+                    let _ = this.update(cx, |this, cx| this.finish_call(call, result, cx));
+                })
+                .detach();
+                return;
+            }
             terminals if terminals.starts_with("terminals.") => {
                 // Run after this update: the shell may read the Monos entity being updated now.
                 let owner = self.owner.clone();

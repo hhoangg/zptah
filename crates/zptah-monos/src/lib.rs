@@ -5,6 +5,8 @@
 #[allow(unused_imports)]
 pub(crate) use zptah_base::traffic_lights;
 #[allow(unused_imports)]
+pub(crate) use zptah_base::ardia_profiles;
+#[allow(unused_imports)]
 pub(crate) use zptah_base::{
     activity, app_control, arcade, assets, avatar, beta_badge, chief_id, chrome, cloud_checks,
     cloud_dialog_ui, cloud_kit_ui, cloud_mark, cloud_presets, composer_box, composer_motion,

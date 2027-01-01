@@ -258,6 +258,24 @@ pub(super) struct State {
     pub history_url: Option<Value>,
     /// What the next `get url` calls answer, in order; then the tab's own address.
     pub get_urls: std::collections::VecDeque<Value>,
+    // ---- new profiles (see `create_profile_tests`) ----
+    /// The profiles `profiles.create` made: id and name, listed after the recorded ones.
+    pub made_profiles: Vec<(String, String)>,
+    /// How the next `profiles.create` goes wrong.
+    pub create_fails: Option<CreateFails>,
+}
+
+/// A `profiles.create` that does not simply work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CreateFails {
+    /// This Ardia has no such method.
+    UnknownMethod,
+    /// The profile is made, but the reply never comes.
+    TimesOutAfterMaking,
+    /// Nothing is made and no reply comes.
+    TimesOut,
+    /// As above, and `profiles.list` stops answering too.
+    TimesOutAndListFails,
 }
 
 /// The target id of the user's own tab.
@@ -387,12 +405,49 @@ impl Runner for FakeRunner {
                     }
                     ok(hello.to_string())
                 }
+                "profiles.create" => {
+                    let params: Value = serde_json::from_str(arg(3)).unwrap();
+                    let name = params["name"].as_str().unwrap().to_owned();
+                    let id = format!("p-new-{}", st.made_profiles.len() + 1);
+                    match st.create_fails {
+                        Some(CreateFails::UnknownMethod) => {
+                            return Ok(Output {
+                                code: 1,
+                                stdout: String::new(),
+                                stderr: "ardia call: There's no method profiles.create. (did you mean profiles.list?)".into(),
+                            });
+                        }
+                        Some(CreateFails::TimesOutAfterMaking) => {
+                            st.made_profiles.push((id, name));
+                            return Err(RunFailure::TimedOut);
+                        }
+                        Some(CreateFails::TimesOut | CreateFails::TimesOutAndListFails) => {
+                            return Err(RunFailure::TimedOut);
+                        }
+                        None => {}
+                    }
+                    st.made_profiles.push((id.clone(), name.clone()));
+                    ok(json!({"id": id, "name": name, "default": false}).to_string())
+                }
                 "profiles.list" => {
+                    if st.create_fails == Some(CreateFails::TimesOutAndListFails)
+                        && st
+                            .calls
+                            .iter()
+                            .any(|c| c.get(1).is_some_and(|m| m == "profiles.create"))
+                    {
+                        return Err(RunFailure::TimedOut);
+                    }
                     let mut list = json_of(PROFILES);
                     if let Some(ids) = &st.profile_ids {
                         list.as_array_mut()
                             .unwrap()
                             .retain(|p| ids.iter().any(|i| p["id"] == i.as_str()));
+                    }
+                    for (id, name) in &st.made_profiles {
+                        list.as_array_mut()
+                            .unwrap()
+                            .push(json!({"id": id, "name": name}));
                     }
                     ok(list.to_string())
                 }
