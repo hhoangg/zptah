@@ -60,7 +60,8 @@ impl Shell {
                 cx.background_executor().timer(RETRY_EVERY).await;
                 let now = (monocode_core::time::now_ms() / 1000) as i64;
                 // A Dot that should have answered: Slack is asked, off this thread, whether it did.
-                if late.read(|s| !s.overdue(now).is_empty()).unwrap_or(false) {
+                let due = late.read(|s| !s.overdue(now).is_empty() || s.has_old_silence(now));
+                if due.unwrap_or(false) {
                     let store = store.clone();
                     let (done, checked) = async_channel::bounded::<()>(1);
                     let _ = std::thread::Builder::new()

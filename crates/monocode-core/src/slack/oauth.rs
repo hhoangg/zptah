@@ -112,17 +112,14 @@ pub struct NewApp {
 }
 
 impl NewApp {
-    /// Saves what was held back, when this app's bot token is saved.
-    pub fn save_app_token(&self, vault: &Vault) -> Result<(), String> {
-        match &self.app_token {
-            Some(token) => save_token(
-                vault,
-                APP_TOKEN_ENTRY,
-                "xapp-",
-                Secret::new(token.as_str().to_owned()),
-            ),
-            None => Ok(()),
-        }
+    /// Saves what was held back, once this app's bot token is saved.
+    pub fn save_app_token(&self, vault: &Vault, shared: &Shared) -> Result<(), String> {
+        let Some(token) = &self.app_token else {
+            return Ok(());
+        };
+        let token = Secret::new(token.as_str().to_owned());
+        save_token(vault, APP_TOKEN_ENTRY, "xapp-", token)?;
+        shared.update(|s| s.app_id = self.app_id.clone())
     }
 }
 
@@ -184,13 +181,14 @@ pub fn create_app(
             .map(str::to_owned)
     };
     let app_id = text("/app_id").ok_or("Slack did not name the new app.")?;
-    // Saved first: if anything below fails, the page can still point to this app.
-    shared.update(|s| s.app_id = app_id.clone())?;
+    // Saved with the app's first token, or when the rest is done by hand on its page.
+    let remember = || shared.update(|s| s.app_id = app_id.clone());
     let app = (
         text("/credentials/client_id"),
         text("/credentials/client_secret"),
     );
     let (Some(client_id), Some(secret)) = app else {
+        remember()?;
         return Err("Slack made the app but did not give its credentials. Install it by hand and paste the bot token.".into());
     };
     let secret = Secret::new(secret);
@@ -199,10 +197,14 @@ pub fn create_app(
         Some(token) if vault.find(BOT_TOKEN_ENTRY)?.is_some() => Some(token),
         Some(token) => {
             save_token(vault, APP_TOKEN_ENTRY, "xapp-", token)?;
+            remember()?;
             None
         }
         // The old one belongs to another app: a listener on it would hear nothing of this one.
-        None => return Err("Slack made the app but did not give its app-level token. Under Basic Information > App-Level Tokens, make one with connections:write and paste it.".into()),
+        None => {
+            remember()?;
+            return Err("Slack made the app but did not give its app-level token. Under Basic Information > App-Level Tokens, make one with connections:write and paste it.".into());
+        }
     };
     Ok(NewApp {
         app_id,
@@ -311,13 +313,13 @@ impl Allow {
         let token = got["access_token"]
             .as_str()
             .ok_or("Slack did not give a bot token.")?;
-        app.save_app_token(vault)?;
         save_token(
             vault,
             BOT_TOKEN_ENTRY,
             "xoxb-",
             Secret::new(token.to_owned()),
         )?;
+        app.save_app_token(vault, shared)?;
         let installer = got.pointer("/authed_user/id").and_then(Value::as_str);
         shared.update(|s| {
             // Of the app before this one.

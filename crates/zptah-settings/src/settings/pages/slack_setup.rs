@@ -438,10 +438,10 @@ impl SettingsView {
             step,
             "Saving…",
             move |ctx| {
-                if let Some(app) = &app {
-                    app.save_app_token(&ctx.vault)?;
-                }
                 oauth::save_token(&ctx.vault, entry, prefix, token)?;
+                if let Some(app) = &app {
+                    app.save_app_token(&ctx.vault, &ctx.shared)?;
+                }
                 // Another app's bot is not known yet.
                 ctx.shared.update(|s| s.identity = None)
             },
@@ -911,6 +911,7 @@ impl SettingsView {
             return div().into_any_element();
         };
         let (made, field) = (page.app.is_some(), page.fields.bot_token.clone());
+        let app_id = page.app.as_ref().map_or(app_id, |app| app.app_id.clone());
         let waiting = matches!(page.busy, Some((Step::Allow, _))) && made;
         let paste = page.paste_bot || (!made && !self.done(Step::Allow));
         let mut controls = Vec::new();

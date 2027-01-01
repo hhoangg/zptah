@@ -105,6 +105,9 @@ impl Controller {
             return Err(NO_TIME.into());
         }
         self.make_room(session, &[]);
+        if self.left_until(want.until) < OPEN_NEEDS {
+            return Err(NO_TIME.into());
+        }
         let tab = self
             .keep_focus(|| self.cli.tabs_open(want.url, want.profile))
             .map_err(|f| format!("Ardia could not open a tab: {}", f.text()))?;

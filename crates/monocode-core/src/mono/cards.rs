@@ -107,6 +107,20 @@ pub fn pull_request(cwd: &str, repo: Option<&str>, number: u64) -> Result<Value,
     }
     serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
 }
+/// Whether `text` is a reply the last choices card of a chat offers: words the Mono wrote.
+pub fn was_offered(rows: &[crate::transcript::Row], text: &str) -> bool {
+    rows.iter()
+        .rev()
+        .filter(|row| row.role == "mono-card")
+        .filter_map(|row| serde_json::from_str::<Value>(&row.text).ok())
+        .find(|card| card["type"] == "choices")
+        .and_then(|card| card["options"].as_array().cloned())
+        .is_some_and(|options| {
+            let mut options = options.iter().filter_map(Value::as_str);
+            options.any(|option| option.trim() == text.trim())
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,5 +134,19 @@ mod tests {
             12
         );
         assert!(parse(&json!({"type":"habit","name":"Report","instructions":"Report builds","schedule":{"kind":"daily","time":"09:00"}})).is_ok());
+    }
+
+    #[test]
+    fn a_reply_of_the_last_choices_card_was_offered() {
+        let card = |options: Value| crate::transcript::Row {
+            role: "mono-card".into(),
+            text: json!({"type": "choices", "options": options}).to_string(),
+            first: true,
+            sent_at: None,
+        };
+        let rows = [card(json!(["old"])), card(json!(["Close my tabs", "No"]))];
+        assert!(was_offered(&rows, " Close my tabs\n"));
+        assert!(!was_offered(&rows, "close all my tabs") && !was_offered(&rows, "old"));
+        assert!(!was_offered(&[], "No"));
     }
 }

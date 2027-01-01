@@ -36,11 +36,14 @@ fn is_about_tabs(text: &str) -> bool {
     static CELL: OnceLock<Regex> = OnceLock::new();
     regex(&CELL, r"(?i)\btabs?\b").is_match(text)
 }
-/// What a close verb of `sentence` is about: the words after it that can still name its object.
-/// "Close the tabs of the Monos" is about tabs, "clear the filter in my tab" is not.
+/// What the close verbs of `sentence` are about: the words after each that can still name its
+/// object, or what the sentence named before for "my tabs are old, close them".
 fn close_objects(sentence: &str) -> Vec<&str> {
     static VERB: OnceLock<Regex> = OnceLock::new();
     static END: OnceLock<Regex> = OnceLock::new();
+    static MORE: OnceLock<Regex> = OnceLock::new();
+    static THEM: OnceLock<Regex> = OnceLock::new();
+    static MANY: OnceLock<Regex> = OnceLock::new();
     let verb = regex(
         &VERB,
         r"(?i)\b(close|closing|shut|clean|clear|tidy|remove|get rid of|đóng|dong|tắt|dọn|xoá|xóa)\b",
@@ -48,26 +51,59 @@ fn close_objects(sentence: &str) -> Vec<&str> {
     // A place, a next step, or another thing to do. "And" goes on only with more tabs.
     let end = regex(
         &END,
-        r"(?i)\b(in|on|from|inside|into|shown|showing|that shows|then|so|because|trong|trên|rồi|để|vì)\b|[,:]|\b(and|và)\s+(?:[^\s]+)",
+        r"(?i)\b(in|on|from|inside|into|shown|showing|that shows|then|so|because|trong|trên|rồi|để|vì)\b|[,:]|\b(and|và)\s",
     );
-    let more = |words: &str| {
-        static MORE: OnceLock<Regex> = OnceLock::new();
-        regex(
-            &MORE,
-            r"(?i)^(and|và)\s+(the|my|all|any|every|other|those|these|also|mine|tabs?|các|những|mấy|cả|hết)$",
-        )
-        .is_match(words)
-    };
+    let more = regex(
+        &MORE,
+        r"(?i)^(and|và)\s+((the|my|all|any|every|other|those|these|also|mine|tabs?|các|những|mấy|cả|hết)\b|\S+\s+tabs\b)",
+    );
+    let them = regex(
+        &THEM,
+        r"(?i)^\s*(them|those|these|all|hết|luôn|đi|giúp)(\s+(all|now|please|hết|luôn|đi|giúp|nhé|nha|anh|tôi))*\s*$",
+    );
+    // "Remove the Settings tab" is work on an app, not on the browser.
+    let many = regex(
+        &MANY,
+        r"(?i)\b(tabs|monos?|ardia|browser|my)\b|\btabs?\s+(của|cua)\b",
+    );
     verb.find_iter(sentence)
-        .map(|verb| {
+        .filter_map(|verb| {
             let rest = &sentence[verb.end()..];
             let stop = end
                 .find_iter(rest)
-                .find(|m| !more(m.as_str()))
+                .find(|m| !more.is_match(&rest[m.start()..]))
                 .map_or(rest.len(), |m| m.start());
-            &rest[..stop]
+            let object = if them.is_match(rest) {
+                &sentence[..verb.start()]
+            } else {
+                &rest[..stop]
+            };
+            let word = verb.as_str().to_lowercase();
+            let on_apps_too = ["clean", "clear", "tidy", "remove", "xoá", "xóa"];
+            (!on_apps_too.contains(&word.as_str()) || many.is_match(object)).then_some(object)
         })
         .collect()
+}
+/// Sentences: a dot inside an address ends none.
+fn sentences(text: &str) -> Vec<&str> {
+    static CELL: OnceLock<Regex> = OnceLock::new();
+    regex(&CELL, r"[.!?;]+(\s+|$)|\n").split(text).collect()
+}
+/// "You always close my tabs" tells, it does not ask.
+fn tells(sentence: &str) -> bool {
+    static CELL: OnceLock<Regex> = OnceLock::new();
+    static ASKS: OnceLock<Regex> = OnceLock::new();
+    regex(&CELL, r"(?i)^\W*(you|it|they|we|he|she|i|ardia|zptah)\b").is_match(sentence)
+        && !regex(&ASKS, r"(?i)^\W*(you|we)\s+(can|may|should|could|must)\b|^\W*i\s*('d|\s)\s*(want|need|like|would)").is_match(sentence)
+}
+/// "Close them": an answer that names closing itself.
+fn says_close(text: &str) -> bool {
+    static CELL: OnceLock<Regex> = OnceLock::new();
+    regex(
+        &CELL,
+        r"(?i)\b(close (them|all|those)|đóng (đi|hết|luôn|cả|chúng))\b",
+    )
+    .is_match(text)
 }
 /// "Why did you close my tabs?" asks for an explanation, not for a close.
 fn asks_why(sentence: &str) -> bool {
@@ -106,7 +142,7 @@ fn forbids_closing(text: &str) -> bool {
     static CELL: OnceLock<Regex> = OnceLock::new();
     regex(
         &CELL,
-        r"(?i)\b(don'?t|don’t|do not|never|without|stop|đừng|không|khỏi|chớ|chưa)\s+(\S+\s+){0,2}?(close|closing|shut|clean|clear|tidy|remove|đóng|dong|tắt|dọn|xoá|xóa)\b",
+        r"(?i)\b(don'?t|don’t|do not|never|without|stop|đừng|không|khỏi|chớ|chưa|not|avoid|before|instead of|rather than|no need to|always|keeps?|tránh|trước khi)\s+(\S+\s+){0,2}?(close|closing|shut|clean|clear|tidy|remove|đóng|dong|tắt|dọn|xoá|xóa)\b",
     )
     .is_match(text)
 }
@@ -127,7 +163,7 @@ fn names_own_tabs(text: &str) -> bool {
     static VI: OnceLock<Regex> = OnceLock::new();
     let mine = regex(
         &MINE,
-        r"(?i)\bmy\s+((own|open|old|other|browser|ardia|unused|idle)\s+){0,3}tabs?\b",
+        r"(?i)\bmy\s+((own|open|old|other|browser|ardia|unused|idle|[\w-]+\.[\w.-]+)\s+){0,3}tabs?\b",
     );
     let opened = regex(
         &OPENED,
@@ -158,12 +194,12 @@ pub(super) fn ask_of(text: &str, before: Ask) -> Ask {
             return ask;
         }
         let whole = !leaves_something_out(text);
-        for sentence in text.split(['.', '!', '?', ';', '\n']) {
+        for sentence in sentences(text) {
             if has_list_verb(sentence) && is_about_tabs(sentence) {
                 ask.list = true;
                 ask.list_own |= whole && names_own_tabs(sentence);
             }
-            if asks_why(sentence) {
+            if asks_why(sentence) || tells(sentence) {
                 continue;
             }
             for object in close_objects(sentence) {
@@ -184,8 +220,11 @@ pub(super) fn ask_of(text: &str, before: Ask) -> Ask {
         && !leaves_something_out(text)
         && !forbids_closing(text);
     if answers && !before.carried && before != Ask::default() {
+        let now = before.list && says_close(text);
         Ask {
             carried: true,
+            close: before.close || now,
+            own: before.own || (now && before.list_own && !before.close),
             ..before
         }
     } else {
@@ -206,11 +245,16 @@ impl ArdiaUpstream {
                 c.tabs_open_question = false;
                 c.busy_told.clear();
                 c.busy_answered.clear();
+                c.own_told.clear();
+                c.own_answered.clear();
                 return;
             };
             // A "yes" answers only a turn that listed tabs or left one open.
             let asked = std::mem::take(&mut c.tabs_open_question);
             c.ask = ask_of(words, if asked { c.ask } else { Ask::default() });
+            // The user's own tabs they were told about: a "yes" allows those, no others.
+            let told = std::mem::take(&mut c.own_told);
+            c.own_answered = if c.ask.carried { told } else { HashSet::new() };
             // The tabs in use the user was told about, and has now answered.
             c.busy_answered = std::mem::take(&mut c.busy_told);
         });
@@ -382,10 +426,11 @@ impl ArdiaUpstream {
                     ("a tab of another Mono", self.controller.close_shared(tab))
                 }
                 Whose::Earlier => ("a tab of an earlier run", self.controller.close_shared(tab)),
-                Whose::Users if ask.own => {
+                Whose::Users if ask.own || self.conv(id, |c| c.own_answered.contains(tab)) => {
                     ("the user's own tab", self.controller.close_users_tab(tab))
                 }
                 Whose::Users => {
+                    self.conv(id, |c| c.own_told.insert(tab.clone()));
                     self.audit(
                         id,
                         "tab_rejected",
@@ -418,9 +463,7 @@ impl ArdiaUpstream {
                 }
             }
         }
-        if !left.is_empty() {
-            self.conv(id, |c| c.tabs_open_question = true);
-        }
+        self.conv(id, |c| c.tabs_open_question = !left.is_empty());
         let mut out = String::from("### Result\n");
         out.push_str(&match closed.len() {
             0 => "No tab was closed.\n".to_owned(),
@@ -539,6 +582,11 @@ mod tests {
             "close the issue and read my tab",
             "close your tab",
             "Close the issue. My tab shows the PR",
+            "please avoid closing my tabs",
+            "you must not close any tabs",
+            "you always close my tabs",
+            "ask me before closing my tabs",
+            "remove the Settings tab",
         ] {
             let got = ask(text);
             assert!(!got.close && !got.own, "{text}: {got:?}");
@@ -547,6 +595,9 @@ mod tests {
             "can you close my tabs?",
             "close the Monos' tabs and the tabs I opened",
             "close your tabs and my tabs",
+            "close my github.com tabs",
+            "my tabs are old, close them",
+            "tab của anh đóng hết đi",
         ] {
             assert!(ask(text).own, "{text}");
         }
@@ -562,6 +613,10 @@ mod tests {
         assert_eq!(ask_of("yes, close them", asked), carried);
         assert_eq!(ask_of("ừ đóng hết đi", asked), carried);
         assert_eq!(ask_of("yes", carried), Ask::default(), "once");
+        let listed = ask("which of my tabs are open?");
+        assert!(!listed.close && !ask_of("yes", listed).close);
+        assert!(ask_of("yes, close them", listed).own);
+        assert!(ask("close the GitHub and Linear tabs").close);
         for text in [
             "no",
             "thanks",

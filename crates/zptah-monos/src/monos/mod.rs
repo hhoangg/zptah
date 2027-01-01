@@ -1284,7 +1284,14 @@ impl Monos {
         attachments: Vec<String>,
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
-        self.send_as_user_with(id, mono::new_id(), text, attachments, cx)
+        // A paired device sends a clicked choice as plain text.
+        let offered = self
+            .chats
+            .get(id)
+            .is_some_and(|chat| mono::cards::was_offered(chat.read(cx).mono_rows(cx), &text));
+        let prefix = if offered { mono::CHOICE_ID } else { "" };
+        let message_id = format!("{prefix}{}", mono::new_id());
+        self.send_as_user_with(id, message_id, text, attachments, cx)
     }
     /// [`Self::send_as_user`] under a message id the caller chose.
     pub(crate) fn send_as_user_with(

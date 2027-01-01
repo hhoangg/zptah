@@ -730,12 +730,19 @@ impl Controller {
             let expired = inner.book.values().any(|e| is_expired(e, now));
             (retry, expired)
         };
+        if (retry.is_empty() && !expired) || self.let_go_of_users_tabs().is_err() {
+            return;
+        }
         for id in retry {
+            // The user kept it, and made it theirs.
+            if !self.is_booked(&id) {
+                continue;
+            }
             if let Err(Failure::Unreachable(_)) = self.close_booked(&id) {
                 return;
             }
         }
-        if !expired || self.let_go_of_users_tabs().is_err() {
+        if !expired {
             return;
         }
         let viewed = self.viewed_tab();

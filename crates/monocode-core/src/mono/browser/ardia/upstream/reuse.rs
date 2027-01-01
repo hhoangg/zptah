@@ -133,6 +133,11 @@ impl ArdiaUpstream {
         }
     }
 
+    /// How many turns the conversation began.
+    pub(super) fn turns(&self, id: i64) -> u64 {
+        self.convs().get(&id).map_or(0, |c| c.turns)
+    }
+
     /// The habit run of this conversation ended: its tabs are free for the Mono's next run. What
     /// the conversation may do (its grants, its scrubbed values) stays as it is.
     /// `false`: a call of it still runs, so nothing was freed yet.

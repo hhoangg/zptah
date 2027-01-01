@@ -377,6 +377,11 @@ struct Conv {
     busy_told: HashSet<String>,
     /// This turn listed tabs for the user, or could not close one: a short "yes" answers that.
     tabs_open_question: bool,
+    /// The user's own tabs this turn was refused, and those a "yes" then allowed.
+    own_told: HashSet<String>,
+    own_answered: HashSet<String>,
+    /// Counts the turns.
+    turns: u64,
     busy_answered: HashSet<String>,
 }
 
@@ -556,11 +561,19 @@ pub fn free_conversation_everywhere(conversation: i64) {
     if all.is_empty() {
         return;
     }
+    let all: Vec<_> = all
+        .into_iter()
+        .map(|upstream| {
+            let turns = upstream.turns(conversation);
+            (upstream, turns)
+        })
+        .collect();
     std::thread::spawn(move || {
-        for upstream in all {
-            // The run's last call may still be ending.
+        for (upstream, turns) in all {
+            // The run's last call may still be ending. A turn that began since keeps its tabs.
             for _ in 0..FREE_TRIES {
-                if upstream.free_conversation(conversation) {
+                if upstream.turns(conversation) != turns || upstream.free_conversation(conversation)
+                {
                     break;
                 }
                 std::thread::sleep(FREE_RETRY);
@@ -2420,6 +2433,7 @@ impl Upstream for ArdiaUpstream {
     fn run_started_by(&self, session: i64, user_message: &str, typed_by_user: bool) {
         let words = !user_message.trim().is_empty();
         self.conv(session, |c| {
+            c.turns += 1;
             c.halted.clear();
             c.active = false;
             // Only a message the user typed ends a Stop. An automation's stored prompt is the

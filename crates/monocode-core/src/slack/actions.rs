@@ -251,10 +251,10 @@ fn send(ctx: &Context, owner: Owner, input: &Value) -> Result<Value, String> {
         mono: ctx.dot.as_deref(),
     })?;
     // Another Mono's or session's task is not taken over.
-    if let (Some(_), Some(thread)) = (&dot, &thread_ts) {
+    if let Some(thread) = &thread_ts {
         let taken = state
             .watch_in(channel.as_deref(), thread)
-            .is_some_and(|w| w.owner != owner);
+            .is_some_and(|w| w.dot.is_some() && w.owner != owner);
         if taken {
             return Err(
                 "This thread belongs to another Mono or session. Start a new one (no threadTs)."
@@ -446,7 +446,7 @@ fn thread_after(
     since: Option<&str>,
 ) -> Result<Vec<Value>, String> {
     let me = ctx.shared.snapshot().identity.unwrap_or_default();
-    let messages = client.replies(channel, thread)?;
+    let messages = client.replies_after(channel, thread, since.unwrap_or("0"))?;
     note_answers(ctx, channel, thread, &messages);
     Ok(present_thread(&messages, since, &me))
 }

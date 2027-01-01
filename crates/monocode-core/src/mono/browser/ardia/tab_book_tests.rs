@@ -705,3 +705,18 @@ fn later_words_end_what_the_earlier_ones_allowed() {
     assert!(close(&asked, &["tab-fake-1"], false).0);
     assert_eq!(tabs(&r).len(), 2);
 }
+
+#[test]
+fn a_yes_allows_only_the_own_tabs_the_user_was_told_about() {
+    let r = rig(true);
+    add_users_tab(&r);
+    r.runner.lock().tabs.push("tab-users-second".into());
+    let up = upstream(&r, no_limits(), None);
+    user_says(&up, 1, "close all tabs");
+    assert!(close(&up, &[USERS], false).0);
+    user_says(&up, 1, "yes");
+    assert!(close(&up, &["tab-users-second"], false).0);
+    let (error, text) = close(&up, &[USERS], false);
+    assert!(!error, "{text}");
+    assert_eq!(tabs(&r), ["tab-users-second"]);
+}

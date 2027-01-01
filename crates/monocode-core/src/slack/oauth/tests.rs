@@ -211,7 +211,9 @@ fn a_second_app_replaces_a_working_one_only_after_allow() {
     let app = create_app(&vault, &shared, Secret::new(CONFIG.into()), Some(&base)).unwrap();
     assert_eq!(super::super::app_token(&vault).unwrap().as_str(), OLD);
     assert!(!format!("{app:?}").contains(APP));
-    app.save_app_token(&vault).unwrap();
+    assert_eq!(shared.snapshot().app_id, "");
+    app.save_app_token(&vault, &shared).unwrap();
+    assert_eq!(shared.snapshot().app_id, "A1");
     assert_eq!(super::super::app_token(&vault).unwrap().as_str(), APP);
 }
 
