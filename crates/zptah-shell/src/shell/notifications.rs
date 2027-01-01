@@ -1164,6 +1164,7 @@ impl Shell {
             .items_end()
             .gap(px(8.))
             .child(state.region.probe())
+            .children(self.usage_question(cx))
             .when_some(self.error.clone(), |stack, message| {
                 stack.child(errors::card(
                     "app-error",

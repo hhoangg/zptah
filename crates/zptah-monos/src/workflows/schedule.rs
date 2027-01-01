@@ -85,6 +85,19 @@ pub fn look_at(
     looked
 }
 
+/// Usage statistics: that a workflow ran and what started it, nothing about the workflow.
+fn count_run(kind: monocode_core::mono::workflows::model::CallerKind) {
+    use monocode_core::mono::workflows::model::CallerKind;
+    use monocode_core::usage_stats::{Actor, Event, Trigger};
+    let (actor, trigger) = match kind {
+        CallerKind::Manual => (Actor::Person, Trigger::Manual),
+        CallerKind::Schedule => (Actor::Person, Trigger::Schedule),
+        CallerKind::Event => (Actor::Person, Trigger::Event),
+        CallerKind::Mono => (Actor::Mono, Trigger::Mono),
+    };
+    monocode_core::usage_stats::record(actor, Event::WorkflowRun { trigger });
+}
+
 impl Workflows {
     /// Starts the clock and the waker. Called once, when the entity is made.
     pub(super) fn start_workflow_checks(&mut self, cx: &mut Context<Self>) {
@@ -276,7 +289,12 @@ impl Workflows {
         // A promoted run is `running` in the file already: when the runner refuses
         // it (the app is quitting, or the slot went), it goes back to the queue.
         let promoted = (!failed && run.queued_at.is_some()).then(|| run.clone());
+        let kind = run.caller.kind;
         let taken = self.start_run(run, cx);
+        // A run recorded only as failed never ran.
+        if taken && !failed {
+            count_run(kind);
+        }
         if !taken {
             if let Some(run) = kept {
                 let save = self.workflow_host(cx).save_run(run);

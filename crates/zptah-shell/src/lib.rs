@@ -385,6 +385,16 @@ pub fn run() {
     {
         log::warn!("{note}");
     }
+    // Anonymous usage counts: off until the user agrees, and inactive in this build unless it
+    // has a key (docs/usage-statistics.md).
+    {
+        use monocode_core::usage_stats::{self, Actor, Config, Event, Recorder};
+        usage_stats::install(Recorder::open(
+            database.with_file_name(usage_stats::FILE),
+            Config::from_build(use_monocode, notifications::updater::version()),
+        ));
+        usage_stats::record(Actor::Person, Event::AppOpened);
+    }
     // Kills login CLIs an earlier crashed run left behind and starts recording new ones.
     monocode_core::process::guard::init(&database.with_file_name("orphan-guard"));
     // Quitting and hiding Ardia go through AppKit, not Apple Events.

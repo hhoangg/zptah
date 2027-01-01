@@ -7,6 +7,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 pub enum Section {
     #[default]
     General,
+    /// Anonymous usage statistics: the switch and what is waiting to be sent.
+    Privacy,
     Remote,
     Devices,
     Appearance,
@@ -114,8 +116,9 @@ impl<'de> Deserialize<'de> for Section {
 
 impl Section {
     /// Every page, in search order.
-    pub const ALL: [Section; 18] = [
+    pub const ALL: [Section; 19] = [
         Section::General,
+        Section::Privacy,
         Section::Remote,
         Section::Devices,
         Section::Appearance,
@@ -170,6 +173,7 @@ impl Section {
     pub fn id(self) -> &'static str {
         match self {
             Section::General => "general",
+            Section::Privacy => "privacy",
             Section::Remote => "remote",
             Section::Devices => "devices",
             Section::Appearance => "appearance",
@@ -196,6 +200,7 @@ impl Section {
     pub fn label(self) -> &'static str {
         match self {
             Section::General => "General",
+            Section::Privacy => "Privacy",
             Section::Remote => "Remote",
             Section::Devices => "Devices",
             Section::Appearance => "Appearance",
@@ -220,6 +225,7 @@ impl Section {
             Section::General => {
                 "The build you are running, how zptah reaches you, and how its window behaves."
             }
+            Section::Privacy => "What zptah may send about how it is used.",
             Section::Remote => {
                 "Where agents run besides this computer: your machines, Docker Sandbox and Codespaces."
             }
@@ -268,6 +274,9 @@ impl Section {
     pub fn keywords(self) -> &'static str {
         match self {
             Section::General => "version update sounds notifications rail",
+            Section::Privacy => {
+                "privacy anonymous usage statistics analytics telemetry data share tracking"
+            }
             Section::Remote => {
                 "connections cloud ssh remote host machine server environment always on codespace sandbox docker account token gh backend kit claude setup secrets sign in copy cost"
             }
@@ -317,6 +326,7 @@ impl Section {
     pub fn icon(self) -> &'static str {
         match self {
             Section::General => "sliders",
+            Section::Privacy => "lock",
             Section::Remote => "cloud-upload",
             Section::Devices => "internet",
             Section::Appearance => "palette",
@@ -347,6 +357,18 @@ mod tests {
         for section in Section::ALL {
             let found = Section::resolve(section.id()).unwrap();
             assert_eq!((found.section, found.row), (section, None));
+        }
+    }
+
+    #[test]
+    fn every_page_but_the_browser_and_vault_ones_can_be_counted() {
+        for section in Section::ALL {
+            let left_out = matches!(
+                section,
+                Section::Vault | Section::SiteAdapters | Section::TrustedSites
+            );
+            let name = monocode_core::usage_stats::Name::page(section.id());
+            assert_eq!(name.is_none(), left_out, "{section:?}");
         }
     }
 

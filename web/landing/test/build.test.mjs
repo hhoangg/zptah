@@ -224,6 +224,10 @@ describe('privacy page (Ardia design, section 11)', () => {
       /neither is airtight/,
       /caught after it happens/,
       /Contact and change log/,
+      /off until you agree/,
+      /DO_NOT_TRACK=1/,
+      /Never: message text, prompts, file names or paths/,
+      /PostHog/,
     ]) assert.match(html, re);
     assert.doesNotMatch(html, /cannot reach Ardia except/);
     for (const re of [/native messaging/i, /extension storage/i, /debugger/i, /Chrome Web Store/i, /Limited Use/]) {

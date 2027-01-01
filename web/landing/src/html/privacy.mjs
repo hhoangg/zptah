@@ -4,7 +4,7 @@
 import { APP_ICON } from '../data.mjs';
 import { BETA_SITE, SITE } from './page.mjs';
 
-export const UPDATED = '2026-11-28';
+export const UPDATED = '2027-01-01';
 const REPO = 'https://github.com/hhoangg/zptah';
 const ISSUES = `${REPO}/issues`;
 const CHANGELOG = `${REPO}/commits/main/web/landing/src/html/privacy.mjs`;
@@ -34,7 +34,17 @@ const SECTIONS = [
     'never',
     'What is never collected',
     [
-      '<ul><li>No analytics, no telemetry and no crash reports in the browser path of the zptah app.</li><li>No servers of our own receive your browsing data.</li><li>No sale and no transfer of data to third parties, other than the AI provider you chose, as described above and only to provide the feature you asked for.</li><li>No advertising and no use of data for ads.</li><li>No use of data to decide creditworthiness or for lending.</li><li>No use of data for any purpose unrelated to letting a Mono use your browser.</li></ul>',
+      '<ul><li>No analytics, no telemetry and no crash reports in the browser path of the zptah app.</li><li>No servers of our own receive your browsing data.</li><li>No sale and no transfer of your browsing data to third parties, other than the AI provider you chose, as described above and only to provide the feature you asked for.</li><li>No advertising and no use of data for ads.</li><li>No use of data to decide creditworthiness or for lending.</li><li>No use of your browsing data for any purpose unrelated to letting a Mono use your browser.</li></ul>',
+      '<p>The rest of the zptah app has optional <a href="#usage">usage statistics</a>, off unless you turn them on. Nothing a Mono does in the browser is part of them, and neither are the browser and Vault settings pages.</p>',
+    ],
+  ],
+  [
+    'usage',
+    'Usage statistics of the zptah app (optional)',
+    [
+      '<p>This part is about the zptah desktop app outside the Mono Browser. Usage statistics are <strong>off until you agree</strong>: a build that can send them asks once, and Settings > Privacy switches them on or off and shows exactly what is waiting to be sent. A build without an analytics key, a development build, or a computer with <code>DO_NOT_TRACK=1</code> set sends nothing.</p>',
+      '<ul><li>What is sent: once a day, for each feature you or your Monos used that day, its name from a fixed list and a range for how often (1, 2-5, 6-20, 21-100, 101+). For example that a session started, which agent it used and whether it ran locally, in a worktree or in the cloud; or which app action a Mono called.</li><li>With each: the app version, operating system, processor type, whether you or a Mono did it, the day, and a random id made only for this.</li><li>A count already on its way when you turn it off cannot be recalled.</li><li>Never: message text, prompts, file names or paths, project, repository, branch, Mono or account names, emails, URLs, hosts, error text or session ids.</li><li>Who receives it: PostHog Cloud, which hosts the statistics for the zptah maintainers. The events are anonymous, and they ask PostHog not to keep your IP address or a location. Like any web request it reaches PostHog from your IP address.</li><li>How long: PostHog keeps them for up to one year on the plan used.</li><li>Turning it off deletes the counts on your computer and the id. What was already sent stays until it expires.</li></ul>',
+      '<p>The full list of events is in the <a href="' + REPO + '/blob/main/docs/usage-statistics.md">usage statistics document</a>.</p>',
     ],
   ],
   [

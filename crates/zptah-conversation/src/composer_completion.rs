@@ -1439,6 +1439,15 @@ impl Completion {
             self.mcp_open = false;
             return;
         }
+        if let Some(command) = choice
+            .builtin
+            .and_then(monocode_core::usage_stats::Name::command)
+        {
+            monocode_core::usage_stats::record(
+                monocode_core::usage_stats::Actor::Person,
+                monocode_core::usage_stats::Event::SlashCommand { command },
+            );
+        }
         if choice.mode == Some("mcp") {
             self.token = Some(token);
             self.mcp_open = true;

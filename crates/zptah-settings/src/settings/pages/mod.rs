@@ -17,6 +17,7 @@ mod keybindings;
 pub(super) mod mcp;
 pub(super) mod mcp_row;
 pub(super) mod mobile;
+mod privacy;
 mod projects;
 mod providers;
 mod registered;
@@ -47,6 +48,7 @@ impl SettingsView {
     pub(super) fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match self.section {
             Section::General => self.general_page(cx),
+            Section::Privacy => self.privacy_page(cx),
             // Settings > Remote holds the machines, then what used to be the Cloud page.
             Section::Remote => {
                 let mut page = self.connections_page(cx);
