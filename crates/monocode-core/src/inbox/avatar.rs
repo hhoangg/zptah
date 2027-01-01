@@ -5,12 +5,22 @@ use std::{
 };
 
 pub fn png(url: &str) -> Result<Vec<u8>, String> {
+    fetch(url, 5)
+}
+
+/// [`png`] from that very address: a redirect to another host is not followed.
+pub fn png_here(url: &str) -> Result<Vec<u8>, String> {
+    fetch(url, 0)
+}
+
+fn fetch(url: &str, redirects: u32) -> Result<Vec<u8>, String> {
     let parsed = url::Url::parse(url).map_err(|_| "Invalid avatar URL".to_string())?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("Invalid avatar URL".into());
     }
     let response = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(8))
+        .redirects(redirects)
         .build()
         .get(url)
         .set("User-Agent", "zptah")

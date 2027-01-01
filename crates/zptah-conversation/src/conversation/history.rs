@@ -78,7 +78,7 @@ impl PreviewSender {
 pub(super) type HistoryAction = Box<dyn FnOnce(&mut Conversation, &mut Context<Conversation>)>;
 
 impl Conversation {
-    pub(super) fn history_ready(&self) -> bool {
+    pub fn history_ready(&self) -> bool {
         self.loaded && !self.history_unloaded && !self.loading
     }
     pub fn needs_history_restore(&self) -> bool {

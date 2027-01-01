@@ -93,7 +93,7 @@ fn sentences(text: &str) -> Vec<&str> {
 fn tells(sentence: &str) -> bool {
     static CELL: OnceLock<Regex> = OnceLock::new();
     static ASKS: OnceLock<Regex> = OnceLock::new();
-    regex(&CELL, r"(?i)^\W*(you|it|they|we|he|she|i|ardia|zptah)\b").is_match(sentence)
+    regex(&CELL, r"(?i)^\W*(you|it|they|we|he|she|i|ardia|zptah|after|while|whenever|since|(the|this|that|a)\s+\S+\s+(should|will|must|does|can|could|would))\b").is_match(sentence)
         && !regex(&ASKS, r"(?i)^\W*(you|we)\s+(can|may|should|could|must)\b|^\W*i\s*('d|\s)\s*(want|need|like|would)").is_match(sentence)
 }
 /// "Close them": an answer that names closing itself.
@@ -463,7 +463,10 @@ impl ArdiaUpstream {
                 }
             }
         }
-        self.conv(id, |c| c.tabs_open_question = !left.is_empty());
+        self.conv(id, |c| {
+            c.tabs_open_question =
+                !left.is_empty() || !c.own_told.is_empty() || !c.busy_told.is_empty();
+        });
         let mut out = String::from("### Result\n");
         out.push_str(&match closed.len() {
             0 => "No tab was closed.\n".to_owned(),
@@ -587,6 +590,8 @@ mod tests {
             "you always close my tabs",
             "ask me before closing my tabs",
             "remove the Settings tab",
+            "After I close my tabs the app freezes",
+            "The button should close my tabs",
         ] {
             let got = ask(text);
             assert!(!got.close && !got.own, "{text}: {got:?}");

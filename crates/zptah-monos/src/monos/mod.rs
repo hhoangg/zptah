@@ -1284,11 +1284,12 @@ impl Monos {
         attachments: Vec<String>,
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
-        // A paired device sends a clicked choice as plain text.
-        let offered = self
-            .chats
-            .get(id)
-            .is_some_and(|chat| mono::cards::was_offered(chat.read(cx).mono_rows(cx), &text));
+        // A paired device sends a clicked choice as plain text. While the chat is not loaded it
+        // can not be told, so the text does not count as typed.
+        let offered = self.chats.get(id).is_none_or(|chat| {
+            let chat = chat.read(cx);
+            !chat.history_ready() || mono::cards::was_offered(chat.mono_rows(cx), &text)
+        });
         let prefix = if offered { mono::CHOICE_ID } else { "" };
         let message_id = format!("{prefix}{}", mono::new_id());
         self.send_as_user_with(id, message_id, text, attachments, cx)

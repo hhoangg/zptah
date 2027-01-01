@@ -1520,6 +1520,7 @@ impl ArdiaUpstream {
     fn discard_new_tab(&self, id: i64, tab: &str, url: &str) -> bool {
         let closed = self.controller.close_tab(&self.session(id), tab).is_ok();
         if !closed {
+            self.controller.close_later(tab);
             self.audit(
                 id,
                 "tab_close_failed",

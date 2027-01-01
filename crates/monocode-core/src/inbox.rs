@@ -5,7 +5,7 @@ mod media;
 pub use media::png as media_png;
 pub mod azure_devops;
 pub mod clickup;
-pub use avatar::png as avatar_png;
+pub use avatar::{png as avatar_png, png_here as avatar_png_here};
 mod github;
 pub mod gitlab;
 pub mod jira;

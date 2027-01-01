@@ -479,6 +479,14 @@ impl Controller {
         }
     }
 
+    /// A close that got no answer is done at the next good look. A refused one has its retries.
+    pub fn close_later(&self, id: &str) {
+        if self.tab_entry(id).is_some_and(|e| e.closing.is_none()) {
+            self.lock().take_from_session(id);
+            self.mark_ended(&[id.to_owned()]);
+        }
+    }
+
     /// Their conversation is over but Ardia did not answer: closed at the next good look.
     pub(super) fn mark_ended(&self, ids: &[String]) {
         let mut inner = self.lock();

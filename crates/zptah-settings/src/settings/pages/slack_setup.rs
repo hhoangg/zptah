@@ -54,6 +54,8 @@ pub(in crate::settings) struct DotPage {
     picturing: Option<Task<()>>,
     /// Another Dot was just chosen: the test is the next thing to do.
     test_next: bool,
+    /// That choice is being saved.
+    replacing: bool,
     channels: Option<Result<Vec<(String, String)>, String>>,
     /// The step something runs for, and what.
     busy: Option<(Step, SharedString)>,
@@ -201,6 +203,7 @@ impl SettingsView {
             pictures: HashMap::new(),
             picturing: None,
             test_next: false,
+            replacing: false,
             channels: None,
             busy: None,
             said: None,
@@ -287,7 +290,7 @@ impl SettingsView {
             .name("slack-pictures".into())
             .spawn(move || {
                 for url in wanted {
-                    let Ok(bytes) = monocode_core::inbox::avatar_png(&url) else {
+                    let Ok(bytes) = monocode_core::inbox::avatar_png_here(&url) else {
                         continue;
                     };
                     // The page was closed.
@@ -391,8 +394,13 @@ impl SettingsView {
                 let Some(page) = this.slack.page.as_mut() else {
                     return;
                 };
+                let replaced = std::mem::take(&mut page.replacing);
                 match saved {
                     Ok(note) => {
+                        if replaced {
+                            page.test_next = true;
+                            page.asked = None;
+                        }
                         page.refused = None;
                         if let Some(note) = note {
                             page.said = Some((Step::Channel, Err(note)));
@@ -573,8 +581,7 @@ impl SettingsView {
             return;
         }
         if !dot.user_id.is_empty() && dot.user_id != user {
-            page.test_next = true;
-            page.asked = None;
+            page.replacing = true;
         }
         let mut fields = json!({"dotUserId": user, "handle": member.name});
         // Who clicked Allow is the owner, unless a user token says so already.
