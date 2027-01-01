@@ -19,10 +19,10 @@ These are the results of testing against a real Dot in a real workspace:
   events that the listener receives).
   Dot's events can carry only its bot id, so the bot id is learned from Slack (`users.info`) when a
   Dot is set up, checked or written to, and is trusted only for the Dot user id it was learned for.
-- **Slow fallback:** Dot has a recurring task that runs every 30 minutes (the minimum). It reads the
-  Dot channel and answers new messages that start with `[Mono`, from the owner or the zptah bot,
-  in their thread. In the measured case the reply came 342 seconds after a post made just before a
-  run.
+- **The bot route does not work** (live test, 1 Jan 2027). A Dot that answers typed messages in about
+  10 seconds ignored an @mention from the zptah bot for 80 minutes. An earlier test did get an answer
+  through a recurring task given to Dot by hand, but do not count on that.
+- **One Slack account can use two Dots in one channel** (live test, 1 Jan 2027).
 
 ## Dots, one thread per task
 
@@ -52,7 +52,8 @@ These are the results of testing against a real Dot in a real workspace:
 - **No answer.** When a Dot has not answered about 10 minutes after a message typed in the browser
   (35 minutes after one by the bot), zptah reads the thread once more. If there really is no reply,
   the Mono gets one `[Slack]` turn and you get a notification: the Dot *does not answer, maybe out of
-  its daily limit*. Slack gives no reason, so this is a guess. The status line and `slack.config`
+  its daily limit*. Slack gives no reason, so this is a guess. For a message the bot posted it says
+  instead that a Dot ignores those. The status line and `slack.config`
   (`answering: false`) say it too, until the Dot answers in any of its threads or the setup test, or a day has passed.
 - **Only its own threads.** A message for a Dot is refused in a thread that is not one of that Dot's, or
   that belongs to another Mono: nothing is typed in your name there.
@@ -98,8 +99,9 @@ These are the results of testing against a real Dot in a real workspace:
   - **When the browser send fails** (Ardia off, signed out of Slack, no message box), the bot posts
     `[Mono] <@Dot> text` instead (a task root keeps its own `[Mono <caller>]` tag, with the mention
     after it). The answer has `via: "bot"`, `slow: true` and `browserError`, and
-    the watch is marked *slow: waits for Dot's 30-min task* for 35 minutes. The session should
-    expect the reply within about 35 minutes and must not resend. If the message was sent but
+    the watch is marked *posted by the bot: Dot may never answer*. A Dot does not answer messages of
+    a bot, so the session tells you, does not count on a reply and must not resend: get the browser
+    route to work, or write to Dot in Slack yourself. If the message was sent but
     could not be found with the API, nothing is posted a second time and the call answers an error.
 - `slack.config {}` answers the Dot the caller gets by default (`dot`) and all of them (`dots`): name,
   ids, channel, Ardia profile, instructions, plugins, route and whether it answers. It takes no
@@ -135,7 +137,7 @@ can leave and come back.
 1. **Slack in Ardia.** Choose the Ardia profile where you are signed in to Slack (or make one).
    **Open Ardia** shows it so you can sign in. Then
    **Check sign-in**. **Only profile** works while Ardia has one; before zptah makes a second, it
-   saves the first one for your Dots. Checking opens Slack in a tab of its own there and looks which workspace it is.
+   saves the first one for your Dots. With two or more it is not offered. Checking opens Slack in a tab of its own there and looks which workspace it is.
 2. **Slack app.** Open Slack's page, generate an **app configuration token** and paste its Access
    Token (`xoxe.xoxp-…`). zptah creates the app and saves its `xapp-` token. The configuration token
    is used for that one call and not saved. **Create it by hand** opens Slack's form filled in; then
@@ -144,7 +146,11 @@ can leave and come back.
    browser back to `http://localhost:47823` on this computer, and zptah saves the `xoxb-` token. The
    app's client secret stays in memory until then and is never saved. If Slack or your browser does
    not accept that address, install the app on its page and paste the Bot User OAuth Token.
-4. **Your Dot.** Choose it from the workspace's bots; the one that looks like yours is offered first.
+4. **Your Dot.** Your Dot has to be in Slack first. Ask it in its own ChatGPT chat to connect to Slack:
+   it shows a **Connect** card, then **Add to Slack**, then Slack's permission page. Its profile page
+   has no Slack option. **That permission lets this ChatGPT account read your channels and direct
+   messages, and post as you.** Then choose the Dot from the workspace's bots; the one clear match is
+   already selected and **Use @name** confirms it.
    Whoever clicked Allow becomes its owner; otherwise choose yourself. Only the owner can answer a
    Mono in a thread.
 5. **Channel.** Create the private `#zptah-dot`, or choose a channel. zptah invites your Dot and you.
@@ -155,7 +161,7 @@ can leave and come back.
 
 Typing for you in Slack's web client is not clearly allowed by Slack's terms. zptah does it only in
 your own account, only to your Dot, only in its channel. **Bot only** under *How messages are sent*
-avoids it, at the price of the slow answer.
+avoids it, but a Dot does not answer messages of a bot.
 
 **Replace a Dot:** choose another bot in row 4. The channel, profile and texts stay, and the old Dot's
 threads are no longer watched.
@@ -164,9 +170,6 @@ threads are no longer watched.
 default, with the same channel, profile and instructions. The tokens, `slack-user-token` included,
 are used as before. The old app lacks the scopes for making channels and inviting; everything
 else works without them.
-
-For the slow fallback, give Dot a recurring task (every 30 minutes) that reads its channel and answers
-new messages starting with `[Mono` from you or the zptah bot, in their thread.
 
 Saved tokens are vault entries: `slack-bot-token`, `slack-app-token` and, in older setups,
 `slack-user-token` (used only to learn your own user id). They are read inside the app only, never
@@ -189,8 +192,8 @@ Run these against a real workspace. Nothing here can be covered by unit tests.
    a blue mention, that no tab of yours was touched, and that Dot's reply arrives as a `[Slack]`
    turn in about 30 seconds. Send again and check that the same Slack tab is reused.
 3. **Fallback.** Quit Ardia and send again. Check that the answer has `via: "bot"`, `slow: true`
-   and a `browserError` that says Ardia is off, that the post starts with `[Mono]`, that Settings
-   lists the watch as *slow*, and that Dot's reply arrives on its next 30-minute run.
+   and a `browserError` that says Ardia is off, that the post starts with `[Mono]`, and that Settings
+   lists the watch as posted by the bot. No reply is expected.
 4. **Task thread and permission notice.** Ask a Mono "nhờ Dot kiểm tra repo X". Check that the
    root message reads `[Mono <name>] <title>`, then the default instructions, then the task. Send a
    follow-up and check that it lands in the same thread. When Dot replies that it lacks a connector,

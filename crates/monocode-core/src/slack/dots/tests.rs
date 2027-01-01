@@ -260,9 +260,15 @@ fn a_silent_dot_is_told_once_and_forgiven_when_it_answers() {
     s.route(msg("U1", "C1", "1.5", "1.0")).unwrap();
     assert!(!s.dot_is_silent("d1"));
     assert!(s.notices.is_empty());
-    // By the bot the answer may take the 30-minute task.
+    // By the bot only a recurring task may answer. The notice then blames no daily limit.
     s.asked("C2", "2.0", "2.0", 0, true);
     assert!(s.overdue(SLOW_WAIT_SECS - 1).is_empty());
+    s.went_silent("C2", "2.0", SLOW_WAIT_SECS);
+    let text = s.notices.last().unwrap().text();
+    assert!(
+        text.contains("ignores those") && !text.contains("daily limit"),
+        "{text}"
+    );
 }
 
 #[test]

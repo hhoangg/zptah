@@ -937,8 +937,14 @@ impl SettingsView {
         let chosen = (!current.is_empty())
             .then(|| pick_profile(&current, listed).ok())
             .flatten();
-        let mut options: Vec<(String, SharedString, Option<AnyElement>)> =
-            vec![(String::new(), "Only profile".into(), None)];
+        let several = listed.len() > 1;
+        // With two or more, "the only profile" means none of them.
+        let mut options: Vec<(String, SharedString, Option<AnyElement>)> = Vec::new();
+        if !several {
+            options.push((String::new(), "Only profile".into(), None));
+        } else if current.is_empty() {
+            options.push((String::new(), "Choose…".into(), None));
+        }
         for profile in listed {
             // The row of the saved profile keeps the saved text, a name or an id.
             let value = if chosen.as_ref() == Some(&profile.id) {
@@ -962,7 +968,6 @@ impl SettingsView {
             };
             options.push((current.clone(), label.into(), None));
         }
-        let several = listed.len() > 1;
         let ready = self.profile_ops.is_some() && matches!(self.slack.profiles, Some(Ok(_)));
         let reason = self.slack.profiles.as_ref().and_then(unavailable);
         let select = self.select(
@@ -972,7 +977,11 @@ impl SettingsView {
             options,
             Some(208.),
             cx,
-            |this, value, cx| this.save_dot(json!({"browserProfile": value}), false, cx),
+            move |this, value, cx| {
+                if !several || !value.is_empty() {
+                    this.save_dot(json!({"browserProfile": value}), false, cx)
+                }
+            },
         );
         let button = new_profile_button("slack-dot-new-profile", ready).when(ready, |d| {
             d.on_click(cx.listener(|this, _, window, cx| this.open_dot_new_profile(window, cx)))
@@ -1005,13 +1014,13 @@ impl SettingsView {
             let text = format!("{name} was created in Ardia. Open Ardia to sign in.");
             slack_text(text, true)
         }));
-        // A second profile made in Ardia itself leaves "Only profile" with nothing to mean.
+        // As after a second profile was made in Ardia itself.
         if current.is_empty() && several {
             controls.push(
                 div()
                     .debug_selector(|| "slack-dot-profile-unclear".into())
                     .child(slack_text(
-                        "Ardia has several profiles, so \"Only profile\" does not work and messages are not sent by the browser. Choose the profile signed in to Slack.",
+                        "Ardia has several profiles. Choose the one signed in to Slack: until then messages are not sent by the browser.",
                         true,
                     ))
                     .into_any_element(),
@@ -1147,13 +1156,26 @@ impl SettingsView {
     }
 
     fn dot_row(&mut self, dot: &Dot, owner_known: bool, cx: &mut Context<Self>) -> AnyElement {
+        let mut controls = Vec::new();
+        if dot.user_id.is_empty() {
+            controls.push(
+                div()
+                    .debug_selector(|| "slack-dot-connect".into())
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(slack_text(setup::CONNECT_DOT, true))
+                    .child(slack_text(setup::CONNECT_RISK, false))
+                    .into_any_element(),
+            );
+        }
         let people = match self.slack.page.as_ref().and_then(|p| p.people.clone()) {
             Some(Ok(people)) => people,
             Some(Err(error)) => {
-                let controls = vec![slack_text(error, true)];
+                controls.push(slack_text(error, true));
                 return self.step_row(4, Step::Dot, "Your Dot", controls);
             }
-            None => return self.step_row(4, Step::Dot, "Your Dot", Vec::new()),
+            None => return self.step_row(4, Step::Dot, "Your Dot", controls),
         };
         let pictures = self.slack.page.as_ref().map(|p| p.pictures.clone());
         let picture = |member: &setup::Member| {
@@ -1184,12 +1206,9 @@ impl SettingsView {
             }
             out
         };
-        let mut controls = Vec::new();
-        let likely = people
-            .likely
-            .as_ref()
-            .filter(|_| dot.user_id.is_empty())
-            .and_then(|id| people.find(id));
+        // The one clear match is selected already; "Use" confirms it, as a row saves at once.
+        let likely = people.match_for(dot);
+        let shown = likely.map_or(dot.user_id.clone(), |member| member.id.clone());
         if let Some(member) = likely {
             let id = member.id.clone();
             let label = format!("Use @{}", member.name);
@@ -1202,8 +1221,8 @@ impl SettingsView {
         controls.push(self.select(
             "slack-dot-user",
             "Your Dot",
-            &dot.user_id,
-            choices(&people.bots, &dot.user_id),
+            &shown,
+            choices(&people.bots, &shown),
             Some(240.),
             cx,
             |this, user, cx| {
@@ -1443,7 +1462,7 @@ impl SettingsView {
                         .child(
                             labelled("How messages are sent")
                                 .child(route)
-                                .child(slack_text("Automatic types in your browser, and lets the bot post it only when nothing could be typed.", false)),
+                                .child(slack_text("Automatic types in your browser. When nothing could be typed, the bot posts the message so it is not lost, but Dot does not answer messages of a bot: then open Slack and write to it yourself.", false)),
                         )
                         .child(div().flex().child(self.slack_button(
                             "slack-remove-dot",

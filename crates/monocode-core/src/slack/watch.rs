@@ -87,7 +87,7 @@ pub struct Watch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dm_user: Option<String>,
     pub created_at: i64,
-    /// Set when the message went by the bot fallback: Dot only sees it on its 30-minute task, so
+    /// Set when the message went by the bot fallback: only a recurring task of Dot may read it, so
     /// the reply is slow. Until this time (unix seconds) the watch says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slow_until: Option<i64>,
@@ -107,7 +107,7 @@ impl Watch {
             .is_some_and(|a| a.answered_at.is_some() && a.answer_by.is_none())
     }
 
-    /// Whether the watch still waits for Dot's 30-minute task.
+    /// Whether the bot posted the last message and an answer is still waited for.
     pub fn slow(&self, now: i64) -> bool {
         self.slow_until.is_some_and(|until| now < until)
     }

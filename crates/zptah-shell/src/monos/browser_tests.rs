@@ -1844,14 +1844,24 @@ fn opening_a_dots_setup_keeps_a_profile_that_is_not_listed(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn the_dot_picker_saves_at_once_and_empty_means_the_only_profile(cx: &mut TestAppContext) {
+fn the_dot_picker_saves_at_once_and_offers_only_profile_with_one(cx: &mut TestAppContext) {
     // Saved by name: the picker shows it as the listed "Work".
     let mut page = open_used(cx, Section::Integrations, "Work", false);
     page.tap("slack-open-0");
     page.tap("settings-select-slack-dot-profile");
-    // Only profile, Personal, Work.
-    page.tap("settings-option-slack-dot-profile-1");
+    // Personal, Work: "Only profile" means neither.
+    assert!(!page.on("settings-option-slack-dot-profile-2"));
+    page.tap("settings-option-slack-dot-profile-0");
     assert_eq!(page.dot_profile(), "default");
+}
+
+#[gpui::test]
+fn one_profile_can_be_left_as_the_only_one(cx: &mut TestAppContext) {
+    let mut page = open_global_with(cx, Section::Integrations, |s, ops| {
+        set_dot(s, "Personal");
+        ops.profiles.lock().unwrap().as_mut().unwrap().truncate(1);
+    });
+    page.tap("slack-open-0");
     page.tap("settings-select-slack-dot-profile");
     page.tap("settings-option-slack-dot-profile-0");
     assert_eq!(page.dot_profile(), "");
@@ -1979,6 +1989,7 @@ fn dots_are_added_made_default_turned_off_and_removed(cx: &mut TestAppContext) {
     page.tap("slack-add-dot");
     assert_eq!(page.slack().dots.len(), 2);
     assert!(page.on("slack-dot-page"), "the new one opens");
+    page.scroll_to("slack-dot-connect");
     page.tap("slack-default-1");
     let state = page.slack();
     assert_eq!(state.default_dot, state.dots[1].id);

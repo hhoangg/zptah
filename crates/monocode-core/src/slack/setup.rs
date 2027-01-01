@@ -87,6 +87,12 @@ pub struct People {
 }
 
 impl People {
+    /// The one clear match, for a Dot nobody was chosen for yet.
+    pub fn match_for(&self, dot: &Dot) -> Option<&Member> {
+        let likely = self.likely.as_ref().filter(|_| dot.user_id.is_empty())?;
+        self.find(likely)
+    }
+
     pub fn find(&self, id: &str) -> Option<&Member> {
         self.bots.iter().chain(&self.humans).find(|m| m.id == id)
     }
@@ -355,6 +361,9 @@ pub fn status_line(
             "Off. Nothing is sent to it; its replies still arrive.".into(),
         );
     }
+    if silent && (dot.route == dots::RouteChoice::Bot || !dot.last_problem.is_empty()) {
+        return (false, format!("{} {}.", dot.name, dots::IGNORES_BOT));
+    }
     if silent {
         return (false, format!("{} {}.", dot.name, dots::SILENT));
     }
@@ -381,7 +390,7 @@ pub fn status_line(
         return (
             false,
             format!(
-                "The last message went by the bot, because: {}",
+                "The last message went by the bot, which Dot does not answer, because: {}",
                 dot.last_problem
             ),
         );
@@ -536,6 +545,10 @@ pub struct Asked {
     pub answer: Option<String>,
 }
 
+/// How a Dot gets into Slack. Its profile page in ChatGPT has no such option.
+pub const CONNECT_DOT: &str = "Is your Dot not in the list? Ask it in its own ChatGPT chat to connect to Slack. It shows a Connect card, then Add to Slack, then Slack's permission page. Its profile page has no Slack option.";
+pub const CONNECT_RISK: &str = "That permission lets this ChatGPT account read your channels and direct messages, and post as you.";
+
 pub const TEST_QUESTION: &str = "This is a connection test. Reply with one short word.";
 pub const PLUGINS_QUESTION: &str =
     "List the plugins and connectors you can use now, by name only, in one line. Do nothing else.";
@@ -622,7 +635,7 @@ fn ask_for(
     });
     tick(&mut asked, Tick::Heard, heard);
     if sent.slow {
-        tick(&mut asked, Tick::Answered, Err("A bot message is read by Dot's recurring task only, in about 35 minutes. Look in Slack then.".into()));
+        tick(&mut asked, Tick::Answered, Err("Not waited for: the bot posted it, and Dot does not answer messages of a bot. Get the browser route to work.".into()));
         return Ok(asked);
     }
     let known = ctx.shared.snapshot().dot_by_id(&dot.id).cloned();

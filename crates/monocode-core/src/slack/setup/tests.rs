@@ -65,6 +65,10 @@ fn the_dot_is_found_among_the_bots() {
     assert_eq!(people.likely.as_deref(), Some("UDOT"));
     assert_eq!(people.humans.len(), 1);
     assert!(!people.has_twin("UDOT"));
+    // It is selected for a new Dot, and never in place of one that was chosen.
+    let preselected = people.match_for(&Dot::default()).map(|m| m.id.as_str());
+    assert_eq!(preselected, Some("UDOT"));
+    assert_eq!(people.match_for(&dot()), None);
 }
 
 #[test]
@@ -225,6 +229,8 @@ fn the_status_line_is_the_first_thing_wrong() {
         ..automatic.clone()
     };
     assert!(line(&fell, false, &all, None).1.contains("went by the bot"));
+    let (good, text) = line(&fell, true, &all, None);
+    assert!(!good && text.contains("ignores those"), "{text}");
     let disabled = Dot {
         enabled: false,
         ..automatic
@@ -269,7 +275,7 @@ fn the_test_ticks_one_by_one_and_no_mono_hears_of_it() {
         .1
         .as_ref()
         .unwrap_err()
-        .contains("35 minutes"));
+        .contains("does not answer messages of a bot"));
     assert!(ctx.shared.snapshot().watches.is_empty());
 }
 

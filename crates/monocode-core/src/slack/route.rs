@@ -4,8 +4,9 @@
 //!
 //! Dot ignores posts that carry a bot or app id and answers only its owner (live test, December
 //! 2026). So the first route types the message in the owner's own Slack session in Ardia
-//! ([`super::browser_send`]). The second is the bot, with the `[Mono]` prefix that Dot's recurring
-//! task (every 30 minutes) picks up.
+//! ([`super::browser_send`]). The second is the bot, with a `[Mono]` prefix. Dot ignores
+//! messages of a bot (live: no answer to a mention in 80 minutes); only a recurring task the owner
+//! gave it may read them.
 use super::actions::{now, Context};
 use super::api::Client;
 use super::browser_send;
@@ -41,7 +42,7 @@ pub struct Sent {
     pub ts: String,
     /// It carries a real mention of the Dot.
     pub mentioned: bool,
-    /// The Dot sees it only on its recurring task.
+    /// The bot posted it: the Dot sees it only if the owner gave it a recurring task.
     pub slow: bool,
 }
 
@@ -131,7 +132,7 @@ pub(super) fn answer(delivery: &Delivery, message: &Outgoing, thread: &str) -> V
     });
     if sent.slow {
         answer["slow"] = json!(true);
-        answer["note"] = json!("Sent by the bot with the [Mono] prefix. Dot reads bot posts only in its recurring task (every 30 minutes), so expect the reply within about 35 minutes; it arrives as a [Slack] turn. Do not send it again.");
+        answer["note"] = json!("The bot posted it, and a Dot does not answer messages of a bot, so most likely no reply comes. Tell the user why the browser could not type it (browserError, when there is one) and that they can write to Dot in Slack themselves. A reply that does come arrives as a [Slack] turn. Do not send it again.");
     } else {
         answer["mentioned"] = json!(sent.mentioned);
         if !sent.mentioned {

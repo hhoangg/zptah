@@ -112,6 +112,8 @@ fn the_answer_says_how_it_went() {
     let slow = say(sent(true), Some("Ardia is off."), None);
     assert_eq!(slow["slow"], true);
     assert_eq!(slow["browserError"], "Ardia is off.");
+    let text = note(&slow);
+    assert!(text.contains("does not answer messages of a bot"), "{text}");
 }
 
 #[test]

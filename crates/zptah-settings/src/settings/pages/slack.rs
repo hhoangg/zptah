@@ -384,7 +384,7 @@ impl SettingsView {
             let state = if asked.is_some_and(|a| a.silent) {
                 "no answer"
             } else if watch.slow(now) {
-                "slow: waits for Dot's 30-minute task"
+                "posted by the bot: Dot may never answer"
             } else if watch.answered() {
                 "answered"
             } else if asked.is_some() {

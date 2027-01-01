@@ -19,6 +19,8 @@ pub const SILENT_SECS: i64 = 24 * 3600;
 pub const RECHECK_SECS: i64 = 5 * 60;
 /// What a silent Dot most likely means. Slack gives no reason, so it is said as a guess.
 pub const SILENT: &str = "does not answer, maybe out of its daily limit";
+/// The same for a message the bot posted.
+pub const IGNORES_BOT: &str = "did not answer: the bot posted the message, and a Dot ignores those";
 
 /// How a message for a Dot is sent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,12 +191,16 @@ pub struct Notice {
     pub channel: String,
     pub thread_ts: String,
     pub dot: String,
+    /// The bot had posted the message.
+    #[serde(default)]
+    pub by_bot: bool,
 }
 
 impl Notice {
     pub fn text(&self) -> String {
+        let why = if self.by_bot { IGNORES_BOT } else { SILENT };
         format!(
-            "[Slack] {} {SILENT}. No reply came in channel {} thread {}. Do not send the task again: a late reply still arrives as a [Slack] turn. Tell the user, and go on without it if you can.",
+            "[Slack] {} {why}. No reply came in channel {} thread {}. Do not send the task again: a late reply still arrives as a [Slack] turn. Tell the user, and go on without it if you can.",
             self.dot, self.channel, self.thread_ts
         )
     }
@@ -444,6 +450,8 @@ impl State {
     pub fn asked(&mut self, channel: &str, thread: &str, ts: &str, now: i64, slow: bool) {
         let wait = if slow { SLOW_WAIT_SECS } else { ANSWER_SECS };
         if let Some(watch) = self.watch_mut(channel, thread) {
+            // About this message, not an earlier one of the thread.
+            watch.slow_until = slow.then_some(now + wait);
             watch.asked = Some(Asked {
                 ts: ts.to_owned(),
                 answer_by: Some(now + wait),
@@ -550,6 +558,7 @@ impl State {
         asked.answer_by = None;
         asked.silent = true;
         asked.silent_at = now;
+        let by_bot = watch.slow_until.is_some();
         let (owner, id) = (watch.owner.clone(), watch.dot.clone().unwrap_or_default());
         let dot = self
             .dot_by_id(&id)
@@ -560,6 +569,7 @@ impl State {
             channel: channel.to_owned(),
             thread_ts: thread.to_owned(),
             dot,
+            by_bot,
         });
     }
 
