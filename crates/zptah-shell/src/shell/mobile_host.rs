@@ -6924,6 +6924,7 @@ mod tests {
                         enabled: true,
                         ardia_profile: "p-private-id-1".into(),
                         ardia_profile_name: "Work".into(),
+                        ardia_profiles: Vec::new(),
                         blocked_origins: vec!["https://bank.example".into()],
                         allowed_origins: vec![],
                         trusted_origins: vec![],

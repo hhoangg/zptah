@@ -598,6 +598,8 @@ impl ArdiaUpstream {
     }
 
     pub(super) fn flow_run(&self, id: i64, args: &Value) -> Result<String, String> {
+        // The flow runs in the profile its card names, whatever changes while it is asked.
+        let _pin = self.pin(id, self.acting_profile(id));
         let act = self.act_allowed(id, "flow_run")?;
         let mut req = Self::run_request(args)?;
         self.not_stopped(id)?;

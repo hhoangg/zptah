@@ -14,17 +14,22 @@
 //!   [`BrowserLevel::FULL_AUTO_WARNING`]. Every change is audited and shown on the desktop.
 //!
 //! A profile is named by id only and must be one the desktop already knows; a path never is.
+//! `profileId` is the default profile; `allowedProfileIds` is the whole list the Mono may use
+//! (capability `monoBrowserProfiles`). A device that sends only `profileId` makes that one the
+//! default and keeps the other allowed ones. Allowing a profile or changing the default is a
+//! raise; taking a profile off the list is a lowering.
 //! Every key not listed in [`PARAM_KEYS`] is refused.
 
 use super::trust::BrowserLevel;
-use super::{normalize_origin, valid_ardia_profile, MonoBrowser};
+use super::{normalize_origin, valid_ardia_profile, MonoBrowser, ProfileRef};
 use serde_json::{json, Value};
 
 /// The keys a device may send.
-pub const PARAM_KEYS: [&str; 10] = [
+pub const PARAM_KEYS: [&str; 11] = [
     "monoId",
     "enabled",
     "profileId",
+    "allowedProfileIds",
     "trust",
     "addBlocked",
     "removeBlocked",
@@ -42,6 +47,8 @@ pub const TICKET_VERIFIED: &str = "ticketVerified";
 const MAX_ORIGINS: usize = 16;
 /// A list a device may grow to: lowering needs only Control, so it must not grow without bound.
 const MAX_LIST: usize = 64;
+/// At most this many profiles in one list.
+const MAX_PROFILES: usize = 32;
 
 /// A profile the desktop knows: listed by Ardia, or saved on a Mono.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +62,8 @@ pub struct KnownProfile {
 pub struct Change {
     pub enabled: Option<bool>,
     pub profile: Option<String>,
+    /// The whole list of profiles the Mono may use from now on.
+    pub allowed_profiles: Option<Vec<String>>,
     pub trust: Option<BrowserLevel>,
     pub add_blocked: Vec<String>,
     pub remove_blocked: Vec<String>,
@@ -155,6 +164,26 @@ pub fn parse(params: &Value) -> Result<Change, Refusal> {
                 .to_owned(),
         ),
     };
+    let allowed_profiles = match map.get("allowedProfileIds") {
+        None => None,
+        Some(value) => {
+            let list = value
+                .as_array()
+                .filter(|list| !list.is_empty() && list.len() <= MAX_PROFILES)
+                .ok_or(Refusal::Invalid("Choose at least one browser profile"))?;
+            Some(
+                list.iter()
+                    .map(|item| {
+                        item.as_str()
+                            .map(str::trim)
+                            .filter(|id| valid_ardia_profile(id))
+                            .map(str::to_owned)
+                            .ok_or(Refusal::UnknownProfile)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            )
+        }
+    };
     let trust = match map.get("trust") {
         None => None,
         Some(value) => Some(
@@ -167,6 +196,7 @@ pub fn parse(params: &Value) -> Result<Change, Refusal> {
     Ok(Change {
         enabled,
         profile,
+        allowed_profiles,
         trust,
         add_blocked: origins("addBlocked")?,
         remove_blocked: origins("removeBlocked")?,
@@ -201,6 +231,13 @@ fn raises(before: &MonoBrowser, after: &MonoBrowser) -> Vec<&'static str> {
     }
     if !after.ardia_profile.is_empty() && after.ardia_profile != before.ardia_profile {
         raised.push("chose a browser profile");
+    }
+    if after
+        .allowed_profiles()
+        .iter()
+        .any(|p| p.id != after.ardia_profile && !before.allows_profile(&p.id))
+    {
+        raised.push("allowed a browser profile");
     }
     if rank(after.trust) > rank(before.trust) {
         raised.push("raised the trust level");
@@ -238,13 +275,48 @@ pub fn apply(
     if let Some(enabled) = change.enabled {
         after.enabled = enabled;
     }
-    if let Some(id) = &change.profile {
-        let profile = known
+    // One already allowed stays choosable, also when the computer can not list it now.
+    let present: Vec<KnownProfile> = before
+        .allowed_profiles()
+        .into_iter()
+        .map(|p| KnownProfile {
+            id: p.id,
+            name: p.name,
+        })
+        .collect();
+    let find = |id: &String| {
+        known
             .iter()
+            .chain(present.iter())
             .find(|p| &p.id == id)
-            .ok_or(Refusal::UnknownProfile)?;
-        after.ardia_profile = profile.id.clone();
-        after.ardia_profile_name = profile.name.clone();
+            .ok_or(Refusal::UnknownProfile)
+    };
+    if let Some(ids) = &change.allowed_profiles {
+        let list = ids
+            .iter()
+            .map(|id| {
+                find(id).map(|p| ProfileRef {
+                    id: p.id.clone(),
+                    name: p.name.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        // The default: the one named, else the present one when it stays, else the first.
+        let default = match &change.profile {
+            Some(id) => list.iter().find(|p| &p.id == id).ok_or(Refusal::Invalid(
+                "The default must be one of the chosen profiles",
+            ))?,
+            None => list
+                .iter()
+                .find(|p| p.id == before.ardia_profile)
+                .unwrap_or(&list[0]),
+        };
+        after.ardia_profile = default.id.clone();
+        after.ardia_profile_name = default.name.clone();
+        after.ardia_profiles = list;
+    } else if let Some(id) = &change.profile {
+        let profile = find(id)?;
+        after.set_default_profile(&profile.id, &profile.name);
     }
     if let Some(trust) = change.trust {
         after.trust = trust;
@@ -291,6 +363,25 @@ pub fn describe(before: &MonoBrowser, after: &MonoBrowser) -> String {
     if before.ardia_profile != after.ardia_profile {
         parts.push(format!("profile {}", after.ardia_profile_name));
     }
+    let ids = |setting: &MonoBrowser| {
+        let mut ids: Vec<String> = setting
+            .allowed_profiles()
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        ids.sort();
+        ids
+    };
+    // With one profile before and after, the line above says it all.
+    let several = before.allowed_profiles().len() > 1 || after.allowed_profiles().len() > 1;
+    if several && ids(before) != ids(after) {
+        let names: Vec<String> = after
+            .allowed_profiles()
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        parts.push(format!("allowed profiles {}", names.join(" and ")));
+    }
     if before.trust != after.trust {
         parts.push(format!("level {}", after.trust.label()));
     }
@@ -318,6 +409,11 @@ pub fn view(setting: &MonoBrowser) -> Value {
         "enabled": setting.enabled,
         "profileId": setting.ardia_profile,
         "profileName": setting.ardia_profile_name,
+        "allowedProfileIds": setting
+            .allowed_profiles()
+            .into_iter()
+            .map(|p| p.id)
+            .collect::<Vec<_>>(),
         "trust": setting.trust.id(),
         "blockedOrigins": setting.blocked_origins,
         "allowedOrigins": setting.allowed_origins,

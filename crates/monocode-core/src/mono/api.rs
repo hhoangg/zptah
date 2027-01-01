@@ -56,6 +56,8 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "app.update"=>"mode",
         "projects.add"=>"path name",
         "ardia.createProfile"=>"name",
+        "browser.profiles"=>"",
+        "browser.setDefaultProfile"|"browser.requestProfile"=>"profile",
         "terminals.list"=>"project",
         "terminals.open"=>"label action command cwd place beside direction reveal project",
         "terminals.send"=>"id text key project",

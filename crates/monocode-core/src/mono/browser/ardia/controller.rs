@@ -1172,6 +1172,14 @@ impl Controller {
             .map(|tabs| tabs.iter().map(|(t, _)| t.clone()).collect())
             .unwrap_or_default()
     }
+    /// The profile zptah opened `id` in, when it is a tab of `session`.
+    pub fn tab_profile(&self, session: &str, id: &str) -> Option<String> {
+        self.lock()
+            .sessions
+            .get(session)
+            .and_then(|tabs| tabs.iter().find(|(t, _)| t == id))
+            .map(|(_, p)| p.clone())
+    }
     /// The tabs zptah opened for `session` in `profile`: the only ones it may use.
     pub fn session_tabs_in(&self, session: &str, profile: &str) -> Vec<String> {
         self.lock()

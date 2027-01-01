@@ -34,6 +34,10 @@ pub const SITE_ON_THE_COMPUTER: &str =
 pub const UNREAD_ON_THE_COMPUTER: &str =
     "A step that may lead to an address zptah could not read is approved only on the computer.";
 
+/// The same for a card that would give a Mono another account.
+pub const ACCESS_ON_THE_COMPUTER: &str =
+    "Access to another browser profile is approved only on the computer.";
+
 /// Whether a category keeps a card off the device's buttons: money and card numbers.
 pub fn money(c: Category) -> bool {
     matches!(
@@ -51,6 +55,9 @@ pub fn money(c: Category) -> bool {
 /// page a step the gate could not read may be the payment itself.
 pub fn computer_only(facts: &CardFacts) -> Option<&'static str> {
     let has = |c: Category| facts.categories.contains(&c);
+    if facts.access_grant {
+        return Some(ACCESS_ON_THE_COMPUTER);
+    }
     if has(Category::Payment) || has(Category::CredentialEntry) {
         return Some(ON_THE_COMPUTER);
     }

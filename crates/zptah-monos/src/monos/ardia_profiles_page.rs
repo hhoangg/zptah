@@ -113,14 +113,18 @@ impl ArdiaProfilesSettings {
             .monos
             .iter()
             .filter_map(|mono| {
-                let browser = mono.browser.as_ref().filter(|b| b.enabled)?;
-                (!browser.ardia_profile.is_empty()).then(|| {
-                    (
-                        mono.label(),
-                        browser.ardia_profile.clone(),
-                        browser.ardia_profile_name.clone(),
-                    )
-                })
+                mono.browser
+                    .as_ref()
+                    .filter(|b| b.enabled)
+                    .map(|b| (mono, b))
+            })
+            // A Mono is listed under every profile it may use.
+            .flat_map(|(mono, browser)| {
+                let label = mono.label();
+                browser
+                    .allowed_profiles()
+                    .into_iter()
+                    .map(move |p| (label.clone(), p.id, p.name))
             })
             .collect();
         let profiles = match &listing.profiles {

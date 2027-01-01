@@ -1186,6 +1186,7 @@ pub(super) fn upstream_of(
     let upstream =
         ArdiaUpstream::with_bind_delay(mono, rig.controller.clone(), Duration::from_millis(1));
     upstream.configure(Config {
+        profiles: Vec::new(),
         profile: PROFILE.into(),
         origins,
         output_dir: Some(std::env::temp_dir()),
@@ -1883,6 +1884,7 @@ fn screenshots_go_into_the_output_folder() {
     let r = rig(true);
     let up = upstream(&r, no_limits(), None);
     up.configure(Config {
+        profiles: Vec::new(),
         profile: PROFILE.into(),
         origins: no_limits(),
         output_dir: Some(dir.path().to_path_buf()),
@@ -1973,6 +1975,7 @@ fn only_read_tools_are_offered_and_listed() {
         Duration::from_millis(1),
     );
     bare.configure(Config {
+        profiles: Vec::new(),
         profile: PROFILE.into(),
         ..Config::default()
     });
@@ -2469,6 +2472,7 @@ fn changing_the_ardia_profile_closes_the_old_tabs_and_never_rebinds_them() {
     let session = "zptah-mono-profile-0";
     assert!(r.controller.owns_tab(session, PROFILE, "tab-fake-1"));
     up.configure(Config {
+        profiles: Vec::new(),
         profile: "default".into(),
         origins: no_limits(),
         output_dir: None,
@@ -2647,6 +2651,7 @@ fn only_a_browser_turned_off_or_a_new_profile_ends_sessions_not_an_origin_edit()
     let up = upstream(&r, no_limits(), None);
     call(&up, "browser_open", json!({"url": "https://example.com"}));
     up.configure(Config {
+        profiles: Vec::new(),
         profile: PROFILE.into(),
         origins: Origins::new(&[], &["https://x.example".to_owned()]),
         output_dir: None,
@@ -2974,6 +2979,7 @@ fn a_tab_on_a_page_the_mono_may_not_use_is_not_described_in_the_list() {
     let up = upstream(&r, no_limits(), None);
     call(&up, "browser_open", json!({"url": "https://example.com"}));
     up.configure(Config {
+        profiles: Vec::new(),
         profile: PROFILE.into(),
         origins: Origins::new(&[], &["https://example.com".to_owned()]),
         output_dir: None,

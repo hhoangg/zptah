@@ -2054,6 +2054,11 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
                 .detach();
                 return;
             }
+            // Which Ardia profiles (accounts) the Mono may use, and which is the default.
+            "browser.profiles" | "browser.setDefaultProfile" | "browser.requestProfile" => {
+                self.browser_profile_action(call, mono, cx);
+                return;
+            }
             // A new, separate profile. The Mono's own profile setting is not touched.
             "ardia.createProfile" => {
                 let name = input["name"].as_str().unwrap_or_default().to_owned();

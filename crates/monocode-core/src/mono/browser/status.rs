@@ -94,6 +94,7 @@ mod tests {
             enabled: true,
             ardia_profile: "p-secretid-9".into(),
             ardia_profile_name: "Work".into(),
+            ardia_profiles: vec![],
             blocked_origins: vec!["https://bank.example".into()],
             allowed_origins: vec!["https://a.example".into(), "https://b.example:8443".into()],
             trusted_origins: vec![],

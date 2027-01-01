@@ -161,6 +161,12 @@ impl ArdiaUpstream {
                 .and_then(|v| v.parse().ok());
         }
         let limit_hint = request.limit;
+        // The profile the read is made in, when it uses the browser.
+        let wanted = match args["profile"].as_str().map(str::trim) {
+            Some(named) if !named.is_empty() => self.profile_for(Some(named))?,
+            _ => self.acting_profile(id),
+        };
+        let _pin = self.pin(id, wanted);
         match self.site_run(id, &request.command, &request.args, limit_hint) {
             Ok(read) => {
                 let shaped = match sites::shape(&read.adapter, &request, read.items) {
@@ -194,7 +200,16 @@ impl ArdiaUpstream {
                 self.audit(id, "site_read", &read.raw.url, &entry);
                 Ok(format!(
                     "{}{}",
-                    reply_header(read.channel, &read.raw.url),
+                    match self
+                        .named_profile(&self.acting_profile(id))
+                        .filter(|_| read.channel == ChannelKind::Browser)
+                    {
+                        Some(name) => format!(
+                            "{}Ardia profile: {name}\n",
+                            reply_header(read.channel, &read.raw.url)
+                        ),
+                        None => reply_header(read.channel, &read.raw.url),
+                    },
                     envelope
                 ))
             }
@@ -490,11 +505,15 @@ impl ArdiaUpstream {
         self.ready(id).map_err(unavailable)?;
         // Never in the user's own tab or in a popup (a login window would be lost): when the
         // conversation works in one, the read gets a new tab of its own.
-        let in_user_tab = self
-            .conv(id, |c| c.bound.clone())
-            .is_some_and(|tab| self.is_user_tab(id, &tab) || self.is_popup(id, &tab));
-        if in_user_tab {
-            self.open(id, url).map_err(unavailable)?;
+        // Nor in a tab of another profile than the one the read is for.
+        let wanted = self.acting_profile(id);
+        let new_tab = self.conv(id, |c| c.bound.clone()).is_some_and(|tab| {
+            self.is_user_tab(id, &tab)
+                || self.is_popup(id, &tab)
+                || self.tab_profile(id, &tab).is_some_and(|p| p != wanted)
+        });
+        if new_tab {
+            self.open_in(id, url, Some(&wanted)).map_err(unavailable)?;
         } else {
             self.navigate(id, url).map_err(unavailable)?;
         }

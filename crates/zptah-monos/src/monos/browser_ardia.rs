@@ -90,21 +90,20 @@ impl Monos {
             .map(|p| Choice {
                 value: p.id.clone(),
                 label: label(&p.id, &p.name),
-                checked: p.id == saved.ardia_profile,
+                checked: saved.allows_profile(&p.id),
             })
             .collect();
-        if browser::valid_ardia_profile(&saved.ardia_profile)
-            && !choices.iter().any(|c| c.value == saved.ardia_profile)
-        {
-            choices.insert(
-                0,
-                Choice {
-                    label: label(&saved.ardia_profile, &saved.ardia_profile_name),
-                    value: saved.ardia_profile,
-                    checked: true,
-                },
-            );
-        }
+        let unlisted: Vec<Choice<String>> = saved
+            .allowed_profiles()
+            .into_iter()
+            .filter(|p| !choices.iter().any(|c| c.value == p.id))
+            .map(|p| Choice {
+                label: label(&p.id, &p.name),
+                value: p.id,
+                checked: true,
+            })
+            .collect();
+        choices.splice(0..0, unlisted);
         choices
     }
 
@@ -377,53 +376,112 @@ impl Monos {
             .into_any_element()
     }
 
-    fn browser_profile_card(&mut self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
-        let label = self
-            .browser_ardia_choices()
-            .into_iter()
-            .find(|c| c.checked)
-            .map(|c| c.label.to_string())
-            .unwrap_or_else(|| "Choose a profile".into());
-        let trigger = div()
+    /// The profiles as a list to tick, the default marked.
+    fn browser_profile_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let setting = self.browser_setting();
+        let choices = self.browser_ardia_choices();
+        let ticked = choices.iter().filter(|c| c.checked).count();
+        let mut list = div()
             .id("mono-browser-profile")
             .debug_selector(|| "mono-browser-profile".into())
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .relative()
-            .h(px(28.))
-            .min_w(px(160.))
-            .max_w(px(260.))
-            .px_2p5()
+            .px_3()
+            .pb_2()
             .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .rounded_md()
-            .border_1()
-            .border_color(content(0.1))
-            .text_size(px(12.))
-            .text_color(content(0.85))
-            .cursor_pointer()
-            .hover(|s| s.bg(content(0.06)))
-            .on_click(cx.listener(|this, _, window, cx| this.browser_open_select(window, cx)))
-            .child(self.browser_ui.profile_anchor.probe())
-            .child(div().min_w_0().truncate().child(label))
-            .child(icon("chevron-down", 12.).text_color(content(0.5)));
+            .flex_col();
+        if choices.is_empty() {
+            return list
+                .child(note(
+                    "mono-browser-profile-none",
+                    "No profile is chosen.",
+                    0.6,
+                ))
+                .into_any_element();
+        }
+        for (index, choice) in choices.into_iter().enumerate() {
+            let id = choice.value.clone();
+            let checked = choice.checked;
+            let locked = checked && ticked == 1 && setting.enabled;
+            let default = id == setting.ardia_profile;
+            let (toggled, made) = (id.clone(), id.clone());
+            let row = div()
+                .id(("mono-browser-profile-row", index))
+                .debug_selector(move || format!("mono-browser-profile-{index}"))
+                .role(Role::CheckBox)
+                .aria_label(choice.label.clone())
+                .flex_1()
+                .min_w_0()
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(px(12.))
+                .text_color(content(0.85))
+                .child(
+                    div()
+                        .w(px(12.))
+                        .flex_none()
+                        .when(checked, |d| d.child(icon("check", 12.))),
+                )
+                .child(div().min_w_0().truncate().child(choice.label))
+                .when(!locked, |d| {
+                    d.cursor_pointer().on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.browser_toggle_profile(&toggled, cx)
+                        }),
+                    )
+                });
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(row)
+                    .when(default, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(move || {
+                                    format!("mono-browser-profile-is-default-{index}")
+                                })
+                                .text_size(px(11.))
+                                .text_color(content(0.5))
+                                .child("Default"),
+                        )
+                    })
+                    .when(checked && !default, |d| {
+                        d.child(
+                            div()
+                                .id(("mono-browser-profile-default", index))
+                                .debug_selector(move || {
+                                    format!("mono-browser-profile-default-{index}")
+                                })
+                                .role(Role::Button)
+                                .aria_label("Make default")
+                                .text_size(px(11.))
+                                .text_color(content(0.6))
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(content(0.9)))
+                                .child("Make default")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.browser_choose_profile(&made, cx)
+                                })),
+                        )
+                    }),
+            );
+        }
+        list.into_any_element()
+    }
+
+    fn browser_profile_card(&mut self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
         let shared = browser::profile_shared_with(&self.roster.monos, &mono.id);
         let can_launch = self.browser_ui.ops.ardia_can_launch();
         let starting = self.browser_ui.ardia.starting;
         let mut card_ = card()
             .child(setting(
-                "Ardia profile",
-                Some("The signed-in browser profile this Mono drives."),
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(trigger)
-                    .child(self.browser_new_profile_button(cx))
-                    .into_any_element(),
+                "Ardia profiles",
+                Some("The signed-in browser profiles this Mono may drive. It uses the default unless you name another."),
+                self.browser_new_profile_button(cx),
             ))
+            .child(self.browser_profile_list(cx))
             .child(div().h(px(1.)).bg(content(0.05)));
         match self.browser_ui.ardia.profiles.clone() {
             Some(Err(Readiness::NotRunning)) => {

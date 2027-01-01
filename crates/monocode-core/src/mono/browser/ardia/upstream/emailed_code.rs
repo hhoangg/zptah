@@ -101,6 +101,8 @@ pub(super) struct SentForm {
     excluded: bool,
     /// Sent by a click at a point or a flow: zptah did not read which form it was, if any.
     unread: bool,
+    /// The Ardia profile of the tab it was sent in.
+    profile: String,
 }
 
 /// What a plan carries about the mail its code came from.
@@ -649,9 +651,11 @@ impl ArdiaUpstream {
                     .any(|t| excluded_text(t))
             })
             || ev.categories.iter().any(|c| is_resend_risk(*c));
+        let profile = self.acting_profile(id);
         self.keep_form(
             id,
             SentForm {
+                profile,
                 host,
                 at_ms,
                 excluded,
@@ -665,6 +669,7 @@ impl ArdiaUpstream {
     pub(super) fn note_unread_form(&self, id: i64, url: &str, title: &str) {
         if let Some(host) = host_of(url) {
             let form = SentForm {
+                profile: self.acting_profile(id),
                 host,
                 at_ms: crate::time::now_ms(),
                 excluded: excluded_url(url) || excluded_text(title),
@@ -805,6 +810,12 @@ impl ArdiaUpstream {
         }
         if forms.iter().any(|f| f.excluded) {
             return Err(no(NEVER_HERE));
+        }
+        // A code asked for by one account is never typed in another's tab.
+        let profile = self.acting_profile(id);
+        let forms: Vec<SentForm> = forms.into_iter().filter(|f| f.profile == profile).collect();
+        if forms.is_empty() {
+            return Err(no("the form of this site was sent in a tab of another Ardia profile. Type the code in the profile that asked for it"));
         }
 
         // The mail is read in its own tab; the page's tab is the current one again after it,

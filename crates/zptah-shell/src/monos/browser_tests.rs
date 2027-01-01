@@ -540,17 +540,10 @@ fn the_picker_lists_ardias_profiles_and_choosing_one_saves_its_id_and_name(
         ]
     );
     assert!(!page.on("mono-browser-ardia-start") && !page.on("mono-browser-ardia-open"));
-    page.click("mono-browser-profile");
-    assert!(page.ui(|u| u.select_is_open()));
-    assert!(page.on("menu-action-0") && page.on("menu-action-1"));
-    page.click("mono-browser-profile");
-    assert!(
-        !page.ui(|u| u.select_is_open()),
-        "the trigger closes it again"
-    );
+    assert!(page.on("mono-browser-profile-0") && page.on("mono-browser-profile-1"));
 
-    page.click("mono-browser-profile");
-    page.click("menu-action-1");
+    // The first profile ticked becomes the default, and the last one stays ticked.
+    page.click("mono-browser-profile-1");
     let setting = page.setting().unwrap();
     assert_eq!(
         (
@@ -560,9 +553,23 @@ fn the_picker_lists_ardias_profiles_and_choosing_one_saves_its_id_and_name(
         ("p-work-1", "Work")
     );
     assert!(setting.active());
-    assert!(!page.ui(|u| u.select_is_open()));
-    page.choose("default");
+    assert!(page.on("mono-browser-profile-is-default-1"));
+    page.click("mono-browser-profile-1");
+    assert!(page.setting().unwrap().allows_profile("p-work-1"));
+
+    // A second one is allowed beside it; the default stays until it is moved.
+    page.click("mono-browser-profile-0");
+    let setting = page.setting().unwrap();
+    assert_eq!(setting.allowed_profiles().len(), 2);
+    assert_eq!(setting.ardia_profile, "p-work-1");
+    page.click("mono-browser-profile-default-0");
     assert_eq!(page.setting().unwrap().ardia_profile, "default");
+    assert_eq!(page.setting().unwrap().allowed_profiles().len(), 2);
+
+    // Unticking takes that one off and leaves the other.
+    page.click("mono-browser-profile-1");
+    let setting = page.setting().unwrap();
+    assert!(setting.allows_profile("default") && !setting.allows_profile("p-work-1"));
 }
 
 #[gpui::test]
@@ -673,9 +680,8 @@ fn the_saved_profile_is_the_current_choice_even_when_the_list_cannot_be_read(
             .collect::<Vec<_>>()
     });
     assert_eq!(choices, [("p-work-1".to_owned(), "Work".to_owned(), true)]);
-    // The picker still opens, and a valid id always takes effect.
-    page.click("mono-browser-profile");
-    assert!(page.ui(|u| u.select_is_open()));
+    // The saved one is still listed, and a valid id always takes effect.
+    assert!(page.on("mono-browser-profile-0"));
     page.choose("default");
     assert_eq!(page.setting().unwrap().ardia_profile, "default");
     page.choose("../etc");
@@ -1855,4 +1861,159 @@ fn a_profile_made_from_the_dot_contact_is_not_selected(cx: &mut TestAppContext) 
     assert_eq!(*page.ops.creates.lock().unwrap(), ["Second account"]);
     assert!(!page.on("ardia-new-profile-dialog"));
     assert_eq!(page.dot_profile(), "Work");
+}
+
+/// A Mono with the browser on and "Personal" as its only profile, and an app call of its chat.
+fn with_one_profile(cx: &mut TestAppContext) -> (Setup, Arc<Fake>) {
+    let s = setup(cx);
+    let ops = Arc::new(Fake::default());
+    s.manager.update(cx, |m, cx| {
+        m.browser_ui.use_fakes(ops.clone());
+        let mono = m.roster.get_mut(&s.id).unwrap();
+        mono.browser = Some(MonoBrowser {
+            enabled: true,
+            ardia_profile: "default".into(),
+            ardia_profile_name: "Personal".into(),
+            ..Default::default()
+        });
+        cx.notify();
+    });
+    (s, ops)
+}
+
+fn app(
+    s: &Setup,
+    request: &str,
+    action: &str,
+    profile: &str,
+    cx: &mut TestAppContext,
+) -> Result<serde_json::Value, String> {
+    app_from(s, s.session, request, action, profile, cx)
+}
+
+fn app_from(
+    s: &Setup,
+    session: i64,
+    request: &str,
+    action: &str,
+    profile: &str,
+    cx: &mut TestAppContext,
+) -> Result<serde_json::Value, String> {
+    let input = if profile.is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::json!({"profile": profile})
+    };
+    let reply = crate::monos::tests::call_from(s, session, request, action, input, cx);
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if let Ok(result) = reply.try_recv() {
+            return result;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("no reply to {action}");
+}
+
+fn allowed(s: &Setup, cx: &mut TestAppContext) -> Vec<String> {
+    s.manager.read_with(cx, |m, _| {
+        m.roster
+            .get(&s.id)
+            .and_then(|m| m.browser.as_ref())
+            .map(|b| b.allowed_profiles().into_iter().map(|p| p.id).collect())
+            .unwrap_or_default()
+    })
+}
+
+fn wait_until(cx: &mut TestAppContext, done: impl Fn(&mut TestAppContext) -> bool) {
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("it never happened");
+}
+
+#[gpui::test]
+fn a_mono_lists_its_profiles_and_changes_the_default_among_them_only(cx: &mut TestAppContext) {
+    let (s, _ops) = with_one_profile(cx);
+    let listed = app(&s, "p-1", "browser.profiles", "", cx).unwrap();
+    assert_eq!(
+        listed,
+        serde_json::json!({"profiles": [{"id": "default", "name": "Personal", "default": true}]})
+    );
+    let refused = app(&s, "p-2", "browser.setDefaultProfile", "Work", cx).unwrap_err();
+    assert!(refused.contains("is not one of them"), "{refused}");
+    assert_eq!(allowed(&s, cx), ["default"]);
+    s.manager.update(cx, |m, _| {
+        let setting = m.roster.get_mut(&s.id).unwrap().browser.as_mut().unwrap();
+        setting.allow_profile("p-work-1", "Work");
+    });
+    app(&s, "p-3", "browser.setDefaultProfile", "work", cx).unwrap();
+    assert_eq!(allowed(&s, cx), ["p-work-1", "default"]);
+}
+
+#[gpui::test]
+fn asking_for_a_profile_shows_one_card_that_only_the_computer_approves(cx: &mut TestAppContext) {
+    use monocode_core::mono::browser::trust::{approval, remote};
+    let (s, _ops) = with_one_profile(cx);
+    // The card is asked and waited for on a thread of its own, as browser cards are.
+    cx.executor().allow_parking();
+    let queue = approval::queue_for(&s.id);
+    for (request, answer, expected) in [
+        ("p-1", approval::UserAnswer::Deny, vec!["default"]),
+        (
+            "p-2",
+            approval::UserAnswer::AllowOnce,
+            vec!["default", "p-work-1"],
+        ),
+    ] {
+        let asked = app(&s, request, "browser.requestProfile", "Work", cx).unwrap();
+        assert_eq!(asked["status"], "asked");
+        wait_until(cx, |_| queue.has_pending());
+        let card = queue.pending().remove(0);
+        let text = card.text().headline;
+        assert!(text.contains("Work"), "{text}");
+        assert!(!card.offer_conversation);
+        assert!(remote::answer(&s.id, &card.id, "allowOnce").is_err());
+        assert_eq!(allowed(&s, cx), ["default"], "nothing before the answer");
+        let again = app(
+            &s,
+            &format!("{request}-again"),
+            "browser.requestProfile",
+            "Work",
+            cx,
+        );
+        assert!(again.unwrap_err().contains("already open"));
+        if answer == approval::UserAnswer::Deny {
+            // A paired device may refuse.
+            remote::answer(&s.id, &card.id, "deny").unwrap();
+        } else {
+            assert!(queue.answer(&card.id, answer));
+        }
+        let expected: Vec<String> = expected.into_iter().map(str::to_owned).collect();
+        wait_until(cx, |cx| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(250));
+            !queue.has_pending() && allowed(&s, cx) == expected
+        });
+    }
+    let asked = app(&s, "p-3", "browser.requestProfile", "p-work-1", cx).unwrap();
+    assert_eq!(asked, serde_json::json!({"status": "allowed"}));
+}
+
+#[gpui::test]
+fn a_habit_run_may_not_change_or_ask_for_a_profile(cx: &mut TestAppContext) {
+    let (s, _ops) = with_one_profile(cx);
+    let run = crate::monos::tests::fake_run(&s, cx);
+    for (request, action) in [
+        ("p-1", "browser.setDefaultProfile"),
+        ("p-2", "browser.requestProfile"),
+    ] {
+        let refused = app_from(&s, run, request, action, "Work", cx).unwrap_err();
+        assert!(refused.contains("habit run"), "{refused}");
+    }
+    assert_eq!(allowed(&s, cx), ["default"]);
 }

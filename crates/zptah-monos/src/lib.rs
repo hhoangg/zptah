@@ -1,11 +1,11 @@
 // The lower layers live in their own crates (`zptah-base`, `zptah-widgets`, `zptah-conversation`);
 // these re-exports keep every `crate::<module>::...` path in the moved modules valid. Some
 // modules are used only in tests or on one platform, so a re-export can be unused.
+#[allow(unused_imports)]
+pub(crate) use zptah_base::ardia_profiles;
 #[cfg(target_os = "macos")]
 #[allow(unused_imports)]
 pub(crate) use zptah_base::traffic_lights;
-#[allow(unused_imports)]
-pub(crate) use zptah_base::ardia_profiles;
 #[allow(unused_imports)]
 pub(crate) use zptah_base::{
     activity, app_control, arcade, assets, avatar, beta_badge, chief_id, chrome, cloud_checks,

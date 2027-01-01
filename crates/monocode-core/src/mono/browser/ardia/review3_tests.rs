@@ -545,6 +545,7 @@ fn leftover_copies_are_swept_when_an_upstream_gets_its_settings() {
         let up =
             ArdiaUpstream::with_bind_delay(mono, a.r.controller.clone(), Duration::from_millis(1));
         up.configure(Config {
+            profiles: Vec::new(),
             profile: PROFILE.into(),
             staging_dir: Some(root.clone()),
             ..Config::default()

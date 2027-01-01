@@ -114,6 +114,7 @@ pub(super) fn act() -> Act {
 impl Act {
     pub(super) fn configure(&self, project_dirs: Vec<PathBuf>) {
         self.up.configure(Config {
+            profiles: Vec::new(),
             profile: PROFILE.into(),
             origins: self.origins.clone(),
             output_dir: Some(self.path("out")),
@@ -2070,6 +2071,7 @@ fn the_core_api_stops_a_monos_conversation_by_id() {
     let mono = format!("mono-stop-{}", NEXT.fetch_add(1, Ordering::SeqCst));
     let up = ArdiaUpstream::with_bind_delay(&mono, r.controller.clone(), Duration::from_millis(1));
     up.configure(Config {
+        profiles: Vec::new(),
         profile: PROFILE.into(),
         ..Config::default()
     });

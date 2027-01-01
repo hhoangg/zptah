@@ -906,7 +906,10 @@ fn a_user_tab_from_another_profile_is_refused_and_nothing_is_bound() {
     with_user_tab(&a, USER_URL);
     a.r.runner.lock().user_tab_profile = Some("p-someone-else-1".into());
     let (error, text) = a.call("browser_tabs", json!({"action": "adopt_active"}));
-    assert!(error && text.contains("not in the Ardia profile"), "{text}");
+    assert!(
+        error && text.contains("not in an Ardia profile you may use"),
+        "{text}"
+    );
     assert!(a.cards().is_empty(), "refused before any card");
     assert_eq!(a.r.runner.count("tab-user-1"), 0, "nothing was bound");
     assert_eq!(a.rows_of("browser_tabs")[0].decision, "blocked");

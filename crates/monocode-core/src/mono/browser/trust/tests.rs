@@ -1930,3 +1930,21 @@ fn an_injection_still_asks_off_the_trusted_list_or_from_an_unlisted_page() {
     s.begin_run("next");
     assert!(!s.injection_flagged());
 }
+
+#[test]
+fn a_grant_made_for_one_profile_does_not_cover_another() {
+    let categories = std::collections::BTreeSet::from([Category::Destructive]);
+    let mut book = GrantBook::in_memory("mono-a", 1);
+    book.set_scope(Some("p-one".into()));
+    assert_eq!(book.grant("shop.example", &categories), categories);
+    assert_eq!(book.covered("shop.example"), categories);
+    assert!(book.snapshot().contains_key("shop.example"));
+    for other in [Some("p-two".to_owned()), None] {
+        book.set_scope(other);
+        assert!(book.covered("shop.example").is_empty());
+        assert!(book.snapshot().is_empty());
+    }
+    book.end_site("shop.example");
+    book.set_scope(Some("p-one".into()));
+    assert!(book.covered("shop.example").is_empty());
+}

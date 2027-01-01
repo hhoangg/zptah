@@ -69,6 +69,51 @@ cookies, history or extensions with any other profile. Sign in to it in Ardia.
 - If **Settings > Integrations > Slack > Ardia profile** is empty, it means "the only profile".
   With a second profile, enter the one signed in to Slack there.
 
+## Several profiles for a Mono
+
+A Mono may use more than one profile, one account each. One of them is its **default**.
+
+- **Browser tab of the Mono**: tick the profiles it may use and choose **Make default**. At least
+  one stays ticked while the browser is on. A Mono saved before this keeps its profile as the only
+  one and the default. The Slack Dot contact keeps its own single profile.
+- **Tabs**: `browser_open` (also `browser_tabs` `new`, and `site_read`) takes an optional
+  `profile`, by name or id, among the allowed ones; without it, the default. An unknown or
+  ambiguous one is an error that lists the allowed ones. A tab stays in its profile for its life,
+  every later action on it uses that account, and `browser_tabs` shows it. A lost tab is never
+  replaced by one of another profile. A profile deleted in Ardia is an error, with no fallback.
+- **The same rules in every profile**: levels, trusted and blocked sites, the payment card,
+  the cross-site data check and your browser rules. "Allow in this conversation" is kept per
+  profile, and an emailed code is typed only in the profile that sent the form. Approval cards and
+  the audit log name the profile.
+- **Taking a profile away** closes the tabs zptah opened in it, and only those, and ends the
+  conversation grants.
+
+The Mono can manage this only within your list:
+
+| Action | What it does |
+|---|---|
+| `browser.profiles {}` | The allowed profiles and the default. |
+| `browser.setDefaultProfile {profile}` | Changes the default among the allowed ones. No card. |
+| `browser.requestProfile {profile}` | Asks for one that is not allowed: one card naming the Mono and the profile. Approving adds it; denying changes nothing. Only the computer can approve it; a phone can deny. |
+
+The last two are refused in a habit run or a heartbeat.
+
+### From a phone
+
+With the capability `monoBrowserProfiles`, the `setting` of `mono.browserSettings` carries
+`allowedProfileIds` beside `profileId` (the default), and `mono.browserUpdate` takes
+`allowedProfileIds` (1 to 32 ids the computer knows, the whole list from then on):
+
+```json
+{"method": "mono.browserUpdate", "params": {"monoId": "m", "allowedProfileIds": ["default", "p-2"], "profileId": "p-2", "ticket": "..."}}
+{"monoId": "m", "setting": {"enabled": true, "profileId": "p-2", "profileName": "Work", "allowedProfileIds": ["p-2", "default"], "trust": "act", "blockedOrigins": [], "allowedOrigins": []}, "profiles": [{"id": "default", "name": "Main"}]}
+```
+
+`profileId` must be in the list; left out, the present default stays when it is still there. A
+client that sends `profileId` alone makes that the default and keeps the others. Allowing a profile
+or changing the default needs the passkey ticket, as choosing a profile always has; removing one
+that is not the default does not.
+
 ## Levels
 
 Set per Mono in its Browser settings:

@@ -7,11 +7,9 @@
 use super::panels::{card, heading, switch_setting, switch_track};
 use super::*;
 use crate::ardia_profiles::ArdiaProfileOps;
-use crate::{
-    cloud_dialog_ui::alert,
-    popover::{ChoiceEvent, Choices, Popover},
-};
+use crate::cloud_dialog_ui::alert;
 use gpui::{Div, Stateful};
+use monocode_core::mono::browser::ProfileRef;
 #[cfg(not(any(test, feature = "test-support")))]
 use monocode_core::mono::browser::ardia;
 use monocode_core::mono::browser::ardia::{ArdiaProfile, Readiness, Report};
@@ -178,7 +176,6 @@ fn trust_row(trust: BrowserLevel, selected: bool, cx: &mut Context<Monos>) -> An
         .into_any_element()
 }
 
-const SELECT_PRIORITY: usize = 90;
 const AUDIT_ROWS: usize = 20;
 pub(super) const SUBTITLE: &str = "Let this Mono use Ardia, with the sessions you are signed in to in the chosen Ardia profile. Off by default.";
 
@@ -329,8 +326,6 @@ pub struct BrowserUi {
     pub ardia: super::browser_ardia::ArdiaUi,
     pub sites: super::browser_sites::SitesUi,
     pub(super) audit: Vec<AuditEntry>,
-    pub(super) select: Option<Choices<String>>,
-    pub(super) profile_anchor: AnchorSlot,
     pub(super) error: Option<String>,
     pub(super) approval: super::browser_approval::ApprovalUi,
     /// The user picked Full auto and the warning waits for "Turn on Full auto" or "Cancel".
@@ -351,8 +346,6 @@ impl BrowserUi {
             ardia: Default::default(),
             sites: Default::default(),
             audit: Vec::new(),
-            select: None,
-            profile_anchor: AnchorSlot::default(),
             error: None,
             approval: super::browser_approval::ApprovalUi::new(),
             confirm_full_auto: false,
@@ -367,10 +360,6 @@ impl BrowserUi {
     #[cfg(any(test, feature = "test-support"))]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn select_is_open(&self) -> bool {
-        self.select.is_some()
     }
 }
 
@@ -456,10 +445,25 @@ impl Monos {
         setting.normalize();
         // The gate starts again with the new setting on the next run. A change that does not
         // shape it (the trust level) keeps it; the running gate takes the new level at once.
-        if before.server_key() != setting.server_key() {
-            stop_server(&id, before.ends_sessions_when(setting));
+        let ends = before.ends_sessions_when(setting);
+        if before.server_key() != setting.server_key() || ends {
+            stop_server(&id, ends);
         }
+        let removed = before.removed_profiles(setting);
+        let profiles_changed = before.profiles_key() != setting.profiles_key();
+        let profiles = (setting.ardia_profile.clone(), setting.allowed_profiles());
+        browser::note_profiles(&id, setting);
         browser::server::servers().update_policy(&id, setting.policy());
+        // A running turn may use what is allowed now, and no more: applied at once.
+        if profiles_changed && !ends {
+            browser::server::servers().set_profiles(&id, &profiles.0, &profiles.1, &removed);
+        }
+        // "Allow in this conversation" was given for the accounts of then.
+        if !removed.is_empty()
+            && let Ok(store) = self.browser_store()
+        {
+            let _ = store.revoke_grants(&id, None, None);
+        }
         self.save(cx);
         self.configure_chat_with(&id, false, cx);
         self.browser_ui.error = None;
@@ -502,68 +506,57 @@ impl Monos {
             .unwrap_or_default()
     }
 
-    pub(super) fn browser_open_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(open) = self.browser_ui.select.take() {
-            open.close(window, cx);
-            cx.notify();
-            return;
-        }
-        let choices = self.browser_ardia_choices();
-        if choices.is_empty() {
-            return;
-        }
-        let width = self
-            .browser_ui
-            .profile_anchor
-            .get()
-            .map_or(260., |b| b.size.width.as_f32().max(220.));
-        self.browser_ui.select = Some(Choices::open(
-            "Ardia profile",
-            choices,
-            width,
-            window,
-            cx,
-            |this, event, window, cx| {
-                if let Some(open) = this.browser_ui.select.take() {
-                    open.close(window, cx);
-                }
-                if let ChoiceEvent::Picked(dir) = event {
-                    this.browser_choose_profile(&dir, cx);
-                }
-                cx.notify();
-            },
-        ));
-        cx.notify();
-    }
-
-    pub(super) fn browser_select_popover(&self, cx: &App) -> Option<Popover> {
-        let open = self.browser_ui.select.as_ref()?;
-        Some(open.popover(&self.browser_ui.profile_anchor, SELECT_PRIORITY, cx))
-    }
-
-    /// A choice always takes effect, also when Ardia's profile list cannot be read.
-    pub fn browser_choose_profile(&mut self, id: &str, cx: &mut Context<Self>) {
-        // A listed profile, else the saved one, else any valid id.
-        let saved = self.browser_setting();
-        let Some(profile) = self
+    /// A profile by id: a listed one, else a saved one, else any valid id. So a choice takes
+    /// effect also when Ardia's profile list cannot be read.
+    fn browser_profile_ref(&self, id: &str) -> Option<ProfileRef> {
+        let listed = self
             .browser_ui
             .ardia
             .listed()
             .iter()
             .find(|p| p.id == id)
-            .map(|p| (p.id.clone(), p.name.clone()))
+            .map(|p| ProfileRef {
+                id: p.id.clone(),
+                name: p.name.clone(),
+            });
+        listed
             .or_else(|| {
-                (saved.ardia_profile == id && !saved.ardia_profile_name.is_empty())
-                    .then(|| (id.to_owned(), saved.ardia_profile_name.clone()))
+                self.browser_setting()
+                    .allowed_profiles()
+                    .into_iter()
+                    .find(|p| p.id == id && !p.name.is_empty())
             })
-            .or_else(|| browser::valid_ardia_profile(id).then(|| (id.to_owned(), id.to_owned())))
-        else {
+            .or_else(|| {
+                browser::valid_ardia_profile(id).then(|| ProfileRef {
+                    id: id.to_owned(),
+                    name: id.to_owned(),
+                })
+            })
+    }
+
+    /// Makes `id` the default profile (and allows it). The other allowed ones stay.
+    pub fn browser_choose_profile(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(profile) = self.browser_profile_ref(id) else {
             return;
         };
-        self.browser_edit(cx, |b| {
-            b.ardia_profile = profile.0.clone();
-            b.ardia_profile_name = profile.1.clone();
-        });
+        self.browser_edit(cx, |b| b.set_default_profile(&profile.id, &profile.name));
+        self.browser_refresh(cx);
+    }
+
+    /// Ticks or unticks a profile. The last one stays while the browser is on.
+    pub fn browser_toggle_profile(&mut self, id: &str, cx: &mut Context<Self>) {
+        let setting = self.browser_setting();
+        if setting.allows_profile(id) {
+            if setting.enabled && setting.allowed_profiles().len() == 1 {
+                return;
+            }
+            self.browser_edit(cx, |b| b.disallow_profile(id));
+        } else {
+            let Some(profile) = self.browser_profile_ref(id) else {
+                return;
+            };
+            self.browser_edit(cx, |b| b.allow_profile(&profile.id, &profile.name));
+        }
         self.browser_refresh(cx);
     }
 

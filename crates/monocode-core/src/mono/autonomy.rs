@@ -159,6 +159,9 @@ pub const ACTIONS: &[(&str, Kind)] = &[
     ("worktrees.list", Kind::Read),
     ("worktrees.create", Kind::Change(Class::Workspace)),
     ("ardia.createProfile", Kind::Change(Class::Browser)),
+    ("browser.profiles", Kind::Read),
+    ("browser.setDefaultProfile", Kind::Change(Class::Browser)),
+    ("browser.requestProfile", Kind::Change(Class::Browser)),
     ("projects.list", Kind::Read),
     ("projects.add", Kind::Change(Class::Workspace)),
     ("app.update", Kind::Change(Class::App)),
@@ -496,6 +499,14 @@ pub fn verb(action: &str, input: &Value, lang: Lang) -> String {
         "ardia.createProfile" => (
             "create an Ardia profile".into(),
             "tạo một profile Ardia".into(),
+        ),
+        "browser.setDefaultProfile" => (
+            "change its default browser profile".into(),
+            "đổi profile trình duyệt mặc định".into(),
+        ),
+        "browser.requestProfile" => (
+            "use another browser profile".into(),
+            "dùng thêm một profile trình duyệt".into(),
         ),
         "terminals.open" => ("open a terminal".into(), "mở một terminal".into()),
         "terminals.send" => ("type into a terminal".into(), "gõ vào một terminal".into()),

@@ -173,6 +173,7 @@ fn flow_show_reads_a_flow_once_when_resolving_its_site() {
     hidden["hosts"] = json!(["https://shop.example", "https://evil.example"]);
     set_flows(&a, vec![quiet_flow(), hidden]);
     a.up.configure(Config {
+        profiles: Vec::new(),
         origins: blocked("https://evil.example"),
         ..a.up.config()
     });
@@ -459,6 +460,7 @@ fn quiet_act_records_the_cards_it_answers() {
     let mut act = up.config().act.expect("act settings");
     act.level = BrowserLevel::Act;
     up.configure(Config {
+        profiles: Vec::new(),
         profile: PROFILE.into(),
         origins: no_limits(),
         output_dir: Some(std::env::temp_dir()),

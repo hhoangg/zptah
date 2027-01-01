@@ -1011,7 +1011,7 @@ impl Request {
             for key in obj.keys() {
                 if !matches!(
                     key.as_str(),
-                    "command" | "args" | "limit" | "fields" | "format"
+                    "command" | "args" | "limit" | "fields" | "format" | "profile"
                 ) {
                     return Err(format!("site_read has no parameter `{key}`"));
                 }
