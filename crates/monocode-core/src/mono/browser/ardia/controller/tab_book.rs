@@ -277,6 +277,17 @@ impl Controller {
             .is_some_and(|e| !e.free && e.closing.is_none() && inner.session_busy(&e.session))
     }
 
+    /// [`Self::tab_busy`] for a tab its session still holds. One that was given up
+    /// ([`Self::close_later`]) is in no session, however busy its conversation is.
+    fn works_in(&self, id: &str) -> bool {
+        let held = {
+            let inner = self.lock();
+            let mut lists = inner.sessions.values();
+            lists.any(|tabs| tabs.iter().any(|(tab, _)| tab == id))
+        };
+        held && self.tab_busy(id)
+    }
+
     // ---- what Ardia shows ----
 
     /// `tabs.list`: every tab Ardia has (private ones and peeks left out).
@@ -678,6 +689,8 @@ impl Controller {
                 Left::Later => done = false,
                 // The user looks at it right now: later.
                 Left::Close if viewed.as_deref() == Some(id.as_str()) => done = false,
+                // A Mono went on working in it after a close that got no answer: later.
+                Left::Close if self.works_in(&id) => done = false,
                 Left::Close => {
                     if let Err(failure) = self.close_booked(&id) {
                         if !matches!(failure, Failure::Refused { .. }) {

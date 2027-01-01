@@ -111,7 +111,14 @@ pub(super) fn send(ctx: &Context, client: &Client, message: &Outgoing) -> Result
         RouteChoice::Browser => &[&browser],
         RouteChoice::Bot => &[&bot],
     };
-    deliver(routes, message)
+    let result = deliver(routes, message);
+    if let Err(why) = &result {
+        // The send's own error matters more than one of writing this down.
+        let _ = ctx
+            .shared
+            .update(|s| s.note_failed_send(&message.dot.id, why));
+    }
+    result
 }
 
 /// The answer of `slack.send` for a delivered message. A follow-up in Dot's thread is typed without

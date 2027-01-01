@@ -232,6 +232,19 @@ fn the_status_line_is_the_first_thing_wrong() {
     assert!(line(&disabled, true, &off, None).1.starts_with("Off"));
 }
 
+/// The test question, once no other test of this process has the one turn.
+fn ask_in_turn(ctx: &Context, progress: &dyn Fn(&Asked)) -> Result<Asked, String> {
+    loop {
+        let none = (Duration::ZERO, Duration::ZERO);
+        match ask_for(ctx, &dot(), TEST_QUESTION, progress, none) {
+            Err(why) if why.contains("already running") => {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            other => return other,
+        }
+    }
+}
+
 #[test]
 fn the_test_ticks_one_by_one_and_no_mono_hears_of_it() {
     let (_dir, ctx) = ctx(vec![(
@@ -240,14 +253,7 @@ fn the_test_ticks_one_by_one_and_no_mono_hears_of_it() {
     )]);
     let seen = RefCell::new(Vec::new());
     let progress = |a: &Asked| seen.borrow_mut().push(a.ticks.len());
-    let asked = ask_for(
-        &ctx,
-        &dot(),
-        TEST_QUESTION,
-        &progress,
-        (Duration::ZERO, Duration::ZERO),
-    )
-    .unwrap();
+    let asked = ask_in_turn(&ctx, &progress).unwrap();
     assert_eq!(*seen.borrow(), [1, 2, 3, 4, 5]);
     assert_eq!(
         asked.ticks.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
@@ -296,4 +302,77 @@ fn a_picture_comes_only_from_slack() {
     ] {
         assert_eq!(of(url), None, "{url}");
     }
+}
+
+#[test]
+fn a_profile_of_another_workspace_is_named() {
+    let (_dir, ctx) = ctx(vec![]);
+    assert!(same_workspace(&ctx, "T1").is_ok());
+    let err = same_workspace(&ctx, "T2").unwrap_err();
+    assert!(err.contains("another Slack workspace"), "{err}");
+}
+
+#[test]
+fn a_sign_in_page_names_no_workspace() {
+    use crate::slack::browser_send::team_in;
+    let signed_in = team_in("https://app.slack.com/client/T1/C1");
+    assert_eq!(signed_in.as_deref(), Some("T1"));
+    for address in [
+        "https://slack.com/signin",
+        "https://app.slack.com/client",
+        "https://app.slack.com.evil.example/client/T1",
+    ] {
+        assert_eq!(team_in(address), None, "{address}");
+    }
+}
+
+#[test]
+fn an_invite_done_by_hand_is_noticed() {
+    let (_dir, ctx) = ctx(vec![
+        (
+            "conversations.members",
+            json!({"ok": true, "members": ["UBOT", "UOWN"]}),
+        ),
+        (
+            "conversations.members",
+            json!({"ok": true, "members": ["UBOT", "UOWN", "UDOT"]}),
+        ),
+    ]);
+    assert!(!channel_ready(&ctx, "d1"));
+    assert!(channel_ready(&ctx, "d1"));
+    assert!(!channel_ready(&ctx, "gone"));
+    let missing = [(Step::Channel, Found::Wrong("Not in the channel".into()))];
+    assert!(waits_for_invite(Some(&dot()), &missing));
+    let no_channel = Dot {
+        channel: String::new(),
+        ..dot()
+    };
+    assert!(!waits_for_invite(Some(&no_channel), &missing));
+    let done = [(Step::Channel, Found::Done("x".into()))];
+    assert!(!waits_for_invite(Some(&dot()), &done));
+}
+
+#[test]
+fn a_failed_send_shows_in_the_status_line_until_one_works() {
+    let (_dir, ctx) = ctx(vec![
+        (
+            "chat.postMessage",
+            json!({"ok": false, "error": "channel_not_found"}),
+        ),
+        (
+            "chat.postMessage",
+            json!({"ok": true, "channel": "C1", "ts": "5.0"}),
+        ),
+    ]);
+    let send = || ask_in_turn(&ctx, &|_| {});
+    let status = || status_line(&ctx.shared.snapshot().dots[0], false, &[], None);
+    assert!(send().is_err());
+    let (good, text) = status();
+    assert!(!good && text.contains("may not have been sent"), "{text}");
+    assert!(text.contains("channel_not_found"), "{text}");
+    let moved = json!({"dot": "d1", "dotChannel": "C0123ABCD"});
+    crate::slack::config::configure(&ctx.shared, &moved).unwrap();
+    assert!(status().0, "the new channel was not tried yet");
+    assert!(send().is_ok());
+    assert!(status().0);
 }

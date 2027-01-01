@@ -323,6 +323,24 @@ fn check_channel(ctx: &Context, dot: &Dot, bot_user: &str) -> Found {
     }
 }
 
+/// Whether everyone needed is in the Dot's channel now. Settings asks again while the owner types
+/// `/invite` in Slack.
+pub fn channel_ready(ctx: &Context, id: &str) -> bool {
+    let state = ctx.shared.snapshot();
+    let bot = state.identity.as_ref().map_or("", |i| i.user_id.as_str());
+    state
+        .dot_by_id(id)
+        .is_some_and(|dot| !dot.channel.is_empty() && check_channel(ctx, dot, bot).done())
+}
+
+/// Whether the Dot has a channel that someone still has to be invited to.
+pub fn waits_for_invite(dot: Option<&Dot>, checks: &[(Step, Found)]) -> bool {
+    dot.is_some_and(|dot| !dot.channel.is_empty())
+        && checks
+            .iter()
+            .any(|(step, found)| *step == Step::Channel && matches!(found, Found::Wrong(_)))
+}
+
 /// The one line about a Dot: the first thing that is wrong, or that it works. `listening` says why
 /// the listener is not connected, when it is not.
 pub fn status_line(
@@ -350,6 +368,15 @@ pub fn status_line(
     if let Some(why) = listening {
         return (false, format!("Replies do not arrive: {why}."));
     }
+    if dot.last_failed {
+        return (
+            false,
+            format!(
+                "The last message may not have been sent: {}",
+                dot.last_problem
+            ),
+        );
+    }
     if !dot.last_problem.is_empty() {
         return (
             false,
@@ -365,7 +392,10 @@ pub fn status_line(
 /// Opens Slack in zptah's own tab of the profile and answers the workspace it is signed in to.
 /// Compared with the bot's workspace, so a profile signed in elsewhere is noticed here.
 pub fn check_sign_in(ctx: &Context, profile: &str) -> Result<String, String> {
-    let team = route::signed_in_team(ctx, profile)?;
+    same_workspace(ctx, &route::signed_in_team(ctx, profile)?)
+}
+
+fn same_workspace(ctx: &Context, team: &str) -> Result<String, String> {
     match ctx.shared.snapshot().identity {
         Some(me) if !me.team_id.is_empty() && me.team_id != team => Err(format!(
             "This profile is signed in to another Slack workspace than the app ({}). Sign in to that one, or choose another profile.",

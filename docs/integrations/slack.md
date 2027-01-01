@@ -37,7 +37,8 @@ These are the results of testing against a real Dot in a real workspace:
 - A Dot that is **off** is never written to. Replies in its threads still arrive.
 - **What Monos know.** With a usable Dot, a Mono's rules get a short `## Dot` section: who it is, one
   thread per task, what a task must say, how the reply arrives. Its first line says that the Mono's
-  soul wins over it, so your own text there stays in charge. Without a Dot there is no section.
+  soul wins over it, so your own text there stays in charge. You can remove older text
+  about Dot from a soul. Without a Dot there is no section.
 - **Plugins it has** is your own text, because neither Slack nor OpenAI gives a list. **Ask Dot** puts
   Dot's own answer in the field for you to read; it reaches the Monos only after you choose **Keep
   this list** (or press Enter in the field).

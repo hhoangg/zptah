@@ -495,7 +495,15 @@ impl SettingsView {
             .child(slack_text(
                 "Your ChatGPT agents in Slack that Monos hand coding work to, one thread per task.",
                 false,
-            ));
+            ))
+            .child(
+                div()
+                    .debug_selector(|| "slack-dot-soul-note".into())
+                    .child(slack_text(
+                        "Monos get rules about their Dot from here. Text about Dot that you wrote in a Mono's soul still wins; you can remove it.",
+                        false,
+                    )),
+            );
         for (ix, dot) in info.dots.iter().enumerate() {
             dots = dots.child(self.dot_line(&info, dot, ix, cx));
             if self.slack.page.as_ref().is_some_and(|p| p.id == dot.id) {

@@ -152,6 +152,15 @@ pub fn configure_with(
                     *to = value;
                 }
             };
+            // What went wrong before says nothing about the new settings.
+            let moved = |to: &str, value: &Option<String>| value.as_deref().is_some_and(|v| v != to);
+            if moved(&dot.channel, &channel)
+                || moved(&dot.browser_profile, &profile)
+                || route.is_some_and(|r| r != dot.route)
+            {
+                dot.last_problem.clear();
+                dot.last_failed = false;
+            }
             set(&mut dot.name, name);
             set(&mut dot.channel, channel);
             set(&mut dot.owner_user_id, owner);

@@ -43,6 +43,10 @@ const SAVE_AFTER: Duration = Duration::from_millis(700);
 /// The best matches come first; the rest of a large workspace shows names only.
 const MAX_PICTURES: usize = 24;
 
+/// How often, and how many times, a missing member of the channel is looked for.
+const INVITE_PAUSE: Duration = Duration::from_secs(5);
+const INVITE_LOOKS: usize = 60;
+
 /// The open Dot's page.
 pub(in crate::settings) struct DotPage {
     pub id: String,
@@ -54,8 +58,8 @@ pub(in crate::settings) struct DotPage {
     picturing: Option<Task<()>>,
     /// Another Dot was just chosen: the test is the next thing to do.
     test_next: bool,
-    /// That choice is being saved.
-    replacing: bool,
+    /// Asks Slack again whether the channel has everyone, while the owner invites by hand.
+    inviting: Option<Task<()>>,
     channels: Option<Result<Vec<(String, String)>, String>>,
     /// The step something runs for, and what.
     busy: Option<(Step, SharedString)>,
@@ -189,7 +193,7 @@ impl SettingsView {
         info.dots.iter().find(|d| d.id == page.id).cloned()
     }
 
-    fn slack_context(&self) -> Option<impl FnOnce() -> Result<Slack, String> + Send + 'static> {
+    fn slack_context(&self) -> Option<impl FnOnce() -> Result<Slack, String> + Send + use<>> {
         let store = self.slack_store()?;
         Some(move || Slack::for_store(&*crate::runtime::locked(&store)?))
     }
@@ -203,7 +207,7 @@ impl SettingsView {
             pictures: HashMap::new(),
             picturing: None,
             test_next: false,
-            replacing: false,
+            inviting: None,
             channels: None,
             busy: None,
             said: None,
@@ -245,12 +249,14 @@ impl SettingsView {
                 let owner = setup::known_owner(&ctx);
                 (setup::people(&ctx, &owner), setup::channels(&ctx))
             });
-            Ok::<_, String>((id, checks, lists))
+            let inviting = setup::waits_for_invite(dot.as_ref(), &checks);
+            Ok::<_, String>((id, checks, lists, inviting))
         });
         page.checking = Some(cx.spawn(async move |this, cx| {
             let found = work.await;
             let _ = this.update(cx, |this, cx| {
-                if let (Ok((id, checks, lists)), Some(page)) = (found, this.slack.page.as_mut())
+                if let (Ok((id, checks, lists, inviting)), Some(page)) =
+                    (found, this.slack.page.as_mut())
                     && page.id == id
                 {
                     page.checks = Some(checks.clone());
@@ -261,8 +267,57 @@ impl SettingsView {
                     }
                     this.note_checks(id, checks);
                     this.load_pictures(cx);
+                    this.watch_invite(inviting, cx);
                 }
                 this.refresh_slack_info(cx);
+            });
+        }));
+    }
+
+    /// While someone is missing in the channel, looks every few seconds whether the owner invited
+    /// them in Slack. It ends with the page, or after some minutes.
+    fn watch_invite(&mut self, waits: bool, cx: &mut Context<Self>) {
+        let Some(page) = self.slack.page.as_mut() else {
+            return;
+        };
+        if !waits {
+            page.inviting = None;
+            return;
+        }
+        if page.inviting.is_some() {
+            return;
+        }
+        let id = page.id.clone();
+        page.inviting = Some(cx.spawn(async move |this, cx| {
+            let mut ready = false;
+            for _ in 0..INVITE_LOOKS {
+                cx.background_executor().timer(INVITE_PAUSE).await;
+                let Ok(Some(context)) = this.update(cx, |this, _| this.slack_context()) else {
+                    return;
+                };
+                let id = id.clone();
+                let look = cx.background_executor().spawn(async move {
+                    context().is_ok_and(|ctx| setup::channel_ready(&ctx, &id))
+                });
+                ready = look.await;
+                if ready {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                let Some(page) = this.slack.page.as_mut().filter(|p| p.id == id) else {
+                    return;
+                };
+                if ready {
+                    if matches!(page.said, Some((Step::Channel, _))) {
+                        page.said = None;
+                    }
+                    this.check_dot(cx);
+                }
+                // Last: it drops this task.
+                if let Some(page) = this.slack.page.as_mut() {
+                    page.inviting = None;
+                }
             });
         }));
     }
@@ -364,11 +419,23 @@ impl SettingsView {
 
     /// Saves fields of the open Dot. `invite`: its channel or user changed, so its members are
     /// invited.
-    fn save_dot(&mut self, mut fields: Value, invite: bool, cx: &mut Context<Self>) {
+    fn save_dot(&mut self, fields: Value, invite: bool, cx: &mut Context<Self>) {
+        self.save_dot_as(fields, invite, false, cx)
+    }
+
+    /// `replaced`: this save makes the Dot another one, which is to be tested next.
+    fn save_dot_as(
+        &mut self,
+        mut fields: Value,
+        invite: bool,
+        replaced: bool,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(context), Some(page)) = (self.slack_context(), self.slack.page.as_ref()) else {
             return;
         };
         let id = page.id.clone();
+        let saved_id = id.clone();
         fields["dot"] = json!(id);
         let ops = self.profile_ops.clone();
         let work = cx.background_executor().spawn(async move {
@@ -382,7 +449,10 @@ impl SettingsView {
             let note = saved["profileNote"].as_str().map(str::to_owned);
             let dot = ctx.shared.snapshot().dot_by_id(&id).cloned();
             let by_hand = match dot.filter(|d| invite && d.usable()) {
-                Some(dot) => setup::invite(&ctx, &dot)?,
+                // The change is saved: an invite that failed is something to do by hand.
+                Some(dot) => {
+                    setup::invite(&ctx, &dot).unwrap_or_else(|error| Some(slack::redact(&error)))
+                }
                 None => None,
             };
             Ok::<_, String>(by_hand.or(note))
@@ -391,10 +461,11 @@ impl SettingsView {
         cx.spawn(async move |this, cx| {
             let saved = work.await;
             let _ = this.update(cx, |this, cx| {
-                let Some(page) = this.slack.page.as_mut() else {
+                // Another Dot may be open by now.
+                let Some(page) = this.slack.page.as_mut().filter(|p| p.id == saved_id) else {
+                    this.refresh_slack_info(cx);
                     return;
                 };
-                let replaced = std::mem::take(&mut page.replacing);
                 match saved {
                     Ok(note) => {
                         if replaced {
@@ -580,9 +651,7 @@ impl SettingsView {
             cx.notify();
             return;
         }
-        if !dot.user_id.is_empty() && dot.user_id != user {
-            page.replacing = true;
-        }
+        let replaced = !dot.user_id.is_empty() && dot.user_id != user;
         let mut fields = json!({"dotUserId": user, "handle": member.name});
         // Who clicked Allow is the owner, unless a user token says so already.
         let state = self.slack.info.as_ref().and_then(|i| i.as_ref().ok());
@@ -593,7 +662,7 @@ impl SettingsView {
         {
             fields["ownerUserId"] = json!(info.installer);
         }
-        self.save_dot(fields, true, cx);
+        self.save_dot_as(fields, true, replaced, cx);
     }
 
     fn make_dot_channel(&mut self, cx: &mut Context<Self>) {
@@ -701,6 +770,14 @@ impl SettingsView {
             fields.instructions.clone(),
             fields.plugins.clone(),
         ])
+    }
+
+    /// Chooses another Slack user for the open Dot, as a click in the list of `people` does.
+    pub fn choose_dot_from(&mut self, people: People, user: &str, cx: &mut Context<Self>) {
+        if let Some(page) = self.slack.page.as_mut() {
+            page.people = Some(Ok(people));
+        }
+        self.choose_dot(user.to_owned(), cx);
     }
 
     /// Opens the shared dialog. A new profile is never selected for a Dot by itself.

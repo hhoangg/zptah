@@ -736,3 +736,66 @@ fn going_to_an_address_leaves_the_tab_the_user_looks_at_alone() {
     assert!(!within(&up, 1, "browser_navigate", args).0);
     assert_eq!(opens(&r), 2, "Ardia is not in front: its own tab is used");
 }
+
+#[test]
+fn an_unanswered_close_never_ends_a_tab_a_mono_works_in() {
+    let (r, asked, other) = two_monos();
+    user_says(&asked, 1, "close the Monos' tabs");
+    r.runner.lock().close_times_out = true;
+    assert!(close(&asked, &["tab-fake-1"], false).0);
+    r.runner.lock().close_times_out = false;
+    let still = tabs(&r).contains(&"tab-fake-1".to_owned());
+    assert!(still, "the close did nothing");
+    open(&other, 2, "https://example.com/work");
+    r.minutes(1);
+    r.controller.book_tick();
+    assert!(tabs(&r).contains(&"tab-fake-1".to_owned()), "in use");
+    other.run_ended(2);
+    r.minutes(2);
+    r.controller.book_tick();
+    assert_eq!(tabs(&r), [USERS]);
+}
+
+#[test]
+fn a_new_tab_whose_close_got_no_answer_is_closed_later() {
+    let r = rig(true);
+    let up = upstream(&r, no_limits(), None);
+    // The conversation is still at work: it gave up this tab only.
+    open(&up, 1, "https://one.example/");
+    r.controller.close_later("tab-fake-1");
+    assert!(
+        r.controller.tab_entry("tab-fake-1").is_some(),
+        "in the book"
+    );
+    r.minutes(1);
+    r.controller.book_tick();
+    assert!(tabs(&r).is_empty());
+}
+
+#[test]
+fn a_yes_still_counts_after_another_tab_was_closed() {
+    let (r, asked, _other) = two_monos();
+    user_says(&asked, 1, "close all tabs");
+    assert!(close(&asked, &[USERS], false).0, "told about it");
+    assert!(!close(&asked, &["tab-fake-1"], false).0);
+    user_says(&asked, 1, "yes");
+    let (error, text) = close(&asked, &[USERS], false);
+    assert!(!error, "{text}");
+    assert!(tabs(&r).is_empty());
+}
+
+#[test]
+fn a_message_not_understood_is_asked_about_and_a_plain_answer_closes() {
+    let r = rig(true);
+    add_users_tab(&r);
+    let up = upstream(&r, no_limits(), None);
+    user_says(&up, 1, "should my tabs be closed?");
+    let (error, text) = close(&up, &[USERS], false);
+    assert!(error && text.contains("yes, close my tabs"), "{text}");
+    user_says(&up, 1, "yes");
+    assert!(close(&up, &[USERS], false).0, "yes to what?");
+    user_says(&up, 1, "Yes, close my tabs");
+    let (error, text) = close(&up, &[USERS], false);
+    assert!(!error, "{text}");
+    assert!(tabs(&r).is_empty());
+}

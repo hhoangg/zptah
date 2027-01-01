@@ -99,6 +99,8 @@ pub struct Dot {
     pub route: RouteChoice,
     /// Why the last message did not go by the browser. Empty: it did, or the bot was chosen.
     pub last_problem: String,
+    /// Nothing is known to have been sent: `last_problem` says why.
+    pub last_failed: bool,
 }
 
 impl Default for Dot {
@@ -118,6 +120,7 @@ impl Default for Dot {
             owner_user_id: String::new(),
             route: RouteChoice::default(),
             last_problem: String::new(),
+            last_failed: false,
         }
     }
 }
@@ -373,6 +376,15 @@ impl State {
     pub(super) fn note_route(&mut self, id: &str, delivery: &super::route::Delivery) {
         if let Some(dot) = self.dots.iter_mut().find(|d| d.id == id) {
             dot.last_problem = super::redact(delivery.before.as_deref().unwrap_or(""));
+            dot.last_failed = false;
+        }
+    }
+
+    /// Remembers why the last message failed, for the status line.
+    pub(super) fn note_failed_send(&mut self, id: &str, why: &str) {
+        if let Some(dot) = self.dots.iter_mut().find(|d| d.id == id) {
+            dot.last_problem = super::redact(why);
+            dot.last_failed = true;
         }
     }
 

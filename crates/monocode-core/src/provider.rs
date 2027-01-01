@@ -1790,6 +1790,14 @@ const CLAUDE_READ_ONLY_DENIED: &str =
 fn is_choice(message_id: Option<&str>) -> bool {
     message_id.is_some_and(|id| id.starts_with(crate::mono::CHOICE_ID))
 }
+/// Whether a person typed the message that starts this run. Slack, schedules, workflows, other
+/// Monos and the app never do.
+fn owner_typed(settings: &Settings) -> bool {
+    settings.attended
+        && !settings.automated
+        && !settings.internal_message
+        && !is_choice(settings.mono_message_id.as_deref())
+}
 /// Whether a person can answer a Mono's browser card in this run: not in a plan run, at read-only
 /// access or without controls. Auto and Full Access can: the cards exist because those modes never
 /// ask on their own.
@@ -1919,10 +1927,7 @@ fn run_operation(
         );
         // Stricter: only what a person typed or sent themselves in this turn may ask for the tabs
         // of others to be closed. Slack, schedules, workflows, other Monos and the app never do.
-        let typed = request.settings.attended
-            && !request.settings.automated
-            && !request.settings.internal_message
-            && !is_choice(request.settings.mono_message_id.as_deref());
+        let typed = owner_typed(&request.settings);
         runtime.owner_words(request.settings.user_prompt.as_deref().filter(|_| typed));
         // The extension backend asks through its own cards (`mono::browser::trust::approval`):
         // nobody can answer one in a plan run, at read-only access or without controls.
@@ -2729,6 +2734,39 @@ fn keep_claude_auto_compact_on(command: &mut Command, request: &Request) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_message_a_person_typed_counts_as_their_words() {
+        let typed = Settings {
+            attended: true,
+            automated: false,
+            internal_message: false,
+            mono_message_id: Some("m1".into()),
+            ..Settings::default()
+        };
+        assert!(owner_typed(&typed));
+        let choice = format!("{}m1", crate::mono::CHOICE_ID);
+        for other in [
+            Settings {
+                attended: false,
+                ..typed.clone()
+            },
+            Settings {
+                automated: true,
+                ..typed.clone()
+            },
+            Settings {
+                internal_message: true,
+                ..typed.clone()
+            },
+            Settings {
+                mono_message_id: Some(choice),
+                ..typed.clone()
+            },
+        ] {
+            assert!(!owner_typed(&other));
+        }
+    }
 
     #[test]
     fn flush_step_never_heartbeats_while_text_is_pending() {

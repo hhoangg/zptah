@@ -1932,6 +1932,48 @@ fn a_dots_texts_save_themselves_and_every_step_shows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_hint_to_test_shows_once_a_replaced_dot_is_saved(cx: &mut TestAppContext) {
+    use monocode_core::slack::setup::{Member, People};
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    assert!(page.on("slack-dot-soul-note"));
+    watch::Shared::for_store(&locked(&page.s.store).unwrap())
+        .unwrap()
+        .update(|state| state.dots[0].channel = "C1".into())
+        .unwrap();
+    page.tap("slack-open-0");
+    let member = |id: &str, name: &str| Member {
+        id: id.into(),
+        name: name.into(),
+        username: name.into(),
+        bot: true,
+        picture: None,
+    };
+    let people = People {
+        bots: vec![member("U0123ABCD", "one-dot"), member("UNEW", "new-dot")],
+        ..People::default()
+    };
+    let mut choose = |user: &str| {
+        let people = people.clone();
+        page.window
+            .update(&mut page.visual, |view, _, cx| {
+                view.choose_dot_from(people, user, cx)
+            })
+            .unwrap();
+        for _ in 0..40 {
+            page.visual.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        page.visual.refresh().unwrap();
+        (
+            page.slack().dots[0].user_id.clone(),
+            page.on("slack-test-next"),
+        )
+    };
+    assert_eq!(choose("U0123ABCD"), ("U0123ABCD".to_owned(), false));
+    assert_eq!(choose("UNEW"), ("UNEW".to_owned(), true));
+}
+
+#[gpui::test]
 fn dots_are_added_made_default_turned_off_and_removed(cx: &mut TestAppContext) {
     let mut page = open_used(cx, Section::Integrations, "Work", false);
     page.tap("slack-add-dot");
