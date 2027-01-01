@@ -15,7 +15,7 @@ use monocode_core::{
         dots::Dot,
         setup::{self, Checks},
         socket::{self, Status},
-        watch::{Shared, State, Watch},
+        watch::{Owner, Shared, State, Watch},
     },
 };
 use std::collections::HashMap;
@@ -36,6 +36,8 @@ pub(in crate::settings) struct SlackInfo {
     pub installer: String,
     /// The saved user token says who the owner is.
     pub owner_known: bool,
+    /// The names of the Monos, by id.
+    monos: HashMap<String, String>,
 }
 
 #[derive(Default)]
@@ -77,6 +79,26 @@ fn info(state: &State) -> SlackInfo {
         app_id: state.app_id.clone(),
         installer: state.installer.clone(),
         owner_known: !state.owner_user_id.is_empty(),
+        monos: HashMap::new(),
+    }
+}
+
+/// The saved state, with the Monos' names for its threads.
+fn read_info(store: &Database) -> Result<SlackInfo, String> {
+    let mut found = open(store)?.read(info)?;
+    found.monos = monocode_core::mono::saved_names(&*locked(store)?);
+    Ok(found)
+}
+
+/// Whose thread it is, by name.
+fn thread_owner(info: &SlackInfo, owner: &Owner) -> String {
+    match owner {
+        Owner::Mono(id) => info
+            .monos
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| "A removed Mono".into()),
+        Owner::Session(id) => format!("Session {id}"),
     }
 }
 
@@ -106,6 +128,19 @@ pub(super) fn slack_text(text: impl Into<SharedString>, strong: bool) -> AnyElem
         .text_color(content(if strong { 0.7 } else { 0.5 }))
         .child(text.into())
         .into_any_element()
+}
+
+/// A block of the card that is no row: it keeps the rows' inner space and rule.
+fn card_block(id: &'static str) -> gpui::Div {
+    div()
+        .debug_selector(move || id.into())
+        .w_full()
+        .flex()
+        .flex_col()
+        .px_4()
+        .py(px(14.))
+        .border_t_1()
+        .border_color(content(0.05))
 }
 
 impl SettingsView {
@@ -146,7 +181,7 @@ impl SettingsView {
         };
         let work = cx
             .background_executor()
-            .spawn(async move { open(&store)?.read(info) });
+            .spawn(async move { read_info(&store) });
         self.slack.task = Some(cx.spawn(async move |this, cx| {
             let info = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -225,7 +260,10 @@ impl SettingsView {
             let shared = open(&store)?;
             let made = config::configure(&shared, &serde_json::json!({"new": true}))?;
             let id = made["dot"]["id"].as_str().unwrap_or_default().to_owned();
-            shared.read(|s| (info(s), s.dot_by_id(&id).cloned()))
+            Ok::<_, String>((
+                read_info(&store)?,
+                shared.snapshot().dot_by_id(&id).cloned(),
+            ))
         });
         cx.spawn(async move |this, cx| {
             let made = work.await;
@@ -394,13 +432,14 @@ impl SettingsView {
             };
             let text = format!(
                 "{} · {} · {} · {state}",
-                watch.owner.label(),
+                thread_owner(info, &watch.owner),
                 dot.map_or(watch.channel.as_str(), |d| d.name.as_str()),
                 age(watch.created_at),
             );
             let (channel, thread) = (watch.channel.clone(), watch.thread_ts.clone());
             list = list.child(
                 div()
+                    .debug_selector(move || format!("slack-thread-{ix}"))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -484,7 +523,7 @@ impl SettingsView {
                 this.change_slack(move |s| s.enabled = on, cx)
             })],
         )];
-        let mut dots = div().w_full().flex().flex_col().py_2();
+        let mut dots = card_block("slack-dots");
         dots = dots
             .child(
                 div()
@@ -529,11 +568,7 @@ impl SettingsView {
         } else {
             format!(" {} message(s) wait for delivery.", info.pending)
         };
-        let title = div()
-            .w_full()
-            .py_2()
-            .flex()
-            .flex_col()
+        let title = card_block("slack-threads")
             .gap_1()
             .child(div().text_size(px(13.)).text_color(content(0.9)).child("Watched threads"))
             .child(slack_text(
@@ -554,5 +589,20 @@ impl SettingsView {
             None,
             rows,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_watched_thread_says_the_name_of_its_mono() {
+        let mut found = info(&State::default());
+        found.monos.insert("mono-1".into(), "Rocket".into());
+        let owner = |id: &str| thread_owner(&found, &Owner::Mono(id.into()));
+        assert_eq!(owner("mono-1"), "Rocket");
+        assert_eq!(owner("mono-gone"), "A removed Mono");
+        assert_eq!(thread_owner(&found, &Owner::Session(7)), "Session 7");
     }
 }

@@ -9,6 +9,7 @@ use crate::{
     ardia_profiles::{NewProfileDialog, NewProfileEvent, new_profile_button, unavailable},
     cloud_dialog_ui::{field_box, labelled},
     input::{self, Input},
+    popover::Align,
     settings::{SettingsView, widgets::secondary_button},
     theme::*,
 };
@@ -970,7 +971,8 @@ impl SettingsView {
         }
         let ready = self.profile_ops.is_some() && matches!(self.slack.profiles, Some(Ok(_)));
         let reason = self.slack.profiles.as_ref().and_then(unavailable);
-        let select = self.select(
+        let select = self.select_at(
+            Align::Start,
             "slack-dot-profile",
             "Ardia profile",
             &current,
@@ -1218,7 +1220,8 @@ impl SettingsView {
                 }),
             );
         }
-        controls.push(self.select(
+        controls.push(self.select_at(
+            Align::Start,
             "slack-dot-user",
             "Your Dot",
             &shown,
@@ -1233,7 +1236,8 @@ impl SettingsView {
         ));
         if !owner_known || !dot.owner_user_id.is_empty() {
             controls.push(slack_text("Its owner, you:", false));
-            controls.push(self.select(
+            controls.push(self.select_at(
+                Align::Start,
                 "slack-dot-owner",
                 "You in Slack",
                 &dot.owner_user_id,
@@ -1287,7 +1291,8 @@ impl SettingsView {
             } else if !known {
                 options.push((dot.channel.clone(), dot.channel.clone().into(), None));
             }
-            controls.push(self.select(
+            controls.push(self.select_at(
+                Align::Start,
                 "slack-dot-channel",
                 "Channel",
                 &dot.channel,
@@ -1397,7 +1402,8 @@ impl SettingsView {
         let routes = RouteChoice::ALL
             .map(|r| (r.key().to_owned(), r.label().into(), None))
             .into();
-        let route = self.select(
+        let route = self.select_at(
+            Align::Start,
             "slack-dot-route",
             "How messages are sent",
             dot.route.key(),

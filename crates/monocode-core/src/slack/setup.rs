@@ -54,6 +54,13 @@ impl Member {
         })
     }
 
+    /// The plain ChatGPT app, which is no Dot: nobody's tasks can be given to it.
+    fn is_chatgpt_app(&self) -> bool {
+        self.bot
+            && (self.username.eq_ignore_ascii_case("chatgpt")
+                || self.name.trim().eq_ignore_ascii_case("chatgpt"))
+    }
+
     /// How much this bot looks like the owner's Dot; 0 for not at all. ChatGPT names it after its
     /// owner (`kim-dot`), and the owner may have renamed it.
     fn likeness(&self, owner: &str) -> u8 {
@@ -109,7 +116,7 @@ impl People {
     fn sort(members: Vec<Member>, me: &str, owner: &str) -> Self {
         let (mut bots, mut humans): (Vec<_>, Vec<_>) = members
             .into_iter()
-            .filter(|m| m.id != me)
+            .filter(|m| m.id != me && !m.is_chatgpt_app())
             .partition(|m| m.bot);
         let owner = humans
             .iter()
@@ -444,9 +451,11 @@ pub fn channels(ctx: &Context) -> Result<Vec<(String, String)>, String> {
 pub fn invite(ctx: &Context, dot: &Dot) -> Result<Option<String>, String> {
     let client = ctx.client()?;
     let owner = owner_of(ctx, dot);
+    // Whoever is in it already needs no invite, which an older app may not send.
+    let inside = client.channel_members(&dot.channel).unwrap_or_default();
     let mut by_hand = Vec::new();
     for (who, user) in [("your Dot", dot.user_id.as_str()), ("you", owner.as_str())] {
-        if !user.is_empty() {
+        if !user.is_empty() && !inside.iter().any(|id| id == user) {
             if let Err(error) = client.invite(&dot.channel, user) {
                 by_hand.push(format!("{who} ({error})"));
             }

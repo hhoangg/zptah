@@ -568,10 +568,27 @@ impl SettingsView {
         }
     }
 
-    /// Select: a bordered trigger opening a listbox popover below it.
+    /// Select: a bordered trigger opening a listbox popover below it, for the right end of a row.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn select(
         &self,
+        id: &'static str,
+        label: &'static str,
+        value: &str,
+        options: Vec<(String, SharedString, Option<AnyElement>)>,
+        width: Option<f32>,
+        cx: &mut Context<Self>,
+        change: impl Fn(&mut Self, String, &mut Context<Self>) + Clone + 'static,
+    ) -> AnyElement {
+        self.select_at(Align::End, id, label, value, options, width, cx, change)
+    }
+
+    /// [`Self::select`] whose list begins where the field does (`Align::Start`), for a field at the
+    /// left.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn select_at(
+        &self,
+        align: Align,
         id: &'static str,
         label: &'static str,
         value: &str,
@@ -776,7 +793,7 @@ impl SettingsView {
                         Anchor::Slot(slot),
                     )
                     .side(Side::Bottom)
-                    .align(Align::End)
+                    .align(align)
                     .width(280.)
                     .max_height(320.)
                     .padding(4.)

@@ -552,6 +552,8 @@ fn the_picker_lists_ardias_profiles_and_choosing_one_saves_its_id_and_name(
     );
     assert!(!page.on("mono-browser-ardia-start") && !page.on("mono-browser-ardia-open"));
     assert!(page.on("mono-browser-profile-0") && page.on("mono-browser-profile-1"));
+    // A box is drawn for each, ticked or not.
+    assert!(page.on("mono-browser-profile-box-0") && page.on("mono-browser-profile-box-1"));
 
     // The first profile ticked becomes the default, and the last one stays ticked.
     page.click("mono-browser-profile-1");
@@ -1759,7 +1761,7 @@ impl Global {
         self.profiles.read_with(&self.visual, |page, cx| {
             page.rows(cx)
                 .into_iter()
-                .map(|row| (row.name, !row.monos.is_empty(), row.dot))
+                .map(|row| (row.name, !row.monos.is_empty(), !row.dots.is_empty()))
                 .collect()
         })
     }
@@ -1793,6 +1795,10 @@ fn the_ardia_profiles_page_says_who_uses_each_profile(cx: &mut TestAppContext) {
         .profiles
         .read_with(&page.visual, |p, cx| p.rows(cx)[1].used_by());
     assert!(used.starts_with("Used by "), "{used}");
+    let usage = page
+        .profiles
+        .read_with(&page.visual, |p, cx| p.rows(cx)[1].usage());
+    assert!(usage.ends_with("Used for Dot: Dot"), "{usage}");
     assert!(!page.on("ardia-profiles-reason"));
 }
 
@@ -1849,6 +1855,11 @@ fn the_dot_picker_saves_at_once_and_offers_only_profile_with_one(cx: &mut TestAp
     let mut page = open_used(cx, Section::Integrations, "Work", false);
     page.tap("slack-open-0");
     page.tap("settings-select-slack-dot-profile");
+    // The list opens at its field, not at the other end of the row.
+    let left = |page: &mut Global, id| page.visual.debug_bounds(id).unwrap().left().as_f32();
+    let field = left(&mut page, "settings-select-slack-dot-profile");
+    let option = left(&mut page, "settings-option-slack-dot-profile-0");
+    assert!((option - field).abs() < 12., "{option} beside {field}");
     // Personal, Work: "Only profile" means neither.
     assert!(!page.on("settings-option-slack-dot-profile-2"));
     page.tap("settings-option-slack-dot-profile-0");
@@ -2030,6 +2041,20 @@ fn watched_threads_are_removed_from_the_list(cx: &mut TestAppContext) {
     // Read when the page is opened or something changes.
     page.tap("slack-enabled-0");
     page.tap("slack-enabled-0");
+    // Both blocks keep the inner space of the card's rows.
+    for (block, inside) in [
+        ("slack-dots", "slack-open-0"),
+        ("slack-threads", "slack-thread-0"),
+    ] {
+        page.scroll_to(inside);
+        let outer = page.visual.debug_bounds(block).unwrap();
+        let inner = page.visual.debug_bounds(inside).unwrap();
+        assert!(
+            (inner.left() - outer.left()).as_f32() >= 15.
+                && (outer.right() - inner.right()).as_f32() >= 15.,
+            "{block}: {inner:?} in {outer:?}"
+        );
+    }
     // The newest is first.
     page.tap("slack-forget-0");
     let left: Vec<String> = page

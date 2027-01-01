@@ -153,7 +153,8 @@ can leave and come back.
    already selected and **Use @name** confirms it.
    Whoever clicked Allow becomes its owner; otherwise choose yourself. Only the owner can answer a
    Mono in a thread.
-5. **Channel.** Create the private `#zptah-dot`, or choose a channel. zptah invites your Dot and you.
+5. **Channel.** Create the private `#zptah-dot`, or choose a channel. zptah invites your Dot and you, unless
+   you are in the channel already.
    If Slack refuses, type `/invite` and the name in the channel; the row turns done by itself on the
    next check.
 6. **Test.** Sends one message and ticks: sent, the mention is your Dot, found in the channel, heard

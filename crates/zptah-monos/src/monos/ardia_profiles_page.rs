@@ -14,8 +14,8 @@ const SUBTITLE: &str = "The profiles of your Ardia browser, each with its own si
 #[derive(Clone)]
 struct Listing {
     profiles: Result<Vec<ArdiaProfile>, Readiness>,
-    /// The saved profile of each Dot that is set (empty: the only one).
-    dots: Vec<String>,
+    /// The name and the saved profile of each Dot that is set (no profile: the only one).
+    dots: Vec<(String, String)>,
 }
 
 /// One row of the list.
@@ -23,7 +23,8 @@ struct Listing {
 pub struct ProfileRow {
     pub name: String,
     pub monos: Vec<String>,
-    pub dot: bool,
+    /// The names of the Dots that are written to in it.
+    pub dots: Vec<String>,
 }
 
 impl ProfileRow {
@@ -32,6 +33,18 @@ impl ProfileRow {
             "Not used by any Mono".into()
         } else {
             format!("Used by {}", self.monos.join(", "))
+        }
+    }
+
+    pub fn usage(&self) -> String {
+        if self.dots.is_empty() {
+            self.used_by()
+        } else {
+            format!(
+                "{} · Used for Dot: {}",
+                self.used_by(),
+                self.dots.join(", ")
+            )
         }
     }
 }
@@ -83,7 +96,7 @@ impl ArdiaProfilesSettings {
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|dot| !dot.user_id.is_empty())
-                .map(|dot| dot.browser_profile)
+                .map(|dot| (dot.name, dot.browser_profile))
                 .collect();
             Listing {
                 profiles: ops.ardia_profiles(),
@@ -141,7 +154,7 @@ impl ArdiaProfilesSettings {
                         });
                     }
                 }
-                for dot in listing.dots.iter().filter(|dot| !dot.is_empty()) {
+                for (_, dot) in listing.dots.iter().filter(|(_, dot)| !dot.is_empty()) {
                     if pick_profile(dot, &saved).is_err() {
                         saved.push(ArdiaProfile {
                             id: dot.clone(),
@@ -152,10 +165,10 @@ impl ArdiaProfilesSettings {
                 saved
             }
         };
-        let dots: Vec<String> = listing
+        let dots: Vec<(String, String)> = listing
             .dots
             .iter()
-            .filter_map(|dot| pick_profile(dot, &profiles).ok())
+            .filter_map(|(name, dot)| Some((name.clone(), pick_profile(dot, &profiles).ok()?)))
             .collect();
         profiles
             .into_iter()
@@ -165,7 +178,11 @@ impl ArdiaProfilesSettings {
                     .filter(|(_, id, _)| *id == profile.id)
                     .map(|(mono, _, _)| mono.clone())
                     .collect(),
-                dot: dots.contains(&profile.id),
+                dots: dots
+                    .iter()
+                    .filter(|(_, id)| *id == profile.id)
+                    .map(|(name, _)| name.clone())
+                    .collect(),
                 name: if profile.name.is_empty() {
                     profile.id
                 } else {
@@ -222,11 +239,7 @@ impl Render for ArdiaProfilesSettings {
             )));
         }
         for (index, row) in rows.into_iter().enumerate() {
-            let usage = if row.dot {
-                format!("{} · Used for Dot", row.used_by())
-            } else {
-                row.used_by()
-            };
+            let usage = row.usage();
             list = list.child(
                 div()
                     .id(("ardia-profiles-row", index))

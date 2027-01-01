@@ -52,7 +52,7 @@ fn user(id: &str, name: &str, bot: bool) -> Value {
 fn the_dot_is_found_among_the_bots() {
     let gone = json!({"id": "UOLD", "name": "kim-dot", "is_bot": true, "deleted": true});
     let first = json!({"ok": true, "response_metadata": {"next_cursor": "p2"},
-        "members": [user("UOWN", "kim", false), user("UBOT", "zptah", true), user("UCI", "buildbot", true), gone]});
+        "members": [user("UOWN", "kim", false), user("UBOT", "zptah", true), user("UCI", "buildbot", true), user("UGPT", "ChatGPT", true), gone]});
     let second = json!({"ok": true, "members": [user("UDOT", "kim-dot", true), user("USLACKBOT", "slackbot", false), user("UX", "lan-dot", true)]});
     let (_dir, ctx) = ctx(vec![("users.list", first), ("users.list", second)]);
     let people = people(&ctx, "UOWN").unwrap();
@@ -60,7 +60,7 @@ fn the_dot_is_found_among_the_bots() {
     assert_eq!(
         ids,
         ["UDOT", "UX", "UCI"],
-        "best first, not our bot, not a deleted one"
+        "best first, not our bot, not a deleted one, not the ChatGPT app"
     );
     assert_eq!(people.likely.as_deref(), Some("UDOT"));
     assert_eq!(people.humans.len(), 1);
@@ -330,6 +330,28 @@ fn a_sign_in_page_names_no_workspace() {
     ] {
         assert_eq!(team_in(address), None, "{address}");
     }
+}
+
+#[test]
+fn nobody_who_is_in_the_channel_is_invited() {
+    let refused = json!({"ok": false, "error": "missing_scope", "needed": "groups:write"});
+    let (_dir, ctx) = ctx(vec![
+        (
+            "conversations.members",
+            json!({"ok": true, "members": ["UBOT", "UOWN", "UDOT"]}),
+        ),
+        (
+            "conversations.members",
+            json!({"ok": true, "members": ["UBOT", "UOWN"]}),
+        ),
+        ("conversations.invite", refused),
+    ]);
+    assert_eq!(invite(&ctx, &dot()).unwrap(), None);
+    let by_hand = invite(&ctx, &dot()).unwrap().unwrap();
+    assert!(
+        by_hand.contains("your Dot") && !by_hand.contains("you ("),
+        "{by_hand}"
+    );
 }
 
 #[test]

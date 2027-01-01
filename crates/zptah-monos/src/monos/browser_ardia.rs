@@ -408,6 +408,11 @@ impl Monos {
                 .debug_selector(move || format!("mono-browser-profile-{index}"))
                 .role(Role::CheckBox)
                 .aria_label(choice.label.clone())
+                .aria_toggled(if checked {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
                 .flex_1()
                 .min_w_0()
                 .h(px(28.))
@@ -418,9 +423,23 @@ impl Monos {
                 .text_color(content(0.85))
                 .child(
                     div()
-                        .w(px(12.))
+                        .debug_selector(move || format!("mono-browser-profile-box-{index}"))
+                        .size(px(14.))
                         .flex_none()
-                        .when(checked, |d| d.child(icon("check", 12.))),
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(if checked {
+                            accent_color()
+                        } else {
+                            content(0.3)
+                        })
+                        .when(checked, |d| {
+                            d.bg(accent_color())
+                                .child(icon("check", 10.).text_color(gpui::white()))
+                        }),
                 )
                 .child(div().min_w_0().truncate().child(choice.label))
                 .when(!locked, |d| {
