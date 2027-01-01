@@ -215,8 +215,8 @@ struct Inner {
     reconcile_from_ms: u64,
     /// The app's database, to tell whether a conversation still exists.
     database: Option<PathBuf>,
-    /// The id of the zptah tab group by profile.
-    groups: HashMap<String, String>,
+    /// The ids of the tab groups zptah made, one for each window and profile.
+    groups: HashSet<String>,
     /// Sessions whose tabs are not kept awake (stopped or ended), until their next call.
     unheld: HashSet<String>,
     state_file: Option<PathBuf>,
@@ -343,7 +343,7 @@ impl Controller {
                 missing: BTreeSet::new(),
                 reconcile_from_ms: 0,
                 database: None,
-                groups: HashMap::new(),
+                groups: HashSet::new(),
                 unheld: HashSet::new(),
                 state_file: None,
                 watch_generation: 0,

@@ -77,6 +77,7 @@ pub struct TabRow {
     pub url: String,
     pub title: String,
     pub profile: String,
+    pub window: String,
     pub pinned: bool,
     pub group: Option<String>,
 }
@@ -304,6 +305,7 @@ impl Controller {
                 url: text(row, "url"),
                 title: text(row, "title"),
                 profile: text(row, "profile"),
+                window: text(row, "window"),
                 pinned: !row["pinned"].is_null() && row["pinned"] != false,
                 group: row["group"].as_str().map(str::to_owned),
             })
@@ -929,21 +931,25 @@ impl Controller {
     /// Puts a new tab into the collapsed group "zptah" of its window and profile. A failure
     /// leaves it ungrouped: the group is only a label.
     pub fn group_tab(&self, id: &str, profile: &str) {
-        let known = self.lock().groups.get(profile).cloned();
         let apply = |op: Value| {
             self.cli
                 .call("apply", &json!({"ops": [op]}))
                 .ok()
                 .filter(|reply| reply["ok"] == true)
         };
-        let moved = known
+        let moved = self
+            .group_beside(id)
             .filter(|group| {
                 apply(json!({"op": "tab.move", "tabs": [id], "group": group})).is_some()
             })
             .map(Some)
             .or_else(|| {
-                apply(json!({"op": "tab.move", "tabs": [id], "group": {"name": GROUP_NAME}}))
-                    .map(|reply| group_of(&reply))
+                // Ardia looks a name up in the tab's own window.
+                apply(json!({
+                    "op": "tab.move", "tabs": [id], "group": {"name": GROUP_NAME},
+                    "profile": profile
+                }))
+                .map(|reply| group_of(&reply))
             })
             .or_else(|| {
                 apply(json!({
@@ -952,19 +958,36 @@ impl Controller {
                 }))
                 .map(|reply| group_of(&reply))
             });
+        let Some(group) = moved else { return };
         let mut inner = self.lock();
-        let Some(group) = moved else {
-            inner.groups.remove(profile);
-            return;
-        };
         if let Some(group) = &group {
-            inner.groups.insert(profile.to_owned(), group.clone());
+            inner.groups.insert(group.clone());
         }
         if let Some(entry) = inner.book.get_mut(id) {
             entry.grouped = true;
             entry.group = group;
             save_tabs(&inner);
         }
+    }
+
+    /// The group zptah made in the window and profile of this tab. Moving a tab to a group of
+    /// another window would take the tab there.
+    fn group_beside(&self, id: &str) -> Option<String> {
+        let mut ours = {
+            let inner = self.lock();
+            let saved = inner.book.values().filter_map(|e| e.group.clone());
+            saved.collect::<HashSet<String>>()
+        };
+        ours.extend(self.lock().groups.iter().cloned());
+        if ours.is_empty() {
+            return None;
+        }
+        let rows = self.tab_rows().ok()?;
+        let tab = rows.iter().find(|r| r.id == id)?;
+        rows.iter()
+            .filter(|r| r.window == tab.window && r.profile == tab.profile)
+            .filter_map(|r| r.group.clone())
+            .find(|group| ours.contains(group))
     }
 }
 

@@ -79,6 +79,8 @@ pub(super) struct State {
     /// The title, the group and the pin of a tab in `tabs.list`.
     pub tab_titles: HashMap<String, String>,
     pub tab_groups: HashMap<String, String>,
+    /// The window of a tab (`None`: `w1`).
+    pub tab_windows: HashMap<String, String>,
     pub pinned: HashSet<String>,
     /// `tabs.list` is refused, and `apply` is.
     pub list_refused: bool,
@@ -536,17 +538,33 @@ impl Runner for FakeRunner {
                 "apply" => {
                     let params: Value = serde_json::from_str(arg(3)).unwrap();
                     let op = params["ops"][0].clone();
-                    let known = st.tab_groups.values().any(|g| g == "g-zptah");
+                    // One group per window: `g-zptah` in the first, `g-zptah-<window>` elsewhere.
+                    let window = |tab: &str| {
+                        let named = st.tab_windows.get(tab).cloned();
+                        named.unwrap_or_else(|| "w1".into())
+                    };
+                    let target = match op["group"].as_str() {
+                        Some(id) => id.to_owned(),
+                        None => match window(op["tabs"][0].as_str().unwrap()).as_str() {
+                            "w1" => "g-zptah".to_owned(),
+                            other => format!("g-zptah-{other}"),
+                        },
+                    };
+                    let known = st.tab_groups.values().any(|g| *g == target);
                     if st.apply_refused || (op["op"] == "tab.move" && !known) {
                         return ok(json!({"ok": false, "applied": 0, "results": [], "error": {"index": 0, "code": "bad_request", "message": "no such group"}}).to_string());
                     }
                     for tab in op["tabs"].as_array().unwrap() {
                         st.tab_groups
-                            .insert(tab.as_str().unwrap().to_owned(), "g-zptah".into());
+                            .insert(tab.as_str().unwrap().to_owned(), target.clone());
+                        // As Ardia does: a tab goes to the window of its group.
+                        let home = target.strip_prefix("g-zptah-").unwrap_or("w1");
+                        st.tab_windows
+                            .insert(tab.as_str().unwrap().to_owned(), home.to_owned());
                     }
                     let mut result = json!({"op": op["op"], "tabs": op["tabs"]});
                     if op["op"] == "group.create" {
-                        result["group"] = json!("g-zptah");
+                        result["group"] = json!(target);
                     }
                     st.applied.push(op);
                     ok(json!({"ok": true, "applied": 1, "results": [result]}).to_string())
@@ -561,6 +579,7 @@ impl Runner for FakeRunner {
                                 "url": st.tab_urls.get(id).unwrap_or(&st.url),
                                 "title": st.tab_titles.get(id).cloned().unwrap_or_default(),
                                 "profile": st.tab_profile.get(id).cloned().unwrap_or_else(|| "default".into()),
+                                "window": st.tab_windows.get(id).cloned().unwrap_or_else(|| "w1".into()),
                                 "pinned": st.pinned.contains(id).then_some("row"),
                                 "group": st.tab_groups.get(id),
                             })

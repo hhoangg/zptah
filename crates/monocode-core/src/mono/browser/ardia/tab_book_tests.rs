@@ -519,6 +519,33 @@ fn tabs_go_into_one_collapsed_group_and_a_failure_is_harmless() {
     assert!(tabs(&r).is_empty());
 }
 
+#[test]
+fn a_tab_joins_the_group_of_its_own_window() {
+    let r = rig(true);
+    let up = upstream(&r, no_limits(), None);
+    open(&up, 1, "https://one.example/");
+    // The user works in another window now: new tabs open there.
+    {
+        let mut st = r.runner.lock();
+        st.tab_windows.insert("tab-fake-2".into(), "w2".into());
+        st.tab_windows.insert("tab-fake-3".into(), "w2".into());
+    }
+    open(&up, 1, "https://two.example/");
+    open(&up, 1, "https://three.example/");
+    open(&up, 1, "https://four.example/");
+    let st = r.runner.lock();
+    let places: Vec<(&str, &str)> = (1..=4)
+        .map(|n| {
+            let id = format!("tab-fake-{n}");
+            (st.tab_windows[&id].as_str(), st.tab_groups[&id].as_str())
+        })
+        .collect();
+    let (first, second) = (("w1", "g-zptah"), ("w2", "g-zptah-w2"));
+    assert_eq!(places, [first, second, second, first]);
+    let made = st.applied.iter().filter(|op| op["op"] == "group.create");
+    assert_eq!(made.count(), 2, "one group for each window");
+}
+
 // ---- closing because the user asked ----
 
 /// `mono-2` has a tab, and so does the user; `mono-1` is the one that is asked.

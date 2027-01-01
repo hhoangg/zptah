@@ -54,7 +54,8 @@ of afterwards, never closed.
   tab not in use is closed.
 - **When they close.** A chat's tab closes after 60 minutes without use. A habit run or a heartbeat
   gives its tabs back when it ends; they close after 10 minutes unless the next run takes them.
-- **Group.** zptah's tabs sit in one collapsed tab group named **zptah**. A tab you pin or move out of
+- **Group.** zptah's tabs sit in one collapsed tab group named **zptah**, one for each window and
+  profile. A tab you pin or move out of
   the group is yours from then on.
 - **After a restart** zptah looks at the tabs it had open once Ardia answers: recent ones are taken
   back, the others closed. It never starts Ardia for that.
