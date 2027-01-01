@@ -57,10 +57,16 @@ pub trait Driver {
     fn show(&self, url: &str) -> Result<(), String>;
     /// The interactive snapshot's refs: `{eN: {role, name}}`.
     fn refs(&self) -> Result<Value, String>;
+    /// How many elements of the page match the CSS `selector` now (no waiting for one).
+    fn count(&self, selector: &str) -> Result<u64, String>;
     fn type_text(&self, target: &str, text: &str) -> Result<(), String>;
     fn press(&self, target: &str, key: &str) -> Result<(), String>;
     fn click(&self, target: &str) -> Result<(), String>;
     fn pause(&self, how_long: Duration);
+    /// How long the composer may take to appear.
+    fn composer_wait(&self) -> Duration {
+        COMPOSER_WAIT
+    }
     /// How long keys may still be typed.
     fn left(&self) -> Duration {
         Duration::MAX
@@ -77,30 +83,27 @@ pub fn client_url(team_id: &str, channel: &str, thread_ts: Option<&str>) -> Stri
     }
 }
 
-/// The message composer among the snapshot's refs: the textbox Slack names "Message …" (or
-/// "Reply …" in a thread pane).
+/// The message composer among the snapshot's refs: the textbox Slack names "Reply …" in a thread
+/// pane, "Message …" in a channel. Only the kind asked for: the channel box is on the page next to
+/// an open thread (and can render first), and a reply box of an earlier thread can still be open
+/// next to the channel.
 pub fn find_composer(refs: &Value, thread: bool) -> Option<String> {
-    let mut best: Option<(u8, String)> = None;
-    for (id, item) in refs.as_object()? {
-        if item["role"].as_str() != Some("textbox") {
-            continue;
-        }
-        let name = item["name"].as_str().unwrap_or("").to_ascii_lowercase();
-        let rank = match (
-            thread,
-            name.starts_with("reply"),
-            name.starts_with("message"),
-        ) {
-            (true, true, _) => 2,
-            (false, _, true) => 2,
-            (_, _, true) | (_, true, _) => 1,
-            _ => continue,
-        };
-        if best.as_ref().is_none_or(|(r, _)| rank > *r) {
-            best = Some((rank, id.clone()));
-        }
-    }
-    best.map(|(_, id)| id)
+    let want = if thread { "reply" } else { "message" };
+    refs.as_object()?
+        .iter()
+        .find(|(_, item)| {
+            item["role"].as_str() == Some("textbox")
+                && item["name"]
+                    .as_str()
+                    .is_some_and(|name| name.to_ascii_lowercase().starts_with(want))
+        })
+        .map(|(id, _)| id.clone())
+}
+
+/// The links a thread's replies carry (their timestamps name the thread). The address does not say
+/// which thread is open: Slack drops `/thread/…` from it once the page has loaded.
+fn reply_links(thread_ts: &str) -> String {
+    format!("a[href*=\"thread_ts={thread_ts}\"]")
 }
 
 /// The suggestion in Slack's mention list that is Dot: an option whose name holds `handle` as a
@@ -198,7 +201,7 @@ pub fn without_dot_mentions(text: &str, dot: &str, handle: &str) -> String {
 pub fn type_message(
     driver: &dyn Driver,
     url: &str,
-    thread: bool,
+    thread: Option<&str>,
     handle: &str,
     text: &str,
 ) -> Result<(), String> {
@@ -210,7 +213,7 @@ pub fn type_message(
 pub fn type_message_tracked(
     driver: &dyn Driver,
     url: &str,
-    thread: bool,
+    thread: Option<&str>,
     handle: &str,
     text: &str,
     typing: &mut bool,
@@ -219,14 +222,26 @@ pub fn type_message_tracked(
     driver.show(url)?;
     let started = Instant::now();
     let composer = loop {
-        if let Some(found) = find_composer(&driver.refs()?, thread) {
+        let found = find_composer(&driver.refs()?, thread.is_some());
+        // The tab is reused: a reply box counts only once the page shows a reply of the asked
+        // thread. A thread without replies has none, so it is never typed into here.
+        let unproven = match (&found, thread) {
+            (Some(_), Some(ts)) => driver.count(&reply_links(ts))? == 0,
+            _ => false,
+        };
+        if let Some(found) = found.filter(|_| !unproven) {
             break found;
         }
         if driver.left() < TYPING_MIN {
             return Err(NO_TIME.into());
         }
-        if started.elapsed() >= COMPOSER_WAIT {
-            return Err("The Slack message box did not appear. Sign in to Slack (app.slack.com) in Ardia and try again.".into());
+        if started.elapsed() >= driver.composer_wait() {
+            return Err(match (thread.is_some(), unproven) {
+                (_, true) => "Slack showed no reply of the asked thread (a thread without replies can not be told from another), so nothing was typed.",
+                (true, false) => "The thread's reply box did not appear in Slack, so nothing was typed. Sign in to Slack (app.slack.com) in Ardia and try again.",
+                (false, false) => "The Slack message box did not appear. Sign in to Slack (app.slack.com) in Ardia and try again.",
+            }
+            .into());
         }
         driver.pause(Duration::from_secs(1));
     };
@@ -239,7 +254,7 @@ pub fn type_message_tracked(
     *typing = true;
     let mut lines = text.split('\n').map(|l| l.trim_end_matches('\r'));
     let first = lines.next().unwrap_or("");
-    if thread {
+    if thread.is_some() {
         // Dot answers every message of its owner in its own thread: no mention there.
         driver.type_text(&target, first)?;
     } else {
@@ -516,6 +531,16 @@ impl Driver for Ardia {
             .map_err(|f| failure("read the Slack page", f))
     }
 
+    fn count(&self, selector: &str) -> Result<u64, String> {
+        // No match is a successful answer of 0; only a failed command is an error.
+        let data = self
+            .browse(&["get", "count"], &[selector])
+            .map_err(|f| failure("look for the thread on the Slack page", f))?;
+        data["count"]
+            .as_u64()
+            .ok_or_else(|| "Ardia answered no count for the thread on the Slack page.".into())
+    }
+
     fn type_text(&self, target: &str, text: &str) -> Result<(), String> {
         self.browse(&["type"], &[target, text])
             .map(drop)
@@ -597,10 +622,18 @@ mod tests {
             .contains("no profile"));
     }
 
+    /// The thread replied to in these tests.
+    const THREAD: &str = "1.000002";
+
     #[derive(Default)]
     struct Fake {
         steps: RefCell<Vec<String>>,
         refs: Vec<Value>,
+        /// The thread whose replies the pane shows. As in Slack, only the pane's links say so: the
+        /// loaded page's address has lost its `/thread/…`, and the driver offers none.
+        pane: Option<&'static str>,
+        /// The wait for the composer is over after the first look.
+        no_wait: bool,
         down: bool,
     }
 
@@ -625,6 +658,11 @@ mod tests {
                 .cloned()
                 .unwrap_or_default())
         }
+        fn count(&self, selector: &str) -> Result<u64, String> {
+            Ok(u64::from(
+                self.pane.is_some_and(|ts| selector == reply_links(ts)),
+            ))
+        }
         fn type_text(&self, target: &str, text: &str) -> Result<(), String> {
             self.steps
                 .borrow_mut()
@@ -642,6 +680,13 @@ mod tests {
             Ok(())
         }
         fn pause(&self, _: Duration) {}
+        fn composer_wait(&self) -> Duration {
+            if self.no_wait {
+                Duration::ZERO
+            } else {
+                COMPOSER_WAIT
+            }
+        }
     }
 
     fn composer() -> Value {
@@ -652,9 +697,10 @@ mod tests {
     fn a_thread_follow_up_is_typed_without_a_mention() {
         let fake = Fake {
             refs: vec![json!({"e7": {"role": "textbox", "name": "Reply…"}})],
+            pane: Some(THREAD),
             ..Fake::default()
         };
-        type_message(&fake, "u", true, "@dot-agent", "again").unwrap();
+        type_message(&fake, "u", Some(THREAD), "@dot-agent", "again").unwrap();
         let steps = fake.steps.into_inner();
         assert!(!steps.iter().any(|s| s.contains("dot-agent")), "{steps:?}");
         assert!(steps.iter().any(|s| s.ends_with("again")), "{steps:?}");
@@ -698,7 +744,7 @@ mod tests {
             refs: vec![composer(), member_list()],
             ..Fake::default()
         };
-        type_message(&fake, "u", false, "kimdat546-mono", "do X").unwrap();
+        type_message(&fake, "u", None, "kimdat546-mono", "do X").unwrap();
         let steps = fake.steps.into_inner();
         assert!(steps.contains(&"click @e21".to_owned()), "{steps:?}");
         assert!(!steps.iter().any(|s| s.contains("e20")), "{steps:?}");
@@ -714,7 +760,7 @@ mod tests {
             ],
             ..Fake::default()
         };
-        type_message(&fake, "u", false, "kimdat546-mono", "do X").unwrap();
+        type_message(&fake, "u", None, "kimdat546-mono", "do X").unwrap();
         let steps = fake.steps.into_inner();
         assert!(!steps.iter().any(|s| s.starts_with("click")), "{steps:?}");
         assert!(steps.contains(&"press @e7 Escape".to_owned()), "{steps:?}");
@@ -747,9 +793,10 @@ mod tests {
         );
         let fake = Fake {
             refs: vec![json!({"e7": {"role": "textbox", "name": "Reply…"}})],
+            pane: Some(THREAD),
             ..Fake::default()
         };
-        type_message(&fake, "u", true, "dot", "ask @alice\nthen go").unwrap();
+        type_message(&fake, "u", Some(THREAD), "dot", "ask @alice\nthen go").unwrap();
         assert_eq!(
             fake.steps.into_inner(),
             vec![
@@ -773,7 +820,7 @@ mod tests {
         type_message(
             &fake,
             "https://app.slack.com/client/T1/C1",
-            false,
+            None,
             "kimdat546-mono",
             "do X\n\nthen Y",
         )
@@ -802,7 +849,7 @@ mod tests {
             down: true,
             ..Fake::default()
         };
-        let err = type_message(&fake, "u", false, "dot", "x").unwrap_err();
+        let err = type_message(&fake, "u", None, "dot", "x").unwrap_err();
         assert!(err.contains("Ardia is not ready"), "{err}");
         assert!(fake.steps.into_inner().is_empty());
     }
@@ -813,7 +860,7 @@ mod tests {
             refs: vec![json!({"e1": {"role": "link", "name": "Sign in"}})],
             ..Fake::default()
         };
-        let err = type_message(&fake, "u", false, "dot", "x").unwrap_err();
+        let err = type_message(&fake, "u", None, "dot", "x").unwrap_err();
         assert!(err.contains("Sign in to Slack"), "{err}");
         assert!(!fake
             .steps
@@ -831,10 +878,108 @@ mod tests {
         });
         assert_eq!(find_composer(&refs, true).as_deref(), Some("e9"));
         assert_eq!(find_composer(&refs, false).as_deref(), Some("e2"));
+        assert_eq!(find_composer(&channel_box(), true), None);
+        let reply_only = json!({"e9": {"role": "textbox", "name": "Reply…"}});
+        assert_eq!(find_composer(&reply_only, false), None);
         assert_eq!(
             find_composer(&json!({"e3": {"role": "textbox", "name": "Search"}}), false),
             None
         );
+    }
+
+    fn channel_box() -> Value {
+        json!({"e7": {"role": "textbox", "name": "Message all-zptah-dot"}})
+    }
+
+    /// The thread pane next to its channel.
+    fn both_boxes() -> Value {
+        json!({
+            "e7": {"role": "textbox", "name": "Message all-zptah-dot"},
+            "e9": {"role": "textbox", "name": "Reply…"}
+        })
+    }
+
+    #[test]
+    fn a_thread_reply_waits_for_the_reply_box_when_the_channel_box_renders_first() {
+        let url = client_url("T1", "C1", Some(THREAD));
+        let fake = Fake {
+            refs: vec![channel_box(), channel_box(), both_boxes()],
+            pane: Some(THREAD),
+            ..Fake::default()
+        };
+        type_message(&fake, &url, Some(THREAD), "dot", "again").unwrap();
+        assert_eq!(
+            fake.steps.into_inner(),
+            vec![
+                format!("show {url}"),
+                "refs".into(),
+                "refs".into(),
+                "refs".into(),
+                "type @e9 again".into(),
+                "press @e9 Enter".into(),
+            ]
+        );
+    }
+
+    #[test]
+    fn without_a_reply_box_nothing_is_typed() {
+        let url = client_url("T1", "C1", Some(THREAD));
+        let fake = Fake {
+            refs: vec![channel_box()],
+            no_wait: true,
+            ..Fake::default()
+        };
+        let mut typing = false;
+        let err = type_message_tracked(&fake, &url, Some(THREAD), "dot", "again", &mut typing)
+            .unwrap_err();
+        assert!(err.contains("reply box did not appear"), "{err}");
+        assert!(!typing);
+        assert!(!fake
+            .steps
+            .into_inner()
+            .iter()
+            .any(|s| s.starts_with("type") || s.starts_with("press")));
+    }
+
+    #[test]
+    fn a_reply_box_without_a_reply_of_the_asked_thread_is_not_typed_in() {
+        let url = client_url("T1", "C1", Some(THREAD));
+        // The pane of an earlier thread, then a thread that has no reply yet.
+        for pane in [Some("1.000001"), None] {
+            let fake = Fake {
+                refs: vec![both_boxes()],
+                pane,
+                no_wait: true,
+                ..Fake::default()
+            };
+            let mut typing = false;
+            let err = type_message_tracked(&fake, &url, Some(THREAD), "dot", "again", &mut typing)
+                .unwrap_err();
+            assert!(err.contains("no reply of the asked thread"), "{err}");
+            assert!(!typing);
+            assert!(!fake
+                .steps
+                .into_inner()
+                .iter()
+                .any(|s| s.starts_with("type") || s.starts_with("press")));
+        }
+        assert_eq!(
+            reply_links("1798731296.614349"),
+            r#"a[href*="thread_ts=1798731296.614349"]"#
+        );
+    }
+
+    #[test]
+    fn a_new_message_goes_to_the_channel_box_past_an_old_thread_pane() {
+        let reply_only = json!({"e9": {"role": "textbox", "name": "Reply…"}});
+        let fake = Fake {
+            refs: vec![reply_only, both_boxes()],
+            ..Fake::default()
+        };
+        type_message(&fake, "u", None, "dot", "do X").unwrap();
+        let steps = fake.steps.into_inner();
+        assert!(!steps.iter().any(|s| s.contains("e9")), "{steps:?}");
+        assert_eq!(steps.last().map(String::as_str), Some("press @e7 Enter"));
     }
 
     #[test]

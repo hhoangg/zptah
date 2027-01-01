@@ -176,6 +176,9 @@ impl Driver for Timed {
     fn refs(&self) -> Result<Value, String> {
         Ok(json!({"e7": {"role": "textbox", "name": "Reply…"}}))
     }
+    fn count(&self, _: &str) -> Result<u64, String> {
+        Ok(1)
+    }
     fn type_text(&self, _: &str, _: &str) -> Result<(), String> {
         Ok(())
     }
@@ -195,7 +198,14 @@ impl Driver for Timed {
 fn typing_does_not_start_when_it_could_not_finish() {
     let typed = |left, text: &str| {
         let mut typing = false;
-        let sent = type_message_tracked(&Timed { left }, URL, true, "dot", text, &mut typing);
+        let sent = type_message_tracked(
+            &Timed { left },
+            URL,
+            Some("1.000002"),
+            "dot",
+            text,
+            &mut typing,
+        );
         (sent.is_ok(), typing)
     };
     assert_eq!(typed(TYPING_MIN, "short"), (true, true));
@@ -255,6 +265,20 @@ fn a_session_used_again_while_the_sweep_runs_is_not_closed() {
     }));
     r.controller.sweep_stale_sessions();
     assert_eq!(open_tabs(&r), [USER_TAB, "tab-b"]);
+}
+
+#[test]
+fn no_match_on_the_page_is_a_count_of_zero_and_a_failed_command_an_error() {
+    let r = slack_rig();
+    send(&r).unwrap();
+    let driver = sender(&r, PROFILE);
+    let links = r#"a[href*="thread_ts=1.000002"]"#;
+    assert_eq!(driver.count(links), Ok(0));
+    r.runner.lock().matches = 3;
+    assert_eq!(driver.count(links), Ok(3));
+    r.runner.lock().count_fails = true;
+    let err = driver.count(links).unwrap_err();
+    assert!(err.contains("look for the thread"), "{err}");
 }
 
 #[test]

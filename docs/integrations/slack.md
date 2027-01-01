@@ -62,8 +62,15 @@ These are the results of testing against a real Dot in a real workspace:
        Shift+Enter) and presses Enter.
     3. It finds the posted message with `conversations.history` (or `conversations.replies`), by
        your user id and the text, and watches its thread. The answer has `via: "browser"` and
-       `mentioned`. `mentioned: false` means Slack kept the handle as plain text, so check the
-       message.
+       `mentioned`. On a new message, `mentioned: false` means Slack kept the handle as plain
+       text, so check the message. On a follow-up in Dot's thread it is expected (no mention is
+       typed), and the answer's `note` says so.
+
+    A follow-up is typed only in the thread's "Reply…" box, and only once the page shows a reply
+    of that thread (a link holding `thread_ts=<ts>`; the address can not tell, because Slack drops
+    `/thread/…` from it once loaded). A new message goes only in the channel's "Message…" box. When
+    the box or the reply does not appear in time, nothing is typed and the bot posts the message
+    instead (in the same thread). So a follow-up in a thread that has no reply yet goes by the bot.
 
     Each step has a 15-second timeout. A DM to Dot goes to `dotChannel` instead, because a bot
     cannot DM Dot. **Your identity is used only for Dot, only in `dotChannel`:** a send to Dot that
