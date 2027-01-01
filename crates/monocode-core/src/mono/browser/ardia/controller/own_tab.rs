@@ -10,13 +10,13 @@ const TIMEOUT_TRIES: usize = 2;
 const OPEN_NEEDS: Duration = Duration::from_secs(5);
 const NO_TIME: &str = "The time for this send ran out before the tab was ready.";
 
-/// What [`Controller::bind_single_tab`] bound.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What [`Controller::bind_single_tab`] bound, with the id of the tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Bound {
     /// A tab of an earlier call: it shows what that call left.
-    Reused,
+    Reused(String),
     /// A new tab, already opening [`SingleTab::url`].
-    Opened,
+    Opened(String),
 }
 
 /// Why [`Controller::bind_own`] did not bind.
@@ -75,19 +75,19 @@ impl Controller {
                 let _ = self.close_tab(session, &tab);
             }
         }
-        let mut bound = false;
+        let mut bound = None;
         for tab in usable {
             if viewed.as_ref() == Some(&tab) {
                 continue;
             }
-            if bound {
+            if bound.is_some() {
                 let _ = self.close_tab(session, &tab);
                 continue;
             }
             match self.bind_own(want, &tab) {
                 Ok(()) => {
                     self.tab_shows(&tab, want.url);
-                    bound = true;
+                    bound = Some(tab);
                 }
                 Err(Unbound::Gone) => self.remove_tab(session, &tab),
                 Err(Unbound::NoArdia(why)) => return Err(why),
@@ -98,8 +98,8 @@ impl Controller {
                 }
             }
         }
-        if bound {
-            return Ok(Bound::Reused);
+        if let Some(tab) = bound {
+            return Ok(Bound::Reused(tab));
         }
         if self.left_until(want.until) < OPEN_NEEDS {
             return Err(NO_TIME.into());
@@ -114,15 +114,15 @@ impl Controller {
         self.add_tab(session, want.owner, want.profile, &tab);
         self.tab_shows(&tab, want.url);
         self.group_tab(&tab, want.profile);
-        let bound = self.bind_own(want, &tab);
-        bound.map(|()| Bound::Opened).map_err(|why| match why {
-            Unbound::Gone => "Ardia closed the new tab right away.".to_owned(),
-            Unbound::NoArdia(why) => why,
-            Unbound::Unusable(why) => {
+        match self.bind_own(want, &tab) {
+            Ok(()) => Ok(Bound::Opened(tab)),
+            Err(Unbound::Gone) => Err("Ardia closed the new tab right away.".to_owned()),
+            Err(Unbound::NoArdia(why)) => Err(why),
+            Err(Unbound::Unusable(why)) => {
                 let _ = self.close_tab(session, &tab);
-                why
+                Err(why)
             }
-        })
+        }
     }
 
     fn bind_own(&self, want: &SingleTab, tab: &str) -> Result<(), Unbound> {

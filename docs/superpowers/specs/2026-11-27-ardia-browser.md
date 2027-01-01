@@ -228,7 +228,7 @@ working.
 | Tool | Ardia call | Level |
 |---|---|---|
 | `browser_open` | open tab in profile (section 4), then navigate | read |
-| `browser_navigate`, `browser_back`, `browser_forward`, `browser_reload` | `ardia browse open` / `back` / `forward` / `reload` | read |
+| `browser_navigate`, `browser_back`, `browser_forward`, `browser_reload` | `ardia browse cdp --target <tab> Page.navigate` / `back` / `forward` / `reload` | read |
 | `browser_snapshot` | `ardia browse snapshot [-i] [-s css]` | read |
 | `browser_read` | `ardia browse read` / `get text` | read |
 | `browser_screenshot` | `ardia browse screenshot <path>` into the Mono's output folder | read |
@@ -585,8 +585,14 @@ Tabs and profiles (section 4):
 - `ardia browse tab new` and `ardia browse open` with no bound tab open the tab in the **default**
   profile, and `tab new` also made it the window's active tab. `read <url>`, `read-urls`,
   `click --new-tab` and `window new` open tabs of their own too. The gate never sends those forms:
-  it creates every tab with `ardia tabs open --profile`, sends `open` only to a bound tab and
-  `read` without URLs.
+  it creates every tab with `ardia tabs open --profile`, never sends `open` and sends `read`
+  without URLs.
+- Read in CLI 0.11.0's code (not run): `browse open` navigates only a tab the browse session opened
+  itself. For a tab from `tabs open` it opens a new tab in the **default** profile and moves the
+  session there, even though the session is bound. So a page is loaded with `cdp --target <tab>
+  Page.navigate`, the session's tab is checked before a command that acts and after every call, and
+  data flows and flows that open pages are refused (Ardia runs both in a tab of the default
+  profile).
 - `ardia browse tab list` lists every tab Ardia can drive (the user's, extension pages), marked
   `openedBySession: false`; a bound tab opened with `tabs open` is also `openedBySession: false`.
   `browser_tabs` filters by the gate's own set (section 4).

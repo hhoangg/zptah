@@ -303,6 +303,12 @@ struct Conv {
     /// The profile of each of the user's tabs the conversation was given.
     user_profiles: HashMap<String, String>,
     /// Tabs stopped for the rest of the turn.
+    /// This call ran a command in a page (see `confirm_tab`).
+    ran_in_page: bool,
+    /// This call sent a command that does something in a page.
+    acted: bool,
+    /// The screenshot this call saved, deleted when the call turns out to be on another tab.
+    shot: Option<PathBuf>,
     halted: HashSet<String>,
     /// The last page the bound tab was known to show.
     page: String,
@@ -409,6 +415,23 @@ impl Drop for Pin<'_> {
     }
 }
 
+/// Whether a browse command does something in the page, not just reads it.
+fn acts(cmd: &[&str], values: &[&str]) -> bool {
+    match cmd.first().copied().unwrap_or("") {
+        "cdp" => values.first() == Some(&"Page.navigate"),
+        "flow" => cmd.get(1) == Some(&"run"),
+        "click" | "dblclick" | "fill" | "type" | "press" | "keyboard" | "keydown" | "keyup"
+        | "select" | "check" | "uncheck" | "hover" | "focus" | "drag" | "upload" | "scroll"
+        | "scrollintoview" | "back" | "forward" | "reload" | "mouse" | "find" => true,
+        _ => false,
+    }
+}
+
+/// Whether a `tab list` entry is the tab `tab`.
+fn is_tab(entry: &Value, tab: &str) -> bool {
+    entry["appTabId"] == tab || entry["targetId"] == tab
+}
+
 /// Ardia has the tab, but its page is not there to drive yet.
 fn not_attached(failure: &Failure) -> bool {
     matches!(failure, Failure::Refused { message, .. }
@@ -441,6 +464,9 @@ pub struct ArdiaUpstream {
     /// Tests: a shorter wall-clock limit for every call than [`CALL_TIMEOUT`].
     #[cfg(test)]
     call_limit: Mutex<Option<Duration>>,
+    /// Tests of what a flow is asked about run the ones zptah itself refuses.
+    #[cfg(test)]
+    unsafe_flows: std::sync::atomic::AtomicBool,
 }
 
 /// The newest modification time of a path and, for a folder, of everything inside it (links are
@@ -617,6 +643,8 @@ impl ArdiaUpstream {
             trusted: Mutex::new(Vec::new()),
             #[cfg(test)]
             call_limit: Mutex::new(None),
+            #[cfg(test)]
+            unsafe_flows: true.into(),
         });
         let mut all = registry().lock().unwrap_or_else(|e| e.into_inner());
         all.retain(|w| w.strong_count() > 0);
@@ -828,6 +856,16 @@ impl ArdiaUpstream {
     /// The controller this upstream runs on.
     /// Tests: every call of this upstream ends after `limit`.
     #[cfg(test)]
+    pub(super) fn refuse_unsafe_flows(&self) {
+        self.unsafe_flows.store(false, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    fn unsafe_flows_run(&self) -> bool {
+        self.unsafe_flows.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
     pub(super) fn set_call_limit(&self, limit: Duration) {
         *self.call_limit.lock().unwrap() = Some(limit);
     }
@@ -998,6 +1036,7 @@ impl ArdiaUpstream {
     }
     /// `ardia browse` in the conversation's session. A Stop of the turn kills the process.
     fn browse(&self, id: i64, cmd: &[&str], values: &[&str]) -> Result<Value, Failure> {
+        self.before_command(id, cmd, values)?;
         let cancel = self.conv(id, |c| c.cancel.clone());
         self.controller.cli().browse_cancellable(
             &self.session(id),
@@ -1007,8 +1046,183 @@ impl ArdiaUpstream {
             Some(&cancel),
         )
     }
+
+    // ---- the session stays on the bound tab ----
+    // `ardia browse` acts in whatever tab its session is on, which Ardia may change by itself.
+    // A tab belongs to one profile for life, so the right tab is also the right account.
+
+    /// The tabs `tab list` reports. The one the browse session is on is `active`.
+    fn session_tabs(&self, id: i64) -> Result<Vec<Value>, Failure> {
+        let cancel = self.conv(id, |c| c.cancel.clone());
+        let data = self.controller.cli().browse_cancellable(
+            &self.session(id),
+            &["tab", "list"],
+            &[],
+            BROWSE_TIMEOUT,
+            Some(&cancel),
+        )?;
+        Ok(data["tabs"].as_array().cloned().unwrap_or_default())
+    }
+
+    fn session_tab(&self, id: i64) -> Option<Value> {
+        self.session_tabs(id)
+            .ok()?
+            .into_iter()
+            .find(|t| t["active"] == true)
+    }
+
+    fn on_tab(&self, id: i64, tab: &str) -> Result<bool, Failure> {
+        Ok(self
+            .session_tabs(id)?
+            .iter()
+            .any(|t| t["active"] == true && is_tab(t, tab)))
+    }
+
+    /// Puts the session back on `tab` when it left it. The same tab, never another.
+    fn ensure_on(&self, id: i64, tab: &str) -> Result<(), String> {
+        if self.on_tab(id, tab).map_err(|f| self.fail(id, f))? {
+            return Ok(());
+        }
+        // Something already ran in this call, maybe in the other tab: nothing is repaired, or
+        // what was read there would pass the check after the call.
+        if self.conv(id, |c| std::mem::take(&mut c.ran_in_page)) {
+            return Err(self.left_tab(id, "during the call"));
+        }
+        self.bind(id, tab)?;
+        let tabs = self.session_tabs(id).map_err(|f| self.fail(id, f))?;
+        match tabs.iter().find(|t| t["active"] == true) {
+            Some(on) if is_tab(on, tab) => Ok(()),
+            // Ardia leaves out a page still on `about:blank`.
+            None => Err("Ardia does not list this tab's page yet (it may still be loading), so nothing was done in it. Wait a moment and try again.".into()),
+            Some(_) => Err(self.left_tab(id, "before the command, which was not run")),
+        }
+    }
+
+    /// The audit and the words for a session that is not on the bound tab.
+    fn left_tab(&self, id: i64, when: &str) -> String {
+        let url = self
+            .session_tab(id)
+            .and_then(|t| t["url"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        self.audit(
+            id,
+            "wrong_tab",
+            &url,
+            &format!("the browser session was not on this conversation's tab {when}; a tab may have been left open in Ardia"),
+        );
+        let mut told = String::from("The browser is not on this conversation's tab, so it may be another tab or account. Nothing from it is shown. Check browser_tabs, then open the page again with browser_open.");
+        if self.conv(id, |c| c.acted) {
+            told.push_str(" The action may or may not have run: look at the page before anything else, and do not repeat it blindly.");
+        }
+        told
+    }
+
+    /// Checked before every command that acts, whoever sends it. It never moves the session:
+    /// what the command was judged on may have been read from another tab by then.
+    fn before_command(&self, id: i64, cmd: &[&str], values: &[&str]) -> Result<(), Failure> {
+        // Neither do the commands that only read Ardia's saved flows.
+        let saved_flows = cmd.first() == Some(&"flow") && cmd.get(1) != Some(&"run");
+        if saved_flows || matches!(cmd.first(), Some(&"tab" | &"close")) {
+            return Ok(());
+        }
+        let bound = self.conv(id, |c| c.bound.clone());
+        // A session that can not be asked is not acted in either.
+        let acting = acts(cmd, values);
+        let checked = bound.filter(|_| acting);
+        if checked.map(|tab| self.on_tab(id, &tab)).transpose()? == Some(false) {
+            // Said and logged here: the check after the call has nothing to add.
+            self.conv(id, |c| c.ran_in_page = false);
+            return Err(Failure::Refused {
+                code: Some("wrong_tab".into()),
+                message: self.left_tab(id, "before the command, which was not run"),
+                data: Box::new(Value::Null),
+            });
+        }
+        self.conv(id, |c| {
+            c.ran_in_page = true;
+            c.acted |= acting;
+        });
+        Ok(())
+    }
+
+    /// The check after a call: what ran in a page ran in the bound tab, or nothing is shown.
+    fn confirm_tab(&self, id: i64, outcome: Result<String, String>) -> Result<String, String> {
+        let (ran, bound, shot) = self.conv(id, |c| (c.ran_in_page, c.bound.clone(), c.shot.take()));
+        let Some(tab) = bound.filter(|_| ran) else {
+            return outcome;
+        };
+        let is = |t: &Value| is_tab(t, &tab);
+        let elsewhere = match self.session_tabs(id) {
+            // An error is replaced only when the tab is still there and the session is not on
+            // it: a closed tab keeps its own message.
+            Ok(tabs) if outcome.is_err() => {
+                tabs.iter().any(is) && !tabs.iter().any(|t| t["active"] == true && is(t))
+            }
+            Ok(tabs) => !tabs.iter().any(|t| t["active"] == true && is(t)),
+            Err(_) => outcome.is_ok(),
+        };
+        if !elsewhere {
+            return outcome;
+        }
+        if let Some(shot) = shot {
+            let _ = std::fs::remove_file(shot);
+        }
+        Err(self.left_tab(id, "after the command"))
+    }
+
+    /// A tool call, and the check that it ran where it says.
+    fn dispatch_on_tab(&self, id: i64, name: &str, args: &Value) -> Result<String, String> {
+        self.conv(id, |c| {
+            c.ran_in_page = false;
+            c.acted = false;
+            c.shot = None;
+        });
+        let done = self.dispatch(id, name, args);
+        self.confirm_tab(id, done)
+    }
+
+    /// Loads `url` in `tab`, which is named to Ardia. Never `ardia browse open`: that leaves a
+    /// tab the browse session did not make itself and opens another in the default profile.
+    fn load_in(&self, id: i64, tab: &str, url: &str) -> Result<Value, Failure> {
+        let params = json!({ "url": url }).to_string();
+        let sent = self.browse(id, &["cdp", "--target", tab], &["Page.navigate", &params])?;
+        let result = match &sent["result"] {
+            Value::Null => &sent,
+            result => result,
+        };
+        let why = result["errorText"].as_str().unwrap_or("").to_owned();
+        // The page may still be coming: the address is read once it is there.
+        let _ = self.browse(id, &["wait", "--load", "load"], &[]);
+        // The load was asked for: a refusal from here on does not mean nothing happened.
+        let address = self
+            .browse(id, &["get", "url"], &[])
+            .map_err(|failure| match failure {
+                Failure::Refused { message, .. } => Failure::Malformed(message),
+                other => other,
+            })?;
+        // A failed load normally shows Ardia's error page, which is handled as every other one.
+        // When it does not, the tab still shows the page from before.
+        if !why.is_empty() && !load_failed(address["url"].as_str().unwrap_or("")) {
+            return Err(Failure::Refused {
+                code: Some("not_loaded".into()),
+                message: format!(
+                    "The address did not load ({}): the tab still shows the page it showed before.",
+                    clean(&why)
+                ),
+                data: Box::new(Value::Null),
+            });
+        }
+        let title = self.browse(id, &["get", "title"], &[]).ok();
+        Ok(json!({
+            "url": address["url"],
+            "title": title.map_or(Value::Null, |t| t["title"].clone()),
+            // A move within the document (a `#` address) gets no loader.
+            "newDocument": !result["loaderId"].is_null(),
+        }))
+    }
     /// [`Self::browse`] for a vault fill: the values go to Ardia on stdin, never in the argv.
     fn browse_secret(&self, id: i64, cmd: &[&str], values: &[&str]) -> Result<Value, Failure> {
+        self.before_command(id, cmd, values)?;
         let cancel = self.conv(id, |c| c.cancel.clone());
         self.controller
             .cli()
@@ -1110,7 +1324,7 @@ impl ArdiaUpstream {
             }
             refused
         } else {
-            self.dispatch(conversation, name, args)
+            self.dispatch_on_tab(conversation, name, args)
         };
         // The one place that decides whether a call is repeated: when Ardia went away during a
         // call that only reads or moves the view, check again (which starts Ardia where zptah
@@ -1121,7 +1335,7 @@ impl ArdiaUpstream {
         // A call that already showed the user a card is not repeated: the repeat would ask again.
         let carded = self.conv(conversation, |c| c.carded);
         if outcome.is_err() && lost && may_repeat(name) && !carded && !watchdog.fired() {
-            outcome = self.dispatch(conversation, name, args);
+            outcome = self.dispatch_on_tab(conversation, name, args);
             // Still unreachable although Ardia was checked again: this session's browse daemon
             // is dead while `hello` answers (the 2026-12-21 outage). Reset only this session's
             // daemon and run it once more: the other Monos' sessions keep working.
@@ -1129,7 +1343,7 @@ impl ArdiaUpstream {
             if outcome.is_err() && lost_again && !watchdog.fired() {
                 self.controller
                     .reset_browse_session(&self.session(conversation));
-                outcome = self.dispatch(conversation, name, args);
+                outcome = self.dispatch_on_tab(conversation, name, args);
                 lost_again = self.conv(conversation, |c| std::mem::take(&mut c.lost));
             }
             // Still dead: the whole browse service is gone. Restarting Ardia breaks every running
@@ -1144,7 +1358,7 @@ impl ArdiaUpstream {
                         .controller
                         .restart(&profile, "Ardia's browse commands stopped answering")
                     {
-                        Ok(_) => outcome = self.dispatch(conversation, name, args),
+                        Ok(_) => outcome = self.dispatch_on_tab(conversation, name, args),
                         // This platform can not restart Ardia: the first error stands.
                         Err(Readiness::NotRunning) => {}
                         Err(why) => outcome = Err(down_error(&why)),
@@ -1582,6 +1796,7 @@ impl ArdiaUpstream {
             return Err(gone);
         }
         self.hold(id)?;
+        self.ensure_on(id, &tab)?;
         let data = match self.browse(id, cmd, values) {
             Err(failure) if failure.code() == Some("no_session_tab") => {
                 // The browse session lost its tab (Ardia restarted): bind it again, once. A
@@ -1808,6 +2023,18 @@ impl ArdiaUpstream {
     }
 
     fn halt(&self, id: i64, tab: &str, url: &str, action: &str, why: &str) -> String {
+        // The address of the bound tab is read from the session. With the session on another
+        // tab it says nothing about this one: it is neither closed nor is the address repeated.
+        if self.conv(id, |c| c.bound.as_deref() == Some(tab)) {
+            if let Ok(tabs) = self.session_tabs(id) {
+                if tabs.iter().any(|t| is_tab(t, tab))
+                    && tabs.iter().any(|t| t["active"] == true && !is_tab(t, tab))
+                {
+                    self.conv(id, |c| c.ran_in_page = false);
+                    return self.left_tab(id, "while its address was checked");
+                }
+            }
+        }
         let before = self.conv(id, |c| {
             c.halted.insert(tab.to_owned());
             std::mem::take(&mut c.page)
@@ -2000,7 +2227,12 @@ impl ArdiaUpstream {
                 }
             }
         }
+        // A tab that is there but can not be bound is an error, never a reason to open another.
+        let had = self
+            .conv(id, |c| c.bound.clone())
+            .is_some_and(|tab| self.usable(id, &tab));
         match self.bound_tab(id) {
+            Err(error) if had => return Err(error),
             Err(_) => return self.open_in(id, url, last.as_deref(), false),
             // The user's own tab is never moved without the normal rules (spec section 4).
             Ok(tab) if self.is_user_tab(id, &tab) => self.user_tab_navigation(id, url, &tab)?,
@@ -2008,8 +2240,24 @@ impl ArdiaUpstream {
                 self.judge_navigation(id, "browser_navigate", &json!({"url": url}), url, false)?
             }
         }
-        let (data, tab) = self.in_tab(id, &["open"], &[url])?;
-        self.conv(id, |c| c.on_post.remove(&tab));
+        let tab = self.bound_tab(id)?;
+        if self.conv(id, |c| c.halted.contains(&tab)) {
+            return Err("This tab was stopped for the rest of the turn because it reached a page this Mono may not use. Do not go back to it.".into());
+        }
+        if let Some(gone) = self.gone_before_act(id, &tab, None) {
+            return Err(gone);
+        }
+        self.hold(id)?;
+        self.ensure_on(id, &tab)?;
+        let loaded = self.load_in(id, &tab, url);
+        let data = loaded.map_err(|failure| self.fail(id, failure))?;
+        // Nothing of the page is read or said unless the session is still on the tab.
+        if !self.on_tab(id, &tab).map_err(|f| self.fail(id, f))? {
+            return Err(self.left_tab(id, "after the page was loaded"));
+        }
+        if data["newDocument"] == true {
+            self.conv(id, |c| c.on_post.remove(&tab));
+        }
         let reported = data["url"].as_str().unwrap_or("");
         let polled = reported.is_empty() || reported == "about:blank";
         let shown = match self.settle(id, &tab, reported, true)? {
@@ -2156,6 +2404,7 @@ impl ArdiaUpstream {
         );
         let path = dir.join(name);
         let shown = path.to_string_lossy().into_owned();
+        self.conv(id, |c| c.shot = Some(path.clone()));
         let (_, tab) = self.in_tab(id, &["screenshot"], &[&shown])?;
         let url = self.current_url(id)?;
         if let Err(error) = self
@@ -2595,7 +2844,7 @@ pub(super) fn tool_definitions(uploads: bool) -> Vec<Value> {
         act("browser_check", "Check or uncheck", "Tick (checked true, the default) or untick (checked false) a checkbox or radio.", object(json!({"ref": target, "checked": {"type": "boolean"}, "purpose": purpose, "declared_risk": declared}), json!(["ref"]))),
         act("browser_hover", "Hover", "Point at an element (opens menus and tooltips). It changes nothing. Give `ref` (an eN ref or a gN ref from browser_snapshot), or `x` and `y`: CSS pixels of the viewport, the size browser_screenshot and browser_snapshot report (take one first; a point outside the viewport is refused, scroll to it first). A point zptah cannot read (inside a frame, canvas or shadow DOM) asks the user.", object(json!({"ref": target_any, "x": coordinate_x, "y": coordinate_y, "purpose": purpose, "declared_risk": declared}), json!([]))),
         act("browser_upload", "Upload files", "Attach files to a file input. At Act the user is ALWAYS asked, with each path and its size; at Full auto zptah approves it itself and logs it, unless it is a payment or banking site, a rule of the user or a page-steered step. Only files inside this Mono's project folder or output folder, or a path the user wrote in the conversation; never dotfiles, credentials or app data.", object(json!({"ref": target, "paths": {"type": "array", "items": {"type": "string"}, "description": "Absolute file paths."}, "purpose": purpose, "declared_risk": declared}), json!(["ref", "paths"]))),
-        act("flow_run", "Run a flow", "Replay a saved flow in this conversation's tab (zptah first opens the flow's start page there). Read it with flow_show first. zptah checks every step and address of the flow itself and asks the user before a risky step, a step that leaves the sites this Mono may use, or a flow that changed since it was checked; the user is shown the parameters and their values. Passwords and one-time codes can never be parameters, and a flow that uses a file or a password is not run. A flow that only reads data answers with its data. Parameters are name to text; limit, fields and where shape the data a reading flow returns.", object(json!({"name": flow_name, "site": flow_site, "params": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Parameter name to value."}, "limit": {"type": "integer"}, "fields": {"type": "array", "items": {"type": "string"}}, "where": {"type": "string"}, "purpose": purpose, "declared_risk": declared}), json!(["name"]))),
+        act("flow_run", "Run a flow", "Replay a saved flow in this conversation's tab (zptah first opens the flow's start page there). Read it with flow_show first. zptah checks every step and address of the flow itself and asks the user before a risky step, a step that leaves the sites this Mono may use, or a flow that changed since it was checked; the user is shown the parameters and their values. Passwords and one-time codes can never be parameters, and a flow that uses a file or a password is not run. A flow that only reads data, or that opens pages itself, is not run (Ardia would run it in the default profile): use browser_navigate and browser_read instead. Parameters are name to text.", object(json!({"name": flow_name, "site": flow_site, "params": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Parameter name to value."}, "limit": {"type": "integer"}, "fields": {"type": "array", "items": {"type": "string"}}, "where": {"type": "string"}, "purpose": purpose, "declared_risk": declared}), json!(["name"]))),
         act("flow_save", "Save a flow", "Save the steps recorded in this conversation as a flow in Ardia. It is stored where the user and every profile share it, so the user is ALWAYS asked, and a save is never allowed for the whole conversation. actions true saves a page-action flow (clicks and forms).", object(json!({"name": flow_name, "actions": {"type": "boolean"}, "description": {"type": "string", "description": "One line: what the flow does."}, "purpose": purpose}), json!(["name"]))),
         act("browser_mouse", "Mouse at a point", "Move the pointer to a point of the page, or click it (click, double_click, right_click). Use it only for what browser_snapshot cannot name; prefer an eN ref (browser_click), then a gN ref, over coordinates. x and y are CSS pixels of the viewport, the size that the latest browser_screenshot or browser_snapshot reports (viewport WxH CSS px), a number each, never text and never picture or device pixels. Take a browser_screenshot or browser_snapshot of the page first: without one since the page last loaded the call is refused, and so is a point outside the viewport (scroll to it first). zptah looks at what is under the point and treats the click like a click on that element (it asks the user before a risky one); when it cannot tell what is there (inside a frame, a canvas or shadow DOM, under a transformed or covering layer, or the page is zoomed) it always asks the user, at every level.", object(json!({"action": {"type": "string", "enum": ["move", "click", "double_click", "right_click"]}, "x": coordinate_x, "y": coordinate_y, "purpose": purpose, "declared_risk": declared}), json!(["action", "x", "y"]))),
         act("browser_drag", "Drag", "Press at one place, move and release at another (a slider, a list item, a file into a drop zone). `from` and `to` are each a gN ref from browser_snapshot or x and y in CSS pixels of the viewport (as for browser_mouse: take a browser_screenshot or a browser_snapshot first; an end outside the viewport is refused). zptah judges the press at the start and the drop at the end, and asks the user when it cannot tell what is at either end. Dropping into a text field is typing text zptah cannot see; dropping into a file input or a drop zone is an upload: it always asks at Act, and at Full auto zptah approves it itself as for browser_upload.", object(json!({"from": end.clone(), "to": end, "purpose": purpose, "declared_risk": declared}), json!(["from", "to"]))),

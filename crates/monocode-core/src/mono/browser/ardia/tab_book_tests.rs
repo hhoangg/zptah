@@ -89,7 +89,7 @@ fn a_site_is_opened_once_per_conversation() {
     assert!(text.contains("Reused tab tab-fake-1"), "{text}");
     assert!(text.contains("https://docs.example.com/b"), "{text}");
     assert_eq!(opens(&r), 1);
-    assert_eq!(r.runner.count("--json open --"), 1, "it was navigated");
+    assert_eq!(r.runner.count("Page.navigate"), 1, "it was navigated");
     // Another site is another tab.
     open(&up, 1, "https://other.example/");
     assert_eq!(opens(&r), 2);
@@ -103,7 +103,7 @@ fn the_same_address_is_only_selected_so_typed_text_stays() {
     let text = open(&up, 1, "https://example.com/form");
     assert!(text.contains("already showed this address"), "{text}");
     assert_eq!(opens(&r), 1);
-    assert_eq!(r.runner.count("--json open --"), 0, "nothing was loaded");
+    assert_eq!(r.runner.count("Page.navigate"), 0, "nothing was loaded");
 }
 
 #[test]

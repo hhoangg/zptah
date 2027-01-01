@@ -19,6 +19,7 @@ fn sender(r: &Rig, profile: &str) -> Ardia {
         controller: r.controller.clone(),
         bind_delay: Duration::ZERO,
         until: u64::MAX,
+        bound: Default::default(),
     }
 }
 
@@ -93,9 +94,13 @@ fn two_apps_sharing_one_ardia_each_have_their_own_slack_session() {
 fn only_a_reused_tab_is_sent_to_the_address_again() {
     let r = slack_rig();
     send(&r).unwrap();
-    assert_eq!(r.runner.count("open --"), 0, "a new tab already loads it");
+    assert_eq!(
+        r.runner.count("Page.navigate"),
+        0,
+        "a new tab already loads it"
+    );
     send(&r).unwrap();
-    assert_eq!(r.runner.count("open --"), 1);
+    assert_eq!(r.runner.count("Page.navigate"), 1);
 }
 
 #[test]
@@ -270,8 +275,9 @@ fn a_session_used_again_while_the_sweep_runs_is_not_closed() {
 #[test]
 fn no_match_on_the_page_is_a_count_of_zero_and_a_failed_command_an_error() {
     let r = slack_rig();
-    send(&r).unwrap();
     let driver = sender(&r, PROFILE);
+    driver.ready().unwrap();
+    driver.show(URL).unwrap();
     let links = r#"a[href*="thread_ts=1.000002"]"#;
     assert_eq!(driver.count(links), Ok(0));
     r.runner.lock().matches = 3;
@@ -349,7 +355,7 @@ fn a_new_tab_that_never_binds_is_closed_and_nothing_is_typed() {
     send(&r).unwrap_err();
     assert_eq!(open_tabs(&r), [USER_TAB]);
     assert!(tracked(&r).is_empty());
-    assert_eq!(r.runner.count("open --"), 0);
+    assert_eq!(r.runner.count("Page.navigate"), 0);
 }
 
 #[test]
@@ -424,4 +430,58 @@ fn each_profile_keeps_its_own_tab() {
     send(&r).unwrap();
     r.controller.sweep_stale_sessions();
     assert!(tracked_in(&r, "default").is_empty());
+}
+
+#[test]
+fn nothing_is_read_or_typed_when_the_session_left_the_sender_tab() {
+    let r = slack_rig();
+    let driver = sender(&r, PROFILE);
+    driver.ready().unwrap();
+    driver.show(URL).unwrap();
+    // Ardia moved the session to the user's tab, which shows the same page.
+    r.runner.lock().session_tab = Some(USER_TAB.into());
+    driver.refs().unwrap_err();
+    driver.type_text("@e7", "hello").unwrap_err();
+    driver.press("@e7", "Enter").unwrap_err();
+    driver.click("@e7").unwrap_err();
+    for sent in [
+        "--json snapshot",
+        "--json type",
+        "--json press",
+        "--json click",
+    ] {
+        assert_eq!(r.runner.count(sent), 0, "{sent}");
+    }
+}
+
+#[test]
+fn a_tab_ardia_does_not_list_yet_is_waited_for_and_not_typed_in() {
+    let r = slack_rig();
+    let driver = sender(&r, PROFILE);
+    driver.ready().unwrap();
+    driver.show(URL).unwrap();
+    r.runner.lock().unlisted = true;
+    assert_eq!(driver.refs().unwrap(), Value::Null);
+    driver.type_text("@e7", "hello").unwrap_err();
+    assert_eq!(r.runner.count("--json type"), 0);
+}
+
+#[test]
+fn a_send_works_while_the_user_looks_at_the_sender_tab() {
+    let r = slack_rig();
+    send(&r).unwrap();
+    *r.platform.active.lock().unwrap() = true;
+    r.runner.lock().user_tab = Some(("tab-fake-1".into(), String::new(), String::new()));
+    // The first send opens a second tab, the next one uses it again.
+    for loads in [0, 1] {
+        let driver = sender(&r, PROFILE);
+        driver.ready().unwrap();
+        driver.show(URL).unwrap();
+        driver.refs().unwrap();
+        // Typing goes the same way as every command.
+        assert_eq!(driver.count("a"), Ok(0));
+        assert_eq!(r.runner.count("Page.navigate"), loads);
+        assert_eq!(r.runner.count("cdp --target tab-fake-1"), 0);
+        assert_eq!(tracked(&r), ["tab-fake-1", "tab-fake-2"]);
+    }
 }
