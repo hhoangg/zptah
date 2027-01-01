@@ -70,6 +70,10 @@ pub(super) struct State {
     pub bind_timeouts: usize,
     /// `tabs close` does not answer in time.
     pub close_times_out: bool,
+    /// `tabs close` refuses and the tab stays.
+    pub close_refused: bool,
+    /// How many binds answer that the page has not attached yet.
+    pub detached: usize,
     pub next_tab: u32,
     /// Tabs Ardia has open (ids of `tabs open`).
     pub tabs: Vec<String>,
@@ -562,6 +566,13 @@ impl Runner for FakeRunner {
                 if st.close_times_out {
                     return Err(RunFailure::TimedOut);
                 }
+                if st.close_refused {
+                    return Ok(Output {
+                        code: 1,
+                        stdout: String::new(),
+                        stderr: "the tab can not be closed now".into(),
+                    });
+                }
                 let id = arg(2).to_owned();
                 if !st.tabs.contains(&id) {
                     return Ok(Output {
@@ -655,6 +666,14 @@ impl Runner for FakeRunner {
                         st.leave_popup();
                         if let Some(reply) = st.bind_popup(id) {
                             return reply;
+                        }
+                        if st.detached > 0 {
+                            st.detached -= 1;
+                            return Ok(Output {
+                                code: 1,
+                                stdout: r#"{"success":false,"data":null,"error":"tab is open but its page is still loading or hasn't attached a DevTools target yet; try again in a moment"}"#.into(),
+                                stderr: String::new(),
+                            });
                         }
                         if st.asleep > 0 {
                             st.asleep -= 1;
@@ -3046,4 +3065,40 @@ fn page_text_keeps_long_words_and_masks_credentials() {
         "https://a.example/cb?x=1&code=[redacted]#access_token=[redacted]&state=ok"
     );
     assert!(!text.contains("hunter2"));
+}
+
+#[test]
+fn a_page_that_has_not_attached_yet_is_bound_again_on_the_same_tab() {
+    let r = rig(true);
+    r.runner.lock().detached = 2;
+    let up = upstream(&r, no_limits(), None);
+    let (error, text) = call(&up, "browser_open", json!({"url": "https://example.com"}));
+    assert!(!error, "{text}");
+    assert_eq!(r.runner.count("tab tab-fake-1"), 3);
+    assert_eq!(r.runner.count("tabs open"), 1);
+
+    let r = rig(true);
+    r.runner.lock().detached = 99;
+    let up = upstream(&r, no_limits(), None);
+    let (error, text) = call(&up, "browser_open", json!({"url": "https://example.com"}));
+    assert!(error && text.contains("DevTools target"), "{text}");
+    assert_eq!(r.runner.count("tab tab-fake-1"), 5, "bounded");
+    assert_eq!(r.runner.count("tabs open"), 1, "never a second tab");
+    assert!(r.runner.lock().tabs.is_empty());
+}
+
+#[test]
+fn a_new_tab_that_ardia_does_not_close_stays_known() {
+    let r = rig(true);
+    {
+        let mut st = r.runner.lock();
+        st.detached = 99;
+        st.close_refused = true;
+    }
+    let up = upstream(&r, no_limits(), None);
+    let (error, text) = call(&up, "browser_open", json!({"url": "https://example.com"}));
+    assert!(error && text.contains("stays open"), "{text}");
+    r.runner.lock().detached = 0;
+    let (error, listed) = call(&up, "browser_tabs", json!({"action": "list"}));
+    assert!(!error && listed.contains("tab-fake-1"), "{listed}");
 }

@@ -140,7 +140,8 @@ impl SettingsView {
                 NewProfileEvent::Created(made) => {
                     this.slack.created = Some(made.name.clone());
                     this.slack.new_profile = None;
-                    this.refresh_dot_profiles(cx);
+                    // Reads the saved contact again: its profile may just have been pinned.
+                    this.refresh_slack(cx);
                 }
                 NewProfileEvent::Failed => this.refresh_dot_profiles(cx),
                 NewProfileEvent::Closed => this.slack.new_profile = None,
@@ -188,6 +189,7 @@ impl SettingsView {
         }
         let ready = self.profile_ops.is_some() && matches!(self.slack.profiles, Some(Ok(_)));
         let reason = self.slack.profiles.as_ref().and_then(unavailable);
+        let listed_count = listed.len();
         let select = self.select(
             "slack-dot-profile",
             "Ardia profile",
@@ -205,13 +207,19 @@ impl SettingsView {
             d.on_click(cx.listener(|this, _, window, cx| this.open_dot_new_profile(window, cx)))
         });
         let created = self.slack.created.as_ref().map(|name| {
-            let mut text = format!("{name} was created in Ardia. Open Ardia to sign in.");
-            if current.is_empty() {
-                text.push_str(
-                    " \"Only profile\" stops working with two profiles: choose one and save.",
-                );
-            }
-            Self::slack_text(text, true)
+            Self::slack_text(
+                format!("{name} was created in Ardia. Open Ardia to sign in."),
+                true,
+            )
+        });
+        // A second profile made in Ardia itself leaves "Only profile" with nothing to mean.
+        let unclear = (current.is_empty() && listed_count > 1).then(|| {
+            div()
+                .debug_selector(|| "slack-dot-profile-unclear".into())
+                .child(Self::slack_text(
+                    "Ardia has several profiles, so \"Only profile\" does not work and Dot messages are sent by the bot. Choose the profile signed in to Slack and save.",
+                    true,
+                ))
         });
         labelled("Ardia profile")
             .child(
@@ -223,6 +231,7 @@ impl SettingsView {
                     .child(button),
             )
             .children(reason.map(|why| Self::slack_text(why, false)))
+            .children(unclear)
             .children(created)
             .into_any_element()
     }
@@ -327,6 +336,15 @@ impl SettingsView {
     /// The Dot contact: who Dot is, its channel and the instructions every task carries.
     fn dot_form(&mut self, dot: &DotConfig, cx: &mut Context<Self>) -> AnyElement {
         let [user, channel, instructions] = self.dot_inputs(cx);
+        // A profile saved behind the form (pinned when a second one was made) shows, unless the
+        // user has picked another and not saved it.
+        if self.slack.dot_filled
+            && self.slack.dot_profile == self.slack.dot_profile_saved
+            && self.slack.dot_profile_saved != dot.browser_profile
+        {
+            self.slack.dot_profile = dot.browser_profile.clone();
+            self.slack.dot_profile_saved = dot.browser_profile.clone();
+        }
         if !self.slack.dot_filled {
             self.slack.dot_filled = true;
             self.slack.dot_profile = dot.browser_profile.clone();

@@ -395,6 +395,12 @@ impl Drop for Pin<'_> {
     }
 }
 
+/// Ardia has the tab, but its page is not there to drive yet.
+fn not_attached(failure: &Failure) -> bool {
+    matches!(failure, Failure::Refused { message, .. }
+        if message.contains("still loading") || message.contains("attached a DevTools target"))
+}
+
 pub struct ArdiaUpstream {
     mono_id: String,
     controller: Arc<Controller>,
@@ -1378,6 +1384,7 @@ impl ArdiaUpstream {
                 // A popup that has no address at all yet is not found either.
                 Err(failure)
                     if (failure.code() == Some("tab_asleep")
+                        || not_attached(&failure)
                         || (popup && failure.code() == Some("tab_not_found")))
                         && attempt < BIND_TRIES =>
                 {
@@ -1441,10 +1448,30 @@ impl ArdiaUpstream {
             Ok(data) => Ok((tab, data)),
             Err(error) => {
                 let _cleanup = budget::cleanup();
-                let _ = self.controller.close_tab(&session, &tab);
-                Err(error)
+                if self.discard_new_tab(id, &tab, url) {
+                    Err(error)
+                } else {
+                    Err(format!(
+                        "{error} The new tab could not be closed and stays open: see browser_tabs."
+                    ))
+                }
             }
         }
+    }
+
+    /// Closes a tab just opened. One that Ardia did not close stays the conversation's (`false`),
+    /// so it is listed and closed later, and the audit says so.
+    fn discard_new_tab(&self, id: i64, tab: &str, url: &str) -> bool {
+        let closed = self.controller.close_tab(&self.session(id), tab).is_ok();
+        if !closed {
+            self.audit(
+                id,
+                "tab_close_failed",
+                url,
+                "a new tab that did not work could not be closed: it is still open in Ardia",
+            );
+        }
+        closed
     }
 
     /// The tab the conversation works in: the bound one, or its last own tab bound again (Ardia
@@ -1682,7 +1709,7 @@ impl ArdiaUpstream {
                         return Ok(Some(url.to_owned()));
                     }
                 }
-                Err(failure) if failure.code() == Some("tab_asleep") => {}
+                Err(failure) if failure.code() == Some("tab_asleep") || not_attached(&failure) => {}
                 Err(failure) => return Err(self.fail(id, failure)),
             }
         }
@@ -1691,9 +1718,9 @@ impl ArdiaUpstream {
 
     /// Closes a tab this conversation just opened and forgets it (the page did not load).
     fn drop_new_tab(&self, id: i64, tab: &str) {
-        let session = self.session(id);
         let _cleanup = budget::cleanup();
-        let _ = self.controller.close_tab(&session, tab);
+        let url = self.conv(id, |c| c.page.clone());
+        self.discard_new_tab(id, tab, &url);
         self.conv(id, |c| {
             if c.bound.as_deref() == Some(tab) {
                 c.bound = None;

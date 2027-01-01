@@ -65,9 +65,12 @@ cookies, history or extensions with any other profile. Sign in to it in Ardia.
   otherwise. An Ardia without `profiles.create` is reported as "Update Ardia".
 - When Ardia's reply is lost, zptah lists the profiles before it reports a failure, so trying again
   does not make a second one.
-- `ardia.createProfile` is for Monos only and is written to the activity log.
-- If **Settings > Integrations > Slack > Ardia profile** is empty, it means "the only profile".
-  With a second profile, enter the one signed in to Slack there.
+- `ardia.createProfile` is for Monos only, is refused in a habit run or a heartbeat, and is written
+  to the activity log.
+- If **Settings > Integrations > Slack > Ardia profile** is **Only profile** when zptah makes the
+  second profile, the first one is saved there first, so Dot keeps working. A profile you chose is
+  never changed. If the second profile was made in Ardia itself, the Slack page says that "Only
+  profile" no longer works and asks you to choose.
 
 ## Several profiles for a Mono
 

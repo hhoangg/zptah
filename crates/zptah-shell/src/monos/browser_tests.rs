@@ -1863,6 +1863,48 @@ fn a_profile_made_from_the_dot_contact_is_not_selected(cx: &mut TestAppContext) 
     assert_eq!(page.dot_profile(), "Work");
 }
 
+#[gpui::test]
+fn the_dot_page_says_when_only_profile_no_longer_works_and_shows_a_pinned_one(
+    cx: &mut TestAppContext,
+) {
+    // Two profiles and nothing chosen, as after making the second one in Ardia itself.
+    let mut page = open_used(cx, Section::Integrations, "", false);
+    page.scroll_to("settings-select-slack-dot-profile");
+    assert!(page.on("slack-dot-profile-unclear"));
+    // A second profile made from here pins the first one behind the form, which then shows it.
+    set_dot(&page.s, "default");
+    page.tap("slack-dot-new-profile");
+    let field = page
+        .window
+        .update(&mut page.visual, |view, _, cx| {
+            view.dot_new_profile_name(cx)
+        })
+        .unwrap()
+        .expect("the dialog is open");
+    page.type_name(field, "Third");
+    page.tap("ardia-new-profile-create");
+    assert!(!page.on("slack-dot-profile-unclear"));
+    assert_eq!(page.dot_profile(), "default");
+}
+
+#[gpui::test]
+fn a_habit_run_may_not_make_a_profile(cx: &mut TestAppContext) {
+    let (s, ops) = with_one_profile(cx);
+    let run = crate::monos::tests::fake_run(&s, cx);
+    let reply = crate::monos::tests::call_from(
+        &s,
+        run,
+        "p-1",
+        "ardia.createProfile",
+        serde_json::json!({"name": "Second"}),
+        cx,
+    );
+    cx.run_until_parked();
+    let refused = reply.try_recv().unwrap().unwrap_err();
+    assert!(refused.contains("habit run"), "{refused}");
+    assert!(ops.creates.lock().unwrap().is_empty());
+}
+
 /// A Mono with the browser on and "Personal" as its only profile, and an app call of its chat.
 fn with_one_profile(cx: &mut TestAppContext) -> (Setup, Arc<Fake>) {
     let s = setup(cx);

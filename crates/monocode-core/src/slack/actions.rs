@@ -586,6 +586,19 @@ pub fn configure_with(
     Ok(json!({"dot": dot, "profileNote": note}))
 }
 
+/// Saves `only` as Dot's profile when the setting is "Only profile", which a second profile
+/// would break. A profile the owner chose stays.
+pub fn pin_dot_profile(shared: &Shared, only: &ardia::ArdiaProfile) -> Result<(), String> {
+    if !shared.snapshot().dot.browser_profile.is_empty() {
+        return Ok(());
+    }
+    shared.update(|s| {
+        if s.dot.browser_profile.is_empty() {
+            s.dot.browser_profile = only.id.clone();
+        }
+    })
+}
+
 /// The thread's messages after `since`, each marked `ours` when the bot posted it.
 fn thread_after(
     ctx: &Context,

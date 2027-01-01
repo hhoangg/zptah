@@ -272,6 +272,8 @@ pub struct Controller {
     launch_lock: Mutex<()>,
     /// One profile creation at a time ([`Controller::create_profile`]).
     create_lock: Mutex<()>,
+    /// Run before a second profile is made, with the only one there is.
+    only_profile: Mutex<Option<create_profile::OnlyProfileKeeper>>,
     /// Held while the sweep closes a session's tabs ([`Controller::touch_tabs`] waits on it).
     sweep_lock: Mutex<()>,
     launch_wait: Duration,
@@ -347,6 +349,7 @@ impl Controller {
             quit_done: Condvar::new(),
             launch_lock: Mutex::new(()),
             create_lock: Mutex::new(()),
+            only_profile: Mutex::new(None),
             sweep_lock: Mutex::new(()),
             launch_wait,
             poll_every,
@@ -1234,9 +1237,18 @@ impl Controller {
     /// Closes one tab zptah opened. A tab Ardia no longer knows counts as closed.
     pub fn close_tab(&self, session: &str, id: &str) -> Result<(), Failure> {
         match self.cli.tabs_close(id) {
-            Ok(()) | Err(Failure::Refused { .. }) => {
+            Ok(()) => {
                 self.remove_tab(session, id);
                 Ok(())
+            }
+            // Refused is not closed, unless the tab is already gone.
+            Err(refused @ Failure::Refused { .. }) => {
+                if self.tab_gone(session, id) {
+                    self.remove_tab(session, id);
+                    Ok(())
+                } else {
+                    Err(refused)
+                }
             }
             Err(other) => {
                 // Ardia was closed: the sweep waits until it answers again.
@@ -1246,6 +1258,17 @@ impl Controller {
                 Err(other)
             }
         }
+    }
+
+    /// Whether Ardia says it has no such tab. `tabs.hold` names the ones that are gone; no
+    /// answer is no.
+    fn tab_gone(&self, session: &str, id: &str) -> bool {
+        let params = json!({"session": session, "tabs": [id], "seconds": HOLD_SECONDS});
+        self.cli.call("tabs.hold", &params).is_ok_and(|reply| {
+            reply["gone"]
+                .as_array()
+                .is_some_and(|gone| gone.iter().any(|g| g.as_str() == Some(id)))
+        })
     }
 
     /// Ends one browse session: releases its holds and closes the tabs zptah opened for it.
