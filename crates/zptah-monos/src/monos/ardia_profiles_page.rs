@@ -14,8 +14,8 @@ const SUBTITLE: &str = "The profiles of your Ardia browser, each with its own si
 #[derive(Clone)]
 struct Listing {
     profiles: Result<Vec<ArdiaProfile>, Readiness>,
-    /// The Slack Dot contact's saved profile (empty: the only one), when Dot is set.
-    dot: Option<String>,
+    /// The saved profile of each Dot that is set (empty: the only one).
+    dots: Vec<String>,
 }
 
 /// One row of the list.
@@ -77,15 +77,17 @@ impl ArdiaProfilesSettings {
         let ops = monos.browser_ui.profile_ops();
         let store = monos.store.clone();
         let work = cx.background_executor().spawn(async move {
-            let dot = locked(&store)
+            let dots = locked(&store)
                 .and_then(|store| watch::Shared::for_store(&store))
-                .map(|shared| shared.snapshot().dot)
-                .ok()
+                .map(|shared| shared.snapshot().dots)
+                .unwrap_or_default()
+                .into_iter()
                 .filter(|dot| !dot.user_id.is_empty())
-                .map(|dot| dot.browser_profile);
+                .map(|dot| dot.browser_profile)
+                .collect();
             Listing {
                 profiles: ops.ardia_profiles(),
-                dot,
+                dots,
             }
         });
         cx.spawn(async move |this, cx| {
@@ -139,21 +141,22 @@ impl ArdiaProfilesSettings {
                         });
                     }
                 }
-                if let Some(dot) = listing.dot.as_ref().filter(|dot| !dot.is_empty())
-                    && pick_profile(dot, &saved).is_err()
-                {
-                    saved.push(ArdiaProfile {
-                        id: dot.clone(),
-                        name: String::new(),
-                    });
+                for dot in listing.dots.iter().filter(|dot| !dot.is_empty()) {
+                    if pick_profile(dot, &saved).is_err() {
+                        saved.push(ArdiaProfile {
+                            id: dot.clone(),
+                            name: String::new(),
+                        });
+                    }
                 }
                 saved
             }
         };
-        let dot = listing
-            .dot
-            .as_ref()
-            .and_then(|dot| pick_profile(dot, &profiles).ok());
+        let dots: Vec<String> = listing
+            .dots
+            .iter()
+            .filter_map(|dot| pick_profile(dot, &profiles).ok())
+            .collect();
         profiles
             .into_iter()
             .map(|profile| ProfileRow {
@@ -162,7 +165,7 @@ impl ArdiaProfilesSettings {
                     .filter(|(_, id, _)| *id == profile.id)
                     .map(|(mono, _, _)| mono.clone())
                     .collect(),
-                dot: dot.as_ref() == Some(&profile.id),
+                dot: dots.contains(&profile.id),
                 name: if profile.name.is_empty() {
                     profile.id
                 } else {

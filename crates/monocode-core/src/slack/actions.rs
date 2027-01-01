@@ -1,24 +1,24 @@
 //! The `slack.*` app actions a Mono or an agent session calls.
 //!
-//! - `slack.send {channel | user, text, threadTs?, mention?}` posts and watches the thread, so a
-//!   reply comes back to the caller as a new turn. Answers `{channel, ts, threadTs, via}`. A send
-//!   that mentions or DMs Dot (`slack.config dotUserId`) is typed as the owner in Ardia
-//!   ([`super::browser_send`]); when that fails the bot posts it with `[Mono]` and the watch is slow.
-//! - `slack.config {}` answers who Dot is and where. Read-only for agents: only the owner changes
-//!   it, in Settings > Integrations > Slack ([`configure`]).
+//! - `slack.send {channel | user, text, threadTs?, mention?, dot?}` posts and watches the thread, so
+//!   a reply comes back to the caller as a new turn. Answers `{channel, ts, threadTs, via}`. Which
+//!   Dot a send is for, if any: [`super::watch::State::choose_dot`]. How it gets there:
+//!   [`super::route`].
+//! - `slack.config {}` answers who the Dots are. Read-only for agents: only the owner changes them,
+//!   in Settings > Integrations > Slack ([`super::config`]).
 //! - `slack.read_thread {channel, threadTs, sinceTs?}` reads a thread.
 //! - `slack.list_channels {}` lists the channels the bot can see.
 //! - `slack.wait_reply {channel, threadTs, timeoutSec?, sinceTs?}` waits (at most 35 s) for a
 //!   reply from someone other than the bot.
 //!
-//! The owner's identity (the browser send) is used only for Dot, only in Dot's channel
-//! (`dotChannel`). Callers run [`call`] through [`spawn`], on a thread of its own, because a
+//! The owner's identity (the browser send) is used only for a Dot, only in that Dot's channel. Callers run [`call`] through [`spawn`], on a thread of its own, because a
 //! send or a wait blocks for seconds to minutes.
 use super::api::{self, Client};
-use super::browser_send;
-use super::watch::{self, DotConfig, Owner, Shared, Watch, SLOW_WAIT_SECS};
+use super::dots::{self, Ask, Dot};
+use super::route::{self, Outgoing};
+use super::watch::{self, Owner, Shared, Watch, SLOW_WAIT_SECS};
+use crate::git_credentials::Secret;
 use crate::mono::bridge::APP_CALL_SECS;
-use crate::mono::browser::ardia;
 use crate::mono::vault::Vault;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -38,16 +38,8 @@ const SLACK_REQUEST_SECS: u64 = 20;
 pub const MAX_WAIT_SECS: u64 = APP_CALL_SECS - SLACK_REQUEST_SECS - 5;
 const DEFAULT_WAIT_SECS: u64 = 30;
 const POLL: Duration = Duration::from_secs(5);
-const MAX_CHANNELS: usize = 500;
-/// How long the message the browser sent is looked for with the API.
-const FIND_POSTED: Duration = Duration::from_secs(15);
-/// No key of a send to Dot is typed this long after it started: the app gives up on the call at
-/// [`APP_CALL_SECS`], and nothing may be typed after the caller was told it failed.
-const TYPE_END: Duration = Duration::from_secs(APP_CALL_SECS - 10);
-/// Typing starts by then ([`browser_send::TYPING_MIN`] before [`TYPE_END`]), or not at all, which
-/// leaves the bot time to post the message instead.
-const TYPE_START: Duration = TYPE_END.saturating_sub(browser_send::TYPING_MIN);
-
+/// The most channels listed.
+pub const MAX_CHANNELS: usize = 500;
 pub fn is_action(action: &str) -> bool {
     ACTIONS.contains(&action)
 }
@@ -63,10 +55,10 @@ pub fn is_read(action: &str) -> bool {
 /// The fields each action takes (`api::validate`).
 pub fn fields(action: &str) -> Option<&'static str> {
     Some(match action {
-        "slack.send" => "channel user text title threadTs mention",
+        "slack.send" => "channel user text title threadTs mention dot",
         "slack.read_thread" => "channel threadTs sinceTs",
         "slack.list_channels" => "",
-        // Read-only for agents: Settings writes it through `configure`.
+        // Read-only for agents: Settings writes it through `super::config`.
         "slack.config" => "",
         "slack.wait_reply" => "channel threadTs timeoutSec sinceTs",
         _ => return None,
@@ -85,6 +77,8 @@ pub struct Context {
     /// The file that keeps the tabs zptah opened in Ardia, so one the sender opened is still
     /// closed after a restart. `None`: not kept.
     pub tabs_file: Option<std::path::PathBuf>,
+    /// The calling Mono's own choice of Dot (`Mono::dot`); `None` for the default.
+    pub dot: Option<String>,
 }
 
 impl Context {
@@ -94,6 +88,7 @@ impl Context {
             vault: Vault::for_store(store)?,
             shared: Shared::for_store(store)?,
             base: None,
+            dot: None,
             label: String::new(),
             tabs_file: store
                 .data_dir()
@@ -101,12 +96,15 @@ impl Context {
         })
     }
 
-    fn client(&self) -> Result<Client, String> {
-        let token = super::bot_token(&self.vault)?;
-        Ok(match &self.base {
+    pub(super) fn client(&self) -> Result<Client, String> {
+        Ok(self.client_for(super::bot_token(&self.vault)?))
+    }
+
+    pub(super) fn client_for(&self, token: Secret) -> Client {
+        match &self.base {
             Some(base) => Client::with_base(token, base.clone()),
             None => Client::new(token),
-        })
+        }
     }
 }
 
@@ -120,7 +118,7 @@ fn text(input: &Value, key: &str) -> Result<Option<String>, String> {
 }
 
 /// A Slack id (channel, user): letters and digits, as Slack prints them (`C0123`, `U0456`).
-fn id(input: &Value, key: &str) -> Result<Option<String>, String> {
+pub(super) fn id(input: &Value, key: &str) -> Result<Option<String>, String> {
     let Some(value) = text(input, key)? else {
         return Ok(None);
     };
@@ -195,7 +193,10 @@ pub fn call(ctx: &Context, owner: Owner, action: &str, input: &Value) -> Result<
             Ok(json!({"channels": ctx.client()?.list_channels(MAX_CHANNELS)?}))
         }
         "slack.wait_reply" => wait_reply(ctx, owner, input),
-        "slack.config" => Ok(json!({"dot": ctx.shared.snapshot().dot})),
+        "slack.config" => Ok(super::config::read(
+            &ctx.shared.snapshot(),
+            ctx.dot.as_deref(),
+        )),
         _ => Err("Unknown app action. Run app help".into()),
     };
     result.map_err(|e| super::redact(&e))
@@ -239,14 +240,31 @@ fn send(ctx: &Context, owner: Owner, input: &Value) -> Result<Value, String> {
     if channel.is_some() && user.is_some() {
         return Err("Provide channel or user, not both".into());
     }
-    let dot = ctx.shared.snapshot().dot;
-    let is_dot = |who: &Option<String>| {
-        !dot.user_id.is_empty() && who.as_deref() == Some(dot.user_id.as_str())
-    };
-    // Only a send explicitly for Dot uses the owner's identity. Any other post, in Dot's channel
-    // too, is the bot's.
-    if is_dot(&mention) || is_dot(&user) {
-        let typed = match &thread_ts {
+    let named = text(input, "dot")?;
+    let state = ctx.shared.snapshot();
+    let dot = state.choose_dot(&Ask {
+        channel: channel.as_deref(),
+        thread_ts: thread_ts.as_deref(),
+        named: named.as_deref(),
+        mention: mention.as_deref(),
+        user: user.as_deref(),
+        mono: ctx.dot.as_deref(),
+    })?;
+    // Another Mono's or session's task is not taken over.
+    if let (Some(_), Some(thread)) = (&dot, &thread_ts) {
+        let taken = state
+            .watch_in(channel.as_deref(), thread)
+            .is_some_and(|w| w.owner != owner);
+        if taken {
+            return Err(
+                "This thread belongs to another Mono or session. Start a new one (no threadTs)."
+                    .into(),
+            );
+        }
+    }
+    // Only a send for a Dot uses the owner's identity. Any other post is the bot's.
+    if let Some(dot) = dot {
+        let body = match &thread_ts {
             // A follow-up goes in the task's own thread as it is.
             Some(_) => raw,
             None => {
@@ -254,7 +272,12 @@ fn send(ctx: &Context, owner: Owner, input: &Value) -> Result<Value, String> {
                 watch::task_root(&ctx.label, &title, &dot.instructions, &raw)
             }
         };
-        return send_to_dot(ctx, owner, channel, thread_ts, &typed, &dot);
+        // A thread names its channel, which must still be the Dot's.
+        let channel = channel.or_else(|| {
+            let thread = thread_ts.as_deref()?;
+            Some(state.watch_in(None, thread)?.channel.clone())
+        });
+        return send_to_dot(ctx, owner, channel, thread_ts, &body, &dot);
     }
     let body = message_text(&raw, mention.as_deref())?;
     let client = ctx.client()?;
@@ -265,7 +288,7 @@ fn send(ctx: &Context, owner: Owner, input: &Value) -> Result<Value, String> {
     };
     let (channel, ts) = client.post_message(&channel, &body, thread_ts.as_deref())?;
     let thread = thread_ts.unwrap_or_else(|| ts.clone());
-    register(ctx, owner, &channel, &ts, &thread, dm_user, None)?;
+    register(ctx, owner, &channel, &ts, &thread, dm_user)?;
     Ok(json!({"channel": channel, "ts": ts, "threadTs": thread, "via": "bot"}))
 }
 
@@ -276,7 +299,6 @@ fn register(
     ts: &str,
     thread: &str,
     dm_user: Option<String>,
-    slow_until: Option<i64>,
 ) -> Result<(), String> {
     ctx.shared.update(|s| {
         s.mark_seen(format!("{channel}:{ts}"));
@@ -286,313 +308,133 @@ fn register(
             owner,
             dm_user,
             created_at: now(),
-            slow_until,
+            slow_until: None,
+            dot: None,
+            asked: None,
         });
     })
 }
 
-/// A message for Dot. Dot ignores every post that carries a bot or app id and answers only its
-/// owner, so it is typed by the owner's own Slack session in Ardia. When that fails, the bot posts
-/// it with the `[Mono]` prefix that Dot's recurring task (every 30 minutes) picks up.
+/// Sends a message for a Dot by the routes it is set to and watches its thread.
 fn send_to_dot(
     ctx: &Context,
     owner: Owner,
     channel: Option<String>,
     thread_ts: Option<String>,
     body: &str,
-    dot: &DotConfig,
+    dot: &Dot,
 ) -> Result<Value, String> {
     message_text(body, None)?;
-    let channel = dot_channel(channel.as_deref(), dot)?;
+    let channel = route::dot_channel(channel.as_deref(), dot)?;
     let client = ctx.client()?;
-    let browser_error = match by_browser(ctx, &client, &channel, thread_ts.as_deref(), body, dot) {
-        Ok(Typed::Found { ts, mentioned }) => {
-            let follow_up = thread_ts.is_some();
-            let thread = thread_ts.unwrap_or_else(|| ts.clone());
-            register(ctx, owner, &channel, &ts, &thread, None, None)?;
-            return Ok(browser_answer(&channel, &ts, &thread, mentioned, follow_up));
-        }
-        Ok(Typed::MaybeSent(error)) => {
-            return Err(format!("Typing the message in Slack failed part way ({}), so it may have been sent or left as a draft. Look in Slack before sending again; it was not posted by the bot.", super::redact(&error)));
-        }
-        Ok(Typed::NotFound) => {
-            // It was sent; posting again would ask Dot twice.
-            return Err("The message was typed and sent in Slack, but it was not found with the API, so no reply is watched. Look in Slack, then use slack.read_thread.".into());
-        }
-        Err(error) => error,
+    let message = Outgoing {
+        channel: &channel,
+        thread_ts: thread_ts.as_deref(),
+        body,
+        dot,
     };
-    let text = fallback_text(body, &dot.user_id);
-    let (channel, ts) = client.post_message(&channel, &text, thread_ts.as_deref())?;
-    let thread = thread_ts.unwrap_or_else(|| ts.clone());
-    register(
-        ctx,
-        owner,
-        &channel,
-        &ts,
-        &thread,
-        None,
-        Some(now() + SLOW_WAIT_SECS),
-    )?;
-    Ok(json!({
-        "channel": channel, "ts": ts, "threadTs": thread, "via": "bot", "slow": true,
-        "browserError": super::redact(&browser_error),
-        "note": "Sent by the bot with the [Mono] prefix because the browser send failed. Dot ignores bot posts except in its recurring task (every 30 minutes), so expect the reply within about 35 minutes; it arrives as a [Slack] turn.",
-    }))
-}
-
-/// The answer for a message typed as the owner. A follow-up in Dot's thread is typed without a
-/// mention (Dot answers it anyway), so its note says that `mentioned: false` is no fault.
-fn browser_answer(
-    channel: &str,
-    ts: &str,
-    thread: &str,
-    mentioned: bool,
-    follow_up: bool,
-) -> Value {
-    let mut answer = json!({"channel": channel, "ts": ts, "threadTs": thread, "via": "browser", "mentioned": mentioned});
-    if !mentioned {
-        answer["note"] = json!(if follow_up {
-            "mentioned: false is expected for a reply in Dot's thread: it is typed without a mention and Dot answers it anyway."
-        } else {
-            "Slack did not turn the handle into a mention, so Dot may not answer. Check the message in Slack."
+    let delivery = route::send(ctx, &client, &message)?;
+    let ts = &delivery.sent.ts;
+    let thread = thread_ts.clone().unwrap_or_else(|| ts.clone());
+    let (now, slow) = (now(), delivery.sent.slow);
+    ctx.shared.update(|s| {
+        s.mark_seen(format!("{channel}:{ts}"));
+        s.watch(Watch {
+            channel: channel.clone(),
+            thread_ts: thread.clone(),
+            owner,
+            dm_user: None,
+            created_at: now,
+            slow_until: slow.then_some(now + SLOW_WAIT_SECS),
+            dot: Some(dot.id.clone()),
+            asked: None,
         });
-    }
-    answer
-}
-
-/// What the bot posts for Dot when the browser send failed. Dot's recurring task answers posts that
-/// start with `[Mono`: a task root already does (`[Mono <caller>] <title>`), so the mention goes
-/// after its tag instead of a second `[Mono]` in front.
-fn fallback_text(body: &str, dot: &str) -> String {
-    let body = body.trim();
-    if body.starts_with("[Mono") {
-        if let Some(end) = body.find(']') {
-            return format!(
-                "{} <@{dot}> {}",
-                &body[..=end],
-                body[end + 1..].trim_start()
-            );
-        }
-    }
-    format!("[Mono] <@{dot}> {body}")
-}
-
-/// The one channel a message may be typed as the owner in: Dot's (`dotChannel`). Any other
-/// channel, private ones included, is refused, so an agent cannot post as the owner elsewhere.
-fn dot_channel(given: Option<&str>, dot: &DotConfig) -> Result<String, String> {
-    if dot.channel.is_empty() {
-        return Err("Set Dot's channel in Settings > Integrations > Slack first: messages for Dot are sent there (Slack does not let a bot DM Dot).".into());
-    }
-    match given {
-        None => Ok(dot.channel.clone()),
-        Some(channel) if channel == dot.channel => Ok(dot.channel.clone()),
-        Some(_) => Err(format!(
-            "Messages for Dot go only to Dot's channel {}. Leave channel out, or send without mentioning Dot to post as the bot.",
-            dot.channel
-        )),
-    }
-}
-
-enum Typed {
-    Found {
-        ts: String,
-        mentioned: bool,
-    },
-    NotFound,
-    /// Typing started and then failed: it may have gone out.
-    MaybeSent(String),
-}
-
-/// One browser send at a time: two would type into the same composer of the one Slack tab.
-static BROWSER_SEND: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// The send's turn at the browser, waited for until `by`. `None`: another send still has it.
-fn turn_by(lock: &std::sync::Mutex<()>, by: Instant) -> Option<std::sync::MutexGuard<'_, ()>> {
-    loop {
-        match lock.try_lock() {
-            Ok(guard) => return Some(guard),
-            Err(std::sync::TryLockError::Poisoned(e)) => return Some(e.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => {}
-        }
-        if Instant::now() >= by {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
-/// Types the message as the owner. `Err` means nothing was sent.
-fn by_browser(
-    ctx: &Context,
-    client: &Client,
-    channel: &str,
-    thread_ts: Option<&str>,
-    body: &str,
-    dot: &DotConfig,
-) -> Result<Typed, String> {
-    let started = Instant::now();
-    let state = ctx.shared.snapshot();
-    let team_id = match state.identity.filter(|i| !i.team_id.is_empty()) {
-        Some(me) => me.team_id,
-        None => {
-            let me = client.auth_test()?;
-            ctx.shared.update(|s| s.identity = Some(me.clone()))?;
-            me.team_id
-        }
-    };
-    let owner_id = if state.owner_user_id.is_empty() {
-        let token = super::user_token(&ctx.vault)?;
-        let id = Client::new(token).auth_test()?.user_id;
-        ctx.shared.update(|s| s.owner_user_id = id.clone())?;
-        id
-    } else {
-        state.owner_user_id
-    };
-    let (handle, dot_bot) = client.user_names(&dot.user_id)?;
-    if state.dot_bot_id != dot_bot || state.dot_bot_user != dot.user_id {
-        ctx.shared.update(|s| {
-            s.dot_bot_id = dot_bot.clone();
-            s.dot_bot_user = dot.user_id.clone();
-        })?;
-    }
-    // A follow-up in Dot's thread carries no mention of Dot: a typed `@handle` opens Slack's
-    // member list, whose first fuzzy match may be someone else.
-    let cleaned;
-    let body = if thread_ts.is_some() {
-        cleaned = browser_send::without_dot_mentions(body, &dot.user_id, &handle);
-        if cleaned.is_empty() {
-            return Err("The follow-up is empty once Dot's mention is taken out.".into());
-        }
-        cleaned.as_str()
-    } else {
-        body
-    };
-    // A little before now, for clock skew between this machine and Slack.
-    let since = format!("{}.000000", now() - 30);
-    // Every `ardia` command of this send ends by `TYPE_END`.
-    let _budget = ardia::budget::enter(
-        TYPE_END.saturating_sub(started.elapsed()) + ardia::budget::CLEANUP_RESERVE,
-    );
-    let mut driver = browser_send::Ardia::resolve(&dot.browser_profile)?;
-    driver.keep_tabs_in(ctx.tabs_file.as_deref());
-    let url = browser_send::client_url(&team_id, channel, thread_ts);
-    let one = turn_by(&BROWSER_SEND, started + TYPE_START)
-        .ok_or("Another message was still being typed in Slack.")?;
-    // Counted as a browser call, so Ardia is not quit or restarted for idleness mid-message.
-    let controller = ardia::controller();
-    driver.until = controller.deadline_in(TYPE_END.saturating_sub(started.elapsed()));
-    let call = controller.begin_call(browser_send::TURN);
-    let mut typing = false;
-    browser_send::expect_own(channel, thread_ts, &owner_id, body);
-    let typed =
-        browser_send::type_message_tracked(&driver, &url, thread_ts, &handle, body, &mut typing);
-    drop(call);
-    controller.turn_ended(browser_send::TURN);
-    // The tab's idle time counts from the end of the send.
-    controller.touch_tabs(&driver.session(), browser_send::TURN);
-    drop(one);
-    match typed {
-        Ok(()) => {}
-        Err(error) if typing => return Ok(Typed::MaybeSent(error)),
-        Err(error) => return Err(error),
-    }
-    let deadline = (Instant::now() + FIND_POSTED).min(started + TYPE_END);
-    loop {
-        // It was sent: an API error while looking for it is not a reason to post again.
-        let messages = match thread_ts {
-            Some(thread) => client.replies(channel, thread),
-            None => client.history(channel, &since),
-        }
-        .unwrap_or_default();
-        if let Some((ts, mentioned)) =
-            browser_send::find_posted(&messages, &owner_id, &since, body, &dot.user_id)
-        {
-            return Ok(Typed::Found { ts, mentioned });
-        }
-        if Instant::now() >= deadline {
-            return Ok(Typed::NotFound);
-        }
-        std::thread::sleep(Duration::from_secs(2));
-    }
-}
-
-/// The longest default instructions for Dot.
-pub const MAX_INSTRUCTIONS: usize = 2000;
-
-/// What Settings saves (never reachable by an agent: `slack.config` only reads): sets the fields
-/// given (an empty `instructions` clears them), answers the whole Dot contact.
-pub fn configure(shared: &Shared, input: &Value) -> Result<Value, String> {
-    configure_with(shared, input, &browser_send::profiles)
-}
-
-/// [`configure`] with the way Ardia's profiles are listed given, so the profile check can be tested.
-/// A profile that is not an id or name of a listed profile, or names two, is refused and nothing is
-/// saved. When Ardia cannot be asked (not running) the text is saved and the answer says it was not
-/// checked.
-pub fn configure_with(
-    shared: &Shared,
-    input: &Value,
-    list_profiles: &dyn Fn() -> Result<Vec<ardia::ArdiaProfile>, String>,
-) -> Result<Value, String> {
-    // An empty `dotUserId` clears Dot's user id (the Settings field was emptied); absent leaves it.
-    let user = match input.get("dotUserId") {
-        Some(Value::String(s)) if s.trim().is_empty() => Some(String::new()),
-        _ => id(input, "dotUserId")?,
-    };
-    let instructions = match input.get("instructions") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) if text.chars().count() <= MAX_INSTRUCTIONS => {
-            Some(text.trim().to_owned())
-        }
-        Some(Value::String(_)) => {
-            return Err(format!(
-                "instructions is longer than {MAX_INSTRUCTIONS} characters"
-            ))
-        }
-        Some(_) => return Err("instructions must be text".into()),
-    };
-    // Like Dot's id, an emptied channel clears the value; absent leaves it.
-    let channel = match input.get("dotChannel") {
-        Some(Value::String(s)) if s.trim().is_empty() => Some(String::new()),
-        _ => id(input, "dotChannel")?,
-    };
-    // Unlike the ids, an empty profile is meaningful (Ardia's only profile): it clears the field.
-    let profile = match input.get("browserProfile") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) => Some(s.trim().to_owned()),
-        Some(_) => return Err("browserProfile must be text".into()),
-    };
-    if profile.as_ref().is_some_and(|p| p.len() > 120) {
-        return Err("browserProfile is too long".into());
-    }
-    let mut note = None;
-    if let Some(wanted) = profile.as_deref().filter(|p| !p.is_empty()) {
-        match list_profiles() {
-            Ok(list) => {
-                browser_send::pick_profile(wanted, &list)?;
-            }
-            Err(_) => note = Some(
-                "Ardia is not running, so the profile was not checked. Test connection checks it."
-                    .to_owned(),
-            ),
-        }
-    }
-    let dot = shared.update(|s| {
-        if let Some(instructions) = instructions {
-            s.dot.instructions = instructions;
-        }
-        if let Some(user) = user {
-            s.dot.user_id = user;
-        }
-        if let Some(channel) = channel {
-            s.dot.channel = channel;
-        }
-        if let Some(profile) = profile {
-            s.dot.browser_profile = profile;
-        }
-        s.dot.clone()
+        s.asked(&channel, &thread, ts, now, slow);
+        s.note_route(&dot.id, &delivery);
     })?;
-    Ok(json!({"dot": dot, "profileNote": note}))
+    Ok(route::answer(&delivery, &message, &thread))
+}
+
+/// Looks at the threads whose Dot should have answered: a reply the listener missed is queued, and
+/// a Dot that said nothing is marked silent and its Mono told once. Answers the owners that now
+/// have something waiting. Blocks on Slack: never on the UI thread.
+pub fn check_silence(ctx: &Context) -> Vec<Owner> {
+    let now = now();
+    let mut told = Vec::new();
+    if ctx.shared.snapshot().has_old_silence(now) {
+        let _ = ctx.shared.update(|s| s.forget_old_silence(now));
+    }
+    for watch in ctx.shared.snapshot().overdue(now) {
+        let (channel, thread) = (watch.channel.as_str(), watch.thread_ts.as_str());
+        let asked = watch.asked.clone().unwrap_or_default();
+        let replies = ctx
+            .client()
+            .and_then(|c| c.replies_after(channel, thread, &asked.ts));
+        let Ok(replies) = replies else {
+            // Not known: saying "silent" could be wrong, so it is asked again later.
+            let _ = ctx.shared.update(|s| {
+                if s.still_asked(&watch) {
+                    s.recheck(channel, thread, now + dots::RECHECK_SECS);
+                }
+            });
+            continue;
+        };
+        let missed: Vec<_> = replies
+            .iter()
+            .filter(|m| {
+                m["ts"]
+                    .as_str()
+                    .is_some_and(|ts| api::ts_after(ts, &asked.ts))
+            })
+            .filter_map(|m| super::events::from_history(m, channel, thread))
+            .collect();
+        let found = ctx.shared.update(|s| {
+            // A newer question was sent meanwhile: what was read says nothing about that one.
+            let current = s.still_asked(&watch);
+            let answered = missed.iter().any(|m| s.dot_speaking(m).is_some());
+            for message in missed {
+                s.route(message);
+            }
+            if !current {
+                return;
+            }
+            if answered {
+                // Also when the listener had already delivered it.
+                s.dot_answered(channel, thread, now);
+            } else {
+                s.went_silent(channel, thread, now);
+            }
+        });
+        if found.is_ok() && !told.contains(&watch.owner) {
+            told.push(watch.owner);
+        }
+    }
+    told
+}
+
+/// Notes the Dot's answers among messages an agent read itself, so it is not called silent.
+fn note_answers(ctx: &Context, channel: &str, thread: &str, messages: &[Value]) {
+    let state = ctx.shared.snapshot();
+    let Some(asked) = state
+        .watch_in(Some(channel), thread)
+        .and_then(|w| w.asked.clone())
+    else {
+        return;
+    };
+    let answered = messages
+        .iter()
+        .filter(|m| {
+            m["ts"]
+                .as_str()
+                .is_some_and(|ts| api::ts_after(ts, &asked.ts))
+        })
+        .filter_map(|m| super::events::from_history(m, channel, thread))
+        .any(|m| state.dot_speaking(&m).is_some());
+    if answered {
+        let _ = ctx
+            .shared
+            .update(|s| s.dot_answered(channel, thread, now()));
+    }
 }
 
 /// The thread's messages after `since`, each marked `ours` when the bot posted it.
@@ -605,6 +447,7 @@ fn thread_after(
 ) -> Result<Vec<Value>, String> {
     let me = ctx.shared.snapshot().identity.unwrap_or_default();
     let messages = client.replies(channel, thread)?;
+    note_answers(ctx, channel, thread, &messages);
     Ok(present_thread(&messages, since, &me))
 }
 
@@ -714,17 +557,9 @@ mod tests {
             base: Some("http://127.0.0.1:9".into()),
             label: "Test Mono".into(),
             tabs_file: None,
+            dot: None,
         };
         (dir, ctx)
-    }
-
-    #[test]
-    fn a_send_waits_for_its_turn_only_until_its_deadline() {
-        let lock = std::sync::Mutex::new(());
-        let other = lock.lock().unwrap();
-        assert!(turn_by(&lock, Instant::now()).is_none());
-        drop(other);
-        assert!(turn_by(&lock, Instant::now()).is_some());
     }
 
     #[test]
@@ -734,26 +569,13 @@ mod tests {
             assert!(MAX_WAIT_SECS + SLACK_REQUEST_SECS < APP_CALL_SECS);
             assert!(DEFAULT_WAIT_SECS <= MAX_WAIT_SECS);
             // A send to Dot that does not start typing still has time to go by the bot.
-            assert!(TYPE_START.as_secs() + SLACK_REQUEST_SECS < APP_CALL_SECS);
-            assert!(TYPE_END.as_secs() < APP_CALL_SECS);
+            assert!(route::TYPE_START.as_secs() + SLACK_REQUEST_SECS < APP_CALL_SECS);
+            assert!(route::TYPE_END.as_secs() < APP_CALL_SECS);
         }
         assert_eq!(
             super::super::api::request_timeout().as_secs(),
             SLACK_REQUEST_SECS
         );
-    }
-
-    #[test]
-    fn a_thread_reply_without_a_mention_is_said_to_be_expected() {
-        let note = |mentioned, follow_up| {
-            browser_answer("C1", "2.0", "1.0", mentioned, follow_up)["note"]
-                .as_str()
-                .map(str::to_owned)
-        };
-        assert!(note(false, true).unwrap().contains("is expected"));
-        assert!(note(false, false).unwrap().contains("may not answer"));
-        assert_eq!(note(true, false), None);
-        assert_eq!(note(true, true), None);
     }
 
     #[test]
@@ -852,177 +674,6 @@ mod tests {
         let first = out[0]["text"].as_str().unwrap();
         assert_eq!(first.matches("</slack-untrusted>").count(), 1);
         assert_eq!(out[1]["ours"], json!(true));
-    }
-
-    fn listed() -> Result<Vec<ardia::ArdiaProfile>, String> {
-        let p = |id: &str, name: &str| ardia::ArdiaProfile {
-            id: id.into(),
-            name: name.into(),
-        };
-        Ok(vec![
-            p("default", "Default"),
-            p("p-w-1", "Work"),
-            p("p-w-2", "work"),
-        ])
-    }
-
-    /// `configure` against a fixed list of Ardia profiles (never the real Ardia).
-    fn configure(shared: &Shared, input: &Value) -> Result<Value, String> {
-        configure_with(shared, input, &listed)
-    }
-
-    #[test]
-    fn the_ardia_profile_is_checked_when_it_is_saved() {
-        let (_dir, ctx) = ctx();
-        // A name (any case) or an id is saved as typed.
-        for ok in ["default", "DEFAULT", "p-w-1"] {
-            let saved = configure(&ctx.shared, &json!({"browserProfile": ok})).unwrap();
-            assert_eq!(saved["dot"]["browserProfile"], ok);
-        }
-        // Unknown and ambiguous names are refused and the old value stays.
-        let unknown = configure(&ctx.shared, &json!({"browserProfile": "Home"})).unwrap_err();
-        assert!(unknown.contains("no profile named 'Home'"), "{unknown}");
-        let ambiguous = configure(&ctx.shared, &json!({"browserProfile": "Work"})).unwrap_err();
-        assert!(
-            ambiguous.contains("p-w-1") && ambiguous.contains("p-w-2"),
-            "{ambiguous}"
-        );
-        assert_eq!(ctx.shared.snapshot().dot.browser_profile, "p-w-1");
-        // Ardia not running: saved, and the answer says it was not checked.
-        let down = |_: ()| -> Result<Vec<ardia::ArdiaProfile>, String> { Err("down".into()) };
-        let saved = configure_with(
-            &ctx.shared,
-            &json!({"browserProfile": "Home"}),
-            &|| down(()),
-        )
-        .unwrap();
-        assert!(saved["profileNote"]
-            .as_str()
-            .unwrap()
-            .contains("not checked"));
-        assert_eq!(saved["dot"]["browserProfile"], "Home");
-    }
-
-    #[test]
-    fn an_emptied_default_channel_clears_it_but_an_absent_one_keeps_it() {
-        let (_dir, ctx) = ctx();
-        configure(&ctx.shared, &json!({"dotChannel": "CDOT1"})).unwrap();
-        configure(&ctx.shared, &json!({"instructions": "x"})).unwrap();
-        assert_eq!(ctx.shared.snapshot().dot.channel, "CDOT1");
-        let cleared = configure(&ctx.shared, &json!({"dotChannel": "  "})).unwrap();
-        assert_eq!(cleared["dot"]["channel"], "");
-        assert_eq!(ctx.shared.snapshot().dot.channel, "");
-    }
-
-    #[test]
-    fn settings_can_clear_dots_user_id_but_an_absent_field_keeps_it() {
-        let (_dir, ctx) = ctx();
-        configure(
-            &ctx.shared,
-            &json!({"dotUserId": "UDOT1", "dotChannel": "CDOT1"}),
-        )
-        .unwrap();
-        configure(&ctx.shared, &json!({"instructions": "x"})).unwrap();
-        assert_eq!(ctx.shared.snapshot().dot.user_id, "UDOT1");
-        let cleared = configure(&ctx.shared, &json!({"dotUserId": "  "})).unwrap();
-        assert_eq!(cleared["dot"]["userId"], json!(""));
-        assert_eq!(ctx.shared.snapshot().dot.user_id, "");
-        assert_eq!(ctx.shared.snapshot().dot.channel, "CDOT1");
-        assert!(configure(&ctx.shared, &json!({"dotUserId": "bad id!"})).is_err());
-    }
-
-    #[test]
-    fn agents_only_read_the_config_and_settings_write_it() {
-        let (_dir, ctx) = ctx();
-        // Settings writes it.
-        let set = configure(
-            &ctx.shared,
-            &json!({"dotUserId": "<@UDOT1>", "browserProfile": "Default"}),
-        )
-        .unwrap();
-        assert_eq!(set["dot"]["userId"], "UDOT1");
-        assert_eq!(set["dot"]["browserProfile"], "Default");
-        assert_eq!(set["dot"]["instructions"], "");
-        let cleared = configure(&ctx.shared, &json!({"browserProfile": " "})).unwrap();
-        assert_eq!(cleared["dot"]["browserProfile"], "");
-        configure(&ctx.shared, &json!({"browserProfile": "Default"})).unwrap();
-        assert!(configure(
-            &ctx.shared,
-            &json!({"instructions": "x".repeat(MAX_INSTRUCTIONS + 1)})
-        )
-        .is_err());
-        assert!(configure(&ctx.shared, &json!({"dotChannel": "#x"})).is_err());
-        // An agent reads it, and cannot change any field.
-        let read = call(&ctx, Owner::Mono("m".into()), "slack.config", &json!({})).unwrap();
-        assert_eq!(read["dot"]["userId"], "UDOT1");
-        for field in ["dotUserId", "dotChannel", "browserProfile", "instructions"] {
-            let err = call(
-                &ctx,
-                Owner::Session(1),
-                "slack.config",
-                &json!({ field: "UEVIL" }),
-            )
-            .unwrap_err();
-            assert_eq!(err, format!("slack.config does not take {field}"));
-        }
-        assert_eq!(ctx.shared.snapshot().dot.user_id, "UDOT1");
-        // A send to Dot needs Dot's channel, which only Settings sets.
-        let err = call(
-            &ctx,
-            Owner::Session(1),
-            "slack.send",
-            &json!({"user": "UDOT1", "text": "hi"}),
-        )
-        .unwrap_err();
-        assert!(err.contains("Settings"), "{err}");
-    }
-
-    #[test]
-    fn the_owner_identity_is_used_only_in_dots_channel() {
-        let dot = DotConfig {
-            user_id: "UDOT".into(),
-            channel: "CDOT".into(),
-            ..DotConfig::default()
-        };
-        assert_eq!(dot_channel(None, &dot).unwrap(), "CDOT");
-        assert_eq!(dot_channel(Some("CDOT"), &dot).unwrap(), "CDOT");
-        let err = dot_channel(Some("GPRIVATE"), &dot).unwrap_err();
-        assert!(err.contains("only to Dot's channel CDOT"), "{err}");
-        assert!(dot_channel(None, &DotConfig::default()).is_err());
-        // Through the action: a Dot mention in another channel is refused before any browser
-        // or API call (the test base URL would fail otherwise).
-        let (_dir, ctx) = ctx();
-        configure(
-            &ctx.shared,
-            &json!({"dotUserId": "UDOT", "dotChannel": "CDOT"}),
-        )
-        .unwrap();
-        let err = call(
-            &ctx,
-            Owner::Mono("m".into()),
-            "slack.send",
-            &json!({"channel": "GPRIVATE", "mention": "UDOT", "text": "post as owner"}),
-        )
-        .unwrap_err();
-        assert!(err.contains("only to Dot's channel"), "{err}");
-        // A post in Dot's channel without the mention is the bot's, not the owner's.
-        let err = call(
-            &ctx,
-            Owner::Mono("m".into()),
-            "slack.send",
-            &json!({"channel": "CDOT", "text": "a note"}),
-        )
-        .unwrap_err();
-        assert!(err.contains("slack-bot-token"), "{err}");
-    }
-
-    #[test]
-    fn the_bot_fallback_never_repeats_the_mono_tag() {
-        assert_eq!(
-            fallback_text("[Mono Infra] Fix CI\n\nGo.", "UDOT"),
-            "[Mono Infra] <@UDOT> Fix CI\n\nGo."
-        );
-        assert_eq!(fallback_text("again", "UDOT"), "[Mono] <@UDOT> again");
     }
 
     #[test]

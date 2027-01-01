@@ -3,17 +3,12 @@
 use super::controller::*;
 use super::tests::*;
 use super::upstream::BIND_TRIES;
-use crate::slack::browser_send::{
-    session_name, type_message_tracked, Ardia, Driver, TURN, TYPING_MIN,
-};
+use crate::slack::browser_send::{session_name, type_message_tracked, Ardia, Driver, TYPING_MIN};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
-
-/// The session of a rig without a tab file.
-const SESSION: &str = "zptah-slack";
 
 const URL: &str = "https://app.slack.com/client/T1/C1";
 const USER_TAB: &str = "tab-user-own";
@@ -45,7 +40,11 @@ fn open_tabs(r: &Rig) -> Vec<String> {
 }
 
 fn tracked(r: &Rig) -> Vec<String> {
-    let session = session_name(&r.controller.instance());
+    tracked_in(r, PROFILE)
+}
+
+fn tracked_in(r: &Rig, profile: &str) -> Vec<String> {
+    let session = session_name(&r.controller.instance(), profile);
     r.controller.session_tabs(&session)
 }
 
@@ -233,9 +232,10 @@ fn a_send_waits_for_a_sweep_that_is_closing_tabs() {
     let sweep = std::thread::spawn(move || controller.sweep_stale_sessions());
     closing.recv().unwrap();
     let (touched_tx, touched) = mpsc::channel();
+    let driver = sender(&r, PROFILE);
     let controller = r.controller.clone();
     let send = std::thread::spawn(move || {
-        controller.touch_tabs(SESSION, TURN);
+        controller.touch_tabs(&driver.session(), &driver.turn());
         touched_tx.send(()).unwrap();
     });
     // A bounded look for a signal that must not come: without the lock it comes at once.
@@ -355,14 +355,15 @@ fn a_new_tab_that_never_binds_is_closed_and_nothing_is_typed() {
 #[test]
 fn the_tab_is_closed_when_nothing_was_sent_for_the_stale_time() {
     let r = slack_rig();
-    let turn = r.controller.begin_call(TURN);
+    let driver = sender(&r, PROFILE);
+    let turn = r.controller.begin_call(&driver.turn());
     send(&r).unwrap();
     r.minutes(STALE_SESSION_MINUTES);
     r.controller.sweep_stale_sessions();
     assert_eq!(tracked(&r), ["tab-fake-1"], "a send is running");
     drop(turn);
-    r.controller.turn_ended(TURN);
-    r.controller.touch_tabs(SESSION, TURN);
+    r.controller.turn_ended(&driver.turn());
+    r.controller.touch_tabs(&driver.session(), &driver.turn());
     r.minutes(STALE_SESSION_MINUTES - 1);
     r.controller.sweep_stale_sessions();
     assert_eq!(tracked(&r), ["tab-fake-1"], "used not long ago");
@@ -407,12 +408,20 @@ fn a_tab_left_by_an_earlier_run_is_used_again_by_the_next_send() {
 }
 
 #[test]
-fn the_tab_of_another_profile_is_closed_when_the_profile_changes() {
+fn each_profile_keeps_its_own_tab() {
     let r = slack_rig();
-    send(&r).unwrap();
     let other = sender(&r, "default");
-    other.ready().unwrap();
-    other.show(URL).unwrap();
-    assert_eq!(open_tabs(&r), [USER_TAB, "tab-fake-2"]);
-    assert_eq!(tracked(&r), ["tab-fake-2"]);
+    for _ in 0..3 {
+        send(&r).unwrap();
+        other.ready().unwrap();
+        other.show(URL).unwrap();
+    }
+    assert_eq!(r.runner.count("tabs open"), 2, "two Dots in turn");
+    assert_eq!(tracked(&r), ["tab-fake-1"]);
+    assert_eq!(tracked_in(&r, "default"), ["tab-fake-2"]);
+    // The one no longer used closes by itself.
+    r.minutes(STALE_SESSION_MINUTES);
+    send(&r).unwrap();
+    r.controller.sweep_stale_sessions();
+    assert!(tracked_in(&r, "default").is_empty());
 }

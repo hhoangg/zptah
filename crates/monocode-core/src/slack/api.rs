@@ -12,6 +12,8 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 pub fn request_timeout() -> Duration {
     TIMEOUT
 }
+/// The most pages read of one list (200 entries each).
+const MAX_PAGES: usize = 25;
 /// The most text one `slack.send` posts (Slack's own limit is about 40k characters).
 pub const MAX_TEXT: usize = 12_000;
 
@@ -40,6 +42,16 @@ impl Client {
     /// Calls `method` with a JSON body (`post`) or form query (`get`) and returns the answer when
     /// Slack says `ok`.
     fn call(&self, method: &str, body: Value, post: bool) -> Result<Value, String> {
+        Ok(self.call_with_scopes(method, body, post)?.0)
+    }
+
+    /// [`Client::call`], and the scopes the token has (Slack's `X-OAuth-Scopes` header).
+    fn call_with_scopes(
+        &self,
+        method: &str,
+        body: Value,
+        post: bool,
+    ) -> Result<(Value, Vec<String>), String> {
         let agent = ureq::AgentBuilder::new().timeout(TIMEOUT).build();
         let url = format!("{}/{method}", self.base);
         let auth = format!("Bearer {}", self.token.as_str());
@@ -77,12 +89,85 @@ impl Client {
                 return Err(super::redact(&format!("Could not reach Slack: {error}")));
             }
         };
+        let scopes = response
+            .header("X-OAuth-Scopes")
+            .unwrap_or_default()
+            .split(',')
+            .map(|scope| scope.trim().to_owned())
+            .filter(|scope| !scope.is_empty())
+            .collect();
         let value: Value = response
             .into_string()
             .ok()
             .and_then(|body| serde_json::from_str(&body).ok())
             .ok_or_else(|| format!("Slack sent an unreadable answer to {method}."))?;
-        check(method, value)
+        Ok((check(method, value)?, scopes))
+    }
+
+    /// Who the token is, and the scopes it has.
+    pub fn auth_scopes(&self) -> Result<(BotIdentity, Vec<String>), String> {
+        let (value, scopes) = self.call_with_scopes("auth.test", json!({}), true)?;
+        Ok((identity(&value), scopes))
+    }
+
+    /// Every page of a list, joined. `key` holds the list of a page.
+    fn pages(&self, method: &str, query: Value, key: &str) -> Result<Vec<Value>, String> {
+        let mut out = Vec::new();
+        let mut query = query;
+        for _ in 0..MAX_PAGES {
+            let value = self.call(method, query.clone(), false)?;
+            out.extend(value[key].as_array().into_iter().flatten().cloned());
+            match value
+                .pointer("/response_metadata/next_cursor")
+                .and_then(Value::as_str)
+                .filter(|cursor| !cursor.is_empty())
+            {
+                Some(cursor) => query["cursor"] = json!(cursor),
+                None => break,
+            }
+        }
+        Ok(out)
+    }
+
+    /// Everyone in the workspace, bots included (`users.list`), as Slack describes them.
+    pub fn members(&self) -> Result<Vec<Value>, String> {
+        self.pages("users.list", json!({ "limit": 200 }), "members")
+    }
+
+    /// The ids of a channel's members.
+    pub fn channel_members(&self, channel: &str) -> Result<Vec<String>, String> {
+        let query = json!({ "channel": channel, "limit": 200 });
+        let members = self.pages("conversations.members", query, "members")?;
+        Ok(members
+            .iter()
+            .filter_map(|m| m.as_str().map(str::to_owned))
+            .collect())
+    }
+
+    /// Makes a channel and answers its id. The bot is in it.
+    pub fn create_channel(&self, name: &str, private: bool) -> Result<String, String> {
+        let body = json!({ "name": name, "is_private": private });
+        let value = self.call("conversations.create", body, true)?;
+        value
+            .pointer("/channel/id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| "Slack did not name the new channel.".to_owned())
+    }
+
+    /// Invites one member to a channel the bot is in.
+    pub fn invite(&self, channel: &str, user: &str) -> Result<(), String> {
+        let body = json!({ "channel": channel, "users": user });
+        match self.call("conversations.invite", body, true) {
+            Err(error) if error.contains("already_in_channel") => Ok(()),
+            other => other.map(drop),
+        }
+    }
+
+    /// Creates a Slack app from a manifest (the token is an app configuration token).
+    pub(super) fn create_app(&self, manifest: &Value) -> Result<Value, String> {
+        let body = json!({ "manifest": manifest.to_string(), "generate_app_token": true });
+        self.call("apps.manifest.create", body, true)
     }
 
     pub fn auth_test(&self) -> Result<BotIdentity, String> {
@@ -127,6 +212,17 @@ impl Client {
             false,
         )?;
         Ok(value["messages"].as_array().cloned().unwrap_or_default())
+    }
+
+    /// The thread's messages after `oldest` (its parent may come too), every page of them.
+    pub fn replies_after(
+        &self,
+        channel: &str,
+        thread_ts: &str,
+        oldest: &str,
+    ) -> Result<Vec<Value>, String> {
+        let query = json!({ "channel": channel, "ts": thread_ts, "oldest": oldest, "limit": 200 });
+        self.pages("conversations.replies", query, "messages")
     }
 
     /// The channel's top-level messages after `oldest`, newest first.
@@ -199,6 +295,41 @@ impl Client {
             .map(|url| Secret::new(url.to_owned()))
             .ok_or_else(|| "Slack did not return a Socket Mode URL.".to_owned())
     }
+}
+
+/// Trades the code of a finished "Allow" for the app's tokens. The id and secret go in the
+/// `Authorization` header, never in the address.
+pub(super) fn oauth_access(
+    base: Option<&str>,
+    client_id: &str,
+    secret: &Secret,
+    code: &str,
+    redirect: &str,
+) -> Result<Value, String> {
+    use base64::Engine;
+    let method = "oauth.v2.access";
+    let basic = Secret::new(
+        base64::engine::general_purpose::STANDARD
+            .encode(format!("{client_id}:{}", secret.as_str())),
+    );
+    let answer = ureq::AgentBuilder::new()
+        .timeout(TIMEOUT)
+        .build()
+        .post(&format!("{}/{method}", base.unwrap_or(BASE)))
+        .set("Authorization", &format!("Basic {}", basic.as_str()))
+        .send_form(&[("code", code), ("redirect_uri", redirect)])
+        .map_err(|error| match error {
+            ureq::Error::Status(code, _) => format!("Slack answered {method} with HTTP {code}."),
+            ureq::Error::Transport(error) => {
+                super::redact(&format!("Could not reach Slack: {error}"))
+            }
+        })?;
+    let value = answer
+        .into_string()
+        .ok()
+        .and_then(|body| serde_json::from_str(&body).ok())
+        .ok_or_else(|| format!("Slack sent an unreadable answer to {method}."))?;
+    check(method, value)
 }
 
 /// Slack's answer when `ok`, otherwise its error code as a readable message.

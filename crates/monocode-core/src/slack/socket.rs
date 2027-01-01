@@ -248,6 +248,9 @@ async fn session(
                 .await
                 .map_err(|e| format!("could not acknowledge ({})", short(&e.to_string())))?;
         }
+        if let Kind::Message(message) = &envelope.kind {
+            super::setup::heard(message);
+        }
         match envelope.kind {
             Kind::Hello => set(Status::Connected),
             Kind::Disconnect(_) => return Ok(()),

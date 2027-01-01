@@ -22,6 +22,7 @@ mod providers;
 mod registered;
 mod skills;
 pub(super) mod slack;
+mod slack_setup;
 pub(super) mod vault;
 mod web_activity;
 pub(super) mod web_app;

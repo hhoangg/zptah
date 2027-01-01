@@ -132,6 +132,26 @@ fn message(event: &Value) -> Option<Incoming> {
     })
 }
 
+/// A message read with the API (`conversations.replies`), as the listener would have got it.
+pub fn from_history(message: &Value, channel: &str, thread: &str) -> Option<Incoming> {
+    if !routed_subtype(&text(message, "subtype")) {
+        return None;
+    }
+    let ts = text(message, "ts");
+    (!ts.is_empty()).then(|| Incoming {
+        channel: channel.to_owned(),
+        channel_type: String::new(),
+        user: text(message, "user"),
+        bot_id: message
+            .get("bot_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        text: text(message, "text"),
+        ts,
+        thread_ts: Some(thread.to_owned()),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

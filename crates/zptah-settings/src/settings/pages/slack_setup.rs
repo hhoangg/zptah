@@ -1,0 +1,1270 @@
+//! Settings > Integrations > Slack > a Dot: the guided setup. Six rows that check themselves, save
+//! at once and say what is wrong and how to fix it. Leaving and coming back continues, because every
+//! row shows what is saved and what its check finds.
+//!
+//! Nothing here runs without the owner's click, and the work runs off the UI thread. Pasted tokens
+//! go straight to the vault (the configuration token nowhere); their fields are emptied at once.
+use super::slack::slack_text;
+use crate::{
+    ardia_profiles::{NewProfileDialog, NewProfileEvent, new_profile_button, unavailable},
+    cloud_dialog_ui::{field_box, labelled},
+    input::{self, Input},
+    settings::{SettingsView, widgets::secondary_button},
+    theme::*,
+};
+use gpui::{
+    AnyElement, Context, Entity, SharedString, Subscription, Task, Window, div, prelude::*, px,
+};
+use monocode_core::{
+    git_credentials::Secret,
+    slack::{
+        self, APP_TOKEN_ENTRY, BOT_TOKEN_ENTRY,
+        actions::{Context as Slack, MAX_CHANNELS},
+        browser_send::pick_profile,
+        config,
+        dots::{Dot, RouteChoice},
+        oauth::{self, Allow, NewApp},
+        setup::{self, Asked, Checks, Found, People, Step, Tick},
+    },
+};
+use serde_json::{Value, json};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+/// A text field saves itself this long after the last key.
+const SAVE_AFTER: Duration = Duration::from_millis(700);
+
+/// The open Dot's page.
+pub(in crate::settings) struct DotPage {
+    pub id: String,
+    pub checks: Option<Checks>,
+    checking: Option<Task<()>>,
+    people: Option<Result<People, String>>,
+    channels: Option<Result<Vec<(String, String)>, String>>,
+    /// The step something runs for, and what.
+    busy: Option<(Step, SharedString)>,
+    /// What the last click of a step answered.
+    said: Option<(Step, Result<String, String>)>,
+    work: Option<Task<()>>,
+    /// The app just made, until its Allow worked. It holds the client secret, in memory only.
+    app: Option<Arc<NewApp>>,
+    stop: Arc<AtomicBool>,
+    by_hand: bool,
+    paste_bot: bool,
+    asked: Option<Asked>,
+    /// Dot's own words wait in the Plugins field until the owner keeps them.
+    plugins_unread: bool,
+    removing: bool,
+    fields: Fields,
+    /// A text field saves itself a moment after the last key.
+    typing: Option<Task<()>>,
+    /// Why the last change was not saved.
+    refused: Option<String>,
+    new_profile: Option<(Entity<NewProfileDialog>, Subscription)>,
+    created: Option<String>,
+}
+
+impl Drop for DotPage {
+    fn drop(&mut self) {
+        // A wait for Allow ends with the page.
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+struct Fields {
+    config_token: Entity<Input>,
+    app_token: Entity<Input>,
+    bot_token: Entity<Input>,
+    name: Entity<Input>,
+    instructions: Entity<Input>,
+    plugins: Entity<Input>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// Which pasted token.
+#[derive(Clone, Copy)]
+enum Pasted {
+    App,
+    Bot,
+}
+
+impl Fields {
+    fn new(dot: &Dot, cx: &mut Context<SettingsView>) -> Self {
+        let make = |label: &str, hint: &str, text: &str, secret: bool, cx: &mut Context<_>| {
+            let (label, hint, text) = (label.to_owned(), hint.to_owned(), text.to_owned());
+            cx.new(|cx| {
+                let mut input = Input::field(label, hint, content(0.35), cx);
+                input.set_font_size(13.);
+                input.set_secret(secret);
+                if !text.is_empty() {
+                    input.set_text(text, cx);
+                }
+                input
+            })
+        };
+        let config_token = make("Configuration token", "xoxe.xoxp-…", "", true, cx);
+        let app_token = make("App-level token", "xapp-…", "", true, cx);
+        let bot_token = make("Bot token", "xoxb-…", "", true, cx);
+        let name = make("Name", "Dot", &dot.name, false, cx);
+        let instructions = make(
+            "Instructions",
+            "Put in front of every task, for example: work in a branch and open a PR",
+            &dot.instructions,
+            false,
+            cx,
+        );
+        let plugins = make(
+            "Plugins",
+            "For example: GitHub, Figma",
+            &dot.plugins,
+            false,
+            cx,
+        );
+        let mut subscriptions = vec![
+            cx.subscribe(&config_token, |this, _, _: &input::Submitted, cx| {
+                this.create_slack_app(cx)
+            }),
+            cx.subscribe(&app_token, |this, _, _: &input::Submitted, cx| {
+                this.paste_token(Pasted::App, cx)
+            }),
+            cx.subscribe(&bot_token, |this, _, _: &input::Submitted, cx| {
+                this.paste_token(Pasted::Bot, cx)
+            }),
+        ];
+        for field in [&name, &instructions, &plugins] {
+            subscriptions.push(cx.subscribe(field, |this, _, _: &input::Changed, cx| {
+                this.save_texts_soon(cx)
+            }));
+        }
+        for field in [&name, &instructions] {
+            subscriptions.push(cx.subscribe(field, |this, _, _: &input::Submitted, cx| {
+                this.save_texts(cx)
+            }));
+        }
+        // Only here: what Dot wrote is kept when the owner says so at the list itself.
+        subscriptions.push(cx.subscribe(&plugins, |this, _, _: &input::Submitted, cx| {
+            this.keep_plugins(cx)
+        }));
+        Self {
+            config_token,
+            app_token,
+            bot_token,
+            name,
+            instructions,
+            plugins,
+            _subscriptions: subscriptions,
+        }
+    }
+}
+
+/// Takes what a token field holds and empties it.
+fn take(field: &Entity<Input>, cx: &mut Context<SettingsView>) -> Option<Secret> {
+    field.update(cx, |field, cx| {
+        let value = Secret::new(field.content.trim().to_owned());
+        field.set_text(String::new(), cx);
+        (!value.as_str().is_empty()).then_some(value)
+    })
+}
+
+impl SettingsView {
+    fn page_dot(&self) -> Option<Dot> {
+        let page = self.slack.page.as_ref()?;
+        let info = self.slack.info.as_ref()?.as_ref().ok()?;
+        info.dots.iter().find(|d| d.id == page.id).cloned()
+    }
+
+    fn slack_context(&self) -> Option<impl FnOnce() -> Result<Slack, String> + Send + 'static> {
+        let store = self.slack_store()?;
+        Some(move || Slack::for_store(&*crate::runtime::locked(&store)?))
+    }
+
+    pub(super) fn open_dot(&mut self, dot: &Dot, cx: &mut Context<Self>) {
+        self.slack.page = Some(DotPage {
+            id: dot.id.clone(),
+            checks: None,
+            checking: None,
+            people: None,
+            channels: None,
+            busy: None,
+            said: None,
+            work: None,
+            app: None,
+            stop: Arc::default(),
+            by_hand: false,
+            paste_bot: false,
+            asked: None,
+            plugins_unread: false,
+            removing: false,
+            fields: Fields::new(dot, cx),
+            typing: None,
+            refused: None,
+            new_profile: None,
+            created: None,
+        });
+        self.check_dot(cx);
+        cx.notify();
+    }
+
+    /// Checks every row, and reads the members and channels they choose from.
+    pub(super) fn check_dot(&mut self, cx: &mut Context<Self>) {
+        let (Some(context), Some(page)) = (self.slack_context(), self.slack.page.as_mut()) else {
+            return;
+        };
+        let id = page.id.clone();
+        let ops = self.profile_ops.clone();
+        let work = cx.background_executor().spawn(async move {
+            let ctx = context()?;
+            let dot = ctx.shared.snapshot().dot_by_id(&id).cloned();
+            let profiles = || match &ops {
+                Some(ops) => ops.ardia_profiles().map_err(|why| why.message()),
+                None => slack::browser_send::profiles(),
+            };
+            let checks = setup::check(&ctx, dot.as_ref(), &profiles);
+            let connected = checks.iter().any(|(s, f)| *s == Step::Allow && f.done());
+            let lists = connected.then(|| {
+                let owner = setup::known_owner(&ctx);
+                (setup::people(&ctx, &owner), setup::channels(&ctx))
+            });
+            Ok::<_, String>((id, checks, lists))
+        });
+        page.checking = Some(cx.spawn(async move |this, cx| {
+            let found = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if let (Ok((id, checks, lists)), Some(page)) = (found, this.slack.page.as_mut())
+                    && page.id == id
+                {
+                    page.checks = Some(checks.clone());
+                    page.checking = None;
+                    if let Some((people, channels)) = lists {
+                        page.people = Some(people.map_err(|e| slack::redact(&e)));
+                        page.channels = Some(channels.map_err(|e| slack::redact(&e)));
+                    }
+                    this.note_checks(id, checks);
+                }
+                this.refresh_slack_info(cx);
+            });
+        }));
+    }
+
+    /// Runs one step's work on a thread of its own (it waits for Slack, Ardia or the owner) and
+    /// shows what it answers. `then` runs when it worked.
+    fn step_work<T: Send + 'static>(
+        &mut self,
+        step: Step,
+        label: &'static str,
+        work: impl FnOnce(Slack) -> Result<T, String> + Send + 'static,
+        then: impl FnOnce(&mut Self, T, &mut Context<Self>) -> Option<String> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(context), Some(page)) = (self.slack_context(), self.slack.page.as_mut()) else {
+            return;
+        };
+        if page.busy.is_some() {
+            return;
+        }
+        page.busy = Some((step, label.into()));
+        page.said = None;
+        let id = page.id.clone();
+        let (done, result) = async_channel::bounded(1);
+        let started = std::thread::Builder::new()
+            .name("slack-setup".into())
+            .spawn(move || {
+                let _ = done.send_blocking(context().and_then(work));
+            });
+        if started.is_err() {
+            page.busy = None;
+            return;
+        }
+        page.work = Some(cx.spawn(async move |this, cx| {
+            let result = result.recv().await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(page) = this.slack.page.as_mut().filter(|p| p.id == id) else {
+                    return;
+                };
+                page.busy = None;
+                let said = match result {
+                    Ok(Ok(value)) => then(this, value, cx).map(Ok),
+                    Ok(Err(error)) => Some(Err(slack::redact(&error))),
+                    Err(_) => Some(Err("It stopped before it answered.".into())),
+                };
+                if let Some(page) = this.slack.page.as_mut() {
+                    page.said = said.map(|said| (step, said));
+                }
+                this.check_dot(cx);
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Saves fields of the open Dot. `invite`: its channel or user changed, so its members are
+    /// invited.
+    fn save_dot(&mut self, mut fields: Value, invite: bool, cx: &mut Context<Self>) {
+        let (Some(context), Some(page)) = (self.slack_context(), self.slack.page.as_ref()) else {
+            return;
+        };
+        let id = page.id.clone();
+        fields["dot"] = json!(id);
+        let ops = self.profile_ops.clone();
+        let work = cx.background_executor().spawn(async move {
+            let ctx = context()?;
+            let saved = match ops {
+                Some(ops) => config::configure_with(&ctx.shared, &fields, &|| {
+                    ops.ardia_profiles().map_err(|why| why.message())
+                }),
+                None => config::configure(&ctx.shared, &fields),
+            }?;
+            let note = saved["profileNote"].as_str().map(str::to_owned);
+            let dot = ctx.shared.snapshot().dot_by_id(&id).cloned();
+            let by_hand = match dot.filter(|d| invite && d.usable()) {
+                Some(dot) => setup::invite(&ctx, &dot)?,
+                None => None,
+            };
+            Ok::<_, String>(by_hand.or(note))
+        });
+        // Not kept in the page: a second change never cancels the first one's save.
+        cx.spawn(async move |this, cx| {
+            let saved = work.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(page) = this.slack.page.as_mut() else {
+                    return;
+                };
+                match saved {
+                    Ok(note) => {
+                        page.refused = None;
+                        if let Some(note) = note {
+                            page.said = Some((Step::Channel, Err(note)));
+                        }
+                    }
+                    Err(error) => page.refused = Some(slack::redact(&error)),
+                }
+                this.check_dot(cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn save_texts_soon(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = self.slack.page.as_mut() else {
+            return;
+        };
+        page.typing = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_AFTER).await;
+            let _ = this.update(cx, |this, cx| this.save_texts(cx));
+        }));
+    }
+
+    /// Saves the text fields that differ from what is saved. Plugins Dot itself wrote are left out
+    /// until the owner keeps them: nothing from Slack reaches a Mono's rules unread.
+    fn save_texts(&mut self, cx: &mut Context<Self>) {
+        let (Some(dot), Some(page)) = (self.page_dot(), self.slack.page.as_ref()) else {
+            return;
+        };
+        let text = |field: &Entity<Input>| field.read(cx).content.trim().to_owned();
+        let mut fields = json!({});
+        let name = text(&page.fields.name);
+        if !name.is_empty() && name != dot.name {
+            fields["name"] = json!(name);
+        }
+        let instructions = text(&page.fields.instructions);
+        if instructions != dot.instructions {
+            fields["instructions"] = json!(instructions);
+        }
+        let plugins = text(&page.fields.plugins);
+        if !page.plugins_unread && plugins != dot.plugins {
+            fields["plugins"] = json!(plugins);
+        }
+        if fields != json!({}) {
+            self.save_dot(fields, false, cx);
+        }
+    }
+
+    fn keep_plugins(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = self.slack.page.as_mut() {
+            page.plugins_unread = false;
+        }
+        self.save_texts(cx);
+    }
+
+    fn create_slack_app(&mut self, cx: &mut Context<Self>) {
+        let Some(field) = self
+            .slack
+            .page
+            .as_ref()
+            .map(|p| p.fields.config_token.clone())
+        else {
+            return;
+        };
+        let Some(token) = take(&field, cx) else {
+            return;
+        };
+        self.step_work(
+            Step::App,
+            "Creating the app…",
+            move |ctx| oauth::create_app(&ctx.vault, &ctx.shared, token, ctx.base.as_deref()),
+            |this, app, _| {
+                if let Some(page) = this.slack.page.as_mut() {
+                    page.app = Some(Arc::new(app));
+                }
+                Some("The app was created. Now allow it in your workspace.".into())
+            },
+            cx,
+        );
+    }
+
+    fn paste_token(&mut self, which: Pasted, cx: &mut Context<Self>) {
+        let Some(page) = self.slack.page.as_ref() else {
+            return;
+        };
+        let (field, step, entry, prefix) = match which {
+            Pasted::App => (&page.fields.app_token, Step::App, APP_TOKEN_ENTRY, "xapp-"),
+            Pasted::Bot => (
+                &page.fields.bot_token,
+                Step::Allow,
+                BOT_TOKEN_ENTRY,
+                "xoxb-",
+            ),
+        };
+        let app = page.app.clone().filter(|_| matches!(which, Pasted::Bot));
+        let Some(token) = take(&field.clone(), cx) else {
+            return;
+        };
+        self.step_work(
+            step,
+            "Saving…",
+            move |ctx| {
+                if let Some(app) = &app {
+                    app.save_app_token(&ctx.vault)?;
+                }
+                oauth::save_token(&ctx.vault, entry, prefix, token)?;
+                // Another app's bot is not known yet.
+                ctx.shared.update(|s| s.identity = None)
+            },
+            |_, (), _| Some("Saved in the Vault.".into()),
+            cx,
+        );
+    }
+
+    fn allow_slack_app(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = self.slack.page.as_mut().filter(|p| p.busy.is_none()) else {
+            return;
+        };
+        let Some(app) = page.app.clone() else {
+            return;
+        };
+        page.stop = Arc::default();
+        let stop = page.stop.clone();
+        let allow = match Allow::start(&app) {
+            Ok(allow) => allow,
+            Err(error) => {
+                page.said = Some((Step::Allow, Err(error)));
+                cx.notify();
+                return;
+            }
+        };
+        cx.open_url(&allow.url);
+        self.step_work(
+            Step::Allow,
+            "Waiting for you to click Allow in your browser…",
+            move |ctx| allow.finish(&app, &ctx.vault, &ctx.shared, &stop, ctx.base.as_deref()),
+            |this, (), _| {
+                // The client secret is not needed again.
+                if let Some(page) = this.slack.page.as_mut() {
+                    page.app = None;
+                }
+                None
+            },
+            cx,
+        );
+    }
+
+    fn check_sign_in(&mut self, cx: &mut Context<Self>) {
+        let Some(dot) = self.page_dot() else {
+            return;
+        };
+        self.step_work(
+            Step::Browser,
+            "Opening Slack in Ardia…",
+            move |ctx| setup::check_sign_in(&ctx, &dot.browser_profile),
+            |_, text, _| Some(text),
+            cx,
+        );
+    }
+
+    fn choose_dot(&mut self, user: String, cx: &mut Context<Self>) {
+        let (Some(dot), Some(page)) = (self.page_dot(), self.slack.page.as_mut()) else {
+            return;
+        };
+        let Some(Ok(people)) = &page.people else {
+            return;
+        };
+        let Some(member) = people.find(&user).cloned() else {
+            return;
+        };
+        if people.has_twin(&user) {
+            page.refused = Some(format!(
+                "Two bots are called @{} in your workspace, so a mention could reach the wrong one. Rename one of them in ChatGPT, then choose again.",
+                member.name
+            ));
+            cx.notify();
+            return;
+        }
+        let mut fields = json!({"dotUserId": user, "handle": member.name});
+        // Who clicked Allow is the owner, unless a user token says so already.
+        let state = self.slack.info.as_ref().and_then(|i| i.as_ref().ok());
+        if let Some(info) = state
+            && dot.owner_user_id.is_empty()
+            && !info.owner_known
+            && !info.installer.is_empty()
+        {
+            fields["ownerUserId"] = json!(info.installer);
+        }
+        self.save_dot(fields, true, cx);
+    }
+
+    fn make_dot_channel(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.slack.page.as_ref().map(|p| p.id.clone()) else {
+            return;
+        };
+        self.step_work(
+            Step::Channel,
+            "Creating the channel…",
+            move |ctx| {
+                let channel = setup::create_channel(&ctx)?;
+                config::configure(&ctx.shared, &json!({"dot": id, "dotChannel": channel}))?;
+                match ctx.shared.snapshot().dot_by_id(&id) {
+                    Some(dot) => setup::invite(&ctx, dot),
+                    None => Ok(None),
+                }
+            },
+            |_, by_hand, _| by_hand,
+            cx,
+        );
+    }
+
+    /// Asks the open Dot one question and shows each tick as it comes.
+    fn ask_dot(&mut self, question: &'static str, for_plugins: bool, cx: &mut Context<Self>) {
+        let Some(dot) = self.page_dot() else {
+            return;
+        };
+        let (ticks, seen) = async_channel::unbounded::<Asked>();
+        let id = dot.id.clone();
+        if let Some(page) = self.slack.page.as_mut().filter(|p| p.busy.is_none()) {
+            page.asked = Some(Asked::default());
+        } else {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            while let Ok(asked) = seen.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(page) = this.slack.page.as_mut().filter(|p| p.id == id) {
+                        page.asked = Some(asked);
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+        self.step_work(
+            Step::Test,
+            "Asking your Dot…",
+            move |ctx| {
+                setup::ask(&ctx, &dot, question, &|asked| {
+                    let _ = ticks.try_send(asked.clone());
+                })
+            },
+            move |this, asked, cx| {
+                let page = this.slack.page.as_mut()?;
+                let answer = asked.answer.clone();
+                page.asked = Some(asked);
+                let answer = answer?;
+                if !for_plugins {
+                    return None;
+                }
+                let short: String = answer
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(config::MAX_INSTRUCTIONS)
+                    .collect();
+                page.plugins_unread = true;
+                let field = page.fields.plugins.clone();
+                field.update(cx, |field, cx| field.set_text(short, cx));
+                Some("Your Dot answered. Read its list in Plugins, then keep it.".into())
+            },
+            cx,
+        );
+    }
+
+    fn remove_dot(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = self.slack.page.as_mut() else {
+            return;
+        };
+        if !page.removing {
+            page.removing = true;
+            cx.notify();
+            return;
+        }
+        let id = page.id.clone();
+        self.slack.page = None;
+        self.change_slack(move |s| s.remove_dot(&id), cx);
+    }
+
+    /// The Name field of the open "New Ardia profile" dialog (tests type into it).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn dot_new_profile_name(&self, cx: &gpui::App) -> Option<Entity<Input>> {
+        let (dialog, _) = self.slack.page.as_ref()?.new_profile.as_ref()?;
+        Some(dialog.read(cx).name_field())
+    }
+
+    /// The text fields of the open page: name, instructions, plugins (tests type into them).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn dot_text_fields(&self) -> Option<[Entity<Input>; 3]> {
+        let fields = &self.slack.page.as_ref()?.fields;
+        Some([
+            fields.name.clone(),
+            fields.instructions.clone(),
+            fields.plugins.clone(),
+        ])
+    }
+
+    /// Opens the shared dialog. A new profile is never selected for a Dot by itself.
+    fn open_dot_new_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(ops), true) = (self.profile_ops.clone(), self.slack.page.is_some()) else {
+            return;
+        };
+        let dialog = cx.new(|cx| NewProfileDialog::new(ops, window, cx));
+        let events = cx.subscribe(&dialog, |this, _, event: &NewProfileEvent, cx| {
+            if let Some(page) = this.slack.page.as_mut() {
+                match event {
+                    NewProfileEvent::Created(made) => {
+                        page.created = Some(made.name.clone());
+                        page.new_profile = None;
+                    }
+                    NewProfileEvent::Failed => (),
+                    NewProfileEvent::Closed => page.new_profile = None,
+                }
+            }
+            if !matches!(event, NewProfileEvent::Closed) {
+                this.refresh_dot_profiles(cx);
+            }
+            cx.notify();
+        });
+        if let Some(page) = self.slack.page.as_mut() {
+            page.created = None;
+            page.new_profile = Some((dialog, events));
+        }
+        cx.notify();
+    }
+
+    fn slack_button(
+        &self,
+        id: &'static str,
+        label: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+        click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let busy = self.slack.page.as_ref().is_some_and(|p| p.busy.is_some());
+        let label = label.into();
+        secondary_button(id, label.clone(), false, busy)
+            .debug_selector(move || id.into())
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !busy {
+                    click(this, cx)
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn slack_link(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        url: impl Fn() -> String + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.slack_button(id, label, cx, move |_, cx| cx.open_url(&url()))
+    }
+
+    /// One numbered row: its mark, title, what the check found, what the last click said, controls.
+    fn step_row(
+        &self,
+        number: usize,
+        step: Step,
+        title: &'static str,
+        controls: Vec<AnyElement>,
+    ) -> AnyElement {
+        let page = self.slack.page.as_ref();
+        let found = page
+            .and_then(|p| p.checks.as_ref())
+            .and_then(|checks| checks.iter().find(|(s, _)| *s == step))
+            .map(|(_, found)| found);
+        let (mark, color, line) = match found {
+            Some(Found::Done(text)) => ("✓", green(), text.clone()),
+            Some(Found::Wrong(text)) => ("!", amber(), text.clone()),
+            Some(Found::Waiting(text)) => ("·", content(0.4), text.clone()),
+            None if step == Step::Test => ("·", content(0.4), String::new()),
+            None => ("·", content(0.4), "Checking…".to_owned()),
+        };
+        let busy = page
+            .and_then(|p| p.busy.as_ref())
+            .filter(|(s, _)| *s == step)
+            .map(|(_, label)| slack_text(label.clone(), true));
+        let said = page
+            .and_then(|p| p.said.as_ref())
+            .filter(|(s, _)| *s == step)
+            .map(|(_, said)| match said {
+                Ok(text) => slack_text(text.clone(), true),
+                Err(text) => div()
+                    .text_size(px(12.))
+                    .text_color(amber())
+                    .child(text.clone())
+                    .into_any_element(),
+            });
+        div()
+            .id(("slack-step", number))
+            .debug_selector(move || format!("slack-step-{number}"))
+            .flex()
+            .gap_3()
+            .py_2()
+            .child(
+                div()
+                    .w(px(16.))
+                    .flex_shrink_0()
+                    .text_size(px(13.))
+                    .text_color(color)
+                    .child(mark),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(content(0.9))
+                            .child(format!("{number}. {title}")),
+                    )
+                    .when(!line.is_empty(), |d| d.child(slack_text(line, false)))
+                    .when(!controls.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .children(controls),
+                        )
+                    })
+                    .children(busy)
+                    .children(said),
+            )
+            .into_any_element()
+    }
+
+    fn done(&self, step: Step) -> bool {
+        self.slack
+            .page
+            .as_ref()
+            .and_then(|p| p.checks.as_ref())
+            .is_some_and(|checks| checks.iter().any(|(s, f)| *s == step && f.done()))
+    }
+
+    fn browser_row(&mut self, dot: &Dot, cx: &mut Context<Self>) -> AnyElement {
+        let current = dot.browser_profile.clone();
+        let listed = match &self.slack.profiles {
+            Some(Ok(list)) => list.as_slice(),
+            _ => &[],
+        };
+        let chosen = (!current.is_empty())
+            .then(|| pick_profile(&current, listed).ok())
+            .flatten();
+        let mut options: Vec<(String, SharedString, Option<AnyElement>)> =
+            vec![(String::new(), "Only profile".into(), None)];
+        for profile in listed {
+            // The row of the saved profile keeps the saved text, a name or an id.
+            let value = if chosen.as_ref() == Some(&profile.id) {
+                current.clone()
+            } else {
+                profile.id.clone()
+            };
+            let name = if profile.name.is_empty() {
+                &profile.id
+            } else {
+                &profile.name
+            };
+            options.push((value, name.clone().into(), None));
+        }
+        // A saved value Ardia did not list stays as a choice.
+        if !current.is_empty() && chosen.is_none() {
+            let label = if matches!(self.slack.profiles, Some(Ok(_))) {
+                format!("{current} (not listed)")
+            } else {
+                current.clone()
+            };
+            options.push((current.clone(), label.into(), None));
+        }
+        let ready = self.profile_ops.is_some() && matches!(self.slack.profiles, Some(Ok(_)));
+        let reason = self.slack.profiles.as_ref().and_then(unavailable);
+        let select = self.select(
+            "slack-dot-profile",
+            "Ardia profile",
+            &current,
+            options,
+            Some(208.),
+            cx,
+            |this, value, cx| this.save_dot(json!({"browserProfile": value}), false, cx),
+        );
+        let button = new_profile_button("slack-dot-new-profile", ready).when(ready, |d| {
+            d.on_click(cx.listener(|this, _, window, cx| this.open_dot_new_profile(window, cx)))
+        });
+        let mut controls = vec![
+            select,
+            button.into_any_element(),
+            self.slack_button("slack-sign-in", "Check sign-in", cx, Self::check_sign_in),
+        ];
+        controls.extend(reason.map(|why| slack_text(why, false)));
+        let created = self.slack.page.as_ref().and_then(|p| p.created.as_ref());
+        controls.extend(created.map(|name| {
+            let mut text = format!("{name} was created in Ardia. Open Ardia to sign in.");
+            if current.is_empty() {
+                text.push_str(" \"Only profile\" stops working with two profiles: choose one.");
+            }
+            slack_text(text, true)
+        }));
+        self.step_row(1, Step::Browser, "Slack in Ardia", controls)
+    }
+
+    fn app_row(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let (by_hand, config_token, app_token) = match self.slack.page.as_ref() {
+            Some(p) => (
+                p.by_hand,
+                p.fields.config_token.clone(),
+                p.fields.app_token.clone(),
+            ),
+            None => return div().into_any_element(),
+        };
+        let toggle = |this: &mut Self, cx: &mut Context<Self>| {
+            if let Some(page) = this.slack.page.as_mut() {
+                page.by_hand = !page.by_hand;
+            }
+            cx.notify();
+        };
+        let mut controls = Vec::new();
+        if by_hand {
+            controls.push(slack_text("Create the app with the filled-in manifest. Under Basic Information > App-Level Tokens make a token with connections:write and paste it here.", false));
+            controls.push(self.slack_link(
+                "slack-manifest",
+                "Open the filled-in form",
+                oauth::by_hand_url,
+                cx,
+            ));
+            controls.push(
+                field_box("slack-app-token", &app_token)
+                    .w(px(260.))
+                    .into_any_element(),
+            );
+            controls.push(
+                self.slack_button("slack-app-token-save", "Save", cx, |this, cx| {
+                    this.paste_token(Pasted::App, cx)
+                }),
+            );
+            controls.push(self.slack_button("slack-by-hand", "Back", cx, toggle));
+        } else if self.done(Step::App) {
+            controls.push(self.slack_button("slack-by-hand", "Use another app…", cx, toggle));
+        } else {
+            controls.push(slack_text("Under \"Your App Configuration Tokens\" choose Generate Token, copy the Access Token and paste it. It is used once and not saved.", false));
+            controls.push(self.slack_link(
+                "slack-config-page",
+                "Open Slack's page",
+                || oauth::APPS_PAGE.to_owned(),
+                cx,
+            ));
+            controls.push(
+                field_box("slack-config-token", &config_token)
+                    .w(px(260.))
+                    .into_any_element(),
+            );
+            controls.push(self.slack_button(
+                "slack-create-app",
+                "Create the app",
+                cx,
+                Self::create_slack_app,
+            ));
+            controls.push(self.slack_button("slack-by-hand", "Create it by hand", cx, toggle));
+        }
+        self.step_row(2, Step::App, "Slack app", controls)
+    }
+
+    fn allow_row(&mut self, app_id: String, cx: &mut Context<Self>) -> AnyElement {
+        let Some(page) = self.slack.page.as_ref() else {
+            return div().into_any_element();
+        };
+        let (made, field) = (page.app.is_some(), page.fields.bot_token.clone());
+        let waiting = matches!(page.busy, Some((Step::Allow, _))) && made;
+        let paste = page.paste_bot || (!made && !self.done(Step::Allow));
+        let mut controls = Vec::new();
+        if waiting {
+            controls.push(
+                secondary_button("slack-allow-stop", "Stop", false, false)
+                    .child("Stop")
+                    .on_click(cx.listener(|this, _, _, _| {
+                        if let Some(page) = &this.slack.page {
+                            page.stop.store(true, Ordering::SeqCst);
+                        }
+                    }))
+                    .into_any_element(),
+            );
+        } else if made {
+            controls.push(self.slack_button(
+                "slack-allow",
+                "Allow in Slack",
+                cx,
+                Self::allow_slack_app,
+            ));
+        }
+        if paste {
+            controls.push(slack_text(
+                "Install the app in your workspace and paste its Bot User OAuth Token.",
+                false,
+            ));
+            controls.push(self.slack_link(
+                "slack-install-page",
+                "Open the install page",
+                move || oauth::install_page(&app_id),
+                cx,
+            ));
+            controls.push(
+                field_box("slack-bot-token", &field)
+                    .w(px(260.))
+                    .into_any_element(),
+            );
+            controls.push(
+                self.slack_button("slack-bot-token-save", "Save", cx, |this, cx| {
+                    this.paste_token(Pasted::Bot, cx)
+                }),
+            );
+        } else {
+            controls.push(self.slack_button(
+                "slack-paste-bot",
+                "Paste a token instead",
+                cx,
+                |this, cx| {
+                    if let Some(page) = this.slack.page.as_mut() {
+                        page.paste_bot = true;
+                    }
+                    cx.notify();
+                },
+            ));
+        }
+        self.step_row(3, Step::Allow, "Allow it in your workspace", controls)
+    }
+
+    fn dot_row(&mut self, dot: &Dot, owner_known: bool, cx: &mut Context<Self>) -> AnyElement {
+        let people = match self.slack.page.as_ref().and_then(|p| p.people.clone()) {
+            Some(Ok(people)) => people,
+            Some(Err(error)) => {
+                let controls = vec![slack_text(error, true)];
+                return self.step_row(4, Step::Dot, "Your Dot", controls);
+            }
+            None => return self.step_row(4, Step::Dot, "Your Dot", Vec::new()),
+        };
+        let choices = |members: &[setup::Member], current: &str| {
+            let mut out: Vec<(String, SharedString, Option<AnyElement>)> = members
+                .iter()
+                .map(|m| {
+                    let twice = members.iter().filter(|o| o.name == m.name).count() > 1;
+                    let label = if twice || m.username != m.name {
+                        format!("{} (@{})", m.name, m.username)
+                    } else {
+                        format!("@{}", m.name)
+                    };
+                    (m.id.clone(), label.into(), None)
+                })
+                .collect();
+            if current.is_empty() {
+                out.insert(0, (String::new(), "Choose…".into(), None));
+            } else if !members.iter().any(|m| m.id == current) {
+                out.push((
+                    current.to_owned(),
+                    format!("{current} (not found)").into(),
+                    None,
+                ));
+            }
+            out
+        };
+        let mut controls = Vec::new();
+        let likely = people
+            .likely
+            .as_ref()
+            .filter(|_| dot.user_id.is_empty())
+            .and_then(|id| people.find(id));
+        if let Some(member) = likely {
+            let id = member.id.clone();
+            let label = format!("Use @{}", member.name);
+            controls.push(
+                self.slack_button("slack-likely-dot", label, cx, move |this, cx| {
+                    this.choose_dot(id.clone(), cx)
+                }),
+            );
+        }
+        controls.push(self.select(
+            "slack-dot-user",
+            "Your Dot",
+            &dot.user_id,
+            choices(&people.bots, &dot.user_id),
+            Some(240.),
+            cx,
+            |this, user, cx| {
+                if !user.is_empty() {
+                    this.choose_dot(user, cx)
+                }
+            },
+        ));
+        if !owner_known || !dot.owner_user_id.is_empty() {
+            controls.push(slack_text("Its owner, you:", false));
+            controls.push(self.select(
+                "slack-dot-owner",
+                "You in Slack",
+                &dot.owner_user_id,
+                choices(&people.humans, &dot.owner_user_id),
+                Some(208.),
+                cx,
+                |this, user, cx| {
+                    if !user.is_empty() {
+                        this.save_dot(json!({"ownerUserId": user}), true, cx)
+                    }
+                },
+            ));
+        }
+        if !dot.user_id.is_empty() {
+            controls.push(slack_text(
+                "Choosing another Dot replaces this one: the channel and texts stay, its threads are no longer watched.",
+                false,
+            ));
+        }
+        self.step_row(4, Step::Dot, "Your Dot", controls)
+    }
+
+    fn channel_row(&mut self, dot: &Dot, cx: &mut Context<Self>) -> AnyElement {
+        let mut controls = Vec::new();
+        if dot.channel.is_empty() && self.done(Step::Dot) {
+            let label = format!("Create #{} (private)", setup::CHANNEL_NAME);
+            controls.push(self.slack_button(
+                "slack-create-channel",
+                label,
+                cx,
+                Self::make_dot_channel,
+            ));
+        }
+        let channels = match self.slack.page.as_ref().and_then(|p| p.channels.clone()) {
+            Some(Ok(channels)) => channels,
+            Some(Err(error)) => {
+                controls.push(slack_text(error, true));
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
+        if !channels.is_empty() || !dot.channel.is_empty() {
+            let full = channels.len() >= MAX_CHANNELS;
+            let known = channels.iter().any(|(id, _)| *id == dot.channel);
+            let mut options: Vec<(String, SharedString, Option<AnyElement>)> = channels
+                .into_iter()
+                .map(|(id, name)| (id, format!("#{name}").into(), None))
+                .collect();
+            if dot.channel.is_empty() {
+                options.insert(0, (String::new(), "Choose…".into(), None));
+            } else if !known {
+                options.push((dot.channel.clone(), dot.channel.clone().into(), None));
+            }
+            controls.push(self.select(
+                "slack-dot-channel",
+                "Channel",
+                &dot.channel,
+                options,
+                Some(240.),
+                cx,
+                |this, channel, cx| {
+                    if !channel.is_empty() {
+                        this.save_dot(json!({"dotChannel": channel}), true, cx)
+                    }
+                },
+            ));
+            if full {
+                controls.push(slack_text("Only the first channels are listed.", false));
+            }
+        }
+        if !dot.channel.is_empty() && self.done(Step::Dot) && !self.done(Step::Channel) {
+            let dot = dot.clone();
+            controls.push(
+                self.slack_button("slack-invite", "Invite them", cx, move |this, cx| {
+                    let dot = dot.clone();
+                    this.step_work(
+                        Step::Channel,
+                        "Inviting…",
+                        move |ctx| setup::invite(&ctx, &dot),
+                        |_, by_hand, _| by_hand,
+                        cx,
+                    )
+                }),
+            );
+        }
+        self.step_row(5, Step::Channel, "Channel", controls)
+    }
+
+    fn test_row(&mut self, dot: &Dot, cx: &mut Context<Self>) -> AnyElement {
+        let mut controls = Vec::new();
+        if dot.usable() {
+            controls.push(self.slack_button(
+                "slack-test-dot",
+                "Send a test message",
+                cx,
+                |this, cx| this.ask_dot(setup::TEST_QUESTION, false, cx),
+            ));
+            controls.push(slack_text("The message is typed as you, in this Dot's channel only. Slack's rules do not clearly allow typing for you by a program.", false));
+        }
+        if let Some(asked) = self.slack.page.as_ref().and_then(|p| p.asked.as_ref()) {
+            let mut list = div().w_full().flex().flex_col().gap_1();
+            for tick in Tick::ALL {
+                let result = asked.ticks.iter().find(|(t, _)| *t == tick).map(|(_, r)| r);
+                let (mark, color, text) = match result {
+                    Some(Ok(())) => ("✓", green(), tick.label().to_owned()),
+                    Some(Err(why)) => ("!", amber(), format!("{}: {why}", tick.label())),
+                    None => ("·", content(0.4), tick.label().to_owned()),
+                };
+                list = list.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .text_size(px(12.))
+                        .child(div().w(px(12.)).text_color(color).child(mark))
+                        .child(div().flex_1().text_color(content(0.7)).child(text)),
+                );
+            }
+            controls.push(list.into_any_element());
+        }
+        self.step_row(6, Step::Test, "Test", controls)
+    }
+
+    /// The open Dot: the six steps, then what the owner may change any time.
+    pub(super) fn dot_page(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let dot = self.page_dot()?;
+        let info = self.slack.info.as_ref()?.as_ref().ok()?;
+        let (app_id, owner_known) = (info.app_id.clone(), info.owner_known);
+        let page = self.slack.page.as_ref()?;
+        let [name, instructions, plugins] = [
+            page.fields.name.clone(),
+            page.fields.instructions.clone(),
+            page.fields.plugins.clone(),
+        ];
+        let (unread, removing) = (page.plugins_unread, page.removing);
+        let refused = page.refused.clone();
+        let dialog = page.new_profile.as_ref().map(|(dialog, _)| dialog.clone());
+        let steps = [
+            self.browser_row(&dot, cx),
+            self.app_row(cx),
+            self.allow_row(app_id, cx),
+            self.dot_row(&dot, owner_known, cx),
+            self.channel_row(&dot, cx),
+            self.test_row(&dot, cx),
+        ];
+        let routes = RouteChoice::ALL
+            .map(|r| (r.key().to_owned(), r.label().into(), None))
+            .into();
+        let route = self.select(
+            "slack-dot-route",
+            "How messages are sent",
+            dot.route.key(),
+            routes,
+            Some(208.),
+            cx,
+            |this, route, cx| this.save_dot(json!({"route": route}), false, cx),
+        );
+        let mut ask = Vec::new();
+        if unread {
+            ask.push(slack_text(
+                "Written by your Dot. Read it first: it becomes part of your Monos' rules.",
+                true,
+            ));
+            ask.push(self.slack_button(
+                "slack-keep-plugins",
+                "Keep this list",
+                cx,
+                Self::keep_plugins,
+            ));
+        } else if dot.usable() {
+            ask.push(
+                self.slack_button("slack-ask-plugins", "Ask Dot", cx, |this, cx| {
+                    this.ask_dot(setup::PLUGINS_QUESTION, true, cx)
+                }),
+            );
+        }
+        let remove = if removing {
+            "Really remove it and its threads?"
+        } else {
+            "Remove this Dot"
+        };
+        Some(
+            div()
+                .id("slack-dot-page")
+                .debug_selector(|| "slack-dot-page".into())
+                .flex()
+                .flex_col()
+                .gap_1()
+                .py_2()
+                .pl_3()
+                .children(steps)
+                .children(refused.map(|why| {
+                    crate::cloud_dialog_ui::alert("slack-dot-refused", why)
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .pt_2()
+                        .child(labelled("Name").child(field_box("slack-dot-name", &name)))
+                        .child(
+                            labelled("Instructions for every task")
+                                .child(field_box("slack-dot-instructions", &instructions)),
+                        )
+                        .child(
+                            labelled("Plugins it has")
+                                .child(field_box("slack-dot-plugins", &plugins))
+                                .children(ask),
+                        )
+                        .child(
+                            labelled("How messages are sent")
+                                .child(route)
+                                .child(slack_text("Automatic types in your browser, and lets the bot post it only when nothing could be typed.", false)),
+                        )
+                        .child(div().flex().child(self.slack_button(
+                            "slack-remove-dot",
+                            remove,
+                            cx,
+                            Self::remove_dot,
+                        ))),
+                )
+                .children(dialog)
+                .into_any_element(),
+        )
+    }
+}
+
+fn green() -> gpui::Hsla {
+    gpui::rgb(0x4ade80).into()
+}
+
+fn amber() -> gpui::Hsla {
+    gpui::rgb(0xfbbf24).into()
+}

@@ -14,7 +14,7 @@ use monocode_core::mono::browser::ardia::{ArdiaProfile, Owner, Readiness, Report
 use monocode_core::mono::browser::sites::rules::{self, HealthState, ToolStatus, YtDlp};
 use monocode_core::mono::browser::sites::{Registry, SiteRules};
 use monocode_core::mono::browser::{self, BrowserLevel, MonoBrowser, MonoBrowserStore};
-use monocode_core::slack::watch;
+use monocode_core::slack::{dots::Dot, watch};
 use std::sync::{Arc, Mutex as StdMutex};
 
 /// Scrolls the Browser page until `selector` is well inside it, then clicks it: the cards below
@@ -25,7 +25,11 @@ pub(super) fn tap(visual: &mut VisualTestContext, selector: &'static str) {
 }
 
 /// [`tap`] on a page other than the Browser one.
-fn tap_in(visual: &mut VisualTestContext, selector: &'static str, page_selector: &'static str) {
+pub(super) fn tap_in(
+    visual: &mut VisualTestContext,
+    selector: &'static str,
+    page_selector: &'static str,
+) {
     use gpui::{ScrollDelta, ScrollWheelEvent, point, px};
     for _ in 0..60 {
         visual.refresh().unwrap();
@@ -1713,8 +1717,11 @@ fn set_dot(s: &Setup, profile: &str) {
     watch::Shared::for_store(&locked(&s.store).unwrap())
         .unwrap()
         .update(|state| {
-            state.dot.user_id = "U0123ABCD".into();
-            state.dot.browser_profile = profile.into();
+            state.dots = vec![Dot {
+                user_id: "U0123ABCD".into(),
+                browser_profile: profile.into(),
+                ..Dot::named("Dot")
+            }];
         })
         .unwrap();
 }
@@ -1753,8 +1760,9 @@ impl Global {
         watch::Shared::for_store(&locked(&self.s.store).unwrap())
             .unwrap()
             .snapshot()
-            .dot
+            .dots[0]
             .browser_profile
+            .clone()
     }
     fn type_name(&mut self, field: gpui::Entity<crate::input::Input>, text: &str) {
         field.update(&mut self.visual, |f, cx| f.set_text(text.to_owned(), cx));
@@ -1818,36 +1826,34 @@ fn a_profile_made_on_the_ardia_profiles_page_is_listed(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn saving_the_dot_contact_keeps_a_profile_that_is_not_listed(cx: &mut TestAppContext) {
+fn opening_a_dots_setup_keeps_a_profile_that_is_not_listed(cx: &mut TestAppContext) {
     for closed in [false, true] {
         let mut page = open_used(cx, Section::Integrations, "Old one", closed);
+        page.tap("slack-open-0");
         page.scroll_to("settings-select-slack-dot-profile");
         assert!(page.on("settings-select-slack-dot-profile"));
         assert_eq!(page.dot_profile(), "Old one", "opening changes nothing");
-        page.tap("slack-dot-save");
-        assert_eq!(page.dot_profile(), "Old one");
     }
 }
 
 #[gpui::test]
-fn the_dot_picker_saves_the_choice_and_empty_means_the_only_profile(cx: &mut TestAppContext) {
+fn the_dot_picker_saves_at_once_and_empty_means_the_only_profile(cx: &mut TestAppContext) {
     // Saved by name: the picker shows it as the listed "Work".
     let mut page = open_used(cx, Section::Integrations, "Work", false);
+    page.tap("slack-open-0");
     page.tap("settings-select-slack-dot-profile");
     // Only profile, Personal, Work.
     page.tap("settings-option-slack-dot-profile-1");
-    assert_eq!(page.dot_profile(), "Work", "not before Save");
-    page.tap("slack-dot-save");
     assert_eq!(page.dot_profile(), "default");
     page.tap("settings-select-slack-dot-profile");
     page.tap("settings-option-slack-dot-profile-0");
-    page.tap("slack-dot-save");
     assert_eq!(page.dot_profile(), "");
 }
 
 #[gpui::test]
-fn a_profile_made_from_the_dot_contact_is_not_selected(cx: &mut TestAppContext) {
+fn a_profile_made_from_a_dots_setup_is_not_selected(cx: &mut TestAppContext) {
     let mut page = open_used(cx, Section::Integrations, "Work", false);
+    page.tap("slack-open-0");
     page.tap("slack-dot-new-profile");
     let field = page
         .window
@@ -1861,6 +1867,111 @@ fn a_profile_made_from_the_dot_contact_is_not_selected(cx: &mut TestAppContext) 
     assert_eq!(*page.ops.creates.lock().unwrap(), ["Second account"]);
     assert!(!page.on("ardia-new-profile-dialog"));
     assert_eq!(page.dot_profile(), "Work");
+}
+
+impl Global {
+    fn slack(&self) -> watch::State {
+        watch::Shared::for_store(&locked(&self.s.store).unwrap())
+            .unwrap()
+            .snapshot()
+    }
+}
+
+#[gpui::test]
+fn a_dots_texts_save_themselves_and_every_step_shows(cx: &mut TestAppContext) {
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    page.tap("slack-open-0");
+    for step in 1..=6 {
+        page.scroll_to(match step {
+            1 => "slack-step-1",
+            2 => "slack-step-2",
+            3 => "slack-step-3",
+            4 => "slack-step-4",
+            5 => "slack-step-5",
+            _ => "slack-step-6",
+        });
+    }
+    let [name, instructions, plugins] = page
+        .window
+        .update(&mut page.visual, |view, _, _| view.dot_text_fields())
+        .unwrap()
+        .expect("the setup is open");
+    page.type_name(name, "Coder");
+    page.type_name(instructions, "Open a PR");
+    page.type_name(plugins, "GitHub");
+    assert_eq!(page.slack().dots[0].name, "Dot", "not while typing");
+    page.visual
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    page.visual.run_until_parked();
+    let dot = page.slack().dots[0].clone();
+    assert_eq!(
+        (
+            dot.name.as_str(),
+            dot.instructions.as_str(),
+            dot.plugins.as_str()
+        ),
+        ("Coder", "Open a PR", "GitHub")
+    );
+}
+
+#[gpui::test]
+fn dots_are_added_made_default_turned_off_and_removed(cx: &mut TestAppContext) {
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    page.tap("slack-add-dot");
+    assert_eq!(page.slack().dots.len(), 2);
+    assert!(page.on("slack-dot-page"), "the new one opens");
+    page.tap("slack-default-1");
+    let state = page.slack();
+    assert_eq!(state.default_dot, state.dots[1].id);
+    page.tap("slack-enabled-0");
+    assert!(!page.slack().dots[0].enabled);
+    page.tap("slack-remove-dot");
+    assert_eq!(page.slack().dots.len(), 2, "asks once more");
+    page.tap("slack-remove-dot");
+    assert_eq!(page.slack().dots.len(), 1);
+    assert!(!page.on("slack-dot-page"));
+}
+
+#[gpui::test]
+fn watched_threads_are_removed_from_the_list(cx: &mut TestAppContext) {
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    let shared = watch::Shared::for_store(&locked(&page.s.store).unwrap()).unwrap();
+    shared
+        .update(|state| {
+            let dot = state.dots[0].id.clone();
+            for (thread, dot) in [
+                ("1.0", None),
+                ("2.0", Some(dot.clone())),
+                ("3.0", Some(dot)),
+            ] {
+                state.watch(watch::Watch {
+                    channel: "C1".into(),
+                    thread_ts: thread.into(),
+                    owner: watch::Owner::Session(1),
+                    dm_user: None,
+                    created_at: 0,
+                    slow_until: None,
+                    dot,
+                    asked: None,
+                });
+            }
+        })
+        .unwrap();
+    // Read when the page is opened or something changes.
+    page.tap("slack-enabled-0");
+    page.tap("slack-enabled-0");
+    // The newest is first.
+    page.tap("slack-forget-0");
+    let left: Vec<String> = page
+        .slack()
+        .watches
+        .into_iter()
+        .map(|w| w.thread_ts)
+        .collect();
+    assert_eq!(left, ["1.0", "2.0"]);
+    page.tap("slack-forget-dot-0");
+    assert_eq!(page.slack().watches.len(), 1);
 }
 
 /// A Mono with the browser on and "Personal" as its only profile, and an app call of its chat.

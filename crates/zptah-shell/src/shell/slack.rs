@@ -4,7 +4,7 @@
 //! so a busy session or a restart only delays it.
 use super::*;
 use monocode_core::slack::{
-    socket,
+    actions, socket,
     watch::{self, Owner, Shared},
 };
 use std::time::Duration;
@@ -53,11 +53,35 @@ impl Shell {
             }
         })
         .detach();
+        let store = self.store.clone();
+        let late = shared.clone();
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(RETRY_EVERY).await;
+                let now = (monocode_core::time::now_ms() / 1000) as i64;
+                // A Dot that should have answered: Slack is asked, off this thread, whether it did.
+                if late.read(|s| !s.overdue(now).is_empty()).unwrap_or(false) {
+                    let store = store.clone();
+                    let (done, checked) = async_channel::bounded::<()>(1);
+                    let _ = std::thread::Builder::new()
+                        .name("slack-silence".into())
+                        .spawn(move || {
+                            let ctx = locked(&store)
+                                .and_then(|store| actions::Context::for_store(&store));
+                            if let Ok(ctx) = ctx {
+                                actions::check_silence(&ctx);
+                            }
+                            drop(done);
+                        });
+                    let _ = checked.recv().await;
+                }
                 if this
-                    .update(cx, |this, cx| this.deliver_slack(None, cx))
+                    .update(cx, |this, cx| {
+                        this.deliver_slack(None, cx);
+                        if let Some(monos) = this.monos.clone() {
+                            monos.update(cx, |monos, cx| monos.refresh_dot_rules(cx));
+                        }
+                    })
                     .is_err()
                 {
                     break;
@@ -85,10 +109,11 @@ impl Shell {
                 .into_iter()
                 .filter(|m| !watch::is_waited_on(&owner, m))
                 .collect();
-            if messages.is_empty() {
+            let notices = state.notices_for(&owner);
+            if messages.is_empty() && notices.is_empty() {
                 continue;
             }
-            let text = watch::turn_text(&messages);
+            let text = watch::whole_turn(&messages, &notices);
             let keys: Vec<String> = messages.iter().map(|m| m.key()).collect();
             let outcome = match &owner {
                 Owner::Session(id) => self.slack_to_session(*id, text, cx),
@@ -101,16 +126,25 @@ impl Shell {
             };
             if outcome.is_ok() {
                 // Dot says it lacks a permission or connector: the owner is the one who can grant it.
-                for ask in watch::permission_asks(&messages, &state.dot.user_id) {
+                for (dot, ask) in watch::permission_asks(&state, &messages) {
                     let body: String = ask.text.chars().take(300).collect();
                     self.deliver_plain_notice(
-                        &format!("Slack: Dot needs a permission ({})", owner.label()),
+                        &format!("Slack: {dot} needs a permission ({})", owner.label()),
                         &body,
+                    );
+                }
+                for notice in &notices {
+                    self.deliver_plain_notice(
+                        &format!("Slack: no answer from {}", notice.dot),
+                        &format!("{} {}.", notice.dot, monocode_core::slack::dots::SILENT),
                     );
                 }
             }
             let saved = match outcome {
-                Ok(()) => shared.update(|s| s.delivered(&owner, &keys)),
+                Ok(()) => shared.update(|s| {
+                    s.delivered(&owner, &keys);
+                    s.notices.retain(|n| !notices.contains(n));
+                }),
                 Err(Refusal::Gone) => shared.update(|s| {
                     s.forget(&owner);
                 }),

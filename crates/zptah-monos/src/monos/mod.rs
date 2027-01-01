@@ -89,6 +89,7 @@ use monocode_core::{
         habits::{self, Habit},
     },
     provider::Kind,
+    slack,
     store::Session,
 };
 use panels::{OpenPicker, OverviewTab, Route, SettingsSection};
@@ -213,6 +214,9 @@ pub struct Monos {
     chief_sync_pending: bool,
     /// Whether the open Monos' chats were last configured with the Chief's rules.
     chief_rules_applied: bool,
+    /// The Dot section each open chat was configured with.
+    dot_rules_applied: HashMap<String, Option<String>>,
+    slack: std::cell::OnceCell<slack::watch::Shared>,
     /// What the last click on a card was refused with, by proposal id.
     pub chief_card_errors: HashMap<String, String>,
     /// The inline editors of cards being edited, by proposal id.
@@ -274,6 +278,7 @@ pub struct Monos {
     subsession_effort_anchor: AnchorSlot,
     subsession_account_anchor: AnchorSlot,
     mono_account_anchor: AnchorSlot,
+    dot_anchor: AnchorSlot,
     projects_anchor: AnchorSlot,
     access_anchor: AnchorSlot,
     pub menu: Option<(String, Entity<Menu>, Vec<Subscription>)>,
@@ -806,6 +811,8 @@ impl Monos {
             chief_notice: None,
             chief_sync_pending: false,
             chief_rules_applied: false,
+            dot_rules_applied: HashMap::new(),
+            slack: std::cell::OnceCell::new(),
             chief_card_errors: HashMap::new(),
             chief_editors: HashMap::new(),
             chief_notified: HashSet::new(),
@@ -854,6 +861,7 @@ impl Monos {
             subsession_effort_anchor: AnchorSlot::default(),
             subsession_account_anchor: AnchorSlot::default(),
             mono_account_anchor: AnchorSlot::default(),
+            dot_anchor: AnchorSlot::default(),
             projects_anchor: AnchorSlot::default(),
             access_anchor: AnchorSlot::default(),
             menu: None,
@@ -1497,7 +1505,7 @@ impl Monos {
                 mono.session_id = Some(summary.id);
                 mono.outbox.retain(|q| !delivered.contains(&q.id));
                 let mut mono = mono.clone();
-                mono.chief_rules = this.chief_enabled();
+                this.dress(&mut mono);
                 let view = cx.new(|cx| Conversation::new(summary, this.store.clone(), cx));
                 let root = this.root.clone();
                 let env = this
@@ -1678,6 +1686,48 @@ impl Monos {
         self.save(cx);
         self.configure_chat(source, cx);
     }
+    /// Adds to the copy a chat is configured with what its rules need and no Mono saves.
+    fn dress(&self, mono: &mut Mono) {
+        mono.chief_rules = self.chief_enabled();
+        mono.dot_rules = self
+            .with_slack(|state| slack::dot_guide::rules(state, mono.dot.as_deref()))
+            .flatten();
+    }
+    /// Looks at the saved Slack state. The store is asked for its place only once.
+    fn with_slack<T>(&self, look: impl FnOnce(&slack::watch::State) -> T) -> Option<T> {
+        if self.slack.get().is_none() {
+            let store = locked(&self.store).ok()?;
+            let shared = slack::watch::Shared::for_store(&store).ok()?;
+            let _ = self.slack.set(shared);
+        }
+        self.slack.get()?.read(look).ok()
+    }
+    /// The default Dot's name and every Dot's (id, name). `None` while there is none.
+    fn dot_choices(&self) -> Option<(String, Vec<(String, String)>)> {
+        self.with_slack(|state| {
+            let default = state.default_dot()?.name.clone();
+            let all = state.dots.iter().map(|d| (d.id.clone(), d.name.clone()));
+            Some((default, all.collect()))
+        })
+        .flatten()
+    }
+    /// The owner changed a Dot in Settings: open chats whose rules name it follow. Cheap when
+    /// nothing changed, so the app asks now and then.
+    pub fn refresh_dot_rules(&mut self, cx: &mut Context<Self>) {
+        let open: Vec<String> = self.chats.keys().cloned().collect();
+        for id in open {
+            let Some(dot) = self.roster.get(&id).map(|mono| mono.dot.clone()) else {
+                continue;
+            };
+            let Some(now) = self.with_slack(|s| slack::dot_guide::rules(s, dot.as_deref())) else {
+                return;
+            };
+            if self.dot_rules_applied.get(&id) != Some(&now) {
+                self.dot_rules_applied.insert(id.clone(), now);
+                self.configure_chat_with(&id, false, cx);
+            }
+        }
+    }
     pub fn configure_chat(&mut self, id: &str, cx: &mut Context<Self>) {
         self.configure_chat_with(id, true, cx);
     }
@@ -1695,7 +1745,7 @@ impl Monos {
         if let (Some(mut mono), Some(view)) =
             (self.roster.get(id).cloned(), self.chats.get(id).cloned())
         {
-            mono.chief_rules = self.chief_enabled();
+            self.dress(&mut mono);
             let env = self
                 .bridge
                 .as_ref()

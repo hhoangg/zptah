@@ -80,6 +80,14 @@ pub struct Mono {
     /// so the rules carry the section on the Chief's commands only then.
     #[serde(skip)]
     pub chief_rules: bool,
+    /// Never saved: the section on the Mono's Dot, set by the app on the same copy
+    /// (`slack::dot_guide::rules`). `None` without a usable Dot.
+    #[serde(skip)]
+    pub dot_rules: Option<String>,
+    /// The Dot (ChatGPT agent in Slack) this Mono hands work to: absent for the default one,
+    /// `slack::dots::NO_DOT`, or a Dot's id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dot: Option<String>,
     pub show_started_sessions_in_sidebar: bool,
     pub use_sidebar_folders: bool,
     pub background: Option<Background>,
@@ -264,6 +272,8 @@ impl Default for Mono {
             color: COLORS_MONO[0],
             projects: Vec::new(),
             chief_rules: false,
+            dot_rules: None,
+            dot: None,
             show_started_sessions_in_sidebar: false,
             use_sidebar_folders: false,
             background: None,
@@ -667,8 +677,12 @@ Save substantial written reports with artifacts.write, kind document, title, sum
     } else {
         rules
     };
-    match mono.browser.as_ref().filter(|b| b.active()) {
+    let rules = match mono.browser.as_ref().filter(|b| b.active()) {
         Some(browser) => format!("{rules}\n\n{}", browser::prompt_block(browser)),
+        None => rules,
+    };
+    match &mono.dot_rules {
+        Some(dot) => format!("{rules}\n\n{dot}"),
         None => rules,
     }
 }

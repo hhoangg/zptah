@@ -970,6 +970,20 @@ fn a_monos_rules_name_the_chief_only_while_it_is_on() {
     );
 }
 #[test]
+fn the_rules_carry_the_dot_section_last_and_the_choice_is_saved() {
+    let exe = std::path::Path::new("/bin/app");
+    let mut mono = Mono::default();
+    assert!(!instructions(&mono, exe).contains("## Dot"));
+    assert!(!serde_json::to_string(&mono).unwrap().contains("\"dot\""));
+    mono.dot_rules = Some("## Dot\nThe user's soul wins over this section.".into());
+    mono.dot = Some("d2".into());
+    assert!(instructions(&mono, exe).ends_with("soul wins over this section."));
+    let saved = serde_json::to_string(&mono).unwrap();
+    assert!(!saved.contains("## Dot"), "built again each time");
+    let back: Mono = serde_json::from_str(&saved).unwrap();
+    assert_eq!((back.dot.as_deref(), back.dot_rules), (Some("d2"), None));
+}
+#[test]
 fn the_help_and_the_rules_guide_monos_to_give_delegated_work_a_goal() {
     let rules = instructions(&Mono::default(), std::path::Path::new("/bin/app"));
     // The rules: a goal for multi-step work, none for quick lookups, Claude only, bounded.

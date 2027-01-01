@@ -1895,6 +1895,7 @@ impl Monos {
                 // The Mono's shown name (its default when none was typed): the first line of a
                 // task for Dot names it.
                 let label = mono.label();
+                let dot = mono.dot.clone();
                 // On a thread of its own: a send or a wait blocks for up to minutes, which must
                 // not hold a worker of the background executor.
                 let store = self.store.clone();
@@ -1902,6 +1903,7 @@ impl Monos {
                     let mut ctx =
                         monocode_core::slack::actions::Context::for_store(&*locked(&store)?)?;
                     ctx.label = label;
+                    ctx.dot = dot;
                     monocode_core::slack::actions::call(&ctx, owner, &action, &input)
                 });
                 cx.spawn(async move |this, cx| {

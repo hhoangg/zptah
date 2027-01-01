@@ -1,109 +1,119 @@
-//! Settings > Integrations > Slack: whether the two tokens are in the vault (never their values),
-//! the listener switch and state, Test connection with the bot identity, and the watched threads.
-//! Every read and the test run on the background executor.
+//! Settings > Integrations > Slack: the listener switch and state, the owner's Dots with one status
+//! line each, and the watched threads. Opening a Dot shows its guided setup (`slack_setup`). Every
+//! read and check runs on the background executor; a token's value is never read here.
+use super::slack_setup::DotPage;
 use crate::{
-    ardia_profiles::{NewProfileDialog, NewProfileEvent, new_profile_button, unavailable},
-    cloud_dialog_ui::{field_box, labelled},
-    input::{self, Input},
     runtime::{Database, locked},
     settings::{SettingsView, widgets::secondary_button},
     theme::*,
 };
-use gpui::{
-    AnyElement, Context, Entity, SharedString, Subscription, Task, Window, div, prelude::*, px,
-};
+use gpui::{AnyElement, Context, SharedString, Task, div, prelude::*, px};
 use monocode_core::{
-    mono::{
-        browser::ardia::{ArdiaProfile, Readiness},
-        vault::Vault,
-    },
+    mono::browser::ardia::{ArdiaProfile, Readiness},
     slack::{
-        self, APP_TOKEN_ENTRY, BOT_TOKEN_ENTRY, TokenStatus,
-        browser_send::pick_profile,
-        watch::{BotIdentity, DotConfig, Shared, Watch},
+        config,
+        dots::Dot,
+        setup::{self, Checks},
+        socket::{self, Status},
+        watch::{Shared, State, Watch},
     },
 };
+use std::collections::HashMap;
 
 /// The most watches listed.
 const SHOWN_WATCHES: usize = 20;
 
 #[derive(Clone, Debug)]
 pub(in crate::settings) struct SlackInfo {
-    tokens: TokenStatus,
-    enabled: bool,
-    identity: Option<BotIdentity>,
+    pub enabled: bool,
+    pub dots: Vec<Dot>,
+    pub default: String,
+    silent: Vec<String>,
     watches: Vec<Watch>,
     pending: usize,
-    dot: DotConfig,
-    user_token: bool,
+    pub app_id: String,
+    /// Who clicked Allow.
+    pub installer: String,
+    /// The saved user token says who the owner is.
+    pub owner_known: bool,
 }
 
 #[derive(Default)]
 pub(in crate::settings) struct SlackState {
-    info: Option<Result<SlackInfo, String>>,
-    /// The last Test connection: the identity line or the error.
-    test: Option<Result<String, String>>,
-    testing: bool,
+    pub info: Option<Result<SlackInfo, String>>,
     generation: u64,
     task: Option<Task<()>>,
-    test_task: Option<Task<()>>,
-    /// The Dot contact form, made on first show and filled once from the saved contact.
-    dot_inputs: Option<DotInputs>,
-    dot_filled: bool,
-    dot_saved: Option<Result<String, String>>,
-    dot_task: Option<Task<()>>,
-    /// The Ardia profile chosen in the form: a name or an id, empty for the only one. It is sent
-    /// only when it differs from the saved one, so saving never changes a profile left alone.
-    dot_profile: String,
-    dot_profile_saved: String,
+    /// The last check of each Dot, by id.
+    checks: HashMap<String, Checks>,
+    checks_task: Option<Task<()>>,
+    error: Option<String>,
+    /// The Dot whose setup is open.
+    pub page: Option<DotPage>,
     /// The last `profiles.list` answer.
-    profiles: Option<Result<Vec<ArdiaProfile>, Readiness>>,
+    pub profiles: Option<Result<Vec<ArdiaProfile>, Readiness>>,
     profiles_task: Option<Task<()>>,
-    new_profile: Option<(Entity<NewProfileDialog>, Subscription)>,
-    created: Option<String>,
 }
 
-pub(in crate::settings) struct DotInputs {
-    user: Entity<Input>,
-    channel: Entity<Input>,
-    instructions: Entity<Input>,
-    _subscriptions: Vec<Subscription>,
+fn open(store: &Database) -> Result<Shared, String> {
+    Shared::for_store(&*locked(store)?)
 }
 
-fn open(store: &Database) -> Result<(Vault, Shared), String> {
-    let store = locked(store)?;
-    Ok((Vault::for_store(&store)?, Shared::for_store(&store)?))
-}
-
-fn load(store: &Database) -> Result<SlackInfo, String> {
-    let (vault, shared) = open(store)?;
-    let state = shared.snapshot();
-    Ok(SlackInfo {
-        tokens: slack::token_status(&vault),
+fn info(state: &State) -> SlackInfo {
+    SlackInfo {
         enabled: state.enabled,
-        identity: state.identity,
+        default: state
+            .default_dot()
+            .map(|d| d.id.clone())
+            .unwrap_or_default(),
+        silent: state
+            .dots
+            .iter()
+            .filter(|d| state.dot_is_silent(&d.id))
+            .map(|d| d.id.clone())
+            .collect(),
+        dots: state.dots.clone(),
         pending: state.pending.len(),
-        watches: state.watches,
-        dot: state.dot,
-        user_token: vault.find(slack::USER_TOKEN_ENTRY).ok().flatten().is_some(),
-    })
+        watches: state.watches.clone(),
+        app_id: state.app_id.clone(),
+        installer: state.installer.clone(),
+        owner_known: !state.owner_user_id.is_empty(),
+    }
 }
 
-fn identity_line(me: &BotIdentity) -> String {
-    let name = if me.name.is_empty() { "bot" } else { &me.name };
-    if me.team.is_empty() {
-        format!("@{name} ({})", me.user_id)
-    } else {
-        format!("@{name} ({}) in {}", me.user_id, me.team)
+/// Why no reply arrives now, if that is so.
+fn deaf(enabled: bool) -> Option<String> {
+    if !enabled {
+        return Some("\"Listen for replies\" is off".into());
     }
+    match socket::current_status() {
+        Status::Retrying(why) => Some(why),
+        // Starting, connected, or a listener that has not looked at the switch yet.
+        _ => None,
+    }
+}
+
+/// How long ago, in words short enough for a list.
+fn age(created_at: i64) -> String {
+    monocode_core::time::relative(
+        created_at.max(0) as u64 * 1000,
+        monocode_core::time::now_ms(),
+    )
+}
+
+pub(super) fn slack_text(text: impl Into<SharedString>, strong: bool) -> AnyElement {
+    div()
+        .text_size(px(12.))
+        .text_color(content(if strong { 0.7 } else { 0.5 }))
+        .child(text.into())
+        .into_any_element()
 }
 
 impl SettingsView {
-    fn slack_store(&self) -> Option<Database> {
+    pub(super) fn slack_store(&self) -> Option<Database> {
         self.ctx.store.as_ref().map(|handle| handle.0.clone())
     }
 
-    /// Reads Ardia's profiles for the Dot picker. It never launches Ardia.
+    /// Reads Ardia's profiles for the picker. It never launches Ardia.
     pub(in crate::settings) fn refresh_dot_profiles(&mut self, cx: &mut Context<Self>) {
         let Some(ops) = self.profile_ops.clone() else {
             return;
@@ -120,121 +130,23 @@ impl SettingsView {
         }));
     }
 
-    /// The Name field of the open "New Ardia profile" dialog (tests type into it).
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn dot_new_profile_name(&self, cx: &gpui::App) -> Option<Entity<Input>> {
-        self.slack
-            .new_profile
-            .as_ref()
-            .map(|(dialog, _)| dialog.read(cx).name_field())
-    }
-
-    /// Opens the shared dialog. A new profile is never selected for Dot by itself.
-    fn open_dot_new_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ops) = self.profile_ops.clone() else {
-            return;
-        };
-        let dialog = cx.new(|cx| NewProfileDialog::new(ops, window, cx));
-        let events = cx.subscribe(&dialog, |this, _, event: &NewProfileEvent, cx| {
-            match event {
-                NewProfileEvent::Created(made) => {
-                    this.slack.created = Some(made.name.clone());
-                    this.slack.new_profile = None;
-                    this.refresh_dot_profiles(cx);
-                }
-                NewProfileEvent::Failed => this.refresh_dot_profiles(cx),
-                NewProfileEvent::Closed => this.slack.new_profile = None,
-            }
-            cx.notify();
-        });
-        self.slack.created = None;
-        self.slack.new_profile = Some((dialog, events));
-        cx.notify();
-    }
-
-    /// The picker and "New Ardia profile…". A saved value Ardia did not list stays as a choice.
-    fn dot_profile_row(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let current = self.slack.dot_profile.clone();
-        let listed = match &self.slack.profiles {
-            Some(Ok(list)) => list.as_slice(),
-            _ => &[],
-        };
-        let chosen = (!current.is_empty())
-            .then(|| pick_profile(&current, listed).ok())
-            .flatten();
-        let mut options: Vec<(String, SharedString, Option<AnyElement>)> =
-            vec![(String::new(), "Only profile".into(), None)];
-        for profile in listed {
-            // The row of the saved profile keeps the saved text, a name or an id.
-            let value = if chosen.as_ref() == Some(&profile.id) {
-                current.clone()
-            } else {
-                profile.id.clone()
-            };
-            let name = if profile.name.is_empty() {
-                &profile.id
-            } else {
-                &profile.name
-            };
-            options.push((value, name.clone().into(), None));
-        }
-        if !current.is_empty() && chosen.is_none() {
-            let label = if matches!(self.slack.profiles, Some(Ok(_))) {
-                format!("{current} (not listed)")
-            } else {
-                current.clone()
-            };
-            options.push((current.clone(), label.into(), None));
-        }
-        let ready = self.profile_ops.is_some() && matches!(self.slack.profiles, Some(Ok(_)));
-        let reason = self.slack.profiles.as_ref().and_then(unavailable);
-        let select = self.select(
-            "slack-dot-profile",
-            "Ardia profile",
-            &current,
-            options,
-            Some(208.),
-            cx,
-            |this, value, cx| {
-                this.slack.dot_profile = value;
-                this.slack.dot_saved = None;
-                cx.notify();
-            },
-        );
-        let button = new_profile_button("slack-dot-new-profile", ready).when(ready, |d| {
-            d.on_click(cx.listener(|this, _, window, cx| this.open_dot_new_profile(window, cx)))
-        });
-        let created = self.slack.created.as_ref().map(|name| {
-            let mut text = format!("{name} was created in Ardia. Open Ardia to sign in.");
-            if current.is_empty() {
-                text.push_str(
-                    " \"Only profile\" stops working with two profiles: choose one and save.",
-                );
-            }
-            Self::slack_text(text, true)
-        });
-        labelled("Ardia profile")
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(select)
-                    .child(button),
-            )
-            .children(reason.map(|why| Self::slack_text(why, false)))
-            .children(created)
-            .into_any_element()
-    }
-
+    /// The page was opened: everything is read and every Dot checked.
     pub(in crate::settings) fn refresh_slack(&mut self, cx: &mut Context<Self>) {
         self.refresh_dot_profiles(cx);
+        self.refresh_slack_info(cx);
+        self.check_dots(cx);
+    }
+
+    /// Reads the saved state again.
+    pub(super) fn refresh_slack_info(&mut self, cx: &mut Context<Self>) {
         self.slack.generation += 1;
         let generation = self.slack.generation;
         let Some(store) = self.slack_store() else {
             return;
         };
-        let work = cx.background_executor().spawn(async move { load(&store) });
+        let work = cx
+            .background_executor()
+            .spawn(async move { open(&store)?.read(info) });
         self.slack.task = Some(cx.spawn(async move |this, cx| {
             let info = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -246,341 +158,382 @@ impl SettingsView {
         }));
     }
 
-    fn dot_inputs(&mut self, cx: &mut Context<Self>) -> [Entity<Input>; 3] {
-        if self.slack.dot_inputs.is_none() {
-            let field = |label: &str, placeholder: &str, cx: &mut Context<Self>| {
-                let (label, placeholder) = (label.to_owned(), placeholder.to_owned());
-                cx.new(|cx| {
-                    let mut input = Input::field(label, placeholder, content(0.35), cx);
-                    input.set_font_size(13.);
-                    input
-                })
-            };
-            let user = field("Dot user id", "U0123ABCD", cx);
-            let channel = field("Default channel", "C0123ABCD", cx);
-            let instructions = field(
-                "Default instructions",
-                "Added to every task sent to Dot",
-                cx,
-            );
-            let subscriptions = [&user, &channel, &instructions]
-                .into_iter()
-                .map(|input| {
-                    cx.subscribe(input, |this, _, _: &input::Submitted, cx| this.save_dot(cx))
-                })
-                .collect();
-            self.slack.dot_inputs = Some(DotInputs {
-                user,
-                channel,
-                instructions,
-                _subscriptions: subscriptions,
-            });
-        }
-        let inputs = self.slack.dot_inputs.as_ref().expect("made above");
-        [
-            inputs.user.clone(),
-            inputs.channel.clone(),
-            inputs.instructions.clone(),
-        ]
-    }
-
-    fn save_dot(&mut self, cx: &mut Context<Self>) {
-        let (Some(store), Some(inputs)) = (self.slack_store(), self.slack.dot_inputs.as_ref())
-        else {
+    /// Checks every Dot for its status line. Only when the page opens and after a change, never on
+    /// a timer.
+    fn check_dots(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self.slack_store() else {
             return;
         };
-        let text = |input: &Entity<Input>| input.read(cx).content.to_string();
-        let mut fields = serde_json::json!({
-            "dotUserId": text(&inputs.user),
-            "dotChannel": text(&inputs.channel),
-            "instructions": text(&inputs.instructions),
-        });
-        let profile = self.slack.dot_profile.clone();
-        if profile != self.slack.dot_profile_saved {
-            fields["browserProfile"] = profile.clone().into();
-        }
         let ops = self.profile_ops.clone();
         let work = cx.background_executor().spawn(async move {
-            let (_, shared) = open(&store)?;
-            match ops {
-                Some(ops) => slack::actions::configure_with(&shared, &fields, &|| {
-                    ops.ardia_profiles().map_err(|why| why.message())
-                }),
-                None => slack::actions::configure(&shared, &fields),
-            }
+            let ctx = monocode_core::slack::actions::Context::for_store(&*locked(&store)?)?;
+            let profiles = || match &ops {
+                Some(ops) => ops.ardia_profiles().map_err(|why| why.message()),
+                None => monocode_core::slack::browser_send::profiles(),
+            };
+            let dots = ctx.shared.snapshot().dots;
+            let found = dots
+                .iter()
+                .filter(|dot| dot.enabled)
+                .map(|dot| (dot.id.clone(), setup::check(&ctx, Some(dot), &profiles)))
+                .collect();
+            Ok::<HashMap<String, Checks>, String>(found)
         });
-        self.slack.dot_task = Some(cx.spawn(async move |this, cx| {
-            let saved = work.await;
+        self.slack.checks_task = Some(cx.spawn(async move |this, cx| {
+            let found = work.await;
             let _ = this.update(cx, |this, cx| {
-                if saved.is_ok() {
-                    this.slack.dot_profile_saved = profile;
+                if let Ok(found) = found {
+                    this.slack.checks = found;
                 }
-                this.slack.dot_saved = Some(saved.map(|done| match done["profileNote"].as_str() {
-                    Some(note) => format!("Saved. {note}"),
-                    None => "Saved.".to_owned(),
-                }));
-                this.refresh_slack(cx);
+                this.refresh_slack_info(cx);
             });
         }));
     }
 
-    /// The Dot contact: who Dot is, its channel and the instructions every task carries.
-    fn dot_form(&mut self, dot: &DotConfig, cx: &mut Context<Self>) -> AnyElement {
-        let [user, channel, instructions] = self.dot_inputs(cx);
-        if !self.slack.dot_filled {
-            self.slack.dot_filled = true;
-            self.slack.dot_profile = dot.browser_profile.clone();
-            self.slack.dot_profile_saved = dot.browser_profile.clone();
-            for (input, value) in [
-                (&user, &dot.user_id),
-                (&channel, &dot.channel),
-                (&instructions, &dot.instructions),
-            ] {
-                let value = value.clone();
-                input.update(cx, |input, cx| input.set_text(value, cx));
-            }
-        }
-        let status = match &self.slack.dot_saved {
-            Some(Ok(done)) => Self::slack_text(done.clone(), true),
-            Some(Err(error)) => Self::slack_text(error.clone(), true),
-            None => Self::slack_text("Enter saves too.", false),
+    /// The open Dot's page checked its rows: the status line follows.
+    pub(super) fn note_checks(&mut self, id: String, checks: Checks) {
+        self.slack.checks.insert(id, checks);
+    }
+
+    /// Changes the saved state and shows the result.
+    pub(super) fn change_slack(
+        &mut self,
+        change: impl FnOnce(&mut State) + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(store) = self.slack_store() else {
+            return;
         };
+        let work = cx
+            .background_executor()
+            .spawn(async move { open(&store)?.update(change) });
+        cx.spawn(async move |this, cx| {
+            let saved = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.slack.error = saved.err();
+                this.refresh_slack_info(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn add_dot(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self.slack_store() else {
+            return;
+        };
+        let work = cx.background_executor().spawn(async move {
+            let shared = open(&store)?;
+            let made = config::configure(&shared, &serde_json::json!({"new": true}))?;
+            let id = made["dot"]["id"].as_str().unwrap_or_default().to_owned();
+            shared.read(|s| (info(s), s.dot_by_id(&id).cloned()))
+        });
+        cx.spawn(async move |this, cx| {
+            let made = work.await;
+            let _ = this.update(cx, |this, cx| {
+                match made {
+                    Ok((info, dot)) => {
+                        this.slack.error = None;
+                        this.slack.info = Some(Ok(info));
+                        if let Some(dot) = dot {
+                            this.open_dot(&dot, cx);
+                        }
+                    }
+                    Err(error) => this.slack.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn small_button(
+        &self,
+        id: String,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let selector = id.clone();
+        secondary_button(SharedString::from(id), label, false, false)
+            .debug_selector(move || selector)
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| click(this, cx)))
+            .into_any_element()
+    }
+
+    /// One Dot of the list: its name and state, and what can be done with it.
+    fn dot_line(
+        &self,
+        info: &SlackInfo,
+        dot: &Dot,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let opened = self.slack.page.as_ref().is_some_and(|p| p.id == dot.id);
+        let (good, status) = match self.slack.checks.get(&dot.id) {
+            Some(checks) => setup::status_line(
+                dot,
+                info.silent.contains(&dot.id),
+                checks,
+                deaf(info.enabled).as_deref(),
+            ),
+            None if !dot.enabled => setup::status_line(dot, false, &[], None),
+            None => (true, "Checking…".into()),
+        };
+        let name = if info.default == dot.id && info.dots.len() > 1 {
+            format!("{} (default)", dot.name)
+        } else {
+            dot.name.clone()
+        };
+        let mut buttons = Vec::new();
+        if info.default != dot.id {
+            let id = dot.id.clone();
+            buttons.push(self.small_button(
+                format!("slack-default-{ix}"),
+                "Make default",
+                cx,
+                move |this, cx| {
+                    let id = id.clone();
+                    this.change_slack(move |s| s.default_dot = id, cx)
+                },
+            ));
+        }
+        let (id, on) = (dot.id.clone(), dot.enabled);
+        buttons.push(self.small_button(
+            format!("slack-enabled-{ix}"),
+            if on { "Turn off" } else { "Turn on" },
+            cx,
+            move |this, cx| {
+                let id = id.clone();
+                this.change_slack(
+                    move |s| {
+                        if let Some(dot) = s.dots.iter_mut().find(|d| d.id == id) {
+                            dot.enabled = !on;
+                        }
+                    },
+                    cx,
+                );
+                this.check_dots(cx);
+            },
+        ));
+        let shown = dot.clone();
+        buttons.push(self.small_button(
+            format!("slack-open-{ix}"),
+            if opened { "Close" } else { "Set up" },
+            cx,
+            move |this, cx| {
+                if opened {
+                    this.slack.page = None;
+                    this.check_dots(cx);
+                    cx.notify();
+                } else {
+                    this.open_dot(&shown, cx);
+                }
+            },
+        ));
         div()
             .flex()
-            .flex_col()
+            .items_center()
             .gap_3()
-            .py_3()
-            .child(Self::slack_text("Dot contact: the owner's ChatGPT agent in Slack that Monos hand coding tasks to, one thread per task.", true))
-            .child(labelled("Dot user id").child(field_box("settings-slack-dot-user", &user)))
-            .child(labelled("Default channel").child(field_box("settings-slack-dot-channel", &channel)))
-            .child(self.dot_profile_row(cx))
+            .py_2()
             .child(
-                labelled("Default instructions")
-                    .child(field_box("settings-slack-dot-instructions", &instructions)),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(content(0.9))
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || format!("slack-status-{ix}"))
+                            .text_size(px(12.))
+                            .text_color(if good {
+                                content(0.5)
+                            } else {
+                                gpui::rgb(0xfbbf24).into()
+                            })
+                            .child(status),
+                    ),
             )
-            .child(
+            .children(buttons)
+            .into_any_element()
+    }
+
+    fn watch_lines(&self, info: &SlackInfo, cx: &mut Context<Self>) -> AnyElement {
+        let mut list = div().w_full().flex().flex_col().gap_1();
+        if info.watches.is_empty() {
+            return list
+                .child(slack_text(
+                    "None. A thread is watched when a Mono or session writes in it.",
+                    false,
+                ))
+                .into_any_element();
+        }
+        let now = (monocode_core::time::now_ms() / 1000) as i64;
+        for (ix, watch) in info.watches.iter().rev().take(SHOWN_WATCHES).enumerate() {
+            let dot = watch
+                .dot
+                .as_ref()
+                .and_then(|id| info.dots.iter().find(|d| d.id == *id));
+            let asked = watch.asked.as_ref();
+            let state = if asked.is_some_and(|a| a.silent) {
+                "no answer"
+            } else if watch.slow(now) {
+                "slow: waits for Dot's 30-minute task"
+            } else if watch.answered() {
+                "answered"
+            } else if asked.is_some() {
+                "waiting"
+            } else {
+                "watching"
+            };
+            let text = format!(
+                "{} · {} · {} · {state}",
+                watch.owner.label(),
+                dot.map_or(watch.channel.as_str(), |d| d.name.as_str()),
+                age(watch.created_at),
+            );
+            let (channel, thread) = (watch.channel.clone(), watch.thread_ts.clone());
+            list = list.child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        secondary_button("slack-dot-save", "Save Dot contact", false, false)
-                            .debug_selector(|| "slack-dot-save".into())
-                            .child("Save Dot contact")
-                            .on_click(cx.listener(|this, _, _, cx| this.save_dot(cx))),
+                    .child(div().flex_1().min_w_0().child(slack_text(text, true)))
+                    .child(self.small_button(
+                        format!("slack-forget-{ix}"),
+                        "Remove",
+                        cx,
+                        move |this, cx| {
+                            let (channel, thread) = (channel.clone(), thread.clone());
+                            this.change_slack(
+                                move |s| {
+                                    s.forget_thread(&channel, &thread);
+                                },
+                                cx,
+                            )
+                        },
+                    )),
+            );
+        }
+        let mut all = div().flex().flex_wrap().gap_2().pt_1();
+        if info.watches.iter().any(Watch::answered) {
+            all = all.child(self.small_button(
+                "slack-forget-answered".into(),
+                "Remove answered",
+                cx,
+                |this, cx| {
+                    this.change_slack(
+                        |s| {
+                            s.forget_answered();
+                        },
+                        cx,
                     )
-                    .child(status),
-            )
-            .children(
-                self.slack
-                    .new_profile
-                    .as_ref()
-                    .map(|(dialog, _)| dialog.clone()),
-            )
-            .into_any_element()
-    }
-
-    fn set_slack_enabled(&mut self, on: bool, cx: &mut Context<Self>) {
-        let Some(store) = self.slack_store() else {
-            return;
-        };
-        let work = cx.background_executor().spawn(async move {
-            let (_, shared) = open(&store)?;
-            shared.update(|s| s.enabled = on)
-        });
-        self.slack.task = Some(cx.spawn(async move |this, cx| {
-            let saved = work.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Err(error) = saved {
-                    this.slack.test = Some(Err(error));
-                }
-                this.refresh_slack(cx);
-            });
-        }));
-    }
-
-    fn test_slack(&mut self, cx: &mut Context<Self>) {
-        let Some(store) = self.slack_store() else {
-            return;
-        };
-        self.slack.testing = true;
-        let work = cx.background_executor().spawn(async move {
-            let (vault, shared) = open(&store)?;
-            slack::test_connection(&vault, &shared).map(|report| report.line(&identity_line))
-        });
-        self.slack.test_task = Some(cx.spawn(async move |this, cx| {
-            let result = work.await.map_err(|e| slack::redact(&e));
-            let _ = this.update(cx, |this, cx| {
-                this.slack.testing = false;
-                this.slack.test = Some(result);
-                this.refresh_slack(cx);
-            });
-        }));
-        cx.notify();
-    }
-
-    fn slack_text(text: impl Into<SharedString>, strong: bool) -> AnyElement {
-        div()
-            .text_size(px(12.))
-            .text_color(content(if strong { 0.7 } else { 0.5 }))
-            .child(text.into())
-            .into_any_element()
+                },
+            ));
+        }
+        for (ix, dot) in info.dots.iter().enumerate() {
+            if !info.watches.iter().any(|w| w.dot.as_ref() == Some(&dot.id)) {
+                continue;
+            }
+            let id = dot.id.clone();
+            let label: SharedString = format!("Remove all of {}", dot.name).into();
+            all = all.child(
+                secondary_button(("slack-forget-dot", ix), label.clone(), false, false)
+                    .debug_selector(move || format!("slack-forget-dot-{ix}"))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let id = id.clone();
+                        this.change_slack(
+                            move |s| {
+                                s.forget_dot_threads(&id);
+                            },
+                            cx,
+                        )
+                    })),
+            );
+        }
+        list.child(all).into_any_element()
     }
 
     /// The Slack group of the Integrations page.
     pub(in crate::settings) fn slack_group(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let mut rows = Vec::new();
         let info = match &self.slack.info {
-            None => {
-                rows.push(self.row(
-                    None,
-                    true,
-                    "Status",
-                    None,
-                    vec![Self::slack_text("Checking…", false)],
-                ));
-                return self.slack_card(rows);
-            }
-            Some(Err(error)) => {
-                rows.push(self.row(
-                    None,
-                    true,
-                    "Status",
-                    None,
-                    vec![Self::slack_text(error.clone(), true)],
-                ));
-                return self.slack_card(rows);
-            }
             Some(Ok(info)) => info.clone(),
+            other => {
+                let text = match other {
+                    Some(Err(error)) => slack_text(error.clone(), true),
+                    _ => slack_text("Checking…", false),
+                };
+                let row = self.row(None, true, "Status", None, vec![text]);
+                return self.slack_card(vec![row]);
+            }
         };
-        let token = |set: bool| if set { "Set" } else { "Missing" };
-        rows.push(self.row(
+        let status = socket::current_status().label();
+        let mut rows = vec![self.row(
             None,
             true,
-            "Tokens",
-            Some(
-                format!(
-                    "Stored in the Vault as '{BOT_TOKEN_ENTRY}' (xoxb-) and '{APP_TOKEN_ENTRY}' (xapp-, Socket Mode). Add or change them on the Vault page."
-                )
-                .into(),
-            ),
-            vec![Self::slack_text(
-                format!(
-                    "Bot token: {} · App token: {}",
-                    token(info.tokens.bot),
-                    token(info.tokens.app)
-                ),
-                info.tokens.bot && info.tokens.app,
-            )],
-        ));
-        let status = slack::socket::current_status().label();
-        rows.push(self.row(
-            None,
-            false,
             "Listen for replies",
-            Some(
-                format!(
-                    "Keeps a Socket Mode connection open while the app runs and delivers replies in watched threads to their session or Mono. Now: {status}."
-                )
-                .into(),
-            ),
+            Some(format!("Hears replies in watched threads while the app runs and hands each to its session or Mono. Now: {status}.").into()),
             vec![self.toggle("slack-enabled", "Listen for replies", info.enabled, false, cx, |this, on, cx| {
-                this.set_slack_enabled(on, cx)
+                this.change_slack(move |s| s.enabled = on, cx)
             })],
-        ));
-        let identity = match (&self.slack.test, &info.identity) {
-            (Some(Err(error)), _) => error.clone(),
-            (Some(Ok(line)), _) => line.clone(),
-            (None, Some(me)) => identity_line(me),
-            (None, None) => "Not tested yet".into(),
-        };
-        let ok = !matches!(self.slack.test, Some(Err(_)));
-        let testing = self.slack.testing;
-        rows.push(self.row(
-            None,
-            false,
-            "Bot",
-            Some("Test connection checks both tokens with Slack.".into()),
-            vec![
-                Self::slack_text(identity, ok),
-                secondary_button("slack-test", "Test connection", false, testing)
-                    .debug_selector(|| "slack-test".into())
-                    .child(if testing { "Testing…" } else { "Test connection" })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if !this.slack.testing {
-                            this.test_slack(cx)
-                        }
-                    }))
-                    .into_any_element(),
-            ],
-        ));
-        let mut watches = div().flex().flex_col().gap_1();
-        if info.watches.is_empty() {
-            watches = watches.child(Self::slack_text(
-                "None. slack.send watches the thread it posts to.",
+        )];
+        let mut dots = div().w_full().flex().flex_col().py_2();
+        dots = dots
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(content(0.9))
+                    .child("Dots"),
+            )
+            .child(slack_text(
+                "Your ChatGPT agents in Slack that Monos hand coding work to, one thread per task.",
                 false,
             ));
+        for (ix, dot) in info.dots.iter().enumerate() {
+            dots = dots.child(self.dot_line(&info, dot, ix, cx));
+            if self.slack.page.as_ref().is_some_and(|p| p.id == dot.id) {
+                dots = dots.children(self.dot_page(cx));
+            }
         }
-        let now = (monocode_core::time::now_ms() / 1000) as i64;
-        for watch in info.watches.iter().rev().take(SHOWN_WATCHES) {
-            let dm = watch
-                .dm_user
-                .as_ref()
-                .map(|u| format!(" · DM with {u}"))
-                .unwrap_or_default();
-            watches = watches.child(Self::slack_text(
-                format!(
-                    "{} · thread {} → {}{dm}{}",
-                    watch.channel,
-                    watch.thread_ts,
-                    watch.owner.label(),
-                    if watch.slow(now) {
-                        " · slow: waits for Dot's 30-min task"
-                    } else {
-                        ""
-                    }
-                ),
-                true,
-            ));
-        }
-        let dot = if info.dot.user_id.is_empty() {
-            "Not set. Set Dot below.".to_owned()
-        } else {
-            let or = |v: &str, none: &str| {
-                if v.is_empty() {
-                    none.to_owned()
-                } else {
-                    v.to_owned()
-                }
-            };
-            format!(
-                "Dot {} · channel {} · Ardia profile {} · user token {}",
-                info.dot.user_id,
-                or(&info.dot.channel, "not set"),
-                or(&info.dot.browser_profile, "the only one"),
-                token(info.user_token)
-            )
-        };
-        rows.push(self.row(
-            None,
-            false,
-            "Dot",
-            Some("Dot answers only messages its owner types, so a send to Dot is typed in your Slack web session in Ardia. If that fails the bot posts it with [Mono] and Dot answers on its 30-minute task.".into()),
-            vec![Self::slack_text(dot, !info.dot.user_id.is_empty())],
-        ));
-        rows.push(self.dot_form(&info.dot, cx));
+        dots = dots
+            .child(div().flex().pt_1().child(self.small_button(
+                "slack-add-dot".into(),
+                "Add Dot",
+                cx,
+                Self::add_dot,
+            )))
+            .children(
+                self.slack
+                    .error
+                    .clone()
+                    .map(|error| crate::cloud_dialog_ui::alert("slack-error", error)),
+            );
+        rows.push(dots.into_any_element());
         let pending = if info.pending == 0 {
             String::new()
         } else {
             format!(" {} message(s) wait for delivery.", info.pending)
         };
-        rows.push(self.row(
-            None,
-            false,
-            "Active watches",
-            Some(format!("{} thread(s).{pending}", info.watches.len()).into()),
-            vec![watches.into_any_element()],
-        ));
+        let title = div()
+            .w_full()
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_size(px(13.)).text_color(content(0.9)).child("Watched threads"))
+            .child(slack_text(
+                format!("{} thread(s).{pending} Removing one only stops zptah from listening to it; nothing is deleted in Slack.", info.watches.len()),
+                false,
+            ))
+            .child(self.watch_lines(&info, cx));
+        rows.push(title.into_any_element());
         self.slack_card(rows)
     }
 
