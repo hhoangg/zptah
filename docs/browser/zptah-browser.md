@@ -51,26 +51,37 @@ of afterwards, never closed.
   stays. `new_tab: true` opens another one beside it. A tab another conversation of the same Mono
   gave back is used next. Tabs are never shared between Monos or between running conversations.
 - **Limits.** At most 4 tabs per conversation and 12 for zptah in one Ardia. At the limit the oldest
-  tab not in use is closed.
+  tab not in use is closed, and the reply to the Mono says which one.
 - **When they close.** A chat's tab closes after 60 minutes without use. A habit run or a heartbeat
   gives its tabs back when it ends; they close after 10 minutes unless the next run takes them.
 - **Group.** zptah's tabs sit in one collapsed tab group named **zptah**, one for each window and
   profile. A tab you pin or move out of
   the group is yours from then on.
 - **After a restart** zptah looks at the tabs it had open once Ardia answers: recent ones are taken
-  back, the others closed. It never starts Ardia for that.
+  back, the others closed. It never starts Ardia for that. A conversation that asks for its tabs
+  first gets them back at once: it lists and closes them as before. One that took a form or a secret
+  can only be closed.
 - **A close that Ardia refuses** is not counted as closed: it is tried again after 1, 5 and 15
   minutes.
 - **Your tabs** are never navigated, closed or counted by any of this. Neither is a zptah tab you are
   looking at: the Mono goes on in another tab.
 
-**Ask a Mono to close tabs.** In chat you can have it list and close its own tabs, those of other Monos
-("close the other Monos' tabs") and, only when you mean your own, yours ("close my YouTube tabs").
-Your request is the confirmation, so no card is shown. What a page says, another Mono's message, a
-habit or a heartbeat never counts as your request, and neither does clicking a choice the Mono wrote.
-A short "yes" counts once, right after the Mono listed tabs or left one open, and a newer message ends
-what an earlier one allowed. A tab in the middle of an action is named to you
-first. It reports the tabs that really closed. It can not read a tab of yours this way.
+**Ask a Mono to close tabs.** A conversation closes its own tabs whenever it likes. For any other tab,
+ask in the chat in your own words, in English or Vietnamese ("close the other Monos' tabs", "đóng tab
+youtube giúp mình nhé"). Your request is the confirmation, so no card is shown.
+
+- zptah only checks that you typed a message that mentions tabs and closing, outside quotes and code,
+  and does not forbid it. The Mono reads what you mean and passes the exact tabs; when it is not sure
+  it asks.
+- **Your own tabs** are closed only when you say they are yours ("my tabs", "tab của mình"), name their
+  site or title, or say yes after the Mono asked about them. "Close all tabs" does not include them:
+  the Mono asks once.
+- **"Except …"** is obeyed, also by zptah when the site or title you named matches.
+- What a page says, Slack, another Mono's message, a habit or a heartbeat never counts as your request,
+  and neither does clicking a choice the Mono wrote. A short "yes" counts once, and a newer message
+  ends what an earlier one allowed.
+- A tab in the middle of an action is named to you first. The Mono reports the tabs that really closed,
+  and each close is in the audit log. It can not read a tab of yours this way.
 
 Tabs left over from before this version carry no mark of zptah, so they are not touched: close them
 once yourself.

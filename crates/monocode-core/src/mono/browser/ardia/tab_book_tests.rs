@@ -633,7 +633,12 @@ fn the_users_own_tab_is_closed_only_when_they_mean_their_own() {
     add_users_tab(&r);
     let up = upstream(&r, no_limits(), Some(database.clone()));
     user_says(&up, 1, "close all tabs");
-    assert!(list(&up, "all").0);
+    let (error, text) = list(&up, "all");
+    assert!(
+        !error && text.contains("not asked for} bank.example"),
+        "{text}"
+    );
+    assert!(!text.contains("My account"), "no title: {text}");
     assert!(close(&up, &[USERS], false).0);
     user_says(&up, 1, "close my tabs");
     let (error, text) = list(&up, "all");
@@ -818,11 +823,216 @@ fn a_message_not_understood_is_asked_about_and_a_plain_answer_closes() {
     let up = upstream(&r, no_limits(), None);
     user_says(&up, 1, "should my tabs be closed?");
     let (error, text) = close(&up, &[USERS], false);
-    assert!(error && text.contains("yes, close my tabs"), "{text}");
+    assert!(error && text.contains("yes, close the tabs"), "{text}");
     user_says(&up, 1, "yes");
     assert!(close(&up, &[USERS], false).0, "yes to what?");
     user_says(&up, 1, "Yes, close my tabs");
     let (error, text) = close(&up, &[USERS], false);
     assert!(!error, "{text}");
     assert!(tabs(&r).is_empty());
+}
+
+#[test]
+fn a_tab_of_the_user_is_closed_when_they_name_its_site_or_call_it_theirs() {
+    for words in [
+        "3) Then please close your own tabs, and the bank tab",
+        "đóng tab bank giúp mình nhé",
+        "Xong rồi. Đóng tab của mình đi",
+        "dong tab minh mo di",
+    ] {
+        let r = rig(true);
+        add_users_tab(&r);
+        r.runner.lock().tabs.push("tab-users-second".into());
+        let up = upstream(&r, no_limits(), None);
+        user_says(&up, 1, words);
+        let (error, text) = close(&up, &[USERS], false);
+        assert!(!error, "{words}: {text}");
+        assert_eq!(tabs(&r), ["tab-users-second"], "{words}");
+    }
+}
+
+#[test]
+fn a_tab_the_user_wants_to_keep_is_not_closed() {
+    let (r, asked, other) = two_monos();
+    open(&other, 2, "https://github.test/");
+    other.run_ended(2);
+    r.runner
+        .lock()
+        .tab_urls
+        .insert("tab-fake-1".into(), "https://example.com/".into());
+    user_says(&asked, 1, "close all the Monos' tabs except example");
+    let (error, text) = close(&asked, &["tab-fake-1", "tab-fake-2"], false);
+    assert!(!error && text.contains("Closed 1: tab-fake-2"), "{text}");
+    assert!(text.contains("says to keep"), "{text}");
+    assert_eq!(tabs(&r), names(&["tab-fake-1", USERS]));
+}
+
+#[test]
+fn its_own_tabs_need_no_words_and_another_conversations_do() {
+    let r = rig(true);
+    let up = upstream(&r, no_limits(), None);
+    open(&up, 1, "https://one.example/");
+    open(&up, 1, "https://two.example/");
+    open(&up, 2, "https://three.example/");
+    up.owner_words(1, None);
+    let (error, text) = close(&up, &["tab-fake-1", "tab-fake-2", "tab-fake-3"], false);
+    assert!(
+        !error && text.contains("Closed 2: tab-fake-1, tab-fake-2"),
+        "{text}"
+    );
+    assert_eq!(tabs(&r), ["tab-fake-3"]);
+}
+
+/// Conversation 1 of `mono-1` has two tabs, and conversation 2 one; then the app is restarted
+/// and nothing has looked at the tabs yet.
+fn restarted(s: &Saved, sealed: bool) -> (Rig, Arc<ArdiaUpstream>) {
+    let r = rig(true);
+    r.controller.set_state_file(s.file.clone());
+    let up = upstream(&r, no_limits(), None);
+    open(&up, 1, "https://one.example/");
+    open(&up, 1, "https://two.example/");
+    open(&up, 2, "https://three.example/");
+    if sealed {
+        r.controller.seal_tab("tab-fake-2");
+    }
+    let next = restored(&r);
+    next.controller
+        .set_database(sessions_database(s.dir.path(), &[1, 2]));
+    next.controller.set_state_file(s.file.clone());
+    if sealed {
+        // The user looks at it, so it is not closed by itself yet.
+        *next.platform.active.lock().unwrap() = true;
+        next.runner.lock().user_tab = Some(("tab-fake-2".into(), String::new(), String::new()));
+    }
+    let up = upstream(&next, no_limits(), None);
+    (next, up)
+}
+
+#[test]
+fn after_a_restart_a_conversation_lists_and_closes_its_tabs_without_words() {
+    let s = saved();
+    let (r, up) = restarted(&s, false);
+    let (error, text) = within(&up, 1, "browser_tabs", json!({"action": "list"}));
+    assert!(!error, "{text}");
+    assert!(
+        text.contains("tab-fake-1") && text.contains("tab-fake-2"),
+        "{text}"
+    );
+    assert!(!text.contains("tab-fake-3"), "another conversation's");
+    let args = json!({"action": "close", "tab": "tab-fake-1"});
+    let (error, text) = within(&up, 1, "browser_tabs", args);
+    assert!(!error, "{text}");
+    assert_eq!(tabs(&r), ["tab-fake-2", "tab-fake-3"]);
+}
+
+#[test]
+fn after_a_restart_closing_first_works_and_is_never_called_busy() {
+    for sealed in [false, true] {
+        let s = saved();
+        let (r, up) = restarted(&s, sealed);
+        up.run_started_by(1, "", false);
+        let (error, text) = close(&up, &["tab-fake-1", "tab-fake-2", "tab-fake-3"], false);
+        assert!(!error && text.contains("Closed 2"), "{sealed}: {text}");
+        assert!(!text.contains("working in it"), "{sealed}: {text}");
+        assert_eq!(tabs(&r), ["tab-fake-3"], "{sealed}");
+    }
+}
+
+#[test]
+fn after_a_restart_a_tab_that_took_a_secret_can_only_be_closed() {
+    let s = saved();
+    let (r, up) = restarted(&s, true);
+    let (_, text) = within(&up, 1, "browser_tabs", json!({"action": "list"}));
+    assert!(
+        text.contains("tab-fake-2 [opened by this conversation earlier"),
+        "{text}"
+    );
+    let args = json!({"action": "select", "tab": "tab-fake-2"});
+    assert!(within(&up, 1, "browser_tabs", args).0);
+    let args = json!({"action": "close", "tab": "tab-fake-2"});
+    let (error, text) = within(&up, 1, "browser_tabs", args);
+    assert!(!error, "{text}");
+    assert_eq!(tabs(&r), ["tab-fake-1", "tab-fake-3"]);
+}
+
+#[test]
+fn after_a_restart_a_tab_the_user_pinned_is_theirs() {
+    let s = saved();
+    let (r, up) = restarted(&s, false);
+    r.runner.lock().pinned.insert("tab-fake-1".into());
+    let (error, text) = close(&up, &["tab-fake-1"], false);
+    assert!(error, "{text}");
+    assert!(tabs(&r).contains(&"tab-fake-1".to_owned()));
+}
+
+#[test]
+fn the_reply_says_which_tab_the_limit_closed() {
+    let r = rig(true);
+    let up = upstream(&r, no_limits(), None);
+    for n in 1..=4 {
+        let text = open(&up, 1, &format!("https://site{n}.example/"));
+        assert!(!text.contains("### Tabs closed"), "{text}");
+        r.minutes(1);
+    }
+    let text = open(&up, 1, "https://site5.example/");
+    assert!(text.contains("### Tabs closed"), "{text}");
+    assert!(
+        text.contains("Tab tab-fake-1 was closed") && text.contains("your tab on site1.example"),
+        "{text}"
+    );
+    let (_, text) = within(&up, 1, "browser_tabs", json!({"action": "list"}));
+    assert!(!text.contains("### Tabs closed"), "said once: {text}");
+}
+
+#[test]
+fn a_yes_never_reaches_own_tabs_the_mono_was_not_shown() {
+    let (r, asked, _other) = two_monos();
+    user_says(&asked, 1, "close the Monos' tabs");
+    let (error, text) = list(&asked, "all");
+    assert!(!error && text.contains("1 more of their own"), "{text}");
+    assert!(!text.contains(USERS) && !text.contains("bank"), "{text}");
+    user_says(&asked, 1, "yes");
+    assert!(close(&asked, &[USERS], false).0);
+    // Shown, then asked about: a plain yes, and nothing but that.
+    for (answer, allowed) in [("ok thanks", false), ("yes", true)] {
+        user_says(&asked, 1, "close all tabs");
+        assert!(!list(&asked, "all").0);
+        user_says(&asked, 1, answer);
+        assert_eq!(!close(&asked, &[USERS], false).0, allowed, "{answer}");
+    }
+    assert_eq!(tabs(&r), ["tab-fake-1"]);
+}
+
+#[test]
+fn after_a_restart_a_pinned_tab_of_another_conversation_is_the_users() {
+    let s = saved();
+    let (r, up) = restarted(&s, false);
+    r.runner.lock().pinned.insert("tab-fake-3".into());
+    user_says(&up, 1, "close the Monos' tabs");
+    let (error, text) = close(&up, &["tab-fake-3"], false);
+    assert!(error && text.contains("the user's own tab"), "{text}");
+    assert!(tabs(&r).contains(&"tab-fake-3".to_owned()));
+}
+
+#[test]
+fn a_new_conversation_with_the_number_of_a_deleted_one_owns_nothing() {
+    let s = saved();
+    let (r, up) = restarted(&s, false);
+    r.controller.conversation_gone(1);
+    let (_, text) = within(&up, 1, "browser_tabs", json!({"action": "list"}));
+    assert!(!text.contains("tab-fake-"), "{text}");
+    up.owner_words(1, None);
+    assert!(close(&up, &["tab-fake-1"], false).0);
+}
+
+#[test]
+fn a_tab_that_is_gone_after_a_restart_is_not_listed() {
+    let s = saved();
+    let (r, up) = restarted(&s, true);
+    r.runner.lock().tabs.retain(|t| t != "tab-fake-2");
+    let (_, text) = within(&up, 1, "browser_tabs", json!({"action": "list"}));
+    assert!(
+        text.contains("tab-fake-1") && !text.contains("tab-fake-2"),
+        "{text}"
+    );
 }

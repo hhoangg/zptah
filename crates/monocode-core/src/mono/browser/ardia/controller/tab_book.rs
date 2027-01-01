@@ -70,6 +70,14 @@ pub struct TabEntry {
     pub confirmed: bool,
 }
 
+impl TabEntry {
+    /// The conversation that opened it. This is saved, so it holds after a restart; the sessions
+    /// are not.
+    pub fn is_of(&self, mono: &str, conversation: i64) -> bool {
+        self.owner == mono && self.conversation == Some(conversation)
+    }
+}
+
 /// One row of `tabs.list`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TabRow {
@@ -567,8 +575,8 @@ impl Controller {
     /// Before `session` opens one more tab: closes the oldest idle tab while the conversation has
     /// [`MAX_TABS`] or zptah has [`MAX_ALL_TABS`]. Never refuses: when no tab may be closed, the
     /// new one is opened anyway. `keep`: tabs that must stay (the current one, a popup's opener).
-    /// Returns the tabs it closed.
-    pub fn make_room(&self, session: &str, keep: &[String]) -> Vec<String> {
+    /// Returns the tabs it closed, as the book had them.
+    pub fn make_room(&self, session: &str, keep: &[String]) -> Vec<TabEntry> {
         let mine = || self.session_tabs(session).len() + self.session_popups(session, None).len();
         if mine() < MAX_TABS && self.open_count() < MAX_ALL_TABS {
             return Vec::new();
@@ -590,8 +598,9 @@ impl Controller {
                     // Nothing of this conversation may go; another idle tab still can.
                     if let Some(id) = self.claim_oldest_idle(None, session, &tried) {
                         tried.insert(id.clone());
+                        let entry = self.tab_entry(&id);
                         match self.close_booked(&id) {
-                            Ok(()) => closed.push(id),
+                            Ok(()) => closed.extend(entry),
                             Err(Failure::Refused { .. }) => {}
                             Err(_) => self.mark_ended(&[id]),
                         }
@@ -600,8 +609,9 @@ impl Controller {
                 break;
             };
             tried.insert(id.clone());
+            let entry = self.tab_entry(&id);
             match self.close_booked(&id) {
-                Ok(()) => closed.push(id),
+                Ok(()) => closed.extend(entry),
                 Err(Failure::Refused { .. }) => {}
                 Err(_) => {
                     self.mark_ended(&[id]);
@@ -707,6 +717,73 @@ impl Controller {
             self.lock().cleanup_due = true;
         }
         done
+    }
+
+    /// The conversation asks for its tabs: those of an earlier run that nobody looked at yet are
+    /// taken back now, instead of at the next look ([`Self::look_at_old_tabs`]). One that took a
+    /// form or a secret is not worked in again, but stays the conversation's to close.
+    pub fn take_back_conversation(&self, mono: &str, conversation: i64, session: &str) {
+        let left: Vec<TabEntry> = {
+            let inner = self.lock();
+            let all = inner.book.values();
+            all.filter(|e| e.is_of(mono, conversation) && !e.confirmed)
+                .cloned()
+                .collect()
+        };
+        if left.is_empty() {
+            return;
+        }
+        let Ok(rows) = self.tab_rows() else { return };
+        for entry in left {
+            let Some(row) = rows.iter().find(|r| r.id == entry.id) else {
+                continue;
+            };
+            if users_now(&entry, row) {
+                let mut inner = self.lock();
+                inner.forget_tab(&entry.id);
+                save_tabs(&inner);
+                continue;
+            }
+            if entry.free || entry.sealed || entry.ended || entry.closing.is_some() {
+                continue;
+            }
+            if let Some(entry) = self.lock().book.get_mut(&entry.id) {
+                entry.session = session.to_owned();
+            }
+            self.take_back(&entry.id);
+        }
+    }
+
+    /// Forgets the tab when the user pinned it or moved it out of the group. Nobody may have looked
+    /// at it since a restart.
+    pub fn let_go_if_users(&self, row: &TabRow) {
+        let mut inner = self.lock();
+        if inner.book.get(&row.id).is_some_and(|e| users_now(e, row)) {
+            inner.forget_tab(&row.id);
+            save_tabs(&inner);
+        }
+    }
+
+    /// The conversation was deleted: what the book still has of it is closed at the next look, and
+    /// a later conversation that gets its number does not own it. Free tabs are the Mono's.
+    pub fn conversation_gone(&self, conversation: i64) {
+        let ids: Vec<String> = {
+            let inner = self.lock();
+            let all = inner.book.values();
+            all.filter(|e| e.conversation == Some(conversation) && !e.free)
+                .map(|e| e.id.clone())
+                .collect()
+        };
+        if !ids.is_empty() {
+            self.mark_ended(&ids);
+            let mut inner = self.lock();
+            for id in &ids {
+                if let Some(entry) = inner.book.get_mut(id) {
+                    entry.conversation = None;
+                }
+            }
+            save_tabs(&inner);
+        }
     }
 
     fn take_back(&self, id: &str) {

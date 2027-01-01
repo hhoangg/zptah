@@ -1505,6 +1505,11 @@ pub fn set_platform(platform: Arc<dyn Platform>) {
     let _ = PLATFORM.set(platform);
 }
 
+/// The one of [`controller`], when something made it.
+pub fn running_controller() -> Option<Arc<Controller>> {
+    CONTROLLER.get().cloned()
+}
+
 /// The process-wide controller: the real `ardia` command, the platform, and a thread that applies
 /// the idle quit.
 pub fn controller() -> &'static Arc<Controller> {
