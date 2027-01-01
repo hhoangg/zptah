@@ -115,3 +115,44 @@ fn a_closed_ardia_is_not_started_and_control_off_says_how_to_turn_it_on() {
     assert!(error.contains("Ardia's Control is off."), "{error}");
     assert!(sent(&r).is_empty());
 }
+
+#[test]
+fn the_only_profile_is_kept_for_dot_before_a_second_one_and_a_chosen_one_stays() {
+    use crate::slack::{config::pin_dot_profile, dots::Dot, watch::Shared};
+    let dir = tempfile::tempdir().unwrap();
+    for chosen in ["", "p-chosen"] {
+        let shared = Shared::for_path(dir.path().join(format!("slack{chosen}.json")));
+        shared
+            .update(|s| {
+                s.dots = vec![Dot {
+                    browser_profile: chosen.into(),
+                    ..Dot::named("Dot")
+                }]
+            })
+            .unwrap();
+        let r = rig(true);
+        r.runner.lock().profile_ids = Some(vec!["default".into()]);
+        let dot = shared.clone();
+        r.controller
+            .set_only_profile_keeper(std::sync::Arc::new(move |only| pin_dot_profile(&dot, only)));
+        r.controller.create_profile("Second").unwrap();
+        let expected = if chosen.is_empty() { "default" } else { chosen };
+        assert_eq!(shared.snapshot().dots[0].browser_profile, expected);
+    }
+}
+
+#[test]
+fn with_two_profiles_already_nothing_is_pinned_and_a_failed_pin_makes_none() {
+    let r = rig(true);
+    r.controller
+        .set_only_profile_keeper(std::sync::Arc::new(|_| Err("disk full".into())));
+    r.controller.create_profile("Third").unwrap();
+
+    let r = rig(true);
+    r.runner.lock().profile_ids = Some(vec!["default".into()]);
+    r.controller
+        .set_only_profile_keeper(std::sync::Arc::new(|_| Err("disk full".into())));
+    let error = r.controller.create_profile("Second").unwrap_err();
+    assert!(error.contains("was not made"), "{error}");
+    assert!(sent(&r).is_empty());
+}

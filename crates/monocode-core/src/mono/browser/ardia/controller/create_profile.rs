@@ -37,7 +37,16 @@ fn unknown_method(failure: &Failure) -> bool {
         if message.contains("There's no method") || message.contains("unknown_method"))
 }
 
+/// See [`Controller::set_only_profile_keeper`].
+pub type OnlyProfileKeeper =
+    std::sync::Arc<dyn Fn(&ArdiaProfile) -> Result<(), String> + Send + Sync>;
+
 impl Controller {
+    /// `keep` runs before zptah makes a second profile, with the one there is.
+    pub fn set_only_profile_keeper(&self, keep: OnlyProfileKeeper) {
+        *self.only_profile.lock().unwrap_or_else(|e| e.into_inner()) = Some(keep);
+    }
+
     /// Makes an empty profile called `name`. A name that is taken (ignoring case) is refused, as
     /// two profiles of one name could not be told apart. When the reply is lost or unreadable the
     /// profiles are listed again before a failure is reported, so a retry makes no second one.
@@ -51,6 +60,21 @@ impl Controller {
                 "An Ardia profile called '{}' already exists. Choose another name.",
                 taken.name
             ));
+        }
+        // "The only profile" stops meaning anything with two: whoever relies on it keeps it first.
+        if let [only] = before.as_slice() {
+            let keeper = self
+                .only_profile
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(keep) = keeper {
+                keep(only).map_err(|why| {
+                    format!(
+                        "The profile was not made: Dot's profile could not be saved first. {why}"
+                    )
+                })?;
+            }
         }
         let params = json!({ "name": name });
         let failure = match self.keep_focus(|| self.cli.call("profiles.create", &params)) {

@@ -653,6 +653,8 @@ impl SettingsView {
             }
             if !matches!(event, NewProfileEvent::Closed) {
                 this.refresh_dot_profiles(cx);
+                // A Dot's profile may just have been pinned.
+                this.refresh_slack_info(cx);
             }
             cx.notify();
         });
@@ -814,6 +816,7 @@ impl SettingsView {
             };
             options.push((current.clone(), label.into(), None));
         }
+        let several = listed.len() > 1;
         let ready = self.profile_ops.is_some() && matches!(self.slack.profiles, Some(Ok(_)));
         let reason = self.slack.profiles.as_ref().and_then(unavailable);
         let select = self.select(
@@ -836,12 +839,21 @@ impl SettingsView {
         controls.extend(reason.map(|why| slack_text(why, false)));
         let created = self.slack.page.as_ref().and_then(|p| p.created.as_ref());
         controls.extend(created.map(|name| {
-            let mut text = format!("{name} was created in Ardia. Open Ardia to sign in.");
-            if current.is_empty() {
-                text.push_str(" \"Only profile\" stops working with two profiles: choose one.");
-            }
+            let text = format!("{name} was created in Ardia. Open Ardia to sign in.");
             slack_text(text, true)
         }));
+        // A second profile made in Ardia itself leaves "Only profile" with nothing to mean.
+        if current.is_empty() && several {
+            controls.push(
+                div()
+                    .debug_selector(|| "slack-dot-profile-unclear".into())
+                    .child(slack_text(
+                        "Ardia has several profiles, so \"Only profile\" does not work and messages are not sent by the browser. Choose the profile signed in to Slack.",
+                        true,
+                    ))
+                    .into_any_element(),
+            );
+        }
         self.step_row(1, Step::Browser, "Slack in Ardia", controls)
     }
 

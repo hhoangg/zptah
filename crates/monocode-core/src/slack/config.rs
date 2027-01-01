@@ -192,5 +192,19 @@ fn free_name(state: &State) -> String {
         .unwrap_or_else(|| "Dot".into())
 }
 
+/// Saves `only` as the profile of every Dot set to "Only profile", which a second profile would
+/// break. A profile the owner chose stays.
+pub fn pin_dot_profile(shared: &Shared, only: &ArdiaProfile) -> Result<(), String> {
+    let unset = |s: &State| s.dots.iter().any(|d| d.browser_profile.is_empty());
+    if !unset(&shared.snapshot()) {
+        return Ok(());
+    }
+    shared.update(|s| {
+        for dot in s.dots.iter_mut().filter(|d| d.browser_profile.is_empty()) {
+            dot.browser_profile = only.id.clone();
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests;

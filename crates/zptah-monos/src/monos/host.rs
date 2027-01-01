@@ -2063,6 +2063,10 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
             }
             // A new, separate profile. The Mono's own profile setting is not touched.
             "ardia.createProfile" => {
+                if self.running.contains_key(&call.session) {
+                    let refused = "A habit run or heartbeat can not make a browser profile. Tell the user what you need.";
+                    return self.finish_call(call, Err(refused.into()), cx);
+                }
                 let name = input["name"].as_str().unwrap_or_default().to_owned();
                 let mono = mono.label();
                 let ops = self.browser_ui.ops.clone();

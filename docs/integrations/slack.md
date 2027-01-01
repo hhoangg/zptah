@@ -132,7 +132,8 @@ Open **Settings → Integrations → Slack → Add Dot**. Six rows check themsel
 can leave and come back.
 
 1. **Slack in Ardia.** Choose the Ardia profile where you are signed in to Slack (or make one), then
-   **Check sign-in**: zptah opens Slack in a tab of its own there and looks which workspace it is.
+   **Check sign-in**. **Only profile** works while Ardia has one; before zptah makes a second, it
+   saves the first one for your Dots. Checking opens Slack in a tab of its own there and looks which workspace it is.
 2. **Slack app.** Open Slack's page, generate an **app configuration token** and paste its Access
    Token (`xoxe.xoxp-…`). zptah creates the app and saves its `xapp-` token. The configuration token
    is used for that one call and not saved. **Create it by hand** opens Slack's form filled in; then

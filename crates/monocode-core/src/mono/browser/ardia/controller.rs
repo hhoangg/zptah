@@ -289,6 +289,8 @@ pub struct Controller {
     launch_lock: Mutex<()>,
     /// One profile creation at a time ([`Controller::create_profile`]).
     create_lock: Mutex<()>,
+    /// Run before a second profile is made, with the only one there is.
+    only_profile: Mutex<Option<create_profile::OnlyProfileKeeper>>,
     /// Held while the sweep closes a session's tabs ([`Controller::touch_tabs`] waits on it).
     sweep_lock: Mutex<()>,
     /// One `tabs.hold` at a time: each replaces the list of the one before.
@@ -372,6 +374,7 @@ impl Controller {
             quit_done: Condvar::new(),
             launch_lock: Mutex::new(()),
             create_lock: Mutex::new(()),
+            only_profile: Mutex::new(None),
             sweep_lock: Mutex::new(()),
             hold_lock: Mutex::new(()),
             launch_wait,
