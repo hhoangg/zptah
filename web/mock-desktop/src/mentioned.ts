@@ -177,7 +177,13 @@ export function largeTransferText(): string {
   return line.repeat(Math.ceil(LARGE_TEXT_BYTES / line.length)).slice(0, LARGE_TEXT_BYTES);
 }
 
+/** A video in a folder with spaces, and one over the cap of a transfer. */
+export const OUTSIDE_VIDEO_PATH = "/tmp/My Films/demo cut.mp4";
+export const HUGE_VIDEO_PATH = "/tmp/My Films/huge cut.mp4";
+
 const OUTSIDE: Record<string, Served> = {
+  [OUTSIDE_VIDEO_PATH]: { kind: "binary", size: 2048 },
+  [HUGE_VIDEO_PATH]: { error: "This file is too large", code: "too_large" },
   [OUTSIDE_TEXT_PATH]: { kind: "text", text: "A note outside every project.\n" },
   [OUTSIDE_IMAGE_PATH]: { kind: "image", mime: "image/png", bytes: base64Bytes(PNG_BASE64) },
   [LARGE_BINARY_PATH]: { kind: "image", mime: "application/octet-stream", bytes: new Uint8Array(0) },
@@ -200,7 +206,7 @@ function content(canonical: string, served: Served, source: boolean): FixtureCon
   const project = canonical.startsWith(`${MENTION_ROOT}/`) ? { project: { projectId: "proj-alpha", path: canonical.slice(MENTION_ROOT.length + 1) } } : {};
   if (canonical === LARGE_BINARY_PATH) return { path: canonical, name, kind: "binary", mime: "application/octet-stream", bytes: largeBinary() };
   if (canonical === LARGE_TEXT_PATH) return { path: canonical, name, kind: "text", mime: "text/plain", bytes: encoder.encode(largeTransferText()) };
-  if (served.kind === "binary") return { path: canonical, name, kind: "binary", mime: "application/octet-stream", bytes: Uint8Array.from({ length: served.size }, (_, i) => i & 0xff), ...project };
+  if (served.kind === "binary") return { path: canonical, name, kind: "binary", mime: name.endsWith(".mp4") ? "video/mp4" : "application/octet-stream", bytes: Uint8Array.from({ length: served.size }, (_, i) => i & 0xff), ...project };
   if (served.kind === "image") return { path: canonical, name, kind: "image", mime: served.mime, bytes: served.bytes, ...project };
   const kind = source && (served.kind === "html" || served.kind === "markdown") ? "text" : served.kind;
   const mime = kind === "html" ? "text/html" : kind === "markdown" ? "text/markdown" : "text/plain";

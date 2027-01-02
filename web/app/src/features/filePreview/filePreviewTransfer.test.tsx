@@ -3,7 +3,7 @@
 // are decrypted in the page, and a reopen of the same content is served from the tab cache.
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { KNOWN_CAPABILITIES } from "@monoptah/protocol";
 import { FIXTURE_HANDLERS, type MemoryBackend, type MockDesktop } from "@monoptah/mock-desktop";
@@ -189,6 +189,31 @@ describe("files through encrypted transfers", () => {
     expect(names).toEqual(["large-fixture.bin"]);
     expect(body).toHaveTextContent("5 MB - /tmp/large-fixture.bin");
     expect(downloads).toHaveLength(1);
+  });
+
+  it("plays a video named by a path with spaces, from the decrypted bytes", async () => {
+    const user = userEvent.setup();
+    mount({ seed: (desktop) => void desktop.world.addAssistantText(SESSION, "Xem `/tmp/My Films/demo cut.mp4`.") });
+    await user.click(await mentionChip("/tmp/My Films/demo cut.mp4"));
+    const player = await within(await dialog()).findByTestId("preview-media");
+    const video = player.querySelector("video") as HTMLVideoElement;
+    expect(video.getAttribute("src")).toBe("blob:https://app.test/1");
+    expect(video.controls).toBe(true);
+    const blob = vi.mocked(URL.createObjectURL).mock.calls.at(-1)?.[0] as Blob;
+    expect([blob.type, blob.size]).toEqual(["video/mp4", 2048]);
+    expect(within(await dialog()).getByTestId("file-preview-download")).toBeInTheDocument();
+    fireEvent.error(video);
+    expect(await within(await dialog()).findByTestId("preview-media-error")).toHaveTextContent("This browser cannot play this file");
+  });
+
+  it("says a video over the cap is too large to play", async () => {
+    const user = userEvent.setup();
+    mount({ seed: (desktop) => void desktop.world.addAssistantText(SESSION, "Xem `/tmp/My Films/huge cut.mp4`.") });
+    await user.click(await mentionChip("/tmp/My Films/huge cut.mp4"));
+    const problem = await within(await dialog()).findByTestId("file-preview-error");
+    expect(problem).toHaveAttribute("data-problem", "too_large");
+    expect(problem).toHaveTextContent("This video is too large to play here");
+    expect(problem).toHaveTextContent("Videos up to 64 MB play here");
   });
 
   it("says the desktop is preparing the file until the download starts, and waits as long as the upload takes", async () => {
