@@ -1186,3 +1186,55 @@ fn a_mail_that_lets_an_app_in_far_from_its_code_is_refused_or_asks() {
     assert!(!error, "{text}");
     assert!(a.cards().is_empty());
 }
+
+#[test]
+fn a_device_to_connect_for_any_time_is_not_in_passing() {
+    let far = "Thank you for being with us. ".repeat(20);
+    for line in [
+        "Connect your TV to watch anytime, anywhere.",
+        "Activate your device to start streaming anytime",
+        "K\u{1ebf}t n\u{1ed1}i TV \u{111}\u{1ec3} xem b\u{1ea5}t c\u{1ee9} l\u{fa}c n\u{e0}o.",
+    ] {
+        // Far from the field the user is asked.
+        let after = format!("  - generic\n    - StaticText \"{line}\"\n");
+        let (a, error, text) = on_nested("", &after, false, UserAnswer::Deny);
+        assert!(error, "{line}: {text}");
+        assert_eq!(a.cards().len(), 1, "{line}");
+        assert!(a.sent().is_empty(), "{line}");
+        // Next to it the code is never typed.
+        let a = Case::default().ready();
+        let mut page = signup_page(SITE);
+        page.full = Some(format!("- heading \"Create your account\" [level=1, ref=e1]\n- textbox \"Verification code\" [ref=e4]\n- StaticText \"{line}\""));
+        a.set_page(page);
+        a.snapshot();
+        let (error, text) = fill(&a);
+        assert!(
+            error && text.contains("a code is never typed"),
+            "{line}: {text}"
+        );
+        assert!(a.sent().is_empty() && a.cards().is_empty(), "{line}");
+        // In a mail, far from its code: asked or refused.
+        let a = Case {
+            body: format!("Your code is {CODE}\n{far}\n{line}"),
+            ..Case::default()
+        }
+        .ready();
+        a.answer(Some(UserAnswer::Deny));
+        let (error, text) = fill(&a);
+        assert!(error && a.sent().is_empty(), "{line}: {text}");
+    }
+}
+
+#[test]
+fn a_cookie_banner_and_a_service_named_tv_ask_nothing() {
+    for before in [
+        "  - dialog \"Cookies\"\n    - StaticText \"We and our partners would like to access and store information on your device.\"\n",
+        "  - heading \"Sign in to Pluto TV\" [level=1, ref=e9]\n",
+        "  - heading \"Verify your Pluto TV account\" [level=1, ref=e9]\n",
+    ] {
+        let (a, error, text) = on_nested(before, "", false, UserAnswer::Deny);
+        assert!(!error, "{before}: {text}");
+        assert!(a.cards().is_empty(), "{before}");
+        assert_eq!(a.sent().len(), 1, "{before}");
+    }
+}

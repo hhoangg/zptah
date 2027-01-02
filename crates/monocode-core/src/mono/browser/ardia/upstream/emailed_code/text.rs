@@ -11,7 +11,12 @@ use std::sync::OnceLock;
 /// The clauses of a text: between punctuation and line ends, each as `" word word "`.
 fn clauses(text: &str) -> Vec<String> {
     text.lines()
-        .flat_map(|line| normalize(line).segments)
+        // A slash ends a clause, but not in "and/or".
+        .map(|line| {
+            line.replace("and/or", "or")
+                .replace("v\u{e0}/ho\u{1eb7}c", "ho\u{1eb7}c")
+        })
+        .flat_map(|line| normalize(&line).segments)
         .map(|words| {
             let words: Vec<&str> = words.iter().map(|w| w.plain.as_str()).collect();
             format!(" {} ", words.join(" ").to_lowercase())
@@ -70,6 +75,82 @@ const SHARING: &str = r" (?:sharing|(?:not|dont|never)(?: \S+){0,3} (?:share|giv
 /// And not about: "do not enter this code, it could allow someone else to access your account" is
 /// what a page that lets a device in says.
 const ENTERING: &str = r" (?:entering|typing|using|approving|(?:do not|dont|never|if you|when you)(?: \S+){0,4} (?:enter|type|use|approve|continue)|(?:khong|dung|neu ban|viec)(?: \S+){0,2} (?:nhap|su dung)) ";
+
+/// "We and our partners would like to access and store information on your device": a cookie banner.
+/// It always says both, so an app that only wants to read what is on the device still counts.
+const COOKIES: &str = r"(?x)
+    (?:\x20permission)?(?:\x20to)?(?:\x20the)?
+    \x20(?:(?:store|storing|storage)(?:\x20(?:and|or|of))*\x20(?:access|accessing)|(?:access|accessing)(?:\x20(?:and|or|to))*\x20(?:store|storing|storage))
+    (?:\x20(?:of|to|non|sensitive|personal|some|certain|the))*\x20(?:information|data|cookies)
+    (?:\x20(?:such|as|like|cookies|and|data))*\x20on\x20(?:a|your|the|this|my)\x20(?:devices?|browser|computer)\x20
+    |(?:\x20quyen)?\x20(?:(?:luu|luu\x20tru)(?:\x20(?:va|hoac))+\x20truy\x20cap|truy\x20cap(?:\x20(?:va|hoac))+\x20(?:luu\x20tru|luu))
+    (?:\x20(?:cac|mot|so))*\x20(?:thong\x20tin|du\x20lieu|cookie)\x20tren\x20thiet\x20bi\x20";
+
+/// Whether a clause is one of such a banner: the site speaks of its partners or cookies, and of
+/// nothing else that is let in.
+const BANNER: &str = r" (?:partners|vendors|cookies|doi tac) ";
+const MORE_THAN_COOKIES: &str = r" (?:accounts?|profile|apps?|applications?|files?|email|tai khoan|ung dung|tep|(?:device|devices|browser|computer|thiet bi|cua ban) (?:and|or|va|hoac)) ";
+
+fn without_cookies(clause: &str) -> String {
+    static COOKIE: OnceLock<Regex> = OnceLock::new();
+    static SITE: OnceLock<Regex> = OnceLock::new();
+    static MORE: OnceLock<Regex> = OnceLock::new();
+    if re(&SITE, BANNER).is_match(clause) && !re(&MORE, MORE_THAN_COOKIES).is_match(clause) {
+        re(&COOKIE, COOKIES).replace_all(clause, " ").into_owned()
+    } else {
+        clause.to_owned()
+    }
+}
+
+/// A clause that signs in to a streaming service named "... TV", verifies an account there or
+/// gives its code, without that "TV". Only names known to be a service: any other may be a maker,
+/// a room or a person ("sign in to Bravia TV"), which is a TV that is let in.
+fn without_service_tv(clause: String) -> String {
+    static NAMED: OnceLock<Regex> = OnceLock::new();
+    static CODE: OnceLock<Regex> = OnceLock::new();
+    static THERE: OnceLock<Regex> = OnceLock::new();
+    const SERVICES: &str = "(?:pluto|youtube|sling|philo|fubo|plex|tubi|molotov|rakuten)";
+    if !clause.contains(" tv ") {
+        return clause;
+    }
+    // "Your code from Pluto TV", "your Pluto TV code is 123456": nothing else in the clause.
+    let code = CODE.get_or_init(|| {
+        pattern(&format!(
+            r"^(?P<a>(?: here is)? your(?: \S+)? code from {SERVICES}| your {SERVICES}) tv(?P<b>| code is \S*\d\S*) $"
+        ))
+    });
+    if let Some(said) = code.captures(&clause) {
+        // "Your Pluto TV" alone may be one.
+        if said["a"].contains(" code ") != said["b"].contains(" code ") {
+            return format!("{}{} ", &said["a"], &said["b"]);
+        }
+    }
+    // A code, a screen or a device beside it: a TV may be what signs in.
+    let there = re(
+        &THERE,
+        r" (?:codes?|pin|numbers?|digits|screen|devices?|televisions?|tv .* tvs?|on|from|shows?|shown|displays?|displayed|ma|so|man hinh|thiet bi|tren|tu) ",
+    );
+    if there.is_match(&clause) {
+        return clause;
+    }
+    NAMED
+        .get_or_init(|| {
+            pattern(&format!(
+                r" (?P<a>(?:sign in|log in|login) (?:to|into)|dang nhap vao|(?:(?:sign in|log in|login) (?:to|into)|verify|confirm|activate|create)(?: (?:a|an|the|your|my))+) (?P<name>{SERVICES}) tv(?P<b> (?:account|email|subscription|membership))? "
+            ))
+        })
+        .replace_all(&clause, |m: &regex::Captures| {
+            let what = m.name("b").map_or("", |b| b.as_str());
+            // "Sign in to your Pluto TV", "activate your Pluto TV": a TV, not an account.
+            let bare = matches!(&m["a"], a if a.ends_with(" to") || a.ends_with(" into") || a.ends_with(" vao"));
+            if what.is_empty() && !bare {
+                m[0].to_owned()
+            } else {
+                format!(" {} {}{what} ", &m["a"], &m["name"])
+            }
+        })
+        .into_owned()
+}
 
 /// An app, or another account, let into an account.
 const APP: &str = r"(?x)
@@ -140,7 +221,7 @@ fn spoken(text: &str) -> Vec<Vec<Clause>> {
     let mut out = Vec::new();
     for sentence in sentences(text) {
         let mut parts = Vec::new();
-        for words in clauses(sentence) {
+        for words in clauses(sentence).into_iter().map(without_service_tv) {
             before.push(words.clone());
             let near = &before[before.len().saturating_sub(3)..];
             let warned = warning
@@ -155,7 +236,7 @@ fn spoken(text: &str) -> Vec<Vec<Clause>> {
                 words.clone()
             };
             parts.push(Clause {
-                others: re(&SELF, YOURSELF).replace_all(&others, " ").into_owned(),
+                others: without_cookies(&re(&SELF, YOURSELF).replace_all(&others, " ")),
                 // "Do not share it or use it elsewhere" is about both.
                 warns: warned && shares == enters,
                 words,
@@ -196,8 +277,12 @@ const CLEAR: &str = r"(?x)
     |\x20cho\x20phep(?:\x20\S+){1,3}\x20truy\x20cap\x20
     |\x20lien\x20ket(?:\x20\S+){0,2}\x20tai\x20khoan(?:\x20\S+){0,4}\x20(?:voi|vao|den)\x20
     |\x20(?:lien\x20ket|ket\x20noi)(?:\x20\S+){1,4}\x20(?:voi|vao|den)\x20tai\x20khoan\x20";
-/// What can be done some other time.
-const PASSING: &str = r" (?:later|anytime|any time|at your convenience|in(?: your| the)?(?: account)? settings|(?:after|once) (?:signing up|you sign up|you join|you have signed up|you have an account)|sau nay|luc khac|bat cu luc nao|bat ky luc nao|sau khi dang ky|trong(?: phan)? cai dat) ";
+/// "You can connect", and when: only some other time is in passing. "Anytime" alone is not: "connect
+/// your TV to watch anytime" is about now.
+const CAN: &str = r" (?:you (?:can|could|may|will be able to)|youll be able to|ban (?:co the|se co the))(?: (?:also|always|still|then|cung|van))?";
+const TO_CONNECT: &str = r" (?:connect|link|pair|add|register|activate|sign in|log in|ket noi|lien ket|ghep noi|ghep doi|them|kich hoat|dang ky|dang nhap)";
+const SIGNED_UP: &str = r"(?:after|once) (?:signing up|you sign up|you join|you have signed up|you have an account)|sau khi dang ky";
+const LATER: &str = r"later(?: on)?|some other time|sau nay|luc khac|in(?: your| the)?(?: account)? settings|trong(?: phan)? cai dat";
 /// What is never only in passing: an access asked for or granted ("at any time" says how long), and
 /// one that can be taken back later. Left are things to connect, link or pair.
 const NOT_PASSING: &str = r" (?:(?:wants?|would like|is requesting|requests|is asking)(?: for)? (?:to access|access to|permission)|muon(?: duoc)?(?: quyen)? truy cap|(?:allow|authori[sz]|approv|grant|permit)(?:e|es|s|ed|ing)?|lets?|gives?|giving|cho phep|cap quyen|uy quyen|revok(?:e|ed|ing)|remove|undo|cancel|disconnect|unlink|withdraw|thu hoi|huy|go bo|xoa) ";
@@ -253,31 +338,65 @@ fn sentence_lets_in(parts: &[Clause]) -> LetsIn {
         .unwrap_or(LetsIn::No)
 }
 
-/// Whether clause `i` itself is about some other time, or follows one that is ("After signing up,
-/// you can connect your TV"). What another clause says of later ("connect your TV, you can change
-/// it later") is about something else.
+/// Whether clause `i` says that it can be done some other time: "you can connect your TV later",
+/// "later you can ...", "after signing up, you can ...". A word such as "later" elsewhere does not
+/// say so ("connect your TV to watch later", "connect your TV, you can change it later").
 fn in_passing(parts: &[Clause], i: usize) -> bool {
-    static LATER: OnceLock<Regex> = OnceLock::new();
+    static AFTER: OnceLock<Regex> = OnceLock::new();
+    static BEFORE: OnceLock<Regex> = OnceLock::new();
+    static LED: OnceLock<Regex> = OnceLock::new();
+    static LEAD: OnceLock<Regex> = OnceLock::new();
     static NOT: OnceLock<Regex> = OnceLock::new();
-    let later = |c: &Clause| re(&LATER, PASSING).is_match(&c.words);
+    static NOW: OnceLock<Regex> = OnceLock::new();
+    static MORE: OnceLock<Regex> = OnceLock::new();
+    static CODE: OnceLock<Regex> = OnceLock::new();
     let words = &parts[i].words;
-    let led = || {
-        (words.starts_with(" you can ") || words.starts_with(" ban co the "))
-            && i == 1
-            && !parts[0].lets_in()
-            && later(&parts[0])
-    };
-    !re(&NOT, NOT_PASSING).is_match(words) && (later(&parts[i]) || led())
+    // What it is for, or another time as well: "to watch", "now or later".
+    let now = re(
+        &NOW,
+        r" (?:to|so|for|or|now|today|continue|de|hoac|hay|ngay|bay gio) ",
+    );
+    // A code to enter in the same sentence is for now: "connect it in settings, enter the code".
+    let code = re(&CODE, r" (?:codes?|enter|entering|type|typing|ma|nhap) ");
+    if re(&NOT, NOT_PASSING).is_match(words) || parts.iter().any(|c| code.is_match(&c.words)) {
+        return false;
+    }
+    let after = AFTER.get_or_init(|| {
+        pattern(&format!(
+            r"{CAN}{TO_CONNECT}(?P<what>(?: \S+){{1,8}}?) (?:{LATER}|{SIGNED_UP}|sau $)(?P<rest>.*)$"
+        ))
+    });
+    if let Some(said) = after.captures(words) {
+        let more = re(&MORE, r" (?:and|va|roi) ");
+        let what = format!("{} ", &said["what"]);
+        return !more.is_match(&what)
+            && !now.is_match(&what)
+            && !now.is_match(&format!(" {} ", &said["rest"]));
+    }
+    let before = BEFORE.get_or_init(|| {
+        pattern(&format!(
+            r"^(?: (?:and|but|va|nhung))?(?: (?:{LATER}|{SIGNED_UP}){CAN}|{CAN} later){TO_CONNECT}(?P<rest> .*)$"
+        ))
+    });
+    if let Some(said) = before.captures(words) {
+        return !now.is_match(&said["rest"]);
+    }
+    let led = LED.get_or_init(|| pattern(&format!(r"^{CAN}{TO_CONNECT}(?P<rest> .*)$")));
+    let lead = LEAD.get_or_init(|| pattern(&format!(r"^ (?:{LATER}|{SIGNED_UP}) $")));
+    i > 0
+        && lead.is_match(&parts[i - 1].words)
+        && led
+            .captures(words)
+            .is_some_and(|said| !now.is_match(&said["rest"]))
 }
 
 /// [`anywhere`] for a heading the code field does not stand under: a part of the page with its own
 /// subject, so what [`anywhere`] does not find clear is at most a doubt.
 pub(super) fn heading_lets_in(text: &str) -> LetsIn {
     let said = anywhere(text);
-    let parts: Vec<Clause> = spoken(text).into_iter().flatten().collect();
-    let passing = (0..parts.len()).any(|i| in_passing(&parts, i));
-    if title_lets_in(text) && !passing {
-        said.max(LetsIn::Unsure)
+    // "Authorize Acme" is clear only as a title.
+    if !lets_in(text) && title_lets_in(text) {
+        LetsIn::Unsure
     } else {
         said
     }
@@ -643,8 +762,9 @@ pub(super) fn reset_notice(body: &str, code: &str) -> bool {
         });
     if headline
         || clauses(&whole)
-            .iter()
-            .any(|c| re(&DEVICE_CELL, BODY_DEVICE).is_match(c))
+            .into_iter()
+            .map(without_service_tv)
+            .any(|c| re(&DEVICE_CELL, BODY_DEVICE).is_match(&c))
     {
         return true;
     }

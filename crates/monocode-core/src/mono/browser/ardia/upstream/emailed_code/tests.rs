@@ -670,3 +670,151 @@ fn a_reminder_at_the_top_of_a_mail_is_no_reset() {
         "Don't forget to verify!\nYour code is 123456."
     ));
 }
+
+#[test]
+fn only_what_can_be_done_some_other_time_is_in_passing() {
+    for text in [
+        "Connect your TV to watch anytime, anywhere.",
+        "Activate your device to start streaming anytime",
+        "Connect your TV anytime.",
+        "You can connect your TV to watch anytime.",
+        "You can connect your TV at any time.",
+        "Connect your TV at your convenience.",
+        "Connect your TV to watch later.",
+        "You can connect your TV to watch later.",
+        "You can connect your TV now or later.",
+        "You can connect your TV and watch later.",
+        "You can connect your TV in settings to continue.",
+        "Connect your TV in settings.",
+        "Once you sign up connect your TV.",
+        "After signing up, connect your TV.",
+        "Connect your TV, you can rename it later.",
+        "You can connect your TV from settings, enter the code below.",
+        "You can connect another device in your account settings by entering it here.",
+        "You can connect your TV in settings with a code.",
+        "Bạn có thể kết nối TV trong cài đặt, nhập mã bên dưới.",
+        "Kết nối TV để xem bất cứ lúc nào, ở bất cứ đâu.",
+        "Kích hoạt thiết bị để bắt đầu xem bất kỳ lúc nào",
+        "Bạn có thể kết nối TV để xem sau này.",
+        "Kết nối thiết bị trong cài đặt.",
+        "Sau khi đăng ký, hãy kết nối TV.",
+    ] {
+        assert!(anywhere(text) >= LetsIn::Unsure, "{text}");
+        assert!(heading_lets_in(text) >= LetsIn::Unsure, "{text}");
+        // Beside the field it stays, and is refused.
+        assert!(
+            title_lets_in(&without_passing(&[text.to_owned()])),
+            "{text}"
+        );
+    }
+    for text in [
+        "You can connect your TV later.",
+        "You can connect your TV at any time in settings.",
+        "You can also link your account with Google later in your account settings.",
+        "Later you can link your devices and invite friends.",
+        "You can later connect your TV.",
+        "Once you sign up you can connect your TV.",
+        "After signing up, you can connect your TV.",
+        "Bạn có thể kết nối TV sau.",
+        "Bạn có thể kết nối thiết bị bất cứ lúc nào trong cài đặt.",
+        "Sau này bạn có thể liên kết thiết bị.",
+        "Sau khi đăng ký, bạn có thể kết nối TV.",
+    ] {
+        assert!(lets_in(text), "{text}");
+        assert_eq!(anywhere(text), LetsIn::No, "{text}");
+        assert_eq!(heading_lets_in(text), LetsIn::No, "{text}");
+        assert_eq!(without_passing(&[text.to_owned()]), "", "{text}");
+    }
+}
+
+#[test]
+fn a_service_named_tv_is_told_from_a_tv() {
+    for text in [
+        "Verify your Pluto TV account",
+        "Activate your Pluto TV account",
+        "Your code from Pluto TV",
+        "Your Pluto TV code is 123456",
+        "Sign in to Pluto TV",
+        "Log in to Pluto TV with your email",
+        "Sign in to your Pluto TV account",
+        "Đăng nhập vào Pluto TV",
+        "Kích hoạt tài khoản Pluto TV",
+    ] {
+        assert!(!title_lets_in(text), "{text}");
+    }
+    assert!(!mail_refused(
+        "Activate your Pluto TV account.\nYour code is 123456."
+    ));
+    for text in [
+        "Activate your Pluto TV",
+        "Activate your TV",
+        "Connect your Pluto TV",
+        "Link your Pluto TV account",
+        "Sign in to your TV",
+        "Sign in to your TV account",
+        "Activate your Samsung TV account",
+        "Activate your TV subscription",
+        "Pair your Pluto TV profile",
+        "Sign in to Bravia TV",
+        "Log in to JVC TV",
+        "Sign in to Dad's TV",
+        "Your Bravia TV code is 123456",
+        "Your hotel TV code",
+        "Your code from Kitchen TV",
+        "Get the code from Pluto TV",
+        "Pair with the code from Pluto TV",
+        "Link your Pluto TV code",
+        "Sign in to Pluto TV with the code on the screen",
+        "Sign in to Pluto TV with the PIN from your television",
+        "Sign in to Pluto TV with the number your television shows",
+        "Sign in to Pluto TV with your TV",
+        "Sign in to your Pluto TV",
+        "Sign in to Samsung TV",
+        "Your Samsung TV code",
+        "Your TV code",
+        "Enter the code from Pluto TV",
+        "Enter your Pluto TV code",
+        "Enter the code on Pluto TV",
+        "The code shown by Pluto TV",
+        "Sign in to Pluto on your TV",
+        "Đăng nhập vào TV",
+        "Đăng nhập trên Pluto TV",
+    ] {
+        assert!(lets_in(text), "{text}");
+    }
+}
+
+#[test]
+fn a_cookie_banner_lets_nothing_in() {
+    for text in [
+        "We and our partners would like to access and store information on your device.",
+        "We and our partners would like to store and access information on a device.",
+        "Acme and its partners would like permission to store and/or access information on your device.",
+        "We allow partners to access and store data on your device.",
+        "Chúng tôi và đối tác muốn truy cập và lưu trữ thông tin trên thiết bị của bạn.",
+    ] {
+        assert_eq!(anywhere(text), LetsIn::No, "{text}");
+        assert!(!title_lets_in(text), "{text}");
+    }
+    for text in [
+        "Acme would like to access your account.",
+        "Acme would like to access information on your device.",
+        "Acme would like to access your account and to store and access information on your device.",
+        "Acme wants to access and store information in your account.",
+        "Acme would like to access and store data on your device and your account.",
+        "Acme and its partners want access to your files. Acme wants to access and store information on your device and your account.",
+        "Acme and its partners would like to access and store data on your device and your account.",
+        "Acme muốn truy cập và lưu trữ dữ liệu trên thiết bị và tài khoản của bạn.",
+    ] {
+        assert_eq!(anywhere(text), LetsIn::Yes, "{text}");
+    }
+    for text in [
+        "Allow Acme to access and store data on your device.",
+        "Acme and its partners would like to access and store data on your device and your mailbox.",
+        "Our partner Acme would like to access and store data on your device.",
+        "Authorize Acme to access and store data on your computer.",
+    ] {
+        assert!(lets_in(text), "{text}");
+        assert!(anywhere(text) >= LetsIn::Unsure, "{text}");
+    }
+}
