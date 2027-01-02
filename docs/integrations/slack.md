@@ -144,7 +144,8 @@ These are the results of testing against a real Dot in a real workspace:
     Dot or a person*. The Mono names it with its channel and asks; it goes only after you confirm.
   - The answer lists what was removed, and the Mono's action log keeps it.
 - The listener is a Socket Mode WebSocket that runs while the app runs, so no public URL is needed.
-  It reconnects with backoff, acknowledges every envelope and deduplicates messages by
+  It reconnects with backoff, and within seconds when the bot or app token in the Vault changes. It
+  acknowledges every envelope and deduplicates messages by
   `channel:ts`. Watches, the deduplication list and any message not delivered yet are kept in
   `slack.json` next to the app's database, so they survive a restart. A busy session gets its
   queued messages once it is idle (retried every 15 seconds). Watches expire after 14 days; **Watched

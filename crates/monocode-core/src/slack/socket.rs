@@ -95,7 +95,7 @@ pub fn spawn(vault: Vault, shared: Shared, events: async_channel::Sender<Event>)
             else {
                 return;
             };
-            runtime.block_on(run(vault, shared, events, s, st));
+            runtime.block_on(run(vault, shared, events, s, st, Setup::default()));
         });
     if spawned.is_err() {
         *status.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -104,12 +104,50 @@ pub fn spawn(vault: Vault, shared: Shared, events: async_channel::Sender<Event>)
     Listener { stop, status }
 }
 
+/// What tests set otherwise.
+struct Setup {
+    /// Where Slack's Web API is, if not at Slack.
+    base: Option<String>,
+    backoff: Duration,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            base: None,
+            backoff: BACKOFF_START,
+        }
+    }
+}
+
+/// Which bot and app token there are, to see when one is added, changed or removed.
+struct Tokens<'a> {
+    vault: &'a Vault,
+    seen: Result<Vec<Option<(String, i64)>>, String>,
+}
+
+impl<'a> Tokens<'a> {
+    fn now(vault: &'a Vault) -> Self {
+        Self {
+            vault,
+            seen: super::listener_stamp(vault),
+        }
+    }
+
+    /// A vault that can not be read says nothing of a change.
+    fn changed(&self) -> bool {
+        super::listener_stamp(self.vault)
+            .is_ok_and(|now| self.seen.as_ref().is_ok_and(|seen| *seen != now))
+    }
+}
+
 async fn run(
     vault: Vault,
     shared: Shared,
     events: async_channel::Sender<Event>,
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<Status>>,
+    setup: Setup,
 ) {
     let set = |next: Status| {
         let mut current = status.lock().unwrap_or_else(|e| e.into_inner());
@@ -121,7 +159,7 @@ async fn run(
             let _ = events.try_send(Event::Status(next));
         }
     };
-    let mut backoff = BACKOFF_START;
+    let mut backoff = setup.backoff;
     while !stop.load(Ordering::SeqCst) {
         if !shared.snapshot().enabled {
             set(Status::Disabled);
@@ -129,16 +167,25 @@ async fn run(
             continue;
         }
         set(Status::Connecting);
-        match session(&vault, &shared, &events, &stop, &set).await {
-            Ok(()) => backoff = BACKOFF_START,
+        // Before they are read: one changed meanwhile is seen at the next tick.
+        let tokens = Tokens::now(&vault);
+        match session(&tokens, &shared, &events, &stop, &set, &setup.base).await {
+            Ok(()) => backoff = setup.backoff,
             Err(why) => {
                 set(Status::Retrying(super::redact(&why)));
                 let mut waited = Duration::ZERO;
-                while waited < backoff && !stop.load(Ordering::SeqCst) {
+                let mut changed = tokens.changed();
+                while !changed && waited < backoff && !stop.load(Ordering::SeqCst) {
                     tokio::time::sleep(TICK).await;
                     waited += TICK;
+                    changed = tokens.changed();
                 }
-                backoff = next_backoff(backoff);
+                // What failed with the old tokens says nothing of the new ones.
+                backoff = if changed {
+                    setup.backoff
+                } else {
+                    next_backoff(backoff)
+                };
             }
         }
     }
@@ -177,23 +224,30 @@ impl OwnerRetry {
     }
 }
 
-/// One connection, until Slack asks to reconnect (`Ok`) or it fails (`Err`).
+/// One connection, until Slack asks to reconnect or a token changes (`Ok`), or it fails (`Err`).
 async fn session(
-    vault: &Vault,
+    tokens: &Tokens<'_>,
     shared: &Shared,
     events: &async_channel::Sender<Event>,
     stop: &AtomicBool,
     set: &impl Fn(Status),
+    base: &Option<String>,
 ) -> Result<(), String> {
+    let vault = tokens.vault;
+    let base = base.clone();
+    let client = move |token| match &base {
+        Some(base) => super::api::Client::with_base(token, base.clone()),
+        None => super::api::Client::new(token),
+    };
     let (vault2, shared2) = (vault.clone(), shared.clone());
     // Blocking HTTP stays off the async loop.
     let url = tokio::task::spawn_blocking(move || {
-        let identity = super::api::Client::new(super::bot_token(&vault2)?).auth_test()?;
+        let identity = client(super::bot_token(&vault2)?).auth_test()?;
         shared2.update(|s| s.identity = Some(identity))?;
         // The stamp first: a token changed while the owner is being read is seen on the next tick.
         let stamp = super::owner_stamp(&vault2);
         let owner_known = super::refresh_owner(&vault2, &shared2).is_ok();
-        let url = super::api::Client::new(super::app_token(&vault2)?).connections_open()?;
+        let url = client(super::app_token(&vault2)?).connections_open()?;
         Ok::<_, String>((url, stamp, owner_known))
     })
     .await
@@ -207,6 +261,11 @@ async fn session(
     drop(url);
     loop {
         if stop.load(Ordering::SeqCst) || !shared.snapshot().enabled {
+            let _ = socket.close(None).await;
+            return Ok(());
+        }
+        // The connection belongs to the app of the old tokens.
+        if tokens.changed() {
             let _ = socket.close(None).await;
             return Ok(());
         }
@@ -326,6 +385,113 @@ mod tests {
         let fake = concat!("xa", "pp-", "1-FAKE");
         let text = format!("failed wss://wss-primary.slack.com/link/?ticket=abc with {fake}");
         assert_eq!(short(&text), "failed with [slack token]");
+    }
+
+    fn save(vault: &Vault, entry: &str, prefix: &str, value: &str) {
+        let token = crate::git_credentials::Secret::new(format!("{prefix}{value}"));
+        super::super::oauth::save_token(vault, entry, prefix, token).unwrap();
+    }
+
+    /// Socket Mode on a local port: says hello to each connection, and tells of each that opens
+    /// (`true`) and ends (`false`).
+    fn socket_server() -> (String, std::sync::mpsc::Receiver<bool>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                while let Ok((stream, _)) = listener.accept().await {
+                    let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    let _ = socket.send(Message::text(r#"{"type":"hello"}"#)).await;
+                    if tx.send(true).is_err() {
+                        return;
+                    }
+                    while let Some(Ok(_)) = socket.next().await {}
+                    let _ = tx.send(false);
+                }
+            });
+        });
+        (url, rx)
+    }
+
+    /// A running listener whose Slack is local. Its first wait after a failure is the longest.
+    fn listen(vault: &Vault, dir: &std::path::Path) -> (Listener, std::sync::mpsc::Receiver<bool>) {
+        let (url, connections) = socket_server();
+        let (base, _) = super::super::test_server::serve(vec![
+            (
+                "auth.test",
+                serde_json::json!({"ok": true, "user_id": "UBOT", "bot_id": "BBOT"}),
+            ),
+            (
+                "apps.connections.open",
+                serde_json::json!({"ok": true, "url": url}),
+            ),
+        ]);
+        let shared = Shared::open(super::super::watch::path_in(dir));
+        let (events, _) = async_channel::unbounded();
+        let (stop, status) = (Arc::default(), Arc::default());
+        let listener = Listener {
+            stop: Arc::clone(&stop),
+            status: Arc::clone(&status),
+        };
+        let vault = vault.clone();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let setup = Setup {
+                base: Some(base),
+                backoff: BACKOFF_MAX,
+            };
+            runtime.block_on(run(vault, shared, events, stop, status, setup));
+        });
+        (listener, connections)
+    }
+
+    /// Well under the longest wait, and under what the test message of the setup waits.
+    const SOON: Duration = Duration::from_secs(9);
+
+    #[test]
+    fn a_changed_bot_or_app_token_reconnects_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::at(dir.path().join("native.db"));
+        save(&vault, super::super::BOT_TOKEN_ENTRY, "xoxb-", "FAKE-1");
+        save(&vault, super::super::APP_TOKEN_ENTRY, "xapp-", "FAKE-1");
+        let (_listener, connections) = listen(&vault, dir.path());
+        assert_eq!(connections.recv_timeout(SOON), Ok(true));
+        for (entry, prefix) in [
+            (super::super::APP_TOKEN_ENTRY, "xapp-"),
+            (super::super::BOT_TOKEN_ENTRY, "xoxb-"),
+        ] {
+            save(&vault, entry, prefix, "FAKE-2");
+            assert_eq!(connections.recv_timeout(SOON), Ok(false), "{entry}");
+            assert_eq!(connections.recv_timeout(SOON), Ok(true), "{entry}");
+        }
+        // Nothing changed: it stays.
+        assert!(connections.recv_timeout(TICK * 2).is_err());
+    }
+
+    #[test]
+    fn a_new_token_ends_the_wait_after_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::at(dir.path().join("native.db"));
+        let (listener, connections) = listen(&vault, dir.path());
+        let started = Instant::now();
+        while !matches!(listener.status(), Status::Retrying(_)) {
+            assert!(started.elapsed() < SOON, "{:?}", listener.status());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        save(&vault, super::super::BOT_TOKEN_ENTRY, "xoxb-", "FAKE-1");
+        save(&vault, super::super::APP_TOKEN_ENTRY, "xapp-", "FAKE-1");
+        // The first look may see only the bot token.
+        assert_eq!(connections.recv_timeout(SOON), Ok(true));
     }
 
     #[test]

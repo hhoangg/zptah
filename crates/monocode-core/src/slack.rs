@@ -102,6 +102,14 @@ pub fn owner_stamp(vault: &Vault) -> Option<i64> {
         .map(|m| m.updated_at)
 }
 
+/// The same for the two tokens the listener connects with. `Err`: the vault could not be read.
+fn listener_stamp(vault: &Vault) -> Result<Vec<Option<(String, i64)>>, String> {
+    [BOT_TOKEN_ENTRY, APP_TOKEN_ENTRY]
+        .iter()
+        .map(|entry| Ok(vault.find(entry)?.map(|m| (m.id, m.updated_at))))
+        .collect()
+}
+
 fn store_owner(shared: &watch::Shared, found: Result<String, String>) {
     let id = found.unwrap_or_default();
     if shared.snapshot().owner_user_id != id {
