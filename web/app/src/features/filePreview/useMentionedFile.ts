@@ -3,13 +3,15 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLinkConnection, useLinkDesktopId, type LinkRequestError } from "@/link";
 import { useCapability } from "@/version";
-import { imageMime, readAsset, type MentionContent, type MentionRequester, type MentionSource, type ReadOptions } from "./mentionedFile";
+import { imageMime, mediaMime, readAsset, type MentionContent, type MentionRequester, type MentionSource, type ReadOptions } from "./mentionedFile";
 import { transferReader } from "./transfer/reader";
 
 export type PreviewData =
   | { kind: "text" | "markdown"; meta: MentionContent["meta"]; text: string }
   | { kind: "html"; meta: MentionContent["meta"]; text: string }
   | { kind: "image"; meta: MentionContent["meta"]; mime: string; chunks: Uint8Array[] }
+  /** A video or sound file of an encrypted transfer: played from the bytes held here. */
+  | { kind: "media"; meta: MentionContent["meta"]; mime: string; chunks: Uint8Array[] }
   /** `chunks` is set when the desktop sent the file (encrypted transfer): it can be saved, not previewed. */
   | { kind: "binary"; meta: MentionContent["meta"]; chunks?: Uint8Array[] };
 
@@ -65,8 +67,11 @@ async function load(source: MentionSource, path: string, sourceText: boolean, si
       const mime = imageMime(meta.mime);
       return mime ? { kind: "image", meta, mime, chunks: content.chunks } : { kind: "binary", meta };
     }
-    case "binary":
-      return content.chunks.length > 0 ? { kind: "binary", meta, chunks: content.chunks } : { kind: "binary", meta };
+    case "binary": {
+      if (content.chunks.length === 0) return { kind: "binary", meta };
+      const mime = mediaMime(meta);
+      return mime ? { kind: "media", meta, mime, chunks: content.chunks } : { kind: "binary", meta, chunks: content.chunks };
+    }
   }
 }
 
@@ -98,8 +103,9 @@ export function useMentionedFile(conversationId: string, path: string, source = 
 }
 
 /**
- * An object URL for the html preview document only (it carries its own CSP and is shown in a `sandbox=""` iframe).
- * Bytes from the desktop that are not that document (images) never get a blob: URL: they use data: URIs, because a
+ * An object URL for the html preview document and the media player only (it carries its own CSP and is shown in a `sandbox=""` iframe).
+ * A player's URL always has a video or audio type of the app's own list (`mediaMime`), so it can never open as a page.
+ * Other bytes from the desktop (images) never get a blob: URL: they use data: URIs, because a
  * blob: URL is an app-origin address that a crafted page could be navigated to. Made once for the life of the component (the parts are fixed per mount: callers key the
  * component by the data) and revoked after it unmounts. The revoke waits a tick, so a StrictMode unmount followed by an
  * immediate remount keeps its URL.

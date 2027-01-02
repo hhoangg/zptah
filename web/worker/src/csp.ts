@@ -16,6 +16,8 @@ export function buildCsp(host: string): string {
     "style-src-attr 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "frame-src blob:",
+    // The video and audio player of the file preview: only bytes this app holds, never from a server.
+    "media-src blob:",
     "font-src 'self'",
     `connect-src 'self' wss://${host}`,
     "worker-src 'self'",

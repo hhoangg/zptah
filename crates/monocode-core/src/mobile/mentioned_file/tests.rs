@@ -2440,3 +2440,55 @@ fn without_a_project_the_root_stays_the_documents_own_folder() {
         assert_eq!(code(&ask(key)), Some(Code::Forbidden), "{key}");
     }
 }
+
+/// A path as an agent writes it: a canonical Windows path starts with `\\?\`.
+fn written(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned()
+}
+
+#[test]
+fn a_mentioned_path_with_spaces_is_served_and_only_as_a_whole() {
+    let fx = Fx::new();
+    let film = fx.write("My Films/demo cut.txt", "film");
+    let film = written(&film);
+    let code_span = format!("xem `{film}` nhé");
+    let reply = run(&[&code_span], &fx.root, &params(&film)).unwrap();
+    assert_eq!(reply.name, "demo cut.txt");
+    // A command that holds the same path mentions nothing.
+    let command = format!("`cat {film}`");
+    assert_eq!(
+        code(&run(&[&command], &fx.root, &params(&film))),
+        Some(Code::Forbidden)
+    );
+    // Neither does a piece of the mentioned path.
+    let piece = fx.write("My", "x");
+    assert_eq!(
+        code(&run(&[&code_span], &fx.root, &params(&written(&piece)))),
+        Some(Code::Forbidden)
+    );
+    // The deny-list still holds.
+    let key = fx.write("My Films/server key.pem", "pem");
+    let key = written(&key);
+    assert_eq!(
+        code(&run(&[&format!("`{key}`")], &fx.root, &params(&key))),
+        Some(Code::PathDenied)
+    );
+}
+
+#[test]
+fn a_shell_row_that_quotes_a_path_with_spaces_is_its_evidence() {
+    let fx = Fx::new();
+    let film = fx.write("My Films/demo cut.txt", "film");
+    let film = written(&film);
+    let said = format!("`{film}`");
+    // Outside every project, and no folder of the session to make it fresh.
+    let cwd = fx.root.join("elsewhere");
+    let none = run_evidence(&[&said], &[], &cwd, &[], &params(&film));
+    assert_eq!(code(&none), Some(Code::Forbidden));
+    let mut call = crate::tool::ToolCall::new("1", "Bash");
+    call.state = crate::tool::ToolState::Completed;
+    call.input = json!({ "command": format!("render --out \"{film}\"") }).to_string();
+    let row = serde_json::to_string(&call).unwrap();
+    assert!(run_evidence(&[&said], &[&row], &cwd, &[], &params(&film)).is_ok());
+}

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { inlineFileReference, resolveFileReference } from "./fileLinks";
+import { parseInline } from "./parser";
 import { classifyLink } from "./links";
 
 describe("classifyLink", () => {
@@ -97,5 +98,71 @@ describe("file references", () => {
     expect(inlineFileReference("src/main.rs:5")).toEqual({ path: "src/main.rs", line: 5 });
     expect(inlineFileReference("npm run build")).toBeNull();
     expect(inlineFileReference("foo.bar()")).toBeNull();
+  });
+});
+
+describe("paths with spaces", () => {
+  const path = "/Volumes/My Drive/films/demo.mp4";
+
+  it("names one absolute path with spaces from a code span", () => {
+    for (const value of [path, "~/My Films/demo.mov", "C:\\My Films\\demo.mp4", "/Users/me/Phim/Bóng tối.mp4", "/Users/me/Annual Report (final).pdf"]) {
+      expect(inlineFileReference(value), value).toEqual({ path: value });
+    }
+    expect(inlineFileReference("/Users/me/My Files/notes.md:12")).toEqual({ path: "/Users/me/My Files/notes.md", line: 12 });
+  });
+
+  it("refuses commands and prose", () => {
+    for (const value of [
+      "cat /a/b.txt",
+      "/bin/ls /tmp/a.txt",
+      "/usr/bin/foo /etc/x.txt",
+      "/usr/bin/python3 script.py",
+      "/tmp/run.sh input.txt",
+      "/tmp/tool/run --out x.txt",
+      "/tmp/my list > out.txt",
+      "/tmp/my list && rm x.txt",
+      "/tmp/my tool ./x.txt",
+      "/review main.rs",
+      "//server/My Share/a.txt",
+      "/Users/me/My Folder",
+      "/Users/me/version 2.0",
+      "src/My File.rs",
+      "see /tmp/My File.txt",
+      "/Users/me/My Films/../secret.txt",
+    ]) {
+      expect(inlineFileReference(value), value).toBeNull();
+    }
+  });
+
+  it("opens links written with %20 or <...>, never as a navigation", () => {
+    const file = { kind: "file", path };
+    expect(classifyLink("/Volumes/My%20Drive/films/demo.mp4")).toEqual(file);
+    expect(classifyLink(path)).toEqual(file);
+    expect(classifyLink("docs/My Plan.md")).toEqual({ kind: "file", path: "docs/My Plan.md" });
+    expect(classifyLink("/d/My Drive/a.txt")).toEqual({ kind: "file", path: "/d/My Drive/a.txt" });
+    for (const href of ["C:/My Films/demo.mp4", "C:\\My Films\\demo.mp4"]) {
+      expect(classifyLink(href), href).toEqual({ kind: "file", path: href });
+    }
+    expect(inlineFileReference("/tmp/a\u202Eb c.txt")).toBeNull();
+    for (const href of [
+      "java script:alert(1)",
+      "javascript:alert( 1 )",
+      "https://example.com/a b.html",
+      "//server/My Share/a.txt",
+      " /tmp/a b.txt",
+      "/tmp/a\tb.txt",
+      "/tmp/a\u202Eb c.txt",
+      "c://example.com/a b.html",
+      "/tmp/a%E2%80%AEgnp.txt",
+      "/tmp/a%0Ab.txt",
+    ]) {
+      expect(classifyLink(href), JSON.stringify(href)).toBeNull();
+    }
+  });
+
+  it("parses a <...> destination", () => {
+    expect(parseInline(`[clip](<${path}>)`)).toMatchObject([{ type: "link", href: path }]);
+    expect(parseInline("[x](<a b.md> \"title\")")).toMatchObject([{ type: "link", href: "a b.md" }]);
+    expect(JSON.stringify(parseInline("[x](<a b.md)"))).not.toContain('"link"');
   });
 });

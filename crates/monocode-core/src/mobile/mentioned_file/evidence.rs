@@ -319,6 +319,15 @@ fn scan_text(text: &str, budget: &mut usize, out: &mut Vec<String>, seen: &mut H
         end -= 1;
     }
     *budget -= end;
+    // The paths with spaces first: splitting at whitespace below would only give their pieces.
+    for token in text[..end].lines().flat_map(spaced_tokens) {
+        if out.len() >= MAX_ROW_ENTRIES {
+            return;
+        }
+        if seen.insert(token.clone()) {
+            out.push(token);
+        }
+    }
     for word in text[..end].split(is_separator) {
         if out.len() >= MAX_ROW_ENTRIES {
             return;
@@ -329,6 +338,50 @@ fn scan_text(text: &str, budget: &mut usize, out: &mut Vec<String>, seen: &mut H
             }
         }
     }
+}
+
+/// The paths with spaces one line writes unambiguously: a quoted string, a word with `\ `
+/// escapes, or the whole line. Each must be one path by [`mentions::is_spaced_file_path`];
+/// unquoted words inside a sentence or a command line are never joined.
+fn spaced_tokens(line: &str) -> Vec<String> {
+    let mut candidates: Vec<String> = vec![line.trim().to_owned()];
+    for quote in ['"', '\''] {
+        let mut from = 0;
+        while let Some(open) = line[from..].find(quote).map(|at| from + at + 1) {
+            from = open;
+            let rest = &line[open..];
+            if !rest.starts_with(['/', '~', '$']) && rest.get(1..2) != Some(":") {
+                continue;
+            }
+            if let Some(close) = rest.find(quote) {
+                candidates.push(rest[..close].to_owned());
+            }
+        }
+    }
+    if line.contains("\\ ") && !line.contains('\0') {
+        // `\0` never occurs in a path: it holds the escaped spaces while the line is split.
+        let held = line.replace("\\ ", "\0");
+        candidates.extend(
+            held.split(is_separator)
+                .filter(|word| word.contains('\0'))
+                .map(|word| word.replace('\0', " ")),
+        );
+    }
+    candidates
+        .into_iter()
+        .filter(|text| text.len() <= MAX_TOKEN_CHARS * 4)
+        .map(|text| home_variable(&text))
+        .filter(|text| mentions::is_spaced_file_path(text))
+        .filter_map(|text| mentions::clean_path(&text))
+        .collect()
+}
+
+/// `$HOME/x` and `${HOME}/x` as `~/x`.
+fn home_variable(text: &str) -> String {
+    ["${HOME}/", "$HOME/"]
+        .iter()
+        .find_map(|prefix| text.strip_prefix(prefix).map(|rest| format!("~/{rest}")))
+        .unwrap_or_else(|| text.to_owned())
 }
 
 /// A word that looks like a file path: a `/`, or a file extension, or a well-known bare name.
@@ -342,10 +395,7 @@ fn loose_token(word: &str) -> Option<String> {
     {
         return None;
     }
-    let word = ["${HOME}/", "$HOME/"]
-        .iter()
-        .find_map(|prefix| word.strip_prefix(prefix).map(|rest| format!("~/{rest}")))
-        .unwrap_or_else(|| word.to_owned());
+    let word = home_variable(word);
     let token = mentions::clean_path(&word)?;
     if token.chars().count() > MAX_TOKEN_CHARS {
         return None;
@@ -665,6 +715,54 @@ mod tests {
                 evidence.loose
             );
         }
+    }
+
+    #[test]
+    fn a_path_with_spaces_counts_when_a_shell_writes_it_as_one() {
+        let path = "/Volumes/My Drive/films/demo.mp4";
+        for (command, output) in [
+            (format!("ffmpeg -i in.mov \"{path}\""), String::new()),
+            (
+                format!("bash -lc 'ffmpeg -i in.mov \"{path}\"'"),
+                String::new(),
+            ),
+            (
+                r"open /Volumes/My\ Drive/films/demo.mp4".to_owned(),
+                String::new(),
+            ),
+            ("render".to_owned(), format!("Output #0, mp4, to '{path}':")),
+            ("render".to_owned(), format!("frames: 90\n{path}\n")),
+        ] {
+            let input = serde_json::json!({ "command": command }).to_string();
+            let found = loose_paths(&tool_row("Bash", &input, &output).text);
+            assert!(
+                found.iter().any(|token| token == path),
+                "{command} {output}: {found:?}"
+            );
+        }
+        // Words of a command line or a sentence are never joined into a path.
+        for command in [
+            "cat /Volumes/My Drive/films/demo.mp4",
+            "echo 'cat /a dir/demo.mp4'",
+            "/bin/ls /tmp/a.mp4",
+        ] {
+            let input = serde_json::json!({ "command": command }).to_string();
+            let found = loose_paths(&tool_row("Bash", &input, "").text);
+            assert!(
+                found.iter().all(|token| !token.contains(' ')),
+                "{command}: {found:?}"
+            );
+        }
+        // Still only shell and subagent calls.
+        let input = serde_json::json!({ "query": format!("\"{path}\"") }).to_string();
+        assert!(loose_paths(&tool_row("WebFetch", &input, path).text).is_empty());
+    }
+
+    #[test]
+    fn a_structured_path_parameter_keeps_its_spaces() {
+        let path = "/Volumes/My Drive/films/demo.mp4";
+        let input = serde_json::json!({ "file_path": path }).to_string();
+        assert_eq!(tool_paths(&tool_row("Write", &input, "").text), [path]);
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //!
 //! A mention is what the chat turns into a clickable file chip or link: an inline code span that
 //! looks like a file (no whitespace, and either its last segment has a dot or it starts with `/`,
-//! `~/` or `./`), a markdown link destination with no scheme (or `file://`), and a bare word that
+//! `~/` or `./`; with whitespace only when the whole span is one absolute path naming a file with
+//! an extension, see [`is_spaced_file_path`]), a markdown link destination with no scheme (or `file://`), and a bare word that
 //! starts with `/`, `~/` or `./`. Fenced and indented code blocks are not mentions. Trailing
 //! punctuation and a `:12`, `:12:3`, `#L12`, `#L12C3` or `#L12-L20` suffix are stripped. The result is the path text as
 //! written; resolving it against a folder is `files::links`'s job.
@@ -59,13 +60,100 @@ fn path_start(text: &str) -> bool {
 /// An inline code span that names a file.
 fn code_span(code: &str) -> Option<String> {
     let code = code.trim();
-    if code.is_empty() || code.chars().any(char::is_whitespace) || has_scheme_marker(code) {
+    if code.is_empty() || has_scheme_marker(code) {
         return None;
+    }
+    if code.chars().any(char::is_whitespace) {
+        return is_spaced_file_path(code).then(|| clean(code, false))?;
     }
     // `foo.rs:12` has its dot in the file name; the suffix is judged after it is cut.
     let cut = clean(code, false)?;
     let name = cut.rsplit('/').next().unwrap_or(&cut);
     (path_start(&cut) || name.contains('.') || is_known_name(name)).then_some(cut)
+}
+
+/// Whether `text` (a whole code span or quoted string, its `:12` or `#L12` suffix allowed) is
+/// ONE absolute path with whitespace in it that names a file with an extension. The text is
+/// never split into parts: such a mention names exactly the file with that whole name.
+///
+/// Refused, because it reads as a command or as prose: a start that is not `/`, `~/` or a
+/// Windows drive, or that is only the root and one name (`/review x.txt`); a program (a first word in a
+/// `bin` or `sbin` folder, or one with its own extension, `/tmp/run.sh a.txt`); and a later word
+/// that is another path (`/`, `~/`, `./`, `../`, a drive), a flag, or a shell operator.
+///
+/// The web chat applies the same rule (`web/app/src/features/markdown/fileLinks.ts`,
+/// `isSpacedFilePath`): change both together.
+pub fn is_spaced_file_path(text: &str) -> bool {
+    if text.chars().any(char::is_control) || !text.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let text = strip_location(text);
+    if text.chars().count() > MAX_MENTION_CHARS || text.contains("://") {
+        return false;
+    }
+    // The web refuses `..` too.
+    if text.split(['/', '\\']).any(|part| part == "..") {
+        return false;
+    }
+    let mut words = text.split_whitespace();
+    let Some(first) = words
+        .next()
+        .filter(|_| !text.starts_with(char::is_whitespace))
+    else {
+        return false;
+    };
+    // What follows the root of the first word.
+    let below = if let Some(rest) = first.strip_prefix("~/") {
+        rest
+    } else if is_drive_start(first) {
+        &first[3..]
+    } else if let Some(rest) = first.strip_prefix('/') {
+        // `//x` is a network path; `/name` alone is more often a slash command than a folder.
+        if rest.starts_with('/') || !rest.contains('/') {
+            return false;
+        }
+        rest
+    } else {
+        return false;
+    };
+    if below.is_empty() {
+        return false;
+    }
+    let mut folders = first.rsplit(['/', '\\']);
+    let first_name = folders.next().unwrap_or("");
+    if matches!(folders.next(), Some("bin" | "sbin")) || has_extension(first_name) {
+        return false;
+    }
+    let other_argument = |word: &str| {
+        word.starts_with(['/', '|', '>', '<', '$'])
+            || word.starts_with("~/")
+            || word.starts_with("./")
+            || word.starts_with("../")
+            || word.starts_with("2>")
+            || (word.len() > 1 && word.starts_with('-'))
+            || matches!(word, "&&" | ";")
+            || is_drive_start(word)
+    };
+    if words.any(other_argument) {
+        return false;
+    }
+    let name = text.rsplit(['/', '\\']).next().unwrap_or("");
+    has_extension(name)
+}
+
+/// `C:\` or `C:/` at the start.
+fn is_drive_start(text: &str) -> bool {
+    matches!(text.as_bytes(), [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic())
+}
+
+/// A name, a dot and a short extension that starts with a letter (`demo.mp4`, not `v2.0`).
+fn has_extension(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(stem, extension)| {
+        !stem.trim().is_empty()
+            && extension.len() <= 12
+            && extension.starts_with(|c: char| c.is_ascii_alphabetic())
+            && extension.chars().all(|c| c.is_ascii_alphanumeric())
+    })
 }
 
 /// Extension-less names the web chat also turns into a file chip
@@ -198,6 +286,77 @@ mod tests {
         assert!(found("`https://example.com/a.html`").is_empty());
         assert!(found("`two words.txt`").is_empty());
         assert!(found("`` ``").is_empty());
+    }
+
+    #[test]
+    fn a_code_span_that_is_one_absolute_path_with_spaces_is_a_mention() {
+        for path in [
+            "/Volumes/My Drive/films/demo.mp4",
+            "/Volumes/My Drive 2/game lab/.local/shot 3/phim/clip-3.mp4",
+            "~/My Films/demo.mov",
+            "/Users/me/Documents/Annual Report (final).pdf",
+            "/Users/me/Music/Tom & Jerry - theme.mp3",
+            "C:\\My Films\\demo.mp4",
+            "d:/My Films/demo.mp4",
+            "/Users/me/Phim/Bóng tối.mp4",
+        ] {
+            assert_eq!(found(&format!("xem `{path}` nhé")), [path], "{path}");
+        }
+        assert_eq!(
+            found("`/Users/me/My Files/notes.md:12`"),
+            ["/Users/me/My Files/notes.md"]
+        );
+    }
+
+    #[test]
+    fn commands_and_prose_with_spaces_are_not_mentions() {
+        for span in [
+            "cat /a/b.txt",
+            "/bin/ls /tmp/a.txt",
+            "/usr/bin/foo /etc/x.txt",
+            "/usr/bin/python3 script.py",
+            "/opt/venv/bin/python tools/run.py",
+            "/tmp/run.sh input.txt",
+            "/etc/a.conf and b.conf",
+            "/tmp/tool/run --out x.txt",
+            "/tmp/tool/run -o x.txt",
+            "/tmp/my tool ~/x.txt",
+            "/tmp/my tool ./x.txt",
+            "/tmp/my tool ../x.txt",
+            "/tmp/my list > out.txt",
+            "/tmp/my list | head.txt",
+            "/tmp/my list && rm x.txt",
+            "/tmp/my list $HOME.txt",
+            "C:\\tools\\x C:\\a.txt",
+            "/review main.rs",
+            "/ is the root, see a.txt",
+            "//server/My Share/a.txt",
+            "/Users/me/My Folder",
+            "/Users/me/My Folder/build",
+            "/Users/me/version 2.0",
+            "src/My File.rs",
+            "./My File.rs",
+            "two words.txt",
+            "see /tmp/My File.txt",
+            "file:///tmp/My File.txt",
+            "/Users/me/My Films/../secret.txt",
+        ] {
+            assert!(found(&format!("`{span}`")).is_empty(), "{span}");
+        }
+        assert!(!is_spaced_file_path("/tmp/a\tb/c d.txt"));
+        assert!(!is_spaced_file_path("/tmp/plain.txt"));
+    }
+
+    #[test]
+    fn links_to_paths_with_spaces_count_escaped_or_bracketed() {
+        assert_eq!(
+            found("[a](</Volumes/My Drive/films/demo.mp4>)"),
+            ["/Volumes/My Drive/films/demo.mp4"]
+        );
+        assert_eq!(
+            found("[a](/Volumes/My%20Drive/films/demo.mp4)"),
+            ["/Volumes/My%20Drive/films/demo.mp4"]
+        );
     }
 
     #[test]
