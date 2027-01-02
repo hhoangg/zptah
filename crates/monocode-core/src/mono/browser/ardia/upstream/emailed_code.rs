@@ -37,6 +37,7 @@ use regex::Regex;
 
 mod text;
 pub(super) use text::scrub_code;
+use text::LetsIn;
 
 pub(super) const TOOL: &str = "browser_fill_emailed_code";
 
@@ -116,6 +117,9 @@ pub(super) struct Emailed {
     mail_host: String,
     /// Why the sender is not confirmed (English, Vietnamese); `None`: it is.
     unconfirmed: Option<Doubt>,
+    /// The page or the mail names a device, an app or another account somewhere, and zptah can not
+    /// tell whether the code lets it in. Never set on a site the user trusts.
+    pub(super) unsure: bool,
 }
 
 impl Emailed {
@@ -123,13 +127,22 @@ impl Emailed {
     pub(super) fn card(&self) -> ActionDesc {
         let site = host_of(&self.page).unwrap_or_default();
         let mail = &self.mail_host;
-        let (en, vi) = self.unconfirmed.map_or(
-            (
-                "one of your browser rules, or something the page says, asks for it",
-                "một quy tắc trình duyệt của bạn, hoặc nội dung trang, yêu cầu như vậy",
-            ),
-            Doubt::text,
+        const UNSURE: (&str, &str) = (
+            "the page or the mail mentions a device, an app or another account, and the code may let it into yours",
+            "trang hoặc thư có nhắc đến một thiết bị, ứng dụng hoặc tài khoản khác, và mã này có thể cho nó vào tài khoản của bạn",
         );
+        let (en, vi) = match (self.unconfirmed.map(Doubt::text), self.unsure) {
+            (Some((en, vi)), true) => (
+                format!("{en}, and {}", UNSURE.0),
+                format!("{vi}, và {}", UNSURE.1),
+            ),
+            (Some((en, vi)), false) => (en.to_owned(), vi.to_owned()),
+            (None, true) => (UNSURE.0.to_owned(), UNSURE.1.to_owned()),
+            (None, false) => (
+                "one of your browser rules, or something the page says, asks for it".to_owned(),
+                "một quy tắc trình duyệt của bạn, hoặc nội dung trang, yêu cầu như vậy".to_owned(),
+            ),
+        };
         ActionDesc::App {
             en: format!("type a one-time code from a mail into {site}"),
             vi: format!("nhập mã một lần từ một thư vào {site}"),
@@ -290,6 +303,11 @@ fn excluded_label(label: &str) -> bool {
 /// device, an app or another account in. Whoever made such a code gets into the user's account.
 fn excluded_page_text(text: &str) -> bool {
     excluded_text(text) || text::title_lets_in(text)
+}
+
+/// [`excluded_page_text`] for the texts next to an element, where a device may be named in passing.
+fn excluded_nearby(ctx: &PageContext) -> bool {
+    excluded_text(&ctx.nearby_text) || text::title_lets_in(&text::without_passing(&ctx.nearby))
 }
 
 fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
@@ -577,6 +595,22 @@ fn judge_mail(mail: &Mail, page_host: &str, forms: &[SentForm]) -> Result<Option
     }
 }
 
+/// What a mail says its code is for: `Yes` when the user enters it themselves (money, a password,
+/// recovery, or letting a device, an app or another account in).
+fn mail_about(mail: &Mail, code: &str, around: &str) -> LetsIn {
+    // Money, a device or an app counts in any sentence, a password not in the advice for when it
+    // was somebody else.
+    let about = format!("{}\n{around}", mail.subject);
+    if excluded_text(&text::without_safety_advice(&about, code))
+        || says(&about, &MONEY_PHRASES)
+        || text::lets_in(&about)
+        || text::reset_notice(&mail.body, code)
+    {
+        return LetsIn::Yes;
+    }
+    text::mail_lets_in(&mail.body)
+}
+
 // ---- the tool ----
 
 impl ArdiaUpstream {
@@ -641,15 +675,15 @@ impl ArdiaUpstream {
             .collect();
         let mut says = vec![read.title.as_str(), read.name.as_str()];
         for c in &around {
-            says.extend([
-                c.heading.as_str(),
-                c.dialog_text.as_str(),
-                c.nearby_text.as_str(),
-            ]);
+            says.extend([c.heading.as_str(), c.dialog_text.as_str()]);
+            says.extend(c.outline.iter().map(String::as_str));
         }
+        let mut all = says.clone();
+        all.extend(around.iter().map(|c| c.nearby_text.as_str()));
         let excluded = excluded_url(&read.url)
-            || text::activates_device(&read.url, &says)
+            || text::activates_device(&read.url, &all)
             || says.iter().any(|t| excluded_page_text(t))
+            || around.iter().any(|c| excluded_nearby(c))
             || ev.categories.iter().any(|c| is_resend_risk(*c));
         self.keep_form(
             id,
@@ -835,14 +869,8 @@ impl ArdiaUpstream {
             .unwrap_or_else(|| "an unconfirmed sender".into());
         let mut doubt = judge_mail(&mail, &host, &forms).map_err(|why| no(&why))?;
         let (code, around) = code_in(&mail).map_err(no)?;
-        // Money, a device or an app counts in any sentence, a password not in the advice for when
-        // it was somebody else.
-        let about = format!("{}\n{around}", mail.subject);
-        if excluded_text(&text::without_safety_advice(&about, &code))
-            || says(&about, &MONEY_PHRASES)
-            || text::lets_in(&about)
-            || text::reset_notice(&mail.body, &code)
-        {
+        let about = mail_about(&mail, &code, &around);
+        if about == LetsIn::Yes {
             return Err(no("the mail is about a payment, a password, two-step verification, account recovery, or letting a device, an app or another account in. The user enters such a code themselves"));
         }
         // A page or a mail that talks to the Mono: the user is asked, on a trusted site too.
@@ -866,7 +894,8 @@ impl ArdiaUpstream {
         );
         // Typed like a vault value: at once on this origin, with a card when it is not confirmed
         // (an entry with no site).
-        plan.vault_origin = Some(if doubt.is_some() {
+        let unsure = about == LetsIn::Unsure && !self.on_trusted_site(&page);
+        plan.vault_origin = Some(if doubt.is_some() || unsure {
             String::new()
         } else {
             url::Url::parse(&page)
@@ -877,6 +906,7 @@ impl ArdiaUpstream {
             page,
             mail_host: host_of(&mail_url).unwrap_or_default(),
             unconfirmed: doubt,
+            unsure,
         });
         // Before the fill is sent: from now on no result of this conversation shows the code.
         let secrets = spellings(&code);
@@ -989,13 +1019,14 @@ impl ArdiaUpstream {
 
     /// The page as it is right before the code is typed, and again after a card: still Full auto,
     /// the same origin, a one-time code field, and nothing on the page that makes it one of the
-    /// places a code is never typed.
+    /// places a code is never typed. `Ok(true)`: the page mentions a device, an app or another
+    /// account away from the field, so the user is asked (not on a site they trust).
     pub(super) fn code_target_allowed(
         &self,
         id: i64,
         emailed: &Emailed,
         read: &Read,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let no = |why: &str| format!("Not done: {why}. Nothing was typed.");
         if !self.full_auto_now() {
             return Err(no("this works at the Full auto level only"));
@@ -1015,12 +1046,9 @@ impl ArdiaUpstream {
         let full = self
             .browse(id, &["snapshot"], &[])
             .map_err(|f| self.act_fail(id, f))?;
-        let ctx = page::context_of(
-            full["snapshot"].as_str().unwrap_or(""),
-            read.ref_.as_deref().unwrap_or(""),
-            &read.role,
-            &read.name,
-        );
+        let snapshot = full["snapshot"].as_str().unwrap_or("");
+        let target = read.ref_.as_deref().unwrap_or("");
+        let ctx = page::context_of(snapshot, target, &read.role, &read.name);
         if !ctx.found {
             return Err(no("zptah could not read the page around the field. Take a new browser_snapshot and try again"));
         }
@@ -1046,22 +1074,38 @@ impl ArdiaUpstream {
                     | FieldKind::Amount
             )
         });
-        let says = [
+        let mut says = vec![
             read.title.as_str(),
             &read.name,
             &ctx.heading,
             &ctx.dialog_text,
-            &ctx.nearby_text,
         ];
+        says.extend(ctx.outline.iter().map(String::as_str));
+        // The rest of the page, from the same snapshot: a warning may stand far from the field.
+        let elsewhere = page::main_text(snapshot, target)
+            .iter()
+            .map(|b| {
+                if b.heading {
+                    text::heading_lets_in(&b.text)
+                } else {
+                    text::anywhere(&b.text)
+                }
+            })
+            .max()
+            .unwrap_or(LetsIn::No);
+        let mut all = says.clone();
+        all.push(&ctx.nearby_text);
         let excluded = excluded_url(&read.url)
             || money
-            || text::activates_device(&read.url, &says)
+            || elsewhere == LetsIn::Yes
+            || excluded_nearby(&ctx)
+            || text::activates_device(&read.url, &all)
             || says.into_iter().any(excluded_page_text)
             || labels.into_iter().any(excluded_label);
         if excluded {
             return Err(no(NEVER_HERE));
         }
-        Ok(())
+        Ok(elsewhere == LetsIn::Unsure && !self.on_trusted_site(&read.url))
     }
 }
 

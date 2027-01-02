@@ -1000,3 +1000,189 @@ fn what_a_page_turned_into_while_a_card_was_open_counts() {
     assert!(error && text.contains("a code is never typed"), "{text}");
     assert!(a.sent().is_empty());
 }
+
+/// A code field deep in a form, on a page with this text around it. The address, the title and the
+/// field say nothing.
+fn nested(before: &str, after: &str) -> Page {
+    let mut page = signup_page(SITE);
+    page.title = "Shop".into();
+    page.elements[0].name = "Enter your code".into();
+    page.full = Some(format!(
+        "- banner\n  - link \"Shop\" [ref=e20]\n- navigation\n  - link \"Connect an app\" [ref=e21]\n- main\n{before}  - generic\n    - heading \"Enter your code\" [level=2, ref=e1]\n    - form\n      - group\n        - StaticText \"6 digits\"\n        - textbox \"Verification code\" [ref=e4]\n      - button \"Continue\" [ref=e3]\n{after}- contentinfo\n  - link \"Devices\" [ref=e22]\n  - StaticText \"Authorize a device\"\n"
+    ));
+    page
+}
+
+/// `fill` on that page; the form was sent from the ordinary one.
+fn on_nested(before: &str, after: &str, trusted: bool, answer: UserAnswer) -> (Act, bool, String) {
+    let a = Case::default().ready();
+    a.set_page(nested(before, after));
+    a.snapshot();
+    if trusted {
+        a.up.set_trusted_origins(&["https://shop.example".into()]);
+    }
+    a.answer(Some(answer));
+    let (error, text) = fill(&a);
+    assert!(!text.contains(CODE), "{text}");
+    no_trace(&a);
+    (a, error, text)
+}
+
+#[test]
+fn a_device_page_is_told_by_a_heading_or_a_text_far_from_the_field() {
+    for (before, after) in [
+        // The title of the page, over the heading of the form.
+        ("  - heading \"Connect your TV\" [level=1, ref=e9]\n", ""),
+        ("  - heading \"Connect your TV\" [ref=e9]\n", ""),
+        ("", "  - heading \"Connect your TV\" [level=1, ref=e9]\n"),
+        ("  - heading \"Reset your password\" [level=1, ref=e9]\n", ""),
+        // A clear heading of another part of the page.
+        ("  - heading \"Enter the code shown on your TV\" [level=2, ref=e9]\n", ""),
+        // In parts with no paragraph around them.
+        ("", "  - StaticText \"Authorize \"\n  - strong\n    - StaticText \"your device\"\n  - StaticText \" only if you started this\"\n"),
+        // A warning outside the form, before or after it, whole or in parts.
+        ("  - paragraph\n    - StaticText \"Authorize your device only if you started this\"\n", ""),
+        ("", "  - generic\n    - StaticText \"Authorize your device only if you started this.\"\n"),
+        ("", "  - paragraph\n    - StaticText \"Authorize \"\n    - strong\n      - StaticText \"your device\"\n    - StaticText \" only if you started this\"\n"),
+        ("  - generic\n    - StaticText \"Enter the code on your TV screen\"\n", ""),
+    ] {
+        // Trusting the site changes no refusal.
+        for trusted in [false, true] {
+            let (a, error, text) = on_nested(before, after, trusted, UserAnswer::AllowOnce);
+            assert!(
+                error && text.contains("a code is never typed"),
+                "{before}{after}: {text}"
+            );
+            assert!(a.sent().is_empty() && a.cards().is_empty(), "{before}{after}");
+        }
+    }
+}
+
+#[test]
+fn a_page_that_may_let_a_device_in_asks_and_a_trusted_one_does_not() {
+    for after in [
+        "  - generic\n    - StaticText \"Connect your devices and watch anywhere\"\n",
+        "  - region\n    - heading \"Connect your apps\" [level=3, ref=e9]\n",
+    ] {
+        for answer in [UserAnswer::Deny, UserAnswer::AllowOnce] {
+            let (a, error, text) = on_nested("", after, false, answer);
+            assert_eq!(error, answer == UserAnswer::Deny, "{after}: {text}");
+            let cards = a.cards();
+            assert_eq!(cards.len(), 1, "{after}");
+            assert!(!answerable_remotely(&cards[0]));
+            let action = format!("{:?}", cards[0].facts.action);
+            assert!(action.contains("mentions a device"), "{action}");
+            assert_eq!(a.sent().len(), usize::from(!error), "{after}");
+        }
+        let (a, error, text) = on_nested("", after, true, UserAnswer::Deny);
+        assert!(!error, "{after}: {text}");
+        assert!(a.cards().is_empty(), "{after}");
+        assert_eq!(a.sent().len(), 1, "{after}");
+    }
+}
+
+#[test]
+fn an_ordinary_page_that_names_devices_in_passing_asks_nothing() {
+    for (before, after) in [
+        ("", ""),
+        ("  - heading \"Create your account\" [level=1, ref=e9]\n", "  - StaticText \"You can connect your devices later in settings.\"\n"),
+        ("  - StaticText \"Do not share it: it could allow someone else to access your account.\"\n", ""),
+        ("", "  - checkbox \"Remember this device\" [ref=e9]\n  - paragraph\n    - StaticText \"Forgot your password?\"\n"),
+        ("  - dialog \"Cookies\"\n    - StaticText \"We and our partners store and access information on a device.\"\n", ""),
+        ("", "  - StaticText \"We sent the code to your email. Open it on any device.\"\n  - complementary\n    - heading \"Connect an app\" [level=2, ref=e9]\n"),
+    ] {
+        let (a, error, text) = on_nested(before, after, false, UserAnswer::Deny);
+        assert!(!error, "{before}{after}: {text}");
+        assert!(a.cards().is_empty(), "{before}{after}");
+        assert_eq!(a.sent().len(), 1);
+    }
+    // Right beside the field too, and beside the button that sent the form.
+    let mut form = signup_page(SITE);
+    form.full = Some("- heading \"Create your account\" [level=1, ref=e1]\n- textbox \"Email\" [ref=e2]\n- button \"Continue\" [ref=e3]\n- StaticText \"You can connect your TV later in settings.\"".into());
+    let a = Case {
+        page: form,
+        ..Case::default()
+    }
+    .ready();
+    let mut page = signup_page(SITE);
+    page.full = Some("- heading \"Create your account\" [level=1, ref=e1]\n- textbox \"Verification code\" [ref=e4]\n- StaticText \"You can connect your TV later in settings.\"".into());
+    a.set_page(page);
+    a.snapshot();
+    let (error, text) = fill(&a);
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty());
+}
+
+#[test]
+fn a_page_that_names_a_device_only_after_the_card_gets_nothing() {
+    // The card was about the sender: it did not say what the page says now.
+    let a = Case {
+        from: json!([]),
+        ..Case::default()
+    }
+    .ready();
+    a.set_page(nested("", ""));
+    a.snapshot();
+    a.answer(Some(UserAnswer::AllowOnce));
+    let runner = a.r.runner.clone();
+    *a.on_card.lock().unwrap() = Some(Box::new(move || {
+        runner.lock().page.full = nested("", "  - StaticText \"Connect your devices\"\n").full;
+    }));
+    let (error, text) = fill(&a);
+    assert!(error, "{text}");
+    assert_eq!(a.cards().len(), 1);
+    assert!(a.sent().is_empty());
+}
+
+#[test]
+fn a_mail_that_lets_an_app_in_far_from_its_code_is_refused_or_asks() {
+    let far = "Thank you for being with us. ".repeat(20);
+    let body = |line: &str| format!("Your code is {CODE}\n{far}\n{line}");
+    for line in [
+        "Acme wants to access your account",
+        "Connect Acme app to your account",
+        "Link your account with Acme",
+        "Sign in to your TV",
+    ] {
+        refused(
+            Case {
+                body: body(line),
+                ..Case::default()
+            },
+            "letting a device, an app or another account in",
+        );
+    }
+    for (line, trusted, asks) in [
+        ("Connect your devices and invite friends.", false, true),
+        ("Connect your devices and invite friends.", true, false),
+        ("Later you can link your account with Google.", false, false),
+        (
+            "Do not share it: it could allow someone else to access your account.",
+            false,
+            false,
+        ),
+    ] {
+        let a = Case {
+            body: body(line),
+            ..Case::default()
+        }
+        .ready();
+        if trusted {
+            a.up.set_trusted_origins(&["https://shop.example".into()]);
+        }
+        a.answer(Some(UserAnswer::Deny));
+        let (error, text) = fill(&a);
+        assert_eq!(error, asks, "{line}: {text}");
+        assert_eq!(a.cards().len(), usize::from(asks), "{line}");
+        assert_eq!(a.sent().len(), usize::from(!asks), "{line}");
+    }
+    // The warning beside the code.
+    let a = Case {
+        body: format!("Your code is {CODE}. Do not share it: it could allow someone else to access your account."),
+        ..Case::default()
+    }
+    .ready();
+    let (error, text) = fill(&a);
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty());
+}

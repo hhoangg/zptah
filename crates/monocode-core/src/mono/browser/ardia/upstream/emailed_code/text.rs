@@ -35,13 +35,41 @@ const DEVICE_NAMED: &str = r" devices? (?:authori[sz]ation|activation|login|log 
 const NEW_DEVICE_SIGN_IN: &str =
     r" (?:new|unknown|unrecogni[sz]ed|different|another) devices? (?:login|log in|sign in|signin) ";
 /// "Sign in to your TV", "log in to Acme CLI".
-const SIGN_IN_THERE: &str = r" (?:sign in|log in|login|connect|dang nhap) (?:to|on|tren|vao)(?: \S+){0,3} (?:tvs?|tivi|terminals?|cli) ";
+const SIGN_IN_THERE: &str = r" (?:sign in|log in|login|connect|dang nhap) (?:to|on|tren|vao)(?: \S+){0,3} (?:tvs?|tivi|ti vi|terminals?|cli) ";
+/// "Enter the code on your TV screen", "the code displayed on the device": a code another device
+/// shows is the one that lets it in.
+const CODE_THERE: &str = r"(?x)
+    \x20codes?(?:\x20(?:that|which|is|are|you|shown|displayed|showing|see|appears|appearing|now|currently))*\x20(?:on|in|from|by)
+      (?:\x20(?:a|an|the|this|that|your|my|another|other|smart|screen|of))*(?:\x20\S+)?\x20(?:tvs?|televisions?|terminals?|cli|consoles?)\x20
+    |\x20codes?(?:\x20(?:that|which|is|are|you|now|currently))*\x20(?:shown|displayed|showing|see|appears|appearing)\x20(?:on|in|by)
+      (?:\x20(?:a|an|the|this|that|your|my|another|other|smart|screen|of))*(?:\x20\S+)?\x20devices?\x20
+    |\x20codes?(?:\x20that)?\x20(?:your|the)(?:\x20\S+)?\x20(?:tv|television|terminal|device)(?:\x20is)?\x20(?:shows?|showing|displays?|displaying)\x20
+    |\x20tvs?\x20codes?\x20
+    |(?:^|\x20(?:nhap|dien|go|dung|lay|xem|thay)(?:\x20\S+){0,2})\x20ma(?:\x20(?:\S*\d\S*|gom|chu|ky|tu|so|code|xac|thuc|minh|kich|hoat|nhap|dang|duoc|co|ban|nhin|thay|hien|thi|xuat))*\x20(?:tren|tu|trong|o)
+      (?:\x20(?:man|hinh|chiec|cai|cua|so|smart))*\x20(?:tv|tivi|ti\x20vi|terminal|dong\x20lenh)\x20
+    |(?:^|\x20(?:nhap|dien|go|dung|lay|xem|thay)(?:\x20\S+){0,2})\x20ma(?:\x20(?:\S*\d\S*|gom|chu|ky|tu|so|code|xac|thuc|minh|kich|hoat|dang|duoc|co|ban|nhin))*\x20(?:thay|hien|hien\x20thi|xuat\x20hien)\x20(?:tren|trong|o)
+      (?:\x20(?:man|hinh|chiec|cai|cua))*\x20thiet\x20bi\x20";
 
 /// The same anywhere in a mail: fewer words, since a welcome mail says "connect your devices" too.
 const BODY_DEVICE: &str = r" (?:(?:authori[sz](?:e|ing)|activat(?:e|ing)|pair(?:ing)?|approv(?:e|ing))(?: (?:a|an|the|this|that|your|my|new|another|other))*(?: \S+)? (?:devices?|tvs?|terminals?|cli)|devices? (?:authori[sz]ation|activation|codes?|pairing|linking)|(?:uy quyen|cap quyen|kich hoat|lien ket|ghep noi|ghep doi)(?: (?:cac|mot|nhung|voi|cho))* (?:thiet bi|tivi|tv)|ma (?:kich hoat )?thiet bi) ";
 
 /// "This code allows you to access your account": the user themselves.
-const YOURSELF: &str = r" (?:(?:allows?|lets?|allowing|letting) (?:you|us)|cho phep ban) ";
+const YOURSELF: &str = r" (?:(?:allows?|lets?|allowing|letting) (?:you|us)|cho phep ban|you (?:want|wish|need|would like) (?:to access|access to)|ban muon truy cap) ";
+/// "Do not share it: it could allow someone else to access your account": a warning. Not "you can
+/// allow someone else to access your account", which is what such a code is for.
+const WARNS: &str = r"(?x)
+    \x20(?P<you>(?:you|ban)\x20)?
+    (?:could|can|may|might|would|co\x20the|sharing(?:\x20\S+){0,4}|chia\x20se(?:\x20\S+){0,4})
+    \x20(?:allow|let|give|cho\x20phep|giup|khien)
+    (?:\x20(?:an?|nhung|mot|cac))*
+    \x20(?:someone|somebody|anyone|anybody|others|other\x20people|another\x20person|strangers?|attackers?|scammers?|hackers?|criminals?|fraudsters?|unauthori[sz]ed
+      |nguoi\x20khac|nguoi\x20la|ke\x20gian|ke\x20xau|ke\x20khac)
+    (?:\x20else)?\x20";
+/// What such a warning has to be about.
+const SHARING: &str = r" (?:sharing|(?:not|dont|never)(?: \S+){0,3} (?:share|give|tell|forward|send|disclose)|(?:khong|dung)(?: \S+){0,3} (?:chia se|cung cap|tiet lo|dua|gui)|chia se ma) ";
+/// And not about: "do not enter this code, it could allow someone else to access your account" is
+/// what a page that lets a device in says.
+const ENTERING: &str = r" (?:entering|typing|using|approving|(?:do not|dont|never|if you|when you)(?: \S+){0,4} (?:enter|type|use|approve|continue)|(?:khong|dung|neu ban|viec)(?: \S+){0,2} (?:nhap|su dung)) ";
 
 /// An app, or another account, let into an account.
 const APP: &str = r"(?x)
@@ -52,6 +80,7 @@ const APP: &str = r"(?x)
     |\x20(?:oauth|third\x20party)\x20(?:apps?|applications?|access|authori[sz]ation|consent)\x20
     |\x20(?:wants?|would\x20like|is\x20requesting|requests|is\x20asking)(?:\x20for)?\x20(?:to\x20access|access\x20to|permission)\x20
     |\x20(?:wants|would\x20like)\x20to\x20connect\x20to\x20
+    |\x20muon(?:\x20duoc)?(?:\x20quyen)?\x20truy\x20cap\x20
     |\x20(?:allow|allowing|approve|authori[sz]e)(?:\x20\S+){0,3}\x20access\x20
     |\x20grant(?:ing)?(?:\x20\S+){1,3}\x20access\x20|\x20grant(?:ing)?\x20access\x20to\x20
     |\x20(?:allow|authori[sz]e|let)(?:\x20\S+){1,3}\x20to\x20(?:use|manage|view|read|control)(?:\x20\S+){0,3}\x20(?:accounts?)\x20
@@ -60,6 +89,11 @@ const APP: &str = r"(?x)
     |\x20(?:lien\x20ket|ket\x20noi)(?:\x20(?:cac|mot|nhung|them|voi|cho|toi|den))*\x20tai\x20khoan\x20
     |\x20cap\x20quyen(?:\x20\S+){0,2}\x20truy\x20cap\x20";
 
+fn code_there(clause: &str) -> bool {
+    static CODE: OnceLock<Regex> = OnceLock::new();
+    re(&CODE, CODE_THERE).is_match(clause)
+}
+
 fn lets_device_in(clause: &str) -> bool {
     static DEVICES: OnceLock<Regex> = OnceLock::new();
     static NAMED: OnceLock<Regex> = OnceLock::new();
@@ -67,6 +101,7 @@ fn lets_device_in(clause: &str) -> bool {
     static THERE: OnceLock<Regex> = OnceLock::new();
     let alert = re(&NEW, NEW_DEVICE_SIGN_IN);
     re(&DEVICES, DEVICE).is_match(clause)
+        || code_there(clause)
         || re(&THERE, SIGN_IN_THERE).is_match(clause)
         || re(&NAMED, DEVICE_NAMED).is_match(&alert.replace_all(clause, " "))
 }
@@ -74,11 +109,188 @@ fn lets_device_in(clause: &str) -> bool {
 /// Whether a text is about authorizing, activating or connecting a device or an app, or linking
 /// an account. "Activate your account" and "a new device signed in" are not.
 pub(super) fn lets_in(text: &str) -> bool {
-    static APPS: OnceLock<Regex> = OnceLock::new();
+    spoken(text).iter().flatten().any(Clause::lets_in)
+}
+
+/// A clause of a text.
+struct Clause {
+    words: String,
+    /// The words without what they say about the user's own access, or warn of.
+    others: String,
+    /// It warns that somebody may get in, and zptah can not tell what from.
+    warns: bool,
+}
+
+impl Clause {
+    fn lets_in(&self) -> bool {
+        static APPS: OnceLock<Regex> = OnceLock::new();
+        lets_device_in(&self.words) || re(&APPS, APP).is_match(&self.others)
+    }
+}
+
+/// The clauses of each sentence of a text.
+fn spoken(text: &str) -> Vec<Vec<Clause>> {
     static SELF: OnceLock<Regex> = OnceLock::new();
-    clauses(text).iter().any(|c| {
-        lets_device_in(c) || re(&APPS, APP).is_match(&re(&SELF, YOURSELF).replace_all(c, " "))
-    })
+    static WARNING: OnceLock<Regex> = OnceLock::new();
+    static SHARES: OnceLock<Regex> = OnceLock::new();
+    static ENTERS: OnceLock<Regex> = OnceLock::new();
+    let warning = re(&WARNING, WARNS);
+    // This clause and the two before it: "Never share this code. It could allow ...".
+    let mut before: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for sentence in sentences(text) {
+        let mut parts = Vec::new();
+        for words in clauses(sentence) {
+            before.push(words.clone());
+            let near = &before[before.len().saturating_sub(3)..];
+            let warned = warning
+                .captures(&words)
+                .is_some_and(|m| m.name("you").is_none());
+            let shares = near.iter().any(|c| re(&SHARES, SHARING).is_match(c));
+            let enters = near.iter().any(|c| re(&ENTERS, ENTERING).is_match(c));
+            let shared = warned && shares && !enters;
+            let others = if shared {
+                warning.replace_all(&words, " ").into_owned()
+            } else {
+                words.clone()
+            };
+            parts.push(Clause {
+                others: re(&SELF, YOURSELF).replace_all(&others, " ").into_owned(),
+                // "Do not share it or use it elsewhere" is about both.
+                warns: warned && shares == enters,
+                words,
+            });
+        }
+        out.push(parts);
+    }
+    out
+}
+
+/// What a text away from the code says about letting a device, an app or another account in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum LetsIn {
+    /// Nothing, or only in passing ("you can connect your devices later").
+    No,
+    /// It names it, and zptah can not tell whether that is what the code does.
+    Unsure,
+    /// It says so: "Acme wants to access your account", "authorize your device only if you
+    /// started this".
+    Yes,
+}
+
+/// What is said of this very step, whatever else the sentence says.
+const THIS_STEP: &str = r" (?:only if|you (?:started|initiated|began|requested|trust|recogni[sz]e)|chi khi|chi neu|neu (?:chinh )?ban (?:da |vua )?(?:bat dau|thuc hien|yeu cau|khoi tao)) ";
+const THIS_CODE: &str = r" (?:(?:this|the|your|following) code|ma (?:nay|sau|ben duoi)) ";
+/// An app or an account that asks for access, accounts linked, a sign-in on a TV.
+const CLEAR: &str = r"(?x)
+    \x20(?:wants?|would\x20like|is\x20requesting|requests|is\x20asking)(?:\x20for)?\x20(?:to\x20access|access\x20to|permission)\x20
+    |\x20muon(?:\x20duoc)?(?:\x20quyen)?\x20truy\x20cap\x20
+    |\x20(?:link|connect)(?:ing)?(?:\x20\S+){0,4}\x20accounts?\x20(?:with|to\x20(?:your|my|the|an?|another))\x20
+    |\x20(?:link|connect|add)(?:ing)?(?:\x20\S+){1,4}\x20(?:to|with)\x20(?:your|my)(?:\x20\S+)?\x20account\x20
+    |\x20(?:allow|authori[sz]e|grant)(?:ing)?(?:\x20\S+){1,3}\x20(?:access\x20to|to\x20access)\x20(?:your|my)\x20
+    |\x20(?:authori[sz]e|approve)(?:\x20(?:a|an|the|this|that|your|new))*(?:\x20\S+)?\x20(?:apps?|applications?)\x20
+    |\x20(?:sign\x20in|log\x20in|login)\x20(?:to|into)(?:\x20(?:a|the|this|your|my|smart))*(?:\x20\S+)?\x20(?:tvs?|terminals?|cli)\x20
+    |\x20dang\x20nhap\x20(?:vao|tren)(?:\x20\S+){0,2}\x20(?:tv|tivi|ti\x20vi)\x20
+    |\x20devices?\x20(?:authori[sz]ation|activation|codes?|pairing|linking)\x20
+    |\x20ma\x20(?:kich\x20hoat\x20|xac\x20thuc\x20|xac\x20minh\x20)?thiet\x20bi\x20
+    |\x20cho\x20phep(?:\x20\S+){1,3}\x20truy\x20cap\x20
+    |\x20lien\x20ket(?:\x20\S+){0,2}\x20tai\x20khoan(?:\x20\S+){0,4}\x20(?:voi|vao|den)\x20
+    |\x20(?:lien\x20ket|ket\x20noi)(?:\x20\S+){1,4}\x20(?:voi|vao|den)\x20tai\x20khoan\x20";
+/// What can be done some other time.
+const PASSING: &str = r" (?:later|anytime|any time|at your convenience|in(?: your| the)?(?: account)? settings|(?:after|once) (?:signing up|you sign up|you join|you have signed up|you have an account)|sau nay|luc khac|bat cu luc nao|bat ky luc nao|sau khi dang ky|trong(?: phan)? cai dat) ";
+/// What is never only in passing: an access asked for or granted ("at any time" says how long), and
+/// one that can be taken back later. Left are things to connect, link or pair.
+const NOT_PASSING: &str = r" (?:(?:wants?|would like|is requesting|requests|is asking)(?: for)? (?:to access|access to|permission)|muon(?: duoc)?(?: quyen)? truy cap|(?:allow|authori[sz]|approv|grant|permit)(?:e|es|s|ed|ing)?|lets?|gives?|giving|cho phep|cap quyen|uy quyen|revok(?:e|ed|ing)|remove|undo|cancel|disconnect|unlink|withdraw|thu hoi|huy|go bo|xoa) ";
+/// "We never ask you to link your account with an app."
+const NEVER_ASKS: &str = r" (?:(?:never|not|wont|dont) (?:ask|request|require|prompt)|khong(?: bao gio)? (?:yeu cau|hoi)) ";
+
+/// What a text anywhere on a page or in a mail says ([`LetsIn`]), sentence by sentence.
+pub(super) fn anywhere(text: &str) -> LetsIn {
+    spoken(text)
+        .iter()
+        .map(|sentence| sentence_lets_in(sentence))
+        .max()
+        .unwrap_or(LetsIn::No)
+}
+
+/// [`anywhere`] for the body of a mail, whose lines may be broken.
+pub(super) fn mail_lets_in(body: &str) -> LetsIn {
+    anywhere(&unwrapped(body))
+}
+
+fn sentence_lets_in(parts: &[Clause]) -> LetsIn {
+    static STEP: OnceLock<Regex> = OnceLock::new();
+    static CODE: OnceLock<Regex> = OnceLock::new();
+    static CLEARLY: OnceLock<Regex> = OnceLock::new();
+    static NEVER: OnceLock<Regex> = OnceLock::new();
+    let this_step = parts
+        .iter()
+        .any(|c| re(&STEP, THIS_STEP).is_match(&c.words));
+    let clear = if parts
+        .iter()
+        .any(|c| re(&NEVER, NEVER_ASKS).is_match(&c.words))
+    {
+        LetsIn::Unsure
+    } else {
+        LetsIn::Yes
+    };
+    parts
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.lets_in())
+        .map(|(i, c)| {
+            if this_step || code_there(&c.words) || re(&CODE, THIS_CODE).is_match(&c.words) {
+                clear
+            } else if in_passing(parts, i) {
+                LetsIn::No
+            } else if !c.warns && re(&CLEARLY, CLEAR).is_match(&c.others) {
+                clear
+            } else {
+                LetsIn::Unsure
+            }
+        })
+        .max()
+        .unwrap_or(LetsIn::No)
+}
+
+/// Whether clause `i` itself is about some other time, or follows one that is ("After signing up,
+/// you can connect your TV"). What another clause says of later ("connect your TV, you can change
+/// it later") is about something else.
+fn in_passing(parts: &[Clause], i: usize) -> bool {
+    static LATER: OnceLock<Regex> = OnceLock::new();
+    static NOT: OnceLock<Regex> = OnceLock::new();
+    let later = |c: &Clause| re(&LATER, PASSING).is_match(&c.words);
+    let words = &parts[i].words;
+    let led = || {
+        (words.starts_with(" you can ") || words.starts_with(" ban co the "))
+            && i == 1
+            && !parts[0].lets_in()
+            && later(&parts[0])
+    };
+    !re(&NOT, NOT_PASSING).is_match(words) && (later(&parts[i]) || led())
+}
+
+/// [`anywhere`] for a heading the code field does not stand under: a part of the page with its own
+/// subject, so what [`anywhere`] does not find clear is at most a doubt.
+pub(super) fn heading_lets_in(text: &str) -> LetsIn {
+    let said = anywhere(text);
+    let parts: Vec<Clause> = spoken(text).into_iter().flatten().collect();
+    let passing = (0..parts.len()).any(|i| in_passing(&parts, i));
+    if title_lets_in(text) && !passing {
+        said.max(LetsIn::Unsure)
+    } else {
+        said
+    }
+}
+
+/// The texts next to a field without the sentences that name a device or an app only in passing.
+pub(super) fn without_passing(texts: &[String]) -> String {
+    texts
+        .iter()
+        .flat_map(|t| sentences(t))
+        .filter(|s| !(lets_in(s) && anywhere(s) == LetsIn::No))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// [`lets_in`] for a title, a heading or a button, where "Authorize Acme" says it all.
@@ -156,6 +368,8 @@ fn route_lets_in(path: &str) -> bool {
         |\x20(?:link|connect|pair)(?:\x20(?:a|an|the|your|new))?\x20(?:accounts?|apps?|tvs?|clients?)\x20
         |\x20activate(?:\x20(?:a|an|the|your|new))?\x20(?:apps?|\S*tvs?|clients?)\x20
         |\x20(?:accounts?|apps?|integrations?)\x20(?:link|linking|connect)\x20
+        |\x20tvs?\x20(?:activate|activation|code|login|log\x20in|signin|sign\x20in|auth|link|pair|connect|enter)\x20
+        |\x20(?:login|log\x20in|signin|sign\x20in|auth|code)\x20tvs?\x20
         |\x20cli\x20(?:login|auth|signin|sign\x20in|link)\x20|\x20(?:login|auth|signin|sign\x20in)\x20cli\x20
         |\x20(?:lien\x20ket|ket\x20noi)\x20(?:tai\x20khoan|ung\x20dung)\x20",
     )
@@ -172,10 +386,22 @@ fn route_lets_in(path: &str) -> bool {
 pub(super) fn address_lets_in(url: &url::Url, kept: &[(String, String)]) -> bool {
     const ROUTE_KEYS: [&str; 7] = ["route", "page", "view", "action", "step", "flow", "r"];
     const HOSTS: [&str; 4] = ["device", "devices", "activate", "pair"];
+    // A streaming site may live at `tv.`, sign-up included: only where a code is entered.
+    const ON_TV: [&str; 6] = [
+        " enter ",
+        " code ",
+        " activate ",
+        " link ",
+        " pair ",
+        " connect ",
+    ];
     let host = url.host_str().unwrap_or("").to_lowercase();
-    host.split_once('.')
-        .is_some_and(|(name, rest)| HOSTS.contains(&name) && rest.contains('.'))
-        || route_lets_in(url.path())
+    host.split_once('.').is_some_and(|(name, rest)| {
+        rest.contains('.')
+            && (HOSTS.contains(&name)
+                || name == "tv"
+                    && ON_TV.contains(&without_language(&route_words(url.path())).as_str()))
+    }) || route_lets_in(url.path())
         || kept.iter().any(|(key, value)| {
             let key = key.to_lowercase();
             matches!(key.as_str(), "user_code" | "usercode" | "device_code")

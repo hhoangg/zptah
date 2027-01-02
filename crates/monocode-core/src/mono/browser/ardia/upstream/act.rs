@@ -689,8 +689,12 @@ impl ArdiaUpstream {
         let mut read = self.fresh_read(id, &tab, &plan)?;
         self.popup_blank(id, &tab, &read.url)?;
         read.around = self.around_form(id, &plan, &read);
-        if let Some(emailed) = &plan.emailed {
-            self.code_target_allowed(id, emailed, &read)?;
+        if let Some(emailed) = &mut plan.emailed {
+            if self.code_target_allowed(id, emailed, &read)? {
+                // Asked like a value with no site of its own.
+                emailed.unsure = true;
+                plan.vault_origin = Some(String::new());
+            }
         }
         if plan.vault_origin.is_some() {
             vault_target_allowed(&read)?;
@@ -846,9 +850,15 @@ impl ArdiaUpstream {
         self.popup_blank(id, tab, &again.url)
             .inspect_err(|_| row("the page changed"))?;
         if let Some(emailed) = &plan.emailed {
-            if let Err(why) = self.code_target_allowed(id, emailed, &again) {
-                row("the page or the level changed");
-                return Err(why);
+            let unsure = self
+                .code_target_allowed(id, emailed, &again)
+                .inspect_err(|_| {
+                    row("the page or the level changed");
+                })?;
+            // The card, if there was one, did not say so.
+            if unsure && !emailed.unsure {
+                row("the page changed");
+                return Err(CHANGED.to_owned());
             }
         }
         // A vault fill still needs a secret field on the page read again (a fill on another site

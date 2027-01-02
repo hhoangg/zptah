@@ -249,6 +249,13 @@ fn a_route_that_lets_a_device_or_an_app_in_never_gets_a_code() {
         "https://shop.example/cli/login",
         "https://shop.example/auth/cli",
         "https://shop.example/reset%2Dp%61ssword",
+        "https://shop.example/tv/activate",
+        "https://shop.example/tv/code",
+        "https://shop.example/tv/login",
+        "https://shop.example/login/tv",
+        "https://shop.example/en/tv/login",
+        "https://tv.shop.example/enter",
+        "https://tv.shop.example/vi/code",
     ] {
         assert!(excluded_url(url), "{url}");
     }
@@ -262,6 +269,10 @@ fn a_route_that_lets_a_device_or_an_app_in_never_gets_a_code() {
         "https://shop.example/login?return_to=/login/device",
         "https://app.shop.example/signup/confirm",
         "https://shop.example/kich-hoat-tai-khoan",
+        "https://tv.shop.example/signup",
+        "https://tv.shop.example/login",
+        "https://tv.shop.example/signup/code",
+        "https://shop.example/tv-shows/signup",
     ] {
         assert!(!excluded_url(url), "{url}");
     }
@@ -319,6 +330,30 @@ fn texts_that_let_a_device_an_app_or_an_account_in_are_told_from_a_sign_up() {
         "Kết nối ứng dụng",
         "Liên kết tài khoản",
         "Cấp quyền truy cập",
+        "Enter the code on your TV screen",
+        "Enter the code from your TV",
+        "Enter the code shown in your terminal",
+        "Enter the code displayed on the device",
+        "Enter the code that is shown on the screen of your TV",
+        "Enter the code you see on your smart TV",
+        "Enter the code your TV is showing",
+        "Enter your TV code",
+        "Nhập mã trên màn hình TV",
+        "Nhập mã từ TV của bạn",
+        "Nhập mã hiển thị trên tivi",
+        "Nhập mã hiển thị trong terminal",
+        "Nhập mã hiển thị trên thiết bị",
+        "Mã bạn thấy trên màn hình thiết bị",
+        "Nhập mã 6 số hiển thị trên TV",
+        "Nhập mã gồm 6 chữ số trên màn hình TV",
+        "Nhập mã 6 chữ số hiển thị trên thiết bị",
+        "Enter the code displayed by your TV",
+        "Entering this code could allow someone else to access your account.",
+        "Entering a code you did not request may allow others to access your account.",
+        "Do not enter this code, it could allow someone else to access your account.",
+        "Acme muốn truy cập tài khoản của bạn",
+        "You can allow someone else to access your account with this code",
+        "Enter the code to allow someone else to access your account",
     ] {
         assert!(lets_in(text), "{text}");
     }
@@ -345,6 +380,16 @@ fn texts_that_let_a_device_an_app_or_an_account_in_are_told_from_a_sign_up() {
         "Nhấp vào liên kết kích hoạt tài khoản",
         "Xác minh email của bạn",
         "Đăng nhập trên thiết bị mới",
+        "Do not share it: it could allow someone else to access your account.",
+        "Never share this code. Sharing it will allow others to access your account.",
+        "Sharing this code may allow an attacker to access your account",
+        "Never give this code to anyone. It could allow unauthorized access to your account",
+        "Không chia sẻ mã: việc này có thể cho phép người khác truy cập tài khoản của bạn.",
+        "If you want to access your account, enter the code",
+        "Enter the code we sent to your device",
+        "Enter the code from your email",
+        "Nhập mã trong email",
+        "Nhập mã chúng tôi đã gửi đến thiết bị của bạn",
     ] {
         assert!(!title_lets_in(text), "{text}");
     }
@@ -354,11 +399,106 @@ fn texts_that_let_a_device_an_app_or_an_account_in_are_told_from_a_sign_up() {
 fn mail_refused(body: &str) -> bool {
     let mail = mail("Your Shop code", body);
     let (code, around) = code_in(&mail).expect(body);
-    let about = format!("{}\n{around}", mail.subject);
-    excluded_text(&without_safety_advice(&about, &code))
-        || says(&about, &MONEY_PHRASES)
-        || lets_in(&about)
-        || reset_notice(body, &code)
+    mail_about(&mail, &code, &around) == LetsIn::Yes
+}
+
+#[test]
+fn a_mail_that_lets_an_app_or_an_account_in_is_told_wherever_it_says_so() {
+    let far = "Thank you for being with us. ".repeat(20);
+    let about = |line: &str| {
+        let text = format!("Your code is 123456.\n{far}\n{line}\nHelp | Unsubscribe");
+        let mail = mail("Your Shop code", &text);
+        let (code, around) = code_in(&mail).unwrap();
+        mail_about(&mail, &code, &around)
+    };
+    for line in [
+        "Acme wants to access your account",
+        "Connect Acme app to your account",
+        "Link your account with Acme",
+        "Sign in to your TV",
+        "Authorize the Acme app",
+        "Allow Acme access to your files",
+        "Use this code to connect an app.",
+        "Enter the code shown on your TV.",
+        "Approve access for Acme only if you started this.",
+        "Acme muốn truy cập tài khoản của bạn",
+        "Cho phép Acme truy cập tài khoản của bạn",
+        "Liên kết tài khoản của bạn với Acme",
+        "Đăng nhập trên TV",
+        "Acme wants to access your account and will never post without asking.",
+        "This will allow Acme to access your account at any time.",
+        "You authorize Acme to access your account until you turn it off in settings.",
+        "Cho phép Acme truy cập tài khoản của bạn bất cứ lúc nào",
+        "Acme wants to access your account and you can revoke access at any time.",
+        "Acme wants to access your account, and you can revoke access at any time.",
+        "By continuing you authorize the Acme app to access your account, which you can revoke at any time in settings.",
+    ] {
+        assert_eq!(about(line), LetsIn::Yes, "{line}");
+    }
+    for line in [
+        "Connect your devices and invite friends.",
+        "We never ask you to link your account with an app.",
+        "Connect your bank account to start saving.",
+        "Do not share this code or use it on another site. It could allow someone else to access your account.",
+        "Link your bank account and earn points.",
+        "Connect your social accounts to find friends.",
+        "Log in to Netflix on your TV to start watching.",
+        "Connect your TV now, you can remove it later in settings.",
+    ] {
+        assert_eq!(about(line), LetsIn::Unsure, "{line}");
+    }
+    for line in [
+        "Later you can link your account with Google.",
+        "After signing up, you can connect your TV.",
+        "You can connect your TV at any time in your settings.",
+        "Sau này bạn có thể kết nối thiết bị trong cài đặt.",
+        "Do not share it: it could allow someone else to access your account.",
+        "Never share this code. It may allow others to access your account.",
+        "We noticed a sign-in from a new device.",
+        "Get the Shop app for your phone and TV.",
+        "If you want to access your account, sign in at shop.example.",
+        "You receive this mail because you have an account with Shop.",
+    ] {
+        assert_eq!(about(line), LetsIn::No, "{line}");
+    }
+}
+
+#[test]
+fn a_text_far_from_the_field_says_it_clearly_maybe_or_in_passing() {
+    for text in [
+        "Authorize your device only if you started this",
+        "Enter the code shown on your TV",
+        "Chỉ uỷ quyền thiết bị. Nhập mã trên màn hình TV.",
+        "Acme wants to access your account",
+        "Later this code will connect a device",
+    ] {
+        assert_eq!(anywhere(text), LetsIn::Yes, "{text}");
+    }
+    assert_eq!(anywhere("Connect your devices"), LetsIn::Unsure);
+    assert_eq!(heading_lets_in("Connect your devices"), LetsIn::Unsure);
+    assert_eq!(heading_lets_in("Authorize Acme"), LetsIn::Unsure);
+    assert_eq!(
+        heading_lets_in("Enter the code shown on your TV"),
+        LetsIn::Yes
+    );
+    // Beside the field only what is in passing is left out.
+    for kept in [
+        "This will allow Acme to access your account at any time.",
+        "You authorize Acme to access your account until you turn it off in settings.",
+        "Connect your TV now, you can remove it later in settings.",
+        "By continuing you authorize the Acme CLI to access your account, which you can revoke at any time in settings.",
+        "Acme wants to access your account, and you can revoke access at any time.",
+    ] {
+        assert!(title_lets_in(&without_passing(&[kept.to_owned()])), "{kept}");
+    }
+    for text in [
+        "You can connect your devices later in settings.",
+        "We and our partners store and access information on a device.",
+        "Remember this device",
+        "Watch on your phone, tablet or TV.",
+    ] {
+        assert_eq!(anywhere(text), LetsIn::No, "{text}");
+    }
 }
 
 #[test]
