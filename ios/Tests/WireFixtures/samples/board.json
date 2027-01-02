@@ -1,0 +1,46 @@
+{
+ "closed": 0,
+ "items": [
+  {
+   "checkAt": "2027-01-02T09:00",
+   "checkDue": false,
+   "closedAt": null,
+   "createdAt": 1799999960000,
+   "createdBy": "mono",
+   "id": "t8b874571ef",
+   "links": [],
+   "needsUser": false,
+   "notes": [],
+   "priority": "normal",
+   "state": "waiting",
+   "title": "Wait for review",
+   "todayId": null,
+   "updatedAt": 1799999960000,
+   "waitingOn": "review"
+  },
+  {
+   "checkAt": null,
+   "checkDue": false,
+   "closedAt": null,
+   "createdAt": 1799999959000,
+   "createdBy": "mono",
+   "id": "t9dfe447727",
+   "links": [],
+   "needsUser": false,
+   "notes": [
+    {
+     "at": 1799999959000,
+     "body": "from the agent",
+     "by": "mono"
+    }
+   ],
+   "priority": "high",
+   "state": "todo",
+   "title": "Write the release notes",
+   "todayId": null,
+   "updatedAt": 1799999959000,
+   "waitingOn": null
+  }
+ ],
+ "open": 2
+}

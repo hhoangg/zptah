@@ -1,0 +1,18 @@
+{
+ "proposal": {
+  "confirmedAt": 1799999981000,
+  "createdAt": 1799999981000,
+  "id": "p_9d6f2407",
+  "instruction": "Say the second thing",
+  "kind": "command",
+  "notes": [],
+  "open": false,
+  "project": "example-site",
+  "route": {
+   "type": "direct"
+  },
+  "sessionNumber": 2257856428864804,
+  "sessionTitle": "Say hello",
+  "state": "queuedInSession"
+ }
+}

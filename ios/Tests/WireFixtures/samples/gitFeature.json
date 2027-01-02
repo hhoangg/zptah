@@ -1,0 +1,13 @@
+{
+ "ahead": 1,
+ "aheadOfDefault": 1,
+ "behind": 0,
+ "branch": "feature/phone",
+ "canGenerate": true,
+ "defaultBranch": "main",
+ "files": 0,
+ "pr": null,
+ "remote": true,
+ "remoteName": "origin",
+ "upstream": false
+}

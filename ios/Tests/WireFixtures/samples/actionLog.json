@@ -1,0 +1,149 @@
+{
+ "classes": [
+  {
+   "id": "sessions",
+   "label": "Coding sessions"
+  },
+  {
+   "id": "terminals",
+   "label": "Terminals"
+  },
+  {
+   "id": "cloud",
+   "label": "Cloud workspaces"
+  },
+  {
+   "id": "workspace",
+   "label": "Projects and folders"
+  },
+  {
+   "id": "today",
+   "label": "Today"
+  },
+  {
+   "id": "habits",
+   "label": "Habits"
+  },
+  {
+   "id": "workflows",
+   "label": "Workflows"
+  },
+  {
+   "id": "messages",
+   "label": "Other Monos"
+  },
+  {
+   "id": "app",
+   "label": "App updates"
+  },
+  {
+   "id": "browser",
+   "label": "Browser"
+  },
+  {
+   "id": "vault",
+   "label": "Vault"
+  },
+  {
+   "id": "own",
+   "label": "Its own notes"
+  }
+ ],
+ "entries": [
+  {
+   "action": "habits.add",
+   "approver": "autonomy",
+   "approverLabel": "No approval needed",
+   "at": 1799999960000,
+   "class": "habits",
+   "classLabel": "Habits",
+   "level": "act",
+   "levelLabel": "Act",
+   "monoId": "00000000000000000000000000000003",
+   "outcome": "done",
+   "outcomeLabel": "Done",
+   "result": "{\"id\":\"00000000000000000000000000000008\",\"name\":\"Morning check\",\"instructions\":\"Look at the made-up list.\",\"schedule\":{\"scheduleKind\":\"daily\",\"minute\":0,\"time\":\"09:00\",\"dayOfWeek\":1},\"enabled\":true,\"createdAt\":1798080475377,\"nextRunAt\":1798102800000,\"lastRunAt\":null,\"lastOutcome\":null,\"lastError\":nu…",
+   "seq": 4,
+   "sessionId": 2806701666697536,
+   "what": "run habits.add: Look at the made-up list."
+  },
+  {
+   "action": "artifacts.write",
+   "approver": "autonomy",
+   "approverLabel": "No approval needed",
+   "at": 1799999960000,
+   "class": "own",
+   "classLabel": "Its own notes",
+   "level": "act",
+   "levelLabel": "Act",
+   "monoId": "00000000000000000000000000000003",
+   "outcome": "done",
+   "outcomeLabel": "Done",
+   "result": "{\"id\":\"00000000000000000000000000000007\",\"kind\":\"document\",\"title\":\"Plan\",\"summary\":\"The plan\",\"body\":\"# Plan\\n\\nA made-up plan.\",\"createdAt\":1798080475311,\"updatedAt\":1798080475311}",
+   "seq": 3,
+   "sessionId": 2806701666697536,
+   "what": "run artifacts.write: artifacts.write {\"kind\":\"document\",\"title\":\"Plan\",\"body\":\"# Plan\\n\\nA made-up plan.\",\"summary\":\"The plan\"}"
+  },
+  {
+   "action": "board.add",
+   "approver": "autonomy",
+   "approverLabel": "No approval needed",
+   "at": 1799999960000,
+   "class": "own",
+   "classLabel": "Its own notes",
+   "level": "act",
+   "levelLabel": "Act",
+   "monoId": "00000000000000000000000000000003",
+   "outcome": "done",
+   "outcomeLabel": "Done",
+   "result": "{\"item\":{\"id\":\"t8b874571ef\",\"title\":\"Wait for review\",\"state\":\"waiting\",\"priority\":\"normal\",\"waitingOn\":\"review\",\"checkAt\":\"2027-01-02T09:00\",\"checkDue\":false,\"needsUser\":false,\"links\":[],\"todayId\":null,\"notes\":[],\"createdAt\":1798080475230,\"createdBy\":\"mono\",\"updatedAt\":1798080475230,\"closedAt\":null…",
+   "seq": 2,
+   "sessionId": 2806701666697536,
+   "what": "run board.add: board.add {\"title\":\"Wait for review\",\"state\":\"waiting\",\"waitingOn\":\"review\",\"checkAt\":\"2027-01-02T09:00\"}"
+  },
+  {
+   "action": "board.add",
+   "approver": "autonomy",
+   "approverLabel": "No approval needed",
+   "at": 1799999959000,
+   "class": "own",
+   "classLabel": "Its own notes",
+   "level": "act",
+   "levelLabel": "Act",
+   "monoId": "00000000000000000000000000000003",
+   "outcome": "done",
+   "outcomeLabel": "Done",
+   "result": "{\"item\":{\"id\":\"t9dfe447727\",\"title\":\"Write the release notes\",\"state\":\"todo\",\"priority\":\"high\",\"waitingOn\":null,\"checkAt\":null,\"checkDue\":false,\"needsUser\":false,\"links\":[],\"todayId\":null,\"notes\":[{\"at\":1798080475164,\"by\":\"mono\",\"body\":\"from the agent\"}],\"createdAt\":1798080475164,\"createdBy\":\"mono\",…",
+   "seq": 1,
+   "sessionId": 2806701666697536,
+   "what": "run board.add: board.add {\"title\":\"Write the release notes\",\"priority\":\"high\",\"note\":\"from the agent\"}"
+  }
+ ],
+ "more": false,
+ "outcomes": [
+  {
+   "id": "done",
+   "label": "Done"
+  },
+  {
+   "id": "failed",
+   "label": "Failed"
+  },
+  {
+   "id": "refused",
+   "label": "Refused"
+  },
+  {
+   "id": "waiting",
+   "label": "Waiting for you"
+  },
+  {
+   "id": "declined",
+   "label": "Declined"
+  },
+  {
+   "id": "expired",
+   "label": "No answer"
+  }
+ ]
+}

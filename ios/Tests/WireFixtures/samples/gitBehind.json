@@ -1,0 +1,13 @@
+{
+ "ahead": 0,
+ "aheadOfDefault": 0,
+ "behind": 1,
+ "branch": "main",
+ "canGenerate": true,
+ "defaultBranch": "main",
+ "files": 0,
+ "pr": null,
+ "remote": true,
+ "remoteName": "origin",
+ "upstream": true
+}

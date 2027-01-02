@@ -1,0 +1,33 @@
+{
+  "Simulator Target Bundle": "app.zptah.ios.sample",
+  "aps": {
+    "alert": {
+      "title": "Fix flaky login test",
+      "body": "Low risk: Pixel wants to change a file in storefront.\nsrc/auth/session.ts\n+12 -4"
+    },
+    "category": "APPROVAL_LOW",
+    "thread-id": "sample-desktop.needs",
+    "sound": "default"
+  },
+  "zptah": {
+    "v": 1,
+    "kind": "approval",
+    "desktop": {
+      "id": "sample-desktop",
+      "name": "Sample Mac"
+    },
+    "chat": {
+      "target": "session",
+      "id": "sample-session-1",
+      "title": "Fix flaky login test"
+    },
+    "at": 1798108860000,
+    "requestId": "sample-request-1",
+    "risk": "low",
+    "asker": "Pixel",
+    "project": "storefront",
+    "label": "Edit 1 file",
+    "summary": "Pixel wants to change a file in storefront.",
+    "detail": "src/auth/session.ts\n+12 -4"
+  }
+}

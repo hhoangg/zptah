@@ -1,0 +1,16 @@
+{
+ "allowWebSend": true,
+ "color": "#336699",
+ "emoji": "🐱",
+ "enabled": true,
+ "harness": {
+  "id": "claude",
+  "line": "Claude Code",
+  "ok": true
+ },
+ "mascot": "cat",
+ "name": "Boss",
+ "notifyOnDelivery": true,
+ "openCount": 0,
+ "status": "idle"
+}

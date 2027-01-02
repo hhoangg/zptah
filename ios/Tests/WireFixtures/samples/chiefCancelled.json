@@ -1,0 +1,18 @@
+{
+ "proposal": {
+  "branch": "main",
+  "createdAt": 1799999981000,
+  "id": "p_10aeabbf",
+  "instruction": "Say a third thing",
+  "kind": "command",
+  "notes": [],
+  "open": false,
+  "project": "example-site",
+  "route": {
+   "type": "direct"
+  },
+  "sessionNumber": 2257856428864804,
+  "sessionTitle": "Say hello",
+  "state": "cancelled"
+ }
+}

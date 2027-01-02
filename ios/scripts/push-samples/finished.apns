@@ -1,0 +1,28 @@
+{
+  "Simulator Target Bundle": "app.zptah.ios.sample",
+  "aps": {
+    "alert": {
+      "title": "Write release notes",
+      "body": "Finished. The notes are ready."
+    },
+    "category": "FINISHED",
+    "thread-id": "sample-desktop.done",
+    "sound": "default"
+  },
+  "zptah": {
+    "v": 1,
+    "kind": "finished",
+    "desktop": {
+      "id": "sample-desktop",
+      "name": "Sample Mac"
+    },
+    "chat": {
+      "target": "session",
+      "id": "sample-session-5",
+      "title": "Write release notes"
+    },
+    "at": 1798108860000,
+    "project": "storefront",
+    "text": "The notes are ready."
+  }
+}

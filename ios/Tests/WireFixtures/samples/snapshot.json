@@ -1,0 +1,32 @@
+{
+ "approvals": [],
+ "busy": true,
+ "cloud": null,
+ "older": false,
+ "order": [
+  "t0"
+ ],
+ "question": null,
+ "turns": [
+  {
+   "id": "t0",
+   "items": [
+    {
+     "at": 1799999908000,
+     "id": "r0",
+     "text": "Say hello",
+     "type": "user"
+    },
+    {
+     "entries": [],
+     "harness": "claude",
+     "id": "t0:header",
+     "live": true,
+     "startedAt": 1799999908000,
+     "type": "header"
+    }
+   ]
+  }
+ ],
+ "usageLimit": null
+}

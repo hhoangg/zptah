@@ -1,0 +1,33 @@
+{
+ "fullAutoWarning": "Text on a web page can trick a Mono into acting (prompt injection). At Full auto it does not ask you first before ordinary sending, posting, uploading, deleting, saving a flow or sending a form again (reload or back onto the answer of a form). Payments, banking sites, password, two-step verification and recovery changes, taking over your own open tab, replacing a saved flow, sending a form again on an order, checkout, payment, booking, purchase, banking or account-security page, clicks at a point where zptah cannot tell what is there (blind pointer), and steps that look page-steered (a suspected prompt injection, or data taken from another site) still ask, but a trick zptah does not recognise could still make it send, post, upload or delete because a page told it to. Use it only with a browser profile kept for this Mono, without your personal or work accounts.",
+ "levels": [
+  {
+   "explanation": "Looks only: opens pages, reads them, takes screenshots, reads the console and scrolls. It cannot click, drag, type or submit, including clicking at a point of the page.",
+   "id": "read-only",
+   "label": "Read only"
+  },
+  {
+   "explanation": "Reads, clicks, types, fills forms on its own, and asks you first only before risky steps such as payments, deletions, sending, posting and account changes. It also clicks and drags at points of the page and clicks elements that have no role; when it cannot tell what is at a point, it asks. It never types passwords or one-time codes, and an upload always asks.",
+   "id": "act",
+   "label": "Act for me"
+  },
+  {
+   "explanation": "Does everything Act for me does, and approves risky steps itself: sending, posting, uploading files, downloading, deleting and saving a new flow run without asking you, and so does sending a form again (reloading, or going back or forward onto the page a form answered) unless that page looks like an order, checkout, payment, booking or purchase, a banking or payment site, or an account-security page. An upload still sends only files from the Mono's project or output folder or a path you wrote in the conversation, never dotfiles, credentials or app data, and within the size limit. A saved flow still never keeps uploads, file paths or hidden secrets, and every save is logged. A payment, a card number, a banking or payment site, a change to a password, two-step verification or account recovery, taking over your own open browser tab, replacing a saved flow, sending a form again on an order, checkout, payment, booking, purchase, banking or account-security page, a click or drag at a point where zptah cannot tell what is there (a blind pointer), a browser rule you wrote to be asked, and any step a web page seems to be steering (a suspected prompt injection, or data taken from another site) still ask you, every time, and it still never types passwords or one-time codes. Every step it approves is written to the activity log.",
+   "id": "full-auto",
+   "label": "Full auto"
+  }
+ ],
+ "monoId": "00000000000000000000000000000003",
+ "profiles": [],
+ "setting": {
+  "allowedOrigins": [],
+  "blockedOrigins": [
+   "https://blocked.example"
+  ],
+  "enabled": false,
+  "profileId": "",
+  "profileName": "",
+  "trust": "act"
+ },
+ "setupAllowed": true
+}

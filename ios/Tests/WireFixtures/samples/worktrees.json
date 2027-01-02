@@ -1,0 +1,8 @@
+{
+ "worktrees": [
+  {
+   "name": "tree-work",
+   "path": "/home/example/example-site-tree"
+  }
+ ]
+}

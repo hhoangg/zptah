@@ -1,0 +1,46 @@
+[
+ {
+  "completedAt": 1799999908000,
+  "copyText": "Echo: Say hello",
+  "durationMs": 70,
+  "footer": true,
+  "id": "t0",
+  "items": [
+   {
+    "at": 1799999908000,
+    "id": "r0",
+    "text": "Say hello",
+    "type": "user"
+   },
+   {
+    "durationMs": 70,
+    "entries": [
+     {
+      "id": "p2",
+      "kind": "research",
+      "steps": [],
+      "title": "Read README.md",
+      "type": "phase"
+     }
+    ],
+    "harness": "claude",
+    "id": "t0:header",
+    "live": false,
+    "model": "claude-test",
+    "startedAt": 1799999908000,
+    "type": "header"
+   },
+   {
+    "id": "r3",
+    "text": "Echo: Say hello",
+    "type": "text"
+   }
+  ],
+  "metrics": {
+   "cacheReadTokens": 0,
+   "cacheWriteTokens": 0,
+   "inputTokens": 1200,
+   "outputTokens": 80
+  }
+ }
+]

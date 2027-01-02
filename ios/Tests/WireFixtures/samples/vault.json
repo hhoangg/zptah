@@ -1,0 +1,23 @@
+{
+ "entries": [
+  {
+   "id": "vault-00000000-0000-4000-8000-000000000004",
+   "name": "Bare site",
+   "origin": "site.example",
+   "updatedAt": 1799999959000
+  },
+  {
+   "id": "vault-00000000-0000-4000-8000-000000000003",
+   "name": "Example shop",
+   "note": "made up for a test",
+   "origin": "https://shop.example",
+   "updatedAt": 1799999959000,
+   "username": "tester@example.com"
+  },
+  {
+   "id": "vault-00000000-0000-4000-8000-000000000005",
+   "name": "No site",
+   "updatedAt": 1799999959000
+  }
+ ]
+}

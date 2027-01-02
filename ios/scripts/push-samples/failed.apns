@@ -1,0 +1,28 @@
+{
+  "Simulator Target Bundle": "app.zptah.ios.sample",
+  "aps": {
+    "alert": {
+      "title": "Import old orders",
+      "body": "Failed. The sample file could not be read."
+    },
+    "category": "OPEN",
+    "thread-id": "sample-desktop.done",
+    "sound": "default"
+  },
+  "zptah": {
+    "v": 1,
+    "kind": "failed",
+    "desktop": {
+      "id": "sample-desktop",
+      "name": "Sample Mac"
+    },
+    "chat": {
+      "target": "session",
+      "id": "sample-session-6",
+      "title": "Import old orders"
+    },
+    "at": 1798108860000,
+    "project": "storefront",
+    "text": "The sample file could not be read."
+  }
+}
