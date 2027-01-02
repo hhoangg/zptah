@@ -81,6 +81,22 @@ pub struct Prepared {
     pub project: Option<(String, String)>,
 }
 
+/// The type of a video or audio file, by its (lower case) extension.
+fn media_mime(extension: &str) -> Option<&'static str> {
+    Some(match extension {
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "flac" => "audio/flac",
+        _ => return None,
+    })
+}
+
 /// Whether `path` lies in a virtual folder of the kernel: never a file to hand out.
 fn kernel_virtual(path: &Path) -> bool {
     cfg!(unix)
@@ -206,7 +222,10 @@ pub fn resolve(
         Kind::Html => "text/html",
         Kind::Markdown => "text/markdown",
         Kind::Text => "text/plain",
-        Kind::Binary => "application/octet-stream",
+        // Still `binary` for older clients; the mime tells a newer one it can be played.
+        Kind::Binary => html::extension(&name)
+            .and_then(|e| media_mime(&e))
+            .unwrap_or("application/octet-stream"),
     };
     let (assets, source) = match kind {
         Kind::Html => {

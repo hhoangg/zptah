@@ -53,6 +53,40 @@ export function imageMime(mime: string | undefined): string | null {
   return value && IMAGE_MIMES.has(value) ? value : null;
 }
 
+/** What the player takes, by extension. The type of a player's blob: URL is always one of these, never a document type. */
+const MEDIA_TYPES: Readonly<Record<string, string>> = {
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  flac: "audio/flac",
+};
+
+function extensionType(name: string): string | null {
+  const extension = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
+  return name.includes(".") && Object.hasOwn(MEDIA_TYPES, extension) ? (MEDIA_TYPES[extension] as string) : null;
+}
+
+/** Whether a file of this name is a video. */
+export function isVideoName(name: string): boolean {
+  return extensionType(name)?.startsWith("video/") ?? false;
+}
+
+/**
+ * The type to play a binary file as, else null (it is then only offered for download). The desktop's `mime` when it is a
+ * playable type; by the name for a desktop that still answers `application/octet-stream`.
+ */
+export function mediaMime(meta: { name: string; mime?: string | undefined }): string | null {
+  const value = meta.mime?.toLowerCase().split(";")[0]?.trim();
+  if (value && Object.values(MEDIA_TYPES).includes(value)) return value;
+  return !value || value === "application/octet-stream" ? extensionType(meta.name) : null;
+}
+
 export interface ReadOptions {
   signal?: AbortSignal;
   /** Bytes of the download received so far, and the total (encrypted transfers only). */
@@ -487,10 +521,16 @@ export interface PreviewProblemOptions {
    * `forbidden` means the file is outside the projects shared with this read-only device. Defaults to false.
    */
   fileTransfer?: boolean;
+  /** The file asked for is a video: over the cap of a transfer, the message says what can be played. */
+  video?: boolean;
 }
 
 /** The short reason shown for a failed preview: not found, outside the conversation, blocked, or the desktop needs an update. */
 export function previewProblem(error: unknown, options: PreviewProblemOptions = {}): PreviewProblem {
+  const code = typeof error === "object" && error !== null && "code" in error ? (error as { code?: unknown }).code : undefined;
+  if (code === "too_large" && options.video && options.fileTransfer) {
+    return { kind: "too_large", title: "This video is too large to play here", detail: "Videos up to 64 MB play here. Open it on your desktop instead.", retry: false };
+  }
   if (error instanceof PreviewLimitError) {
     return { kind: "too_large", title: "This file is too large to preview", detail: "It is more than the preview can load here. Open it on your desktop instead.", retry: false };
   }
@@ -508,7 +548,6 @@ export function previewProblem(error: unknown, options: PreviewProblemOptions = 
         return { kind: "failed", title: "This file could not be downloaded", detail: "Check your connection and try again.", retry: true };
     }
   }
-  const code = typeof error === "object" && error !== null && "code" in error ? (error as { code?: unknown }).code : undefined;
   switch (code) {
     case "path_denied":
       return { kind: "denied", title: HIDDEN_PREVIEW_MESSAGE, detail: "zptah keeps this kind of file (for example secrets) off your devices.", retry: false };

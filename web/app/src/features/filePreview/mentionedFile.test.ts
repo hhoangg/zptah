@@ -15,6 +15,8 @@ import {
   formatSize,
   imageDataUri,
   imageMime,
+  isVideoName,
+  mediaMime,
   loadHtmlDocument,
   previewProblem,
   readMention,
@@ -491,5 +493,17 @@ describe("messages", () => {
     // A blocked file is never described as unmentioned or missing: the three short reasons stay apart.
     expect(previewProblem({ code: "not_found" }).title).toBe("This file could not be found");
     expect(previewProblem({ code: "path_denied" }).kind).toBe("denied");
+  });
+});
+
+describe("media files", () => {
+  it("plays by the desktop's mime, or by the name for a desktop that sends none", () => {
+    expect(mediaMime({ name: "a.mp4", mime: "video/mp4" })).toBe("video/mp4");
+    expect(mediaMime({ name: "a.MOV", mime: "application/octet-stream" })).toBe("video/quicktime");
+    expect(mediaMime({ name: "a.m4a" })).toBe("audio/mp4");
+    expect(mediaMime({ name: "a.mp4", mime: "text/html" })).toBeNull();
+    expect(mediaMime({ name: "a.html", mime: "application/octet-stream" })).toBeNull();
+    expect(mediaMime({ name: "constructor" })).toBeNull();
+    expect([isVideoName("/a b/c.webm"), isVideoName("c.mp3")]).toEqual([true, false]);
   });
 });
