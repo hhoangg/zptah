@@ -329,6 +329,18 @@ impl Conversation {
         if action != GitAction::Push {
             cx.set_global(LastGitAction(action));
         }
+        {
+            use monocode_core::usage_stats::{Actor, Event, GitKind};
+            let kinds: &[GitKind] = match action {
+                GitAction::Stage => &[],
+                GitAction::Commit => &[GitKind::Commit],
+                GitAction::CommitPush => &[GitKind::Commit, GitKind::Push],
+                GitAction::Push => &[GitKind::Push],
+            };
+            for &kind in kinds {
+                monocode_core::usage_stats::record(Actor::Person, Event::GitAction { kind });
+            }
+        }
         let mut message = self.message(action.message().to_owned(), Vec::new(), None, cx);
         message.prepared_prompt = Some(action.prompt());
         self.launch_message(message, cx);

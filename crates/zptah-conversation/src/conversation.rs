@@ -1436,6 +1436,26 @@ impl Conversation {
             && crate::accounts::get(cx)
                 .is_some_and(|center| !center.read(cx).book.exists(kind, &self.settings.account.id))
     }
+    /// Usage statistics: the agent and where it runs, nothing about the session itself.
+    pub fn count_session_start(&self, actor: monocode_core::usage_stats::Actor) {
+        use monocode_core::usage_stats::Place;
+        let place = match self.cloud_noun() {
+            Some("codespace") => Place::Codespace,
+            Some(_) => Place::Sandbox,
+            None if self.is_remote() => Place::Machine,
+            None if self.settings.new_worktree || self.settings.worktree_cwd.is_some() => {
+                Place::Worktree
+            }
+            None => Place::Local,
+        };
+        monocode_core::usage_stats::record(
+            actor,
+            monocode_core::usage_stats::Event::SessionStarted {
+                harness: Kind::from_id(&self.summary.provider).into(),
+                place,
+            },
+        );
+    }
     fn launch_prompt(&mut self, prompt: String, cx: &mut Context<Self>) {
         // `automated` and `automatic_resume` belong to this one message: taken here, so no early
         // return below (and no queued or deferred launch) leaves them on the conversation for the
@@ -1541,6 +1561,11 @@ impl Conversation {
         self.sync_tool_paths(cx);
         self.transcript
             .update(cx, |v, _| v.identity(&self.summary.provider, &model_label));
+        // A Mono's chat counts as messages to the Mono, and a Mono's or a workflow's own
+        // launch is unattended.
+        if self.attended && !self.summary.has_messages && self.settings.mono_message_id.is_none() {
+            self.count_session_start(monocode_core::usage_stats::Actor::Person);
+        }
         self.begin_turn(cx);
         let generation = self.submission_generation;
         let source_provider = self.summary.provider.clone();

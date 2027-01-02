@@ -1749,6 +1749,10 @@ impl Monos {
     ) -> Option<String> {
         let mono = self.roster.get_mut(to)?;
         let message_id = mono::new_id();
+        monocode_core::usage_stats::record(
+            monocode_core::usage_stats::Actor::Mono,
+            monocode_core::usage_stats::Event::MonoMessage,
+        );
         mono.peer_inbox.push(mono::peers::PeerMessage {
             message_id: message_id.clone(),
             from: from.to_owned(),
@@ -1791,6 +1795,12 @@ impl Monos {
         cx: &mut Context<Self>,
     ) -> Option<String> {
         if let Some(mono) = self.roster.get_mut(id) {
+            if !internal {
+                monocode_core::usage_stats::record(
+                    monocode_core::usage_stats::Actor::Person,
+                    monocode_core::usage_stats::Event::MonoMessage,
+                );
+            }
             mono.outbox.push(Message {
                 id: message_id.clone(),
                 text,

@@ -542,6 +542,10 @@ impl Roster {
         };
         mono.normalize();
         self.monos.push(mono);
+        crate::usage_stats::record(
+            crate::usage_stats::Actor::Person,
+            crate::usage_stats::Event::MonoCreated,
+        );
         self.monos.last().unwrap()
     }
     pub fn get(&self, id: &str) -> Option<&Mono> {

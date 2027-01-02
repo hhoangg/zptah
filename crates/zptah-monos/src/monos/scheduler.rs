@@ -1646,6 +1646,10 @@ impl Monos {
         changed
     }
     fn start_habit(&mut self, id: &str, habit: Habit, cx: &mut Context<Self>) {
+        monocode_core::usage_stats::record(
+            monocode_core::usage_stats::Actor::Mono,
+            monocode_core::usage_stats::Event::HabitRun,
+        );
         let text = habit_prompt(&habit.name, &habit.instructions);
         self.start_run(id, habit.id, habit.name, text, false, cx);
     }

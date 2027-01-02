@@ -16,6 +16,7 @@ use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FontWeight, Hsla, PromptLevel, Role,
     SharedString, Subscription, Task, Window, div, prelude::*, px, rgb, uniform_list,
 };
+use monocode_core::usage_stats::GitKind;
 use monocode_core::{
     agent::{AccessMode, Settings},
     provider::{self, Event, Kind, Request},
@@ -924,8 +925,10 @@ impl Changes {
             if create_pr { "pr" } else { "commit" }.into(),
             move |path| {
                 scm::commit(&path, &message, amend)?;
+                count_git(GitKind::Commit);
                 if push || create_pr {
                     scm::push(&path)?;
+                    count_git(GitKind::Push);
                 }
                 Ok(())
             },
@@ -965,7 +968,10 @@ impl Changes {
                 this.mutated(cx);
                 this.load_pr(cx);
                 match result {
-                    Ok(url) => cx.open_url(url.trim()),
+                    Ok(url) => {
+                        count_git(GitKind::PullRequest);
+                        cx.open_url(url.trim())
+                    }
                     Err(error) => Self::fail(error, window, cx),
                 }
                 cx.notify();
@@ -976,7 +982,7 @@ impl Changes {
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.run_git(
             "sync".into(),
-            |path| scm::sync(&path),
+            |path| scm::sync(&path).inspect(|()| count_git(GitKind::Push)),
             |this, _, cx| this.load_pr(cx),
             window,
             cx,
@@ -1013,7 +1019,7 @@ impl Changes {
                     this.run_git_at(
                         cwd,
                         "pr".into(),
-                        |path| scm::push(&path),
+                        |path| scm::push(&path).inspect(|()| count_git(GitKind::Push)),
                         move |this, window, cx| this.open_created_pr(pr_cwd, harness, window, cx),
                         window,
                         cx,
@@ -2009,6 +2015,14 @@ pub fn generate_commit_message_with(
             format!("Could not generate a commit message. Model replied: {snippet}")
         }
     })
+}
+
+/// Usage statistics: that git was used, nothing about the repository.
+fn count_git(kind: GitKind) {
+    monocode_core::usage_stats::record(
+        monocode_core::usage_stats::Actor::Person,
+        monocode_core::usage_stats::Event::GitAction { kind },
+    );
 }
 
 /// generatePrContent, falling back to the commits, then `gh pr create`; the

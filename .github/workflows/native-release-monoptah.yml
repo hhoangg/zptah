@@ -151,6 +151,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # Optional anonymous usage statistics (docs/usage-statistics.md). The PostHog project key is
+  # public and write-only; while the variables are unset the build sends nothing.
+  ZPTAH_POSTHOG_KEY: ${{ vars.ZPTAH_POSTHOG_KEY }}
+  ZPTAH_POSTHOG_HOST: ${{ vars.ZPTAH_POSTHOG_HOST }}
   RELEASE_TAG: ${{ inputs.tag }}
   # The update feed the app polls, and the key it verifies the feed with.
   # The key it verifies the feed with is the public updater key in assets/native/updater.pub of the

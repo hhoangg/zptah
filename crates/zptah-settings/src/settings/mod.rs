@@ -413,6 +413,10 @@ pub struct SettingsView {
     fields: HashMap<&'static str, Entity<Input>>,
     connections: pages::ConnectionsState,
     skill_preview: Option<std::path::PathBuf>,
+    /// "See what is sent" is open.
+    usage_preview: bool,
+    /// The last usage statistics choice could not be written.
+    usage_unsaved: bool,
     skill_preview_text: Option<Result<std::sync::Arc<skill_document::DocumentData>, String>>,
     skill_preview_generation: u64,
     skill_preview_task: Option<Task<()>>,
@@ -442,6 +446,14 @@ pub struct SettingsView {
     trusted_sites: Option<AnyView>,
     _subscriptions: Vec<Subscription>,
 }
+/// Usage statistics: which Settings page was opened.
+fn count_page(section: Section) {
+    use monocode_core::usage_stats::{self, Actor, Event, Name};
+    if let Some(page) = Name::page(section.id()) {
+        usage_stats::record(Actor::Person, Event::SettingsOpened { page });
+    }
+}
+
 impl EventEmitter<SettingsEvent> for SettingsView {}
 impl Focusable for SettingsView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -596,6 +608,8 @@ impl SettingsView {
             fields: HashMap::new(),
             connections: pages::ConnectionsState::default(),
             skill_preview: None,
+            usage_preview: false,
+            usage_unsaved: false,
             skill_preview_text: None,
             skill_preview_generation: 0,
             skill_preview_task: None,
@@ -628,6 +642,7 @@ impl SettingsView {
         this.notification_deadline(cx);
         // `refresh` also reads the Cloud page when it is the open section.
         this.refresh(cx);
+        count_page(section);
         this
     }
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -770,6 +785,7 @@ impl SettingsView {
             self.leave_mobile(cx);
             self.leave_connections(cx);
             self.section = section;
+            count_page(section);
             self.watch_mobile(cx);
             self.watch_connections(cx);
             if section == Section::Mcp {

@@ -930,6 +930,10 @@ impl Monos {
         }
         self.note_run_session(caller, id, true);
         let _ = self.owner.mono_install_app(summary, settings, draft, cx);
+        if !draft && let Some(view) = self.owner.mono_session_entity(id, cx) {
+            view.read(cx)
+                .count_session_start(monocode_core::usage_stats::Actor::Mono);
+        }
         if let Some(parent) = parent {
             let _ = self.owner.mono_link_started(id, parent, cx);
         }
@@ -1016,10 +1020,19 @@ impl Monos {
                     }
                 };
                 match stored {
-                    Ok(None) => match mono {
-                        Some(mono) => this.app_call_gated(call, mono, intent, window, cx),
-                        None => this.chief_call(call, window, cx),
-                    },
+                    Ok(None) => {
+                        if let Some(action) = monocode_core::usage_stats::Name::action(&call.action)
+                        {
+                            monocode_core::usage_stats::record(
+                                monocode_core::usage_stats::Actor::Mono,
+                                monocode_core::usage_stats::Event::AppAction { action },
+                            );
+                        }
+                        match mono {
+                            Some(mono) => this.app_call_gated(call, mono, intent, window, cx),
+                            None => this.chief_call(call, window, cx),
+                        }
+                    }
                     Ok(Some((hash, result))) => {
                         this.app_pending.remove(&key);
                         let _ = call.reply.send(if hash == fingerprint(&call) {

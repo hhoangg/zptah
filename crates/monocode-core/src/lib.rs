@@ -53,6 +53,7 @@ pub mod today;
 pub mod tool;
 pub mod transcript;
 pub mod usage;
+pub mod usage_stats;
 pub mod user_links;
 pub mod visual;
 pub mod visual_bridge;

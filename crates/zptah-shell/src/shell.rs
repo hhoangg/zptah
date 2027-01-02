@@ -119,6 +119,7 @@ mod started_rail;
 pub(crate) mod surface_tests;
 mod terminal_dock;
 mod terminal_panes;
+mod usage_stats;
 use terminal_panes::terminal_drag_ghost;
 #[cfg(test)]
 mod agent_dock_menu_tests;
@@ -3795,6 +3796,7 @@ impl Shell {
     }
     /// A terminal a Mono opened: it starts in `cwd` or not at all, never in the home folder.
     fn spawn_mono_terminal(&mut self, cwd: String, cx: &mut Context<Self>) -> Entity<Terminal> {
+        usage_stats::count_terminal(monocode_core::usage_stats::Actor::Mono);
         let terminal = cx.new(|cx| Terminal::new_strict(cwd, cx));
         self.observations
             .push(cx.subscribe(&terminal, |_, _, _: &TerminalEvent, cx| cx.notify()));
@@ -3893,6 +3895,7 @@ impl Shell {
         dock.size = dock.side.clamp(dock.size, viewport);
         let added = dock.add(cwd.clone());
         self.dock_tab_scroll.scroll_to_item(added);
+        usage_stats::count_terminal(monocode_core::usage_stats::Actor::Person);
         let terminal = self.spawn_terminal(cwd, cx);
         self.terminals.entry(project).or_default().push(terminal);
         if self.terminal_in_panel(cx) {
@@ -9668,6 +9671,7 @@ impl Render for Shell {
                 }));
             self.start_native_notifications(cx);
             self.check_github_star(false, cx);
+            self.count_daily_use(cx);
             let shell = cx.entity().downgrade();
             window.on_window_should_close(cx, move |window, cx| {
                 shell
@@ -9704,6 +9708,7 @@ impl Render for Shell {
                     } else {
                         this.resume_git(cx);
                         this.check_github_star(true, cx);
+                        this.count_daily_use(cx);
                         if let Some(center) = crate::accounts::get(cx) {
                             center.update(cx, |center, cx| center.app_reactivated(window, cx));
                         }

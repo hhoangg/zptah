@@ -1155,6 +1155,7 @@ mod tests {
             (Section::Projects, "settings-nav-projects"),
             (Section::Integrations, "settings-nav-integrations"),
             (Section::Advanced, "settings-nav-advanced"),
+            (Section::Privacy, "settings-nav-privacy"),
         ];
         let excluded = [Section::Chief];
         for section in Section::ALL {

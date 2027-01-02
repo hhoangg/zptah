@@ -5,7 +5,12 @@ pub use crate::prefs::Section;
 pub(crate) const GROUPS: [(&str, &[Section]); 7] = [
     (
         "General",
-        &[Section::General, Section::Appearance, Section::Keybindings],
+        &[
+            Section::General,
+            Section::Appearance,
+            Section::Keybindings,
+            Section::Privacy,
+        ],
     ),
     (
         "Agents & models",
@@ -31,6 +36,18 @@ pub(crate) const GROUPS: [(&str, &[Section]); 7] = [
 
 /// SETTINGS_INDEX: (id, section, label, keywords).
 pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
+    (
+        "usage-stats",
+        Section::Privacy,
+        "Share anonymous usage",
+        "privacy statistics analytics telemetry tracking opt in",
+    ),
+    (
+        "usage-preview",
+        Section::Privacy,
+        "See what is sent",
+        "privacy payload data pending events",
+    ),
     (
         "remote-machines",
         Section::Remote,

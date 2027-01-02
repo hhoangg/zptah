@@ -1436,6 +1436,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        super::usage_stats::count_terminal(monocode_core::usage_stats::Actor::Person);
         let cwd = crate::terminal::home_cwd();
         if project != self.workspace.project {
             // The user moved to another project while the token was being fetched: the tab
