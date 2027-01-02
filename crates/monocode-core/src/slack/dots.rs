@@ -202,11 +202,16 @@ pub struct Notice {
 }
 
 impl Notice {
-    pub fn text(&self) -> String {
+    /// What happened and why, for the owner and for the Mono.
+    pub fn reason(&self) -> String {
         let why = if self.by_bot { IGNORES_BOT } else { SILENT };
+        format!("{} {why}.", self.dot)
+    }
+
+    pub fn text(&self) -> String {
         format!(
-            "[Slack] {} {why}. No reply came in channel {} thread {}. Do not send the task again: a late reply still arrives as a [Slack] turn. Tell the user, and go on without it if you can.",
-            self.dot, self.channel, self.thread_ts
+            "[Slack] {} No reply came in channel {} thread {}. Do not send the task again: a late reply still arrives as a [Slack] turn. Tell the user, and go on without it if you can.",
+            self.reason(), self.channel, self.thread_ts
         )
     }
 }

@@ -4,7 +4,9 @@
 //! so a busy session or a restart only delays it.
 use super::*;
 use monocode_core::slack::{
-    actions, socket,
+    actions,
+    dots::Notice,
+    socket,
     watch::{self, Owner, Shared},
 };
 use std::time::Duration;
@@ -19,6 +21,14 @@ enum Refusal {
     Later,
     /// It no longer exists: drop its watches.
     Gone,
+}
+
+/// The desktop notices (title, body) about Dots that did not answer.
+fn silence_notices(notices: &[Notice]) -> Vec<(String, String)> {
+    notices
+        .iter()
+        .map(|n| (format!("Slack: no answer from {}", n.dot), n.reason()))
+        .collect()
 }
 
 impl Shell {
@@ -140,11 +150,8 @@ impl Shell {
                         &body,
                     );
                 }
-                for notice in &notices {
-                    self.deliver_plain_notice(
-                        &format!("Slack: no answer from {}", notice.dot),
-                        &format!("{} {}.", notice.dot, monocode_core::slack::dots::SILENT),
-                    );
+                for (title, body) in silence_notices(&notices) {
+                    self.deliver_plain_notice(&title, &body);
                 }
             }
             let saved = match outcome {
@@ -195,5 +202,27 @@ impl Shell {
         self.invalidate_chrome(cx);
         cx.notify();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use monocode_core::slack::dots::{IGNORES_BOT, SILENT};
+
+    #[test]
+    fn the_desktop_notice_gives_the_reason_the_mono_gets() {
+        let notice = |by_bot| Notice {
+            owner: Owner::Mono("m".into()),
+            channel: "C0DOT".into(),
+            thread_ts: "1.1".into(),
+            dot: "Coder".into(),
+            by_bot,
+        };
+        let shown = silence_notices(&[notice(true), notice(false)]);
+        assert_eq!(shown[0].0, "Slack: no answer from Coder");
+        assert!(shown[0].1.contains(IGNORES_BOT) && !shown[0].1.contains("daily limit"));
+        assert!(shown[1].1.contains(SILENT));
+        assert!(notice(true).text().contains(&shown[0].1));
     }
 }
