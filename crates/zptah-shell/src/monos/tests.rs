@@ -1239,6 +1239,39 @@ fn errored_user_message_still_blocks_later_messages(cx: &mut TestAppContext) {
     });
 }
 
+/// The words gates (closing tabs, unwatching threads) tell a clicked choice by its id.
+#[gpui::test]
+fn a_clicked_choice_stays_one_through_every_retry(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let text = "Close my tabs";
+    s.manager.update(cx, |m, cx| {
+        m.chats[&s.id].update(cx, |chat, _| {
+            chat.settings.account.id = "gone-account".into();
+        });
+        m.card_action(&s.id, &json!({"type": "choice", "text": text}), cx);
+    });
+    let mut ids = std::collections::HashSet::new();
+    for round in 0..3 {
+        s.manager.update(cx, |m, cx| {
+            // Its turn started, and failed.
+            let outbox = &mut m.roster.get_mut(&s.id).unwrap().outbox;
+            let sent = outbox.remove(0);
+            assert!(mono::is_choice(&sent.id), "round {round}: {}", sent.id);
+            assert!(ids.insert(sent.id.clone()), "a new id each time");
+            m.inflight.insert(s.id.clone(), sent);
+            m.chats[&s.id].update(cx, |chat, _| chat.finish_for_test("Codex exited"));
+            m.chat_changed(&s.id, cx);
+            let failed = m.roster.get(&s.id).unwrap().outbox[0].clone();
+            assert!(failed.error.is_some() && failed.text == text);
+            assert!(mono::is_choice(&failed.id), "round {round}: {}", failed.id);
+            // Retry.
+            m.queue_changed(&s.id, &failed.id, false, cx);
+            let again = &m.roster.get(&s.id).unwrap().outbox[0];
+            assert!(again.error.is_none() && again.id == failed.id);
+        });
+    }
+}
+
 /// A user message and a report that both failed, then a typed one behind them, on a chat whose
 /// account no longer exists (so nothing here starts a provider).
 fn held_queue(m: &mut Monos, id: &str, cx: &mut Context<Monos>) {
@@ -7737,6 +7770,58 @@ fn pick_each_dropdown_value(busy: bool, cx: &mut TestAppContext) {
         "picking closes only the list, the settings stay, with no error"
     );
     assert_eq!(mono_chat_state(&s, visual).0.as_deref(), Some("model-b"));
+}
+#[gpui::test]
+fn a_mono_picks_its_dot_and_its_rules_follow(cx: &mut TestAppContext) {
+    use monocode_core::slack::{dots::Dot, watch::Shared};
+    let s = setup(cx);
+    let dot = |id: &str, name: &str| Dot {
+        id: id.into(),
+        user_id: format!("U{id}"),
+        channel: format!("C{id}"),
+        ..Dot::named(name)
+    };
+    let dots = vec![dot("d1", "Coder"), dot("d2", "Writer")];
+    Shared::for_store(&locked(&s.store).unwrap())
+        .unwrap()
+        .update(|state| {
+            state.default_dot = "d1".into();
+            state.dots = dots;
+        })
+        .unwrap();
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        crate::shell::bind_keys(cx);
+        crate::popover::bind(cx);
+    });
+    settings_with_models(&s, false, cx);
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let rules = |visual: &mut gpui::VisualTestContext| {
+        s.manager.read_with(visual, |m, cx| {
+            let chat = m.chats[&s.id].read(cx);
+            let config = chat.settings.mono.as_ref().expect("a Mono's chat");
+            mono::instructions(&config.mono, std::path::Path::new("/bin/app"))
+        })
+    };
+    for (pick, saved, channel) in [
+        ("menu-action-dot:d2", Some("d2"), Some("Cd2")),
+        ("menu-action-dot:none", Some("none"), None),
+        ("menu-action-dot:", None, Some("Cd1")),
+    ] {
+        super::browser_tests::tap_in(visual, "mono-dot", "mono-settings-dialog");
+        click(visual, pick);
+        let mono = s
+            .manager
+            .read_with(visual, |m, _| m.roster.get(&s.id).unwrap().dot.clone());
+        assert_eq!(mono.as_deref(), saved);
+        let text = rules(visual);
+        assert_eq!(text.contains("## Dot"), channel.is_some());
+        if let Some(channel) = channel {
+            assert!(text.contains(channel));
+        }
+    }
 }
 #[gpui::test]
 fn settings_dropdowns_apply_the_picked_value_when_the_mono_is_idle(cx: &mut TestAppContext) {

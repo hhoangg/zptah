@@ -118,12 +118,17 @@ fn a_closed_ardia_is_not_started_and_control_off_says_how_to_turn_it_on() {
 
 #[test]
 fn the_only_profile_is_kept_for_dot_before_a_second_one_and_a_chosen_one_stays() {
-    use crate::slack::{actions::pin_dot_profile, watch::Shared};
+    use crate::slack::{config::pin_dot_profile, dots::Dot, watch::Shared};
     let dir = tempfile::tempdir().unwrap();
     for chosen in ["", "p-chosen"] {
         let shared = Shared::for_path(dir.path().join(format!("slack{chosen}.json")));
         shared
-            .update(|s| s.dot.browser_profile = chosen.into())
+            .update(|s| {
+                s.dots = vec![Dot {
+                    browser_profile: chosen.into(),
+                    ..Dot::named("Dot")
+                }]
+            })
             .unwrap();
         let r = rig(true);
         r.runner.lock().profile_ids = Some(vec!["default".into()]);
@@ -132,7 +137,7 @@ fn the_only_profile_is_kept_for_dot_before_a_second_one_and_a_chosen_one_stays()
             .set_only_profile_keeper(std::sync::Arc::new(move |only| pin_dot_profile(&dot, only)));
         r.controller.create_profile("Second").unwrap();
         let expected = if chosen.is_empty() { "default" } else { chosen };
-        assert_eq!(shared.snapshot().dot.browser_profile, expected);
+        assert_eq!(shared.snapshot().dots[0].browser_profile, expected);
     }
 }
 

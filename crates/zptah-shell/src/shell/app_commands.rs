@@ -1116,6 +1116,7 @@ fn mutating(action: &str) -> bool {
             | "slack.read_thread"
             | "slack.list_channels"
             | "slack.wait_reply"
+            | "slack.watches"
     )
 }
 fn worktree_json(tree: &monocode_core::git::Worktree) -> Value {

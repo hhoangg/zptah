@@ -3,6 +3,7 @@
 //!
 //! The state lives in `slack.json` next to the native store, written atomically, so watches and
 //! undelivered messages survive a restart.
+use super::dots::{Asked, Dot, Notice};
 use super::events::Incoming;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -86,14 +87,30 @@ pub struct Watch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dm_user: Option<String>,
     pub created_at: i64,
-    /// Set when the message went by the bot fallback: Dot only sees it on its 30-minute task, so
+    /// Set when the message went by the bot fallback: only a recurring task of Dot may read it, so
     /// the reply is slow. Until this time (unix seconds) the watch says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slow_until: Option<i64>,
+    /// The id of the Dot the thread belongs to; `None` for an ordinary thread of the bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dot: Option<String>,
+    /// The last message sent to that Dot here, and whether it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<Asked>,
+    /// The bot's last message in the thread was not for a Dot: a person may answer it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person: bool,
 }
 
 impl Watch {
-    /// Whether the watch still waits for Dot's 30-minute task.
+    /// Whether the thread's Dot answered the last message sent to it.
+    pub fn answered(&self) -> bool {
+        self.asked
+            .as_ref()
+            .is_some_and(|a| a.answered_at.is_some() && a.answer_by.is_none())
+    }
+
+    /// Whether the bot posted the last message and an answer is still waited for.
     pub fn slow(&self, now: i64) -> bool {
         self.slow_until.is_some_and(|until| now < until)
     }
@@ -102,8 +119,9 @@ impl Watch {
 /// How long a fallback post waits for Dot's recurring task (it runs every 30 minutes).
 pub const SLOW_WAIT_SECS: i64 = 35 * 60;
 
-/// Who Dot is and how to reach it as the owner. Set with `slack.config`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The one Dot of an older app. Read once ([`State::migrate_dot`]) and written as a copy of the
+/// default [`Dot`], so an older app on the same data still has one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DotConfig {
     /// Dot's Slack user id. A send that mentions or DMs it goes through the owner's browser.
@@ -114,21 +132,6 @@ pub struct DotConfig {
     pub browser_profile: String,
     /// Put under the first line of every task sent to Dot.
     pub instructions: String,
-}
-
-/// The default instructions every task sent to Dot carries: none. The owner types theirs in
-/// Settings > Integrations > Slack.
-pub const DEFAULT_DOT_INSTRUCTIONS: &str = "";
-
-impl Default for DotConfig {
-    fn default() -> Self {
-        Self {
-            user_id: String::new(),
-            channel: String::new(),
-            browser_profile: String::new(),
-            instructions: DEFAULT_DOT_INSTRUCTIONS.to_owned(),
-        }
-    }
 }
 
 /// The first message of a task for Dot (one thread per task):
@@ -183,12 +186,12 @@ pub fn task_title(given: Option<&str>, task: &str) -> String {
     cut
 }
 
-/// The messages from Dot (any sender while no Dot is set) that ask for a permission or connector.
-pub fn permission_asks<'a>(messages: &'a [Incoming], dot_user: &str) -> Vec<&'a Incoming> {
+/// The messages a Dot wrote that ask for a permission or connector, with that Dot's name.
+pub fn permission_asks<'a>(state: &State, messages: &'a [Incoming]) -> Vec<(String, &'a Incoming)> {
     messages
         .iter()
-        .filter(|m| dot_user.is_empty() || m.user == dot_user)
         .filter(|m| asks_for_permission(&m.text))
+        .filter_map(|m| Some((state.dot_speaking(m)?.name.clone(), m)))
         .collect()
 }
 
@@ -244,18 +247,34 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<BotIdentity>,
     #[serde(default)]
-    pub dot: DotConfig,
-    /// The owner's Slack user id (from the user token), whose posts are found after a browser send.
+    pub dots: Vec<Dot>,
+    /// The id of the Dot used when nothing names one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub default_dot: String,
+    /// What zptah still has to tell the owners of watched threads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<Notice>,
+    /// The owner's Slack user id, read from the user token. A Dot without an owner of its own uses
+    /// it, so removing the token ends that trust.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub owner_user_id: String,
-    /// Dot's `bot_id` (Dot is a Slack app), learned from `users.info` on a send to Dot: its
-    /// Socket Mode events can carry only the bot, not Dot's user id.
+    /// The id of the Slack app the setup made. Not a secret: it is in the app's web address.
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub dot_bot_id: String,
-    /// The Dot user id `dot_bot_id` was learned for: after Dot is changed, the old bot id is not
-    /// trusted until a send to the new Dot learns its own.
+    pub app_id: String,
+    /// The Slack user who clicked Allow: offered as the owner of a new Dot, trusted for nothing.
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub dot_bot_user: String,
+    pub installer: String,
+    /// The three fields an older app keeps its one Dot in ([`State::mirror_dot`]).
+    #[serde(default, rename = "dot")]
+    pub(super) legacy_dot: DotConfig,
+    #[serde(default, rename = "dotBotId", skip_serializing_if = "String::is_empty")]
+    pub(super) legacy_bot_id: String,
+    #[serde(
+        default,
+        rename = "dotBotUser",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub(super) legacy_bot_user: String,
 }
 
 fn yes() -> bool {
@@ -270,17 +289,31 @@ impl Default for State {
             seen: VecDeque::new(),
             pending: Vec::new(),
             identity: None,
-            dot: DotConfig::default(),
+            dots: Vec::new(),
+            default_dot: String::new(),
+            notices: Vec::new(),
             owner_user_id: String::new(),
-            dot_bot_id: String::new(),
-            dot_bot_user: String::new(),
+            app_id: String::new(),
+            installer: String::new(),
+            legacy_dot: DotConfig::default(),
+            legacy_bot_id: String::new(),
+            legacy_bot_user: String::new(),
         }
     }
 }
 
 impl State {
-    /// Adds or refreshes a watch. A thread has one owner: the latest sender takes it.
-    pub fn watch(&mut self, watch: Watch) {
+    /// Adds or refreshes a watch. A thread has one owner: the latest sender takes it. It keeps its
+    /// Dot, also when the bot posts something else in it.
+    pub fn watch(&mut self, mut watch: Watch) {
+        if watch.dot.is_none() {
+            if let Some(old) = self.watch_in(Some(&watch.channel), &watch.thread_ts) {
+                watch.dot = old.dot.clone();
+                watch.person |= old.dot.is_some();
+                watch.asked = old.asked.clone();
+                watch.slow_until = watch.slow_until.or(old.slow_until);
+            }
+        }
         self.watches
             .retain(|w| !(w.channel == watch.channel && w.thread_ts == watch.thread_ts));
         if let Some(user) = &watch.dm_user {
@@ -300,6 +333,7 @@ impl State {
         let before = self.watches.len();
         self.watches.retain(|w| &w.owner != owner);
         self.pending.retain(|p| &p.owner != owner);
+        self.notices.retain(|n| &n.owner != owner);
         before - self.watches.len()
     }
 
@@ -332,6 +366,10 @@ impl State {
     /// The owner of a message, if a watch covers it: a reply in a watched thread, or a top-level
     /// DM from a watched DM user.
     pub fn owner_of(&self, msg: &Incoming) -> Option<Owner> {
+        self.watch_of(msg).map(|w| w.owner.clone())
+    }
+
+    fn watch_of(&self, msg: &Incoming) -> Option<&Watch> {
         let thread = msg.thread();
         let by_thread = self
             .watches
@@ -345,33 +383,42 @@ impl State {
                     && msg.thread_ts.is_none()
             })
         };
-        by_thread.or_else(by_dm).map(|w| w.owner.clone())
+        by_thread.or_else(by_dm)
     }
 
-    /// Whether a message may drive a Mono or session: only Dot (`dot.user_id`) and the owner
-    /// (`owner_user_id`) are trusted senders. Dot is a Slack app, so its posts carry a `bot_id`
-    /// (seen live): a post is Dot's when its user is Dot's id, bot or not. Every other bot (any
-    /// `bot_id`, `bot_message`), other members, Slack Connect guests and posts with no user are
-    /// never routed: whoever can post in a thread must not be able to steer an agent that runs
-    /// terminals, the vault and the browser.
+    /// The Dot that wrote `msg`, when the thread is that Dot's.
+    pub fn dot_speaking(&self, msg: &Incoming) -> Option<&Dot> {
+        let id = self.watch_of(msg)?.dot.as_deref()?;
+        self.dot_by_id(id).filter(|dot| dot.wrote(msg))
+    }
+
+    /// Whether a message may drive a Mono or session: only the thread's own Dot and the owner are
+    /// trusted senders. A Dot is a Slack app, so its posts carry a `bot_id` (seen live). Another
+    /// Dot, every other bot (any `bot_id`, `bot_message`), other members, Slack Connect guests and
+    /// posts with no user are never routed: whoever can post in a thread must not be able to steer
+    /// an agent that runs terminals, the vault and the browser.
     pub fn trusted_sender(&self, msg: &Incoming) -> bool {
-        if !self.dot.user_id.is_empty() && msg.user == self.dot.user_id {
+        if self.dot_speaking(msg).is_some() {
             return true;
         }
-        // Dot's app posting with only its bot id. The bot id is learned for Dot's user id only,
-        // so it cannot name another bot; it only counts while that user is still Dot.
-        if !self.dot.user_id.is_empty()
-            && !self.dot_bot_id.is_empty()
-            && self.dot_bot_user == self.dot.user_id
-            && msg.bot_id.as_deref() == Some(self.dot_bot_id.as_str())
-            && (msg.user.is_empty() || msg.user == self.dot.user_id)
-        {
-            return true;
+        if msg.user.is_empty() || msg.bot_id.is_some() {
+            return false;
         }
-        !msg.user.is_empty()
-            && msg.bot_id.is_none()
-            && !self.owner_user_id.is_empty()
-            && msg.user == self.owner_user_id
+        msg.user == self.owner_in(self.watch_of(msg).and_then(|w| w.dot.as_deref()))
+    }
+
+    /// The Slack user who is the owner in a thread of this Dot (`None`: in an ordinary thread, where
+    /// the default Dot's owner counts when there is no user token). Empty: nobody is known.
+    fn owner_in(&self, dot: Option<&str>) -> &str {
+        fn of(dot: Option<&Dot>) -> Option<&str> {
+            dot.map(|d| d.owner_user_id.as_str())
+                .filter(|id| !id.is_empty())
+        }
+        match dot {
+            Some(id) => of(self.dot_by_id(id)).unwrap_or(&self.owner_user_id),
+            None if self.owner_user_id.is_empty() => of(self.default_dot()).unwrap_or(""),
+            None => &self.owner_user_id,
+        }
     }
 
     /// Routes an incoming message: `None` when it is ours, from an untrusted sender, already seen
@@ -403,6 +450,9 @@ impl State {
             return None;
         }
         let owner = self.owner_of(&msg)?;
+        if self.dot_speaking(&msg).is_some() {
+            self.dot_answered(&msg.channel, msg.thread(), super::actions::now());
+        }
         if !self.mark_seen(msg.key()) {
             return None;
         }
@@ -428,12 +478,18 @@ impl State {
             .collect()
     }
 
-    /// The owners with undelivered messages.
+    pub fn notices_for(&self, owner: &Owner) -> Vec<Notice> {
+        let mine = self.notices.iter().filter(|n| &n.owner == owner);
+        mine.cloned().collect()
+    }
+
+    /// The owners with undelivered messages or notices.
     pub fn pending_owners(&self) -> Vec<Owner> {
         let mut owners: Vec<Owner> = Vec::new();
-        for p in &self.pending {
-            if !owners.contains(&p.owner) {
-                owners.push(p.owner.clone());
+        let all = self.pending.iter().map(|p| &p.owner);
+        for owner in all.chain(self.notices.iter().map(|n| &n.owner)) {
+            if !owners.contains(owner) {
+                owners.push(owner.clone());
             }
         }
         owners
@@ -497,6 +553,15 @@ pub fn turn_text(messages: &[Incoming]) -> String {
     out
 }
 
+/// The turn for an owner's messages and what zptah itself has to say about its threads.
+pub fn whole_turn(messages: &[Incoming], notices: &[Notice]) -> String {
+    let mut parts: Vec<String> = notices.iter().map(Notice::text).collect();
+    if !messages.is_empty() {
+        parts.push(turn_text(messages));
+    }
+    parts.join("\n\n")
+}
+
 /// The state file next to the native store.
 pub fn path_in(data_dir: &Path) -> PathBuf {
     data_dir.join("slack.json")
@@ -508,7 +573,16 @@ pub fn load(path: &Path) -> State {
         return State::default();
     };
     match serde_json::from_slice(&bytes) {
-        Ok(state) => state,
+        Ok(state) => {
+            let mut state: State = state;
+            // Saved at once: the new Dot's id must be the same on the next start.
+            if state.migrate_dot() {
+                if let Err(error) = save(path, &state) {
+                    eprintln!("[slack] {error}");
+                }
+            }
+            state
+        }
         Err(e) => {
             // Kept aside instead of overwritten by the next save: it holds Dot's contact, the
             // watches and the replies not delivered yet.
@@ -576,6 +650,14 @@ impl Shared {
         &self.path
     }
 
+    /// Looks at the state without copying it.
+    pub fn read<T>(&self, look: impl FnOnce(&State) -> T) -> Result<T, String> {
+        let state = self.state.lock();
+        Ok(look(
+            &*state.map_err(|_| "The Slack state is unavailable.")?,
+        ))
+    }
+
     /// A copy of the state.
     pub fn snapshot(&self) -> State {
         self.state.lock().map(|s| s.clone()).unwrap_or_default()
@@ -588,7 +670,25 @@ impl Shared {
             .lock()
             .map_err(|_| "The Slack state is unavailable.")?;
         let out = change(&mut state);
+        state.mirror_dot();
         save(&self.path, &state)?;
+        Ok(out)
+    }
+
+    /// [`Self::update`], but a change that could not be written is taken back: what the owner sees
+    /// is what is saved.
+    pub fn update_or_undo<T>(&self, change: impl FnOnce(&mut State) -> T) -> Result<T, String> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "The Slack state is unavailable.")?;
+        let before = state.clone();
+        let out = change(&mut state);
+        state.mirror_dot();
+        if let Err(error) = save(&self.path, &state) {
+            *state = before;
+            return Err(error);
+        }
         Ok(out)
     }
 }

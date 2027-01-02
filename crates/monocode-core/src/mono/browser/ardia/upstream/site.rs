@@ -525,7 +525,8 @@ impl ArdiaUpstream {
                 || self.tab_profile(id, &tab).is_some_and(|p| p != wanted)
         });
         if new_tab {
-            self.open_in(id, url, Some(&wanted)).map_err(unavailable)?;
+            self.open_in(id, url, Some(&wanted), false)
+                .map_err(unavailable)?;
         } else {
             self.navigate(id, url).map_err(unavailable)?;
         }

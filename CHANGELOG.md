@@ -9,11 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Guided Dot setup in Settings > Integrations > Slack: six steps that check themselves and save at once. Paste one token and zptah creates the Slack app, click Allow, pick your Dot from the workspace's bots (no ids to copy), create a private #zptah-dot channel and send a test message. Each Dot shows one status line with what is wrong and how to fix it. Existing setups keep working with nothing to redo.
+- Several Dots: one is the default, each Mono can use another one or none, and a thread stays with its Dot. Turn a Dot off, replace it, or remove threads zptah still listens to. Choose per Dot whether messages go by your browser, by the bot, or automatically.
+- Monos know how to work with Dot without you writing it in their soul (your soul text still wins), and are told once when Dot does not answer, maybe out of its daily limit, instead of waiting in silence.
+- Ask a Mono to close tabs: its own, other Monos' and, when you say so, yours.
 - New Ardia profile…: make a separate Ardia browser profile from Settings > Browser > Ardia profiles (a new page that shows who uses each one), from the Slack Dot contact, from a Mono's Browser tab, or ask a Mono to (`ardia.createProfile`). Nothing is shared with your other profiles, and nothing switches to it by itself.
 - A Mono may use several Ardia profiles (accounts), one of them the default: tick them on its Browser tab or on the phone, and it picks one per tab (`browser_open` `profile`). It can list them, change the default among them (`browser.profiles`, `browser.setDefaultProfile`) and ask you for another one (`browser.requestProfile`, an approval card only the computer can approve).
-- The Slack Dot contact picks its Ardia profile from a list instead of free text. Saved values keep working.
+- A Dot picks its Ardia profile from a list instead of free text. Saved values keep working.
 - Mono Browser on Ardia: a Mono drives your Ardia browser (https://github.com/ardia-browser/ardia) through its `ardia` command instead of a Chrome extension. It uses one Ardia profile, opens its own background tabs, reads the page again before every step, asks before risky steps and always before an upload, can list, read, run and save Ardia flows, and stops from the "Working in Ardia" row in the conversation. zptah opens Ardia in the background when it needs it (macOS) and quits an Ardia it started after 10 idle minutes. See `docs/browser/zptah-browser.md`.
 - zptah Browser: a Chrome extension that lets a Mono use your real Chrome profile, with multi-Mono tab groups, approvals for risky actions (English and Vietnamese) and a Stop button per tab. See `docs/browser/zptah-browser.md`.
+
+### Changed
+
+- Monos reuse their Ardia tabs instead of opening more: one tab per site, at most 4 per conversation and 12 in all, in one collapsed "zptah" tab group. Tabs of a finished habit run close after 10 minutes, and leftovers are cleaned up after a restart. Your own tabs are never touched unless you ask for it.
+
+### Fixed
+
+- A tab Ardia refused to close was counted as closed and stayed open for good.
 
 ### Removed
 

@@ -1786,6 +1786,32 @@ const CLAUDE_READ_ONLY_ALLOWED: &str = "Read,Glob,Grep,Bash(git status *),Bash(g
 const CLAUDE_READ_ONLY_DENIED: &str =
     "Bash(rg *--pre*),Bash(rg *--hostname-bin*),Bash(git *--out*),Bash(git *--ext-diff*),Bash(git *--textconv*)";
 
+/// The user clicked a choice a Mono wrote: their action, not their words.
+fn is_choice(message_id: Option<&str>) -> bool {
+    message_id.is_some_and(crate::mono::is_choice)
+}
+/// Whether a person typed the message that starts this run. Slack, schedules, workflows, other
+/// Monos and the app never do.
+fn owner_typed(settings: &Settings) -> bool {
+    settings.attended
+        && !settings.automated
+        && !settings.internal_message
+        && !is_choice(settings.mono_message_id.as_deref())
+}
+/// Notes what a person typed for this run of a Mono's conversation, until it ends.
+fn owner_run(settings: &Settings) -> Option<crate::mono::owner_words::Run> {
+    settings.mono.as_ref()?;
+    let conversation = settings
+        .environment
+        .get("MONOCODE_APP_SESSION")?
+        .parse()
+        .ok()?;
+    let words = settings.user_prompt.as_deref();
+    Some(crate::mono::owner_words::begin(
+        conversation,
+        words.filter(|_| owner_typed(settings)),
+    ))
+}
 /// Whether a person can answer a Mono's browser card in this run: not in a plan run, at read-only
 /// access or without controls. Auto and Full Access can: the cards exist because those modes never
 /// ask on their own.
@@ -1902,6 +1928,8 @@ fn run_operation(
     let _browser_run = browser
         .as_ref()
         .and_then(crate::mono::browser::Runtime::attach_run);
+    // Only what a person typed for this turn opens the app actions that wait for the owner's word.
+    let owner_run = owner_run(&request.settings);
     // A run is one agent turn: the gate starts its taint and intent tracking from the user's own
     // request text, never from anything a page returns.
     if let Some(runtime) = &browser {
@@ -1913,6 +1941,10 @@ fn run_operation(
             request.settings.user_prompt.as_deref().unwrap_or(""),
             !request.settings.automated,
         );
+        // Stricter: only what a person typed or sent themselves in this turn may ask for the tabs
+        // of others to be closed. Slack, schedules, workflows, other Monos and the app never do.
+        let typed = owner_typed(&request.settings);
+        runtime.owner_words(request.settings.user_prompt.as_deref().filter(|_| typed));
         // The extension backend asks through its own cards (`mono::browser::trust::approval`):
         // nobody can answer one in a plan run, at read-only access or without controls.
         runtime.set_can_answer(can_answer_browser_cards(
@@ -2090,6 +2122,19 @@ fn run_operation(
                     while let Ok(control) = controls.try_recv() {
                         if let Decision::Steer(message) = control.decision {
                             let id = message.id.clone();
+                            // Later words replace what the earlier ones allowed ("stop, keep my
+                            // tabs").
+                            let typed = message.attended
+                                && !message.automated
+                                && !message.automatic_resume
+                                && !is_choice(Some(&id));
+                            let words = typed.then_some(message.text.as_str());
+                            if let Some(runtime) = &browser {
+                                runtime.owner_words(words);
+                            }
+                            if let Some(run) = &owner_run {
+                                run.say(words);
+                            }
                             match protocol.steer(message, &mut stdin) {
                                 Ok(events) => pending.extend(events),
                                 Err(error) => pending.push(Event::FollowUpFailed { id, error }),
@@ -2709,6 +2754,72 @@ fn keep_claude_auto_compact_on(command: &mut Command, request: &Request) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_message_a_person_typed_counts_as_their_words() {
+        let typed = Settings {
+            attended: true,
+            automated: false,
+            internal_message: false,
+            mono_message_id: Some("m1".into()),
+            ..Settings::default()
+        };
+        assert!(owner_typed(&typed));
+        let choice = format!("{}m1", crate::mono::CHOICE_ID);
+        for other in [
+            Settings {
+                attended: false,
+                ..typed.clone()
+            },
+            Settings {
+                automated: true,
+                ..typed.clone()
+            },
+            Settings {
+                internal_message: true,
+                ..typed.clone()
+            },
+            Settings {
+                mono_message_id: Some(choice),
+                ..typed.clone()
+            },
+        ] {
+            assert!(!owner_typed(&other));
+        }
+    }
+
+    #[test]
+    fn a_monos_run_notes_what_a_person_typed_until_it_ends() {
+        use crate::mono::owner_words::said;
+        let id = 9_100_777;
+        let mut settings = Settings {
+            attended: true,
+            user_prompt: Some("remove the old threads".into()),
+            mono: Some(browser_mono_context()),
+            ..Settings::default()
+        };
+        settings
+            .environment
+            .insert("MONOCODE_APP_SESSION".into(), id.to_string());
+        let run = owner_run(&settings);
+        assert_eq!(said(id).text.as_deref(), Some("remove the old threads"));
+        drop(run);
+        assert_eq!(said(id).text, None);
+        // Slack, a habit, a heartbeat, another Mono, a report.
+        for (attended, automated, internal) in [
+            (false, false, false),
+            (true, true, false),
+            (true, false, true),
+        ] {
+            settings.attended = attended;
+            settings.automated = automated;
+            settings.internal_message = internal;
+            let _run = owner_run(&settings);
+            assert_eq!(said(id).text, None);
+        }
+        settings.mono = None;
+        assert!(owner_run(&settings).is_none());
+    }
 
     #[test]
     fn flush_step_never_heartbeats_while_text_is_pending() {

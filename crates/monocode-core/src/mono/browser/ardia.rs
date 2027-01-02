@@ -20,7 +20,9 @@ pub use controller::{
     controller, restart_in_background, status, take_down_notices, ArdiaProfile, Controller,
     DownNotice, Health, IdleOutcome, LiveInfo, Owner, Readiness, Report,
 };
-pub use upstream::{browser_working, end_conversation_everywhere, ArdiaUpstream};
+pub use upstream::{
+    browser_working, end_conversation_everywhere, free_conversation_everywhere, ArdiaUpstream,
+};
 
 #[cfg(test)]
 mod act_tests;
@@ -68,6 +70,8 @@ mod site_rules_tests;
 mod site_tests;
 #[cfg(test)]
 mod slack_tab_tests;
+#[cfg(test)]
+mod tab_book_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, unix))]

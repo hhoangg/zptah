@@ -12,7 +12,7 @@ use crate::mono::browser::ardia::{
     ArdiaProfile, Controller,
 };
 use serde_json::Value;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The `ardia browse` session the Slack sender uses. It works in one tab per profile, for every
@@ -20,20 +20,25 @@ use std::time::{Duration, Instant};
 /// user's ([`Controller::bind_single_tab`]). The tab closes when nothing was sent for
 /// [`ardia::controller::STALE_SESSION_MINUTES`].
 ///
-/// [`session_name`] adds the zptah instance, so two installs never share a session.
+/// [`session_name`] adds the zptah instance, so two installs never share a session, and the profile,
+/// so two Dots with a profile each keep their own tab.
 const SESSION: &str = "zptah-slack";
-/// The sender's session name for one zptah instance ([`Controller::instance`]).
-pub fn session_name(instance: &str) -> String {
+/// The sender's session name for one zptah instance ([`Controller::instance`]) and profile id.
+pub fn session_name(instance: &str, profile: &str) -> String {
+    let profile: String = profile
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
     if instance.is_empty() {
-        SESSION.to_owned()
+        format!("{SESSION}-{profile}")
     } else {
-        format!("{SESSION}-{instance}")
+        format!("{SESSION}-{instance}-{profile}")
     }
 }
 /// The owner of the sender's tabs in the Ardia controller's table.
 const TAB_OWNER: &str = "slack";
-/// The key the sender's sends run under (they are serialised).
-pub const TURN: &str = "slack-send";
+/// The key the sender's sends run under, with the profile (they are serialised in each).
+const TURN: &str = "slack-send";
 /// The pause before a bind of the sender's tab is tried again.
 const BIND_DELAY: Duration = Duration::from_millis(500);
 /// Each browser step's timeout.
@@ -403,6 +408,8 @@ pub struct Ardia {
     pub(crate) bind_delay: Duration,
     /// No key is typed from this time on (the controller's clock).
     pub(crate) until: u64,
+    /// The tab [`Driver::show`] bound.
+    pub(crate) bound: Mutex<Option<String>>,
 }
 
 fn failure(what: &str, failure: Failure) -> String {
@@ -478,6 +485,7 @@ impl Ardia {
             controller: ardia::controller().clone(),
             bind_delay: BIND_DELAY,
             until: u64::MAX,
+            bound: Mutex::new(None),
         })
     }
 
@@ -490,16 +498,19 @@ impl Ardia {
 
     /// The browse session of this zptah instance.
     pub(crate) fn session(&self) -> String {
-        session_name(&self.controller.instance())
+        session_name(&self.controller.instance(), &self.profile)
     }
 
-    /// The tab `show` bound, the only one this sender works in.
+    /// The key a send in this profile runs under.
+    pub(crate) fn turn(&self) -> String {
+        format!("{TURN}-{}", self.profile)
+    }
+
+    /// The tab `show` bound, the only one this sender works in. The session may hold another: one
+    /// the user looks at is left alone.
     fn tab(&self) -> Result<String, Failure> {
-        self.controller
-            .session_tabs_in(&self.session(), &self.profile)
-            .into_iter()
-            .next()
-            .ok_or_else(left_tab)
+        let bound = self.bound.lock().unwrap_or_else(PoisonError::into_inner);
+        bound.clone().ok_or_else(left_tab)
     }
 
     /// One command in the sender's tab. `ardia browse` acts in whatever tab its session is on,
@@ -533,6 +544,44 @@ impl Ardia {
         self.controller
             .cli()
             .browse_timeout(&self.session(), cmd, values, step)
+    }
+}
+
+/// The workspace in the address of a signed-in Slack page (`/client/T…`).
+pub fn team_in(address: &str) -> Option<String> {
+    let url = url::Url::parse(address).ok()?;
+    if url.host_str() != Some("app.slack.com") {
+        return None;
+    }
+    let mut path = url.path_segments()?;
+    let team = (path.next() == Some("client"))
+        .then(|| path.next())
+        .flatten()?;
+    let valid = team.starts_with(['T', 'E']) && team.chars().all(|c| c.is_ascii_alphanumeric());
+    (valid && team.len() > 1).then(|| team.to_owned())
+}
+
+impl Ardia {
+    /// Opens Slack in the sender's own tab and answers the workspace it is signed in to. Slack
+    /// answers a signed-out browser with its sign-in page.
+    pub(crate) fn signed_in_team(&self) -> Result<String, String> {
+        self.ready()?;
+        self.show("https://app.slack.com/client")?;
+        let started = Instant::now();
+        loop {
+            let data = match self.browse(&["get", "url"], &[]) {
+                // A new tab Ardia does not list yet: it is still loading.
+                Err(f) if f.code() == Some(NOT_LISTED) => Value::Null,
+                other => other.map_err(|f| failure("read the Slack page's address", f))?,
+            };
+            if let Some(team) = data["url"].as_str().and_then(team_in) {
+                return Ok(team);
+            }
+            if started.elapsed() >= COMPOSER_WAIT || self.left().is_zero() {
+                return Err("This profile is not signed in to Slack. Open Ardia, sign in at app.slack.com and check again.".into());
+            }
+            self.pause(Duration::from_secs(1));
+        }
     }
 }
 
@@ -570,7 +619,11 @@ impl Driver for Ardia {
 
     fn show(&self, url: &str) -> Result<(), String> {
         let session = self.session();
-        self.controller.touch_tabs(&session, TURN);
+        self.controller.touch_tabs(&session, &self.turn());
+        let remember = |tab: Option<String>| {
+            *self.bound.lock().unwrap_or_else(PoisonError::into_inner) = tab;
+        };
+        remember(None);
         let bound = self.controller.bind_single_tab(&SingleTab {
             session: &session,
             owner: TAB_OWNER,
@@ -582,8 +635,14 @@ impl Driver for Ardia {
         })?;
         // A new tab is already loading the address.
         match bound {
-            Bound::Opened => Ok(()),
-            Bound::Reused => self.load(url),
+            Bound::Opened(tab) => {
+                remember(Some(tab));
+                Ok(())
+            }
+            Bound::Reused(tab) => {
+                remember(Some(tab));
+                self.load(url)
+            }
         }
     }
 

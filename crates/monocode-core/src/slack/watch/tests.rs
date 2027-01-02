@@ -24,6 +24,9 @@ fn watch(channel: &str, thread: &str, owner: Owner, dm_user: Option<&str>) -> Wa
         dm_user: dm_user.map(str::to_owned),
         created_at: 1_000,
         slow_until: None,
+        dot: Some("d1".into()),
+        asked: None,
+        person: false,
     }
 }
 
@@ -34,10 +37,11 @@ fn state() -> State {
             bot_id: "BBOT".into(),
             ..BotIdentity::default()
         }),
-        dot: DotConfig {
+        dots: vec![Dot {
+            id: "d1".into(),
             user_id: "UDOT".into(),
-            ..DotConfig::default()
-        },
+            ..Dot::default()
+        }],
         owner_user_id: "UOWN".into(),
         ..State::default()
     }
@@ -80,15 +84,14 @@ fn our_own_messages_are_never_routed() {
     let mut bot_only = msg("C1", "", "16.0", Some("10.0"));
     bot_only.bot_id = Some("BDOT".into());
     assert_eq!(s.route(bot_only.clone()), None);
-    s.dot_bot_id = "BDOT".into();
-    s.dot_bot_user = "UDOT".into();
+    s.learn_dot("d1", "UDOT", "dot", "BDOT");
     assert_eq!(s.route(bot_only.clone()), Some(Owner::Mono("m1".into())));
     // Dot changed: the bot id learned for the old Dot no longer counts.
     let mut changed = msg("C1", "", "19.0", Some("10.0"));
     changed.bot_id = Some("BDOT".into());
-    s.dot.user_id = "UNEW".into();
+    s.dots[0].user_id = "UNEW".into();
     assert_eq!(s.route(changed), None);
-    s.dot.user_id = "UDOT".into();
+    s.dots[0].user_id = "UDOT".into();
     let mut other_bot_only = msg("C1", "", "17.0", Some("10.0"));
     other_bot_only.bot_id = Some("BOTHER".into());
     assert_eq!(s.route(other_bot_only), None);
@@ -115,7 +118,7 @@ fn only_dot_and_the_owner_drive_a_watched_thread() {
     );
     // With no Dot and no owner known, nobody is trusted.
     let mut bare = State {
-        dot: DotConfig::default(),
+        dots: Vec::new(),
         owner_user_id: String::new(),
         ..state()
     };
@@ -268,7 +271,7 @@ fn state_survives_a_restart() {
     let shared = Shared::open(path.clone());
     shared
         .update(|s| {
-            s.dot.user_id = "UDOT".into();
+            s.dots = state().dots;
             s.watch(watch("C1", "10.0", Owner::Session(4), None));
             s.route(msg("C1", "UDOT", "11.0", Some("10.0")));
             s.enabled = false;
@@ -307,8 +310,6 @@ fn a_task_root_names_the_caller_title_instructions_and_task() {
         "[Mono Infra bot] Fix the CI\n\nSay which permission you lack.\n\nMake main green."
     );
     assert_eq!(task_root("", "T", " ", "x"), "[Mono] T\n\nx");
-    // No personal configuration ships: the default is empty.
-    assert_eq!(DotConfig::default().instructions, "");
 }
 
 #[test]
@@ -356,13 +357,6 @@ fn permission_replies_are_noticed() {
 }
 
 #[test]
-fn an_old_config_gets_the_default_instructions() {
-    let dot: DotConfig = serde_json::from_str(r#"{"userId":"U1"}"#).unwrap();
-    assert_eq!(dot.user_id, "U1");
-    assert_eq!(dot.instructions, DEFAULT_DOT_INSTRUCTIONS);
-}
-
-#[test]
 fn only_dots_permission_replies_raise_a_notice() {
     let mut ask = msg("C1", "UDOT", "11.0", Some("10.0"));
     ask.text = "I lack permission to push to that repo".into();
@@ -370,8 +364,14 @@ fn only_dots_permission_replies_raise_a_notice() {
     other.text = "I need access too".into();
     let done = msg("C1", "UDOT", "13.0", Some("10.0"));
     let all = [ask.clone(), other.clone(), done];
-    assert_eq!(permission_asks(&all, "UDOT"), vec![&ask]);
-    assert_eq!(permission_asks(&all, ""), vec![&ask, &other]);
+    let mut s = state();
+    s.dots[0].name = "Coder".into();
+    assert!(
+        permission_asks(&s, &all).is_empty(),
+        "the thread is not watched"
+    );
+    s.watch(watch("C1", "10.0", Owner::Session(1), None));
+    assert_eq!(permission_asks(&s, &all), vec![("Coder".to_owned(), &ask)]);
 }
 
 #[test]

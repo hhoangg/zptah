@@ -516,3 +516,25 @@ fn every_flow_verb_is_a_registry_name_or_alias_or_has_no_tool_yet() {
         assert!(KIND_HEADS.contains(word), "{word} is not a flow verb");
     }
 }
+
+/// A provider refuses an argument the tool does not declare, before the handler sees it.
+#[test]
+fn the_tab_tools_declare_every_argument_their_handlers_read() {
+    let tools = super::upstream::tool_definitions(false);
+    for (tool, argument, kind) in [
+        ("browser_open", "url", "string"),
+        ("browser_open", "profile", "string"),
+        ("browser_open", "new_tab", "boolean"),
+        ("browser_tabs", "action", "string"),
+        ("browser_tabs", "tab", "string"),
+        ("browser_tabs", "tabs", "array"),
+        ("browser_tabs", "scope", "string"),
+        ("browser_tabs", "even_if_busy", "boolean"),
+        ("browser_tabs", "url", "string"),
+        ("browser_tabs", "profile", "string"),
+    ] {
+        let found = tools.iter().find(|t| t["name"] == tool).unwrap();
+        let declared = &found["inputSchema"]["properties"][argument]["type"];
+        assert_eq!(declared, kind, "{tool} {argument}");
+    }
+}

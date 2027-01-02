@@ -591,7 +591,12 @@ fn two_profiles() -> Act {
         FakeFetch::new(Ok(hits(&[]))),
     );
     opened(&a, NEWS, None);
-    opened(&a, "https://news.example/two", None);
+    // The same site: without `new_tab` the first tab would be used again.
+    let (error, text) = a.call(
+        "browser_open",
+        json!({"url": "https://news.example/two", "new_tab": true}),
+    );
+    assert!(!error, "{text}");
     // The opened pages' elements would be the snapshot otherwise.
     a.set_page(super::fake_page::Page::default());
     a.r.runner.lock().snapshot = Some(FRONT_SNAPSHOT.into());
@@ -674,4 +679,33 @@ fn a_named_profile_is_read_after_the_one_in_use_was_taken_away() {
     );
     assert!(!error, "{text}");
     assert_tab_read_is_main(&a);
+}
+
+#[test]
+fn a_read_in_another_profile_takes_its_own_tab_on_the_site_and_opens_no_new_one() {
+    let a = two_profiles();
+    {
+        let mut st = a.r.runner.lock();
+        for (tab, url) in [
+            ("tab-fake-1", "https://news.demo.example/one"),
+            ("tab-fake-2", NEWS),
+            ("tab-fake-3", "https://news.demo.example/main"),
+        ] {
+            st.tab_urls.insert(tab.into(), url.into());
+        }
+    }
+    opened(&a, "https://news.demo.example/main", Some("Main"));
+    // The conversation goes back to the default profile, to a tab on the same site.
+    opened(&a, "https://news.demo.example/one", None);
+    a.set_page(super::fake_page::Page::default());
+    let before = {
+        let mut st = a.r.runner.lock();
+        assert_eq!(st.tabs, ["tab-fake-1", "tab-fake-2", "tab-fake-3"]);
+        assert_eq!(st.tab_profile["tab-fake-3"], MAIN);
+        st.snapshot = Some(FRONT_SNAPSHOT.into());
+        st.calls.clear();
+        st.tabs.clone()
+    };
+    assert_read_in_main(&a);
+    assert_eq!(a.r.runner.lock().tabs, before, "no new tab");
 }

@@ -1799,6 +1799,8 @@ impl Monos {
         }
         let run = self.running.remove(&session).unwrap();
         self.active_run = None;
+        // Its browser tabs are free for the next run of this Mono.
+        monocode_core::mono::browser::gate::free_conversation_everywhere(session);
         let completion = {
             let view = run.view.read(cx);
             NotificationFinished {

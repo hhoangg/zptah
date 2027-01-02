@@ -107,6 +107,37 @@ pub fn pull_request(cwd: &str, repo: Option<&str>, number: u64) -> Result<Value,
     }
     serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
 }
+/// Whether `text` is a reply a choices card of a chat still offers: words the Mono wrote. Every
+/// card since the user's last message can be clicked, and the last one always counts. One more
+/// message back, for a phone that did not hear of the last one yet.
+pub fn was_offered(rows: &[crate::transcript::Row], text: &str) -> bool {
+    let (mut answers, mut seen) = (0, false);
+    for row in rows.iter().rev() {
+        if answers > 1 && seen {
+            break;
+        }
+        answers += usize::from(row.role == "user" && row.first);
+        if row.role != "mono-card" {
+            continue;
+        }
+        let Ok(card) = serde_json::from_str::<Value>(&row.text) else {
+            continue;
+        };
+        let Some(options) = card["options"].as_array() else {
+            continue;
+        };
+        if card["type"] != "choices" {
+            continue;
+        }
+        seen = true;
+        let mut options = options.iter().filter_map(Value::as_str);
+        if options.any(|option| option.trim() == text.trim()) {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,5 +151,37 @@ mod tests {
             12
         );
         assert!(parse(&json!({"type":"habit","name":"Report","instructions":"Report builds","schedule":{"kind":"daily","time":"09:00"}})).is_ok());
+    }
+
+    #[test]
+    fn a_reply_of_a_card_that_can_be_clicked_was_offered() {
+        let card = |options: Value| crate::transcript::Row {
+            role: "mono-card".into(),
+            text: json!({"type": "choices", "options": options}).to_string(),
+            first: true,
+            sent_at: None,
+        };
+        let said = crate::transcript::Row {
+            role: "user".into(),
+            text: "go on".into(),
+            first: true,
+            sent_at: None,
+        };
+        let rows = [
+            card(json!(["old"])),
+            said.clone(),
+            said.clone(),
+            card(json!(["Close my tabs", "No"])),
+            card(json!(["Red", "Blue"])),
+        ];
+        assert!(was_offered(&rows, " Close my tabs\n"), "an earlier card");
+        assert!(was_offered(&rows, "Red"));
+        assert!(!was_offered(&rows, "close all my tabs") && !was_offered(&rows, "old"));
+        // A phone may still show the last card as open.
+        assert!(was_offered(&[card(json!(["Yes"])), said.clone()], "Yes"));
+        // Two taps, the second on the card before the one just answered.
+        let taps = [card(json!(["A"])), card(json!(["B"])), said];
+        assert!(was_offered(&taps, "A"));
+        assert!(!was_offered(&[], "No"));
     }
 }

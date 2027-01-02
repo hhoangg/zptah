@@ -520,7 +520,13 @@ fn run_turn_using(
                 .starts_with('/');
         let prompt = if raw_native_command {
             prompt
-        } else if let Some(mono) = &settings.mono {
+        } else if let Some(mono) = &mut settings.mono {
+            // As saved now: the chat's own copy follows a change of the Dot only after a while.
+            if matches!(mono.role, monocode_core::agent::Role::Mono) {
+                mono.mono.dot_rules = dot_rules_now(&store, mono.mono.dot.as_deref())
+                    .unwrap_or(mono.mono.dot_rules.take());
+            }
+            let mono = &*mono;
             let chief = match &mono.role {
                 monocode_core::agent::Role::Chief(chief) => Some(chief),
                 monocode_core::agent::Role::Mono => None,
@@ -551,10 +557,11 @@ fn run_turn_using(
                 }
             }
             let receipt = locked(&store)?.setting(&format!("mono-context:{}", summary.id))?;
-            let rules = monocode_core::mono::files::content_hash(&match chief {
+            let text = match chief {
                 Some(chief) => monocode_core::mono::chief::instructions(chief),
                 None => monocode_core::mono::instructions(&mono.mono, &mono.executable),
-            });
+            };
+            let rules = monocode_core::mono::rules_receipt(kind, &text);
             let held_rules = receipt
                 .as_deref()
                 .and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok())
@@ -1339,12 +1346,57 @@ pub fn shlex_quote(text: &str) -> String {
     )
 }
 
+/// The Dot section of a Mono's rules from what is saved (`None`: it could not be read).
+fn dot_rules_now(store: &Database, dot: Option<&str>) -> Option<Option<String>> {
+    let store = locked(store).ok()?;
+    let slack = monocode_core::slack::watch::Shared::for_store(&store).ok()?;
+    slack
+        .read(|state| monocode_core::slack::dot_guide::rules(state, dot))
+        .ok()
+}
+
 /// The words the browser gate counts as the user's own for this turn: what the user typed, or
 /// the stored prompt of an automation (the user wrote it). A message from another Mono, from the
 /// app or from a scheduler or workflow brings none, and neither does a turn that only the app
 /// started: `None` there, so such a run does not lift a Stop either.
 fn user_words(settings: &Settings, prompt: &str) -> Option<String> {
     (!settings.internal_message && !settings.automatic_resume).then(|| prompt.to_owned())
+}
+
+#[cfg(test)]
+mod dot_rules_tests {
+    use super::*;
+    use monocode_core::slack::{dots::Dot, watch::Shared};
+
+    #[test]
+    fn a_changed_dot_is_in_the_rules_of_the_next_turn() {
+        let dir = std::env::temp_dir().join(format!("native-dot-rules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("native.db")).unwrap();
+        let store: Database = Arc::new(Mutex::new(store));
+        let set = |user: &str| {
+            let shared = Shared::for_store(&locked(&store).unwrap()).unwrap();
+            shared
+                .update(|state| {
+                    state.dots = vec![Dot {
+                        user_id: user.into(),
+                        channel: "C0000TEST".into(),
+                        ..Dot::named("Dot")
+                    }];
+                })
+                .unwrap();
+        };
+        let rules = || dot_rules_now(&store, None).expect("it can be read");
+        assert_eq!(rules(), None, "no Dot, no section");
+        set("U0000OLD");
+        assert!(rules().unwrap().contains("U0000OLD"));
+        set("U0000NEW");
+        let now = rules().unwrap();
+        assert!(now.contains("U0000NEW") && !now.contains("U0000OLD"));
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

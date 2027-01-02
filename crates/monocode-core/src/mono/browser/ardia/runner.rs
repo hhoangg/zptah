@@ -486,7 +486,30 @@ pub enum Failure {
     /// The output was not the shape section 12b records.
     Malformed(String),
 }
+
+/// What `ardia tabs close` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseReply {
+    Closed,
+    /// The page asks the user whether to leave it: the tab is still open.
+    Asking,
+}
+
+/// The code of [`Failure::users_tab`].
+const USERS_TAB: &str = "users_tab";
+
 impl Failure {
+    /// Not closed, because the user made the tab their own.
+    pub fn users_tab() -> Self {
+        Self::Refused {
+            code: Some(USERS_TAB.into()),
+            message: "The user pinned this tab or moved it out of the zptah group, so it is theirs now and stays open. Close it only when they ask for it.".into(),
+            data: Box::new(Value::Null),
+        }
+    }
+    pub fn is_users_tab(&self) -> bool {
+        matches!(self, Self::Refused { code: Some(code), .. } if code == USERS_TAB)
+    }
     pub fn code(&self) -> Option<&str> {
         match self {
             Self::Refused { code, .. } => code.as_deref(),
@@ -757,13 +780,19 @@ impl Cli {
             .map(str::to_owned)
             .ok_or_else(|| Failure::Malformed("no tab id in the open reply".into()))
     }
-    /// `ardia tabs close <id> --json`.
-    pub fn tabs_close(&self, id: &str) -> Result<(), Failure> {
+    /// `ardia tabs close <id> --json`. An accepted close is not always a closed tab: a page can
+    /// ask whether to leave it.
+    pub fn tabs_close(&self, id: &str) -> Result<CloseReply, Failure> {
         let args = ["tabs", "close", id, "--json"]
             .into_iter()
             .map(String::from)
             .collect();
-        self.bare(args, QUICK_TIMEOUT).map(|_| ())
+        let reply = self.bare(args, QUICK_TIMEOUT)?;
+        Ok(if reply["results"][0]["outcomes"][id] == "asking" {
+            CloseReply::Asking
+        } else {
+            CloseReply::Closed
+        })
     }
 
     /// The commands whose reply is a bare JSON value (`call`, `tabs ...`).

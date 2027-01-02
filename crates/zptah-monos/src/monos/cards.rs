@@ -562,7 +562,9 @@ impl Monos {
         match value["type"].as_str().unwrap_or_default() {
             "choice" => {
                 if let Some(text) = value["text"].as_str() {
-                    self.enqueue(mono, text.into(), Vec::new(), false, cx);
+                    // The Mono wrote this text: a click is not the user's own words.
+                    let id = format!("{}{}", mono::CHOICE_ID, mono::new_id());
+                    self.enqueue_with(mono, id, text.into(), Vec::new(), false, cx);
                 }
             }
             "session" => {

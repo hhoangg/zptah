@@ -274,7 +274,7 @@ fn several_popups_and_a_popup_of_a_popup_belong_to_the_conversation() {
 }
 
 #[test]
-fn the_tab_limit_counts_popups_and_one_too_many_is_closed() {
+fn a_page_that_keeps_opening_popups_is_stopped_at_four() {
     let a = act();
     login_with_popup(&a, false);
     on_click(&a, |st| {
@@ -284,11 +284,17 @@ fn the_tab_limit_counts_popups_and_one_too_many_is_closed() {
         }
     });
     let text = click(&a, "e9");
-    assert_eq!(text.matches("opened a popup: tab").count(), 7, "{text}");
-    assert!(text.contains("already has 8 tabs"), "{text}");
-    assert_eq!(a.r.runner.lock().target_closes, ["POPUPMANY8"]);
+    assert_eq!(text.matches("opened a popup: tab").count(), 4, "{text}");
+    assert!(text.contains("already has 4 popups"), "{text}");
+    let closed = a.r.runner.lock().target_closes.clone();
+    assert_eq!(
+        closed,
+        ["POPUPMANY5", "POPUPMANY6", "POPUPMANY7", "POPUPMANY8"]
+    );
+    // An open is never refused for the limit: the popups and the tab that opened them stay.
     let (error, text) = a.call("browser_open", json!({"url": "https://example.com/"}));
-    assert!(error && text.contains("8 tabs open"), "{text}");
+    assert!(!error, "{text}");
+    assert_eq!(a.r.runner.count("tabs close"), 0);
 }
 
 // ---- tabs that are not the conversation's ----

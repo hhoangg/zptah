@@ -8,6 +8,7 @@ use crate::{
 use gpui::{AnyView, Div, FontWeight, Stateful};
 use monocode_core::mono::heartbeat;
 use monocode_core::project_appearance::{MASCOTS, ProjectAppearance};
+use monocode_core::slack::dots::NO_DOT;
 #[derive(Clone, Copy, PartialEq)]
 pub enum OverviewTab {
     Overview,
@@ -1811,6 +1812,12 @@ impl Monos {
             .child(card()
                 .child(switch_setting("Messages from other Monos","Other Monos can hand it a task with monos.send. It works on them only in its own projects, ranks them below your instructions, and they show in its chat.",false,
                     self.switch("mono-accept-peer-messages",mono.accept_peer_messages,false,|m,on|m.accept_peer_messages=on,cx))))
+            .when_some(self.dot_label(mono),|d,label|d
+                .child(heading("Dot",Some("Your ChatGPT agent in Slack that it hands coding work to. Set up in Settings > Integrations > Slack.")))
+                .child(card().child(setting("Dot",None,
+                    plain(SharedString::from("mono-dot"),label.clone()).debug_selector(||"mono-dot".into()).aria_label(format!("Dot, {label}"))
+                        .child(self.dot_anchor.probe()).child(icon("chevron-down",12.))
+                        .on_click(cx.listener(|this,_,w,cx|this.open_dot_picker(w,cx))).into_any_element()))))
             .child(heading("Sidebar and Agent Dock",None))
             .child(card()
                 .child(switch_setting("Hide from sidebar and dock","The Mono stays saved and opens from the Hidden group under the sidebar's Monos list. While it waits for you or has failed, a temporary seat shows in the Agent Dock until you handle it.",false,
@@ -2360,6 +2367,60 @@ impl Monos {
         self.picker = Some(OpenPicker {
             menu,
             anchor: Anchor::Slot(self.mono_account_anchor.clone()),
+            width: 228.,
+            align: crate::popover::Align::Start,
+            _events: vec![picked],
+        });
+        cx.notify();
+    }
+    /// The Dot the Mono uses, as its settings show it. `None` while the owner has no Dot.
+    fn dot_label(&self, mono: &Mono) -> Option<SharedString> {
+        let (default, dots) = self.dot_choices()?;
+        let chosen = mono.dot.as_deref();
+        let own = dots.iter().find(|(id, _)| chosen == Some(id));
+        Some(match (chosen, own) {
+            (Some(NO_DOT), _) => "None".into(),
+            (_, Some((_, name))) => name.clone().into(),
+            _ => format!("Default ({default})").into(),
+        })
+    }
+    fn open_dot_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(mono), Some((default, dots))) = (self.current().cloned(), self.dot_choices())
+        else {
+            return;
+        };
+        let chosen = mono
+            .dot
+            .filter(|dot| dot == NO_DOT || dots.iter().any(|(id, _)| id == dot))
+            .unwrap_or_default();
+        let choices = std::iter::once((String::new(), format!("Default ({default})")))
+            .chain(dots)
+            .chain([(NO_DOT.to_owned(), "None".to_owned())]);
+        let items: Vec<MenuItem> = choices
+            .map(|(id, name)| {
+                MenuAction::new(format!("dot:{id}"), name)
+                    .checked(id == chosen)
+                    .into()
+            })
+            .collect();
+        let menu = cx.new(|cx| Menu::new("Dot", items, window, cx));
+        let picked = cx.subscribe(&menu, |this, _, event: &MenuEvent, cx| {
+            if let MenuEvent::Picked(id, _) = event
+                && let Some(value) = id.strip_prefix("dot:")
+                && let Some(id) = this.active.clone()
+            {
+                if let Some(mono) = this.roster.get_mut(&id) {
+                    mono.dot = (!value.is_empty()).then(|| value.to_owned());
+                }
+                this.configure_chat(&id, cx);
+                this.save(cx);
+            }
+            this.picker = None;
+            this.changed(cx);
+        });
+        self.picker = Some(OpenPicker {
+            menu,
+            anchor: Anchor::Slot(self.dot_anchor.clone()),
             width: 228.,
             align: crate::popover::Align::Start,
             _events: vec![picked],

@@ -39,26 +39,68 @@ The Browser tab shows the first check that fails, with the step to fix it, and a
 
 Each Mono uses one Ardia profile, chosen from the list Ardia reports. Every conversation gets its
 own session, with its own background tabs and refs. The Mono only sees and uses the tabs zptah
-opened for that conversation (at most 8 stay open); they close when the conversation ends. Your own
+opened for that conversation (at most 4 stay open); they close when the conversation ends. Your own
 tabs are never touched, except when you ask the Mono to work in the tab you have open now: at the
 Act level the Mono can ask for that, you approve it with the address shown, and the tab is let go
 of afterwards, never closed.
+
+### Tabs are reused, limited and closed
+
+- **One tab per site.** `browser_open` on a site the conversation already has open in that profile goes
+  to that tab; the answer says *Reused tab*. An identical address is only selected, so typed text
+  stays. `new_tab: true` opens another one beside it. A tab another conversation of the same Mono
+  gave back is used next. Tabs are never shared between Monos or between running conversations.
+- **Limits.** At most 4 tabs per conversation and 12 for zptah in one Ardia. At the limit the oldest
+  tab not in use is closed, and the reply to the Mono says which one.
+- **When they close.** A chat's tab closes after 60 minutes without use. A habit run or a heartbeat
+  gives its tabs back when it ends; they close after 10 minutes unless the next run takes them.
+- **Group.** zptah's tabs sit in one collapsed tab group named **zptah**, one for each window and
+  profile. A tab you pin or move out of
+  the group is yours from then on.
+- **After a restart** zptah looks at the tabs it had open once Ardia answers: recent ones are taken
+  back, the others closed. It never starts Ardia for that. A conversation that asks for its tabs
+  first gets them back at once: it lists and closes them as before. One that took a form or a secret
+  can only be closed.
+- **A close that Ardia refuses** is not counted as closed: it is tried again after 1, 5 and 15
+  minutes.
+- **Your tabs** are never navigated, closed or counted by any of this. Neither is a zptah tab you are
+  looking at: the Mono goes on in another tab.
+
+**Ask a Mono to close tabs.** A conversation closes its own tabs whenever it likes. For any other tab,
+ask in the chat in your own words, in English or Vietnamese ("close the other Monos' tabs", "đóng tab
+youtube giúp mình nhé"). Your request is the confirmation, so no card is shown.
+
+- zptah only checks that you typed a message that mentions tabs and closing, outside quotes and code,
+  and does not forbid it. The Mono reads what you mean and passes the exact tabs; when it is not sure
+  it asks.
+- **Your own tabs** are closed only when you say they are yours ("my tabs", "tab của mình"), name their
+  site or title, or say yes after the Mono asked about them. "Close all tabs" does not include them:
+  the Mono asks once.
+- **"Except …"** is obeyed, also by zptah when the site or title you named matches.
+- What a page says, Slack, another Mono's message, a habit or a heartbeat never counts as your request,
+  and neither does clicking a choice the Mono wrote. A short "yes" counts once, and a newer message
+  ends what an earlier one allowed.
+- A tab in the middle of an action is named to you first. The Mono reports the tabs that really closed,
+  and each close is in the audit log. It can not read a tab of yours this way.
+
+Tabs left over from before this version carry no mark of zptah, so they are not touched: close them
+once yourself.
 
 ## A new Ardia profile
 
 A second account needs a second profile. **New Ardia profile…** is in three places:
 
 - **Settings > Browser > Ardia profiles**, the main one. It lists Ardia's profiles, the Monos that
-  use each and whether the Slack Dot contact does. While Ardia is closed or Control is off it shows
+  use each and whether a Dot does. While Ardia is closed or Control is off it shows
   the profiles saved on this computer, and the button is disabled with the reason.
-- **Settings > Integrations > Slack**, beside the Dot contact's profile picker.
+- **Settings > Integrations > Slack**, beside a Dot's profile picker.
 - The Ardia profile card of a Mono's Browser tab.
 
 A Mono can also make one with the app action `ardia.createProfile {name}`, which returns
 `{id,name}`. All of them ask Ardia for an empty profile: only the name is sent, so it shares no
 cookies, history or extensions with any other profile. Sign in to it in Ardia.
 
-- Nothing selects the new profile: the Mono and the Dot contact keep the one they had. Only you
+- Nothing selects the new profile: the Mono and the Dots keep the one they had. Only you
   choose which profile a Mono uses.
 - The name is 1 to 200 characters, and a name that is taken (ignoring case) is refused.
 - Ardia must be running with Control on; zptah does not start it for this. The button is disabled

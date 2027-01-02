@@ -14,7 +14,7 @@ use monocode_core::mono::browser::ardia::{ArdiaProfile, Owner, Readiness, Report
 use monocode_core::mono::browser::sites::rules::{self, HealthState, ToolStatus, YtDlp};
 use monocode_core::mono::browser::sites::{Registry, SiteRules};
 use monocode_core::mono::browser::{self, BrowserLevel, MonoBrowser, MonoBrowserStore};
-use monocode_core::slack::watch;
+use monocode_core::slack::{dots::Dot, watch};
 use std::sync::{Arc, Mutex as StdMutex};
 
 /// Scrolls the Browser page until `selector` is well inside it, then clicks it: the cards below
@@ -25,7 +25,11 @@ pub(super) fn tap(visual: &mut VisualTestContext, selector: &'static str) {
 }
 
 /// [`tap`] on a page other than the Browser one.
-fn tap_in(visual: &mut VisualTestContext, selector: &'static str, page_selector: &'static str) {
+pub(super) fn tap_in(
+    visual: &mut VisualTestContext,
+    selector: &'static str,
+    page_selector: &'static str,
+) {
     use gpui::{ScrollDelta, ScrollWheelEvent, point, px};
     for _ in 0..60 {
         visual.refresh().unwrap();
@@ -60,6 +64,10 @@ pub(super) struct Fake {
     /// What creating a profile answers, and every name it was asked for.
     pub(super) create: StdMutex<Result<(), String>>,
     pub(super) creates: StdMutex<Vec<String>>,
+    /// How often the profiles were asked for.
+    pub(super) listings: StdMutex<usize>,
+    /// How often Ardia was opened for the user.
+    pub(super) opened: StdMutex<usize>,
     pub(super) started: StdMutex<u32>,
     pub(super) quit_calls: StdMutex<u32>,
     pub(super) idle: StdMutex<Vec<u32>>,
@@ -80,6 +88,8 @@ impl Default for Fake {
             quit: StdMutex::new(Ok(())),
             create: StdMutex::new(Ok(())),
             creates: StdMutex::new(Vec::new()),
+            listings: StdMutex::new(0),
+            opened: StdMutex::new(0),
             started: StdMutex::new(0),
             quit_calls: StdMutex::new(0),
             idle: StdMutex::new(Vec::new()),
@@ -101,6 +111,7 @@ impl Fake {
 }
 impl ArdiaProfileOps for Fake {
     fn ardia_profiles(&self) -> Result<Vec<ArdiaProfile>, Readiness> {
+        *self.listings.lock().unwrap() += 1;
         self.profiles.lock().unwrap().clone()
     }
     fn ardia_create_profile(&self, name: &str) -> Result<ArdiaProfile, String> {
@@ -114,6 +125,10 @@ impl ArdiaProfileOps for Fake {
             list.push(made.clone());
         }
         Ok(made)
+    }
+    fn ardia_open(&self) -> Result<(), String> {
+        *self.opened.lock().unwrap() += 1;
+        Ok(())
     }
 }
 impl BrowserOps for Fake {
@@ -541,6 +556,8 @@ fn the_picker_lists_ardias_profiles_and_choosing_one_saves_its_id_and_name(
     );
     assert!(!page.on("mono-browser-ardia-start") && !page.on("mono-browser-ardia-open"));
     assert!(page.on("mono-browser-profile-0") && page.on("mono-browser-profile-1"));
+    // A box is drawn for each, ticked or not.
+    assert!(page.on("mono-browser-profile-box-0") && page.on("mono-browser-profile-box-1"));
 
     // The first profile ticked becomes the default, and the last one stays ticked.
     page.click("mono-browser-profile-1");
@@ -1713,8 +1730,12 @@ fn set_dot(s: &Setup, profile: &str) {
     watch::Shared::for_store(&locked(&s.store).unwrap())
         .unwrap()
         .update(|state| {
-            state.dot.user_id = "U0123ABCD".into();
-            state.dot.browser_profile = profile.into();
+            state.dots = vec![Dot {
+                user_id: "U0123ABCD".into(),
+                channel: "C1".into(),
+                browser_profile: profile.into(),
+                ..Dot::named("Dot")
+            }];
         })
         .unwrap();
 }
@@ -1745,7 +1766,7 @@ impl Global {
         self.profiles.read_with(&self.visual, |page, cx| {
             page.rows(cx)
                 .into_iter()
-                .map(|row| (row.name, !row.monos.is_empty(), row.dot))
+                .map(|row| (row.name, !row.monos.is_empty(), !row.dots.is_empty()))
                 .collect()
         })
     }
@@ -1753,8 +1774,9 @@ impl Global {
         watch::Shared::for_store(&locked(&self.s.store).unwrap())
             .unwrap()
             .snapshot()
-            .dot
+            .dots[0]
             .browser_profile
+            .clone()
     }
     fn type_name(&mut self, field: gpui::Entity<crate::input::Input>, text: &str) {
         field.update(&mut self.visual, |f, cx| f.set_text(text.to_owned(), cx));
@@ -1778,6 +1800,10 @@ fn the_ardia_profiles_page_says_who_uses_each_profile(cx: &mut TestAppContext) {
         .profiles
         .read_with(&page.visual, |p, cx| p.rows(cx)[1].used_by());
     assert!(used.starts_with("Used by "), "{used}");
+    let usage = page
+        .profiles
+        .read_with(&page.visual, |p, cx| p.rows(cx)[1].usage());
+    assert!(usage.ends_with("Used for Dot: Dot"), "{usage}");
     assert!(!page.on("ardia-profiles-reason"));
 }
 
@@ -1818,36 +1844,49 @@ fn a_profile_made_on_the_ardia_profiles_page_is_listed(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn saving_the_dot_contact_keeps_a_profile_that_is_not_listed(cx: &mut TestAppContext) {
+fn opening_a_dots_setup_keeps_a_profile_that_is_not_listed(cx: &mut TestAppContext) {
     for closed in [false, true] {
         let mut page = open_used(cx, Section::Integrations, "Old one", closed);
+        page.tap("slack-open-0");
         page.scroll_to("settings-select-slack-dot-profile");
         assert!(page.on("settings-select-slack-dot-profile"));
         assert_eq!(page.dot_profile(), "Old one", "opening changes nothing");
-        page.tap("slack-dot-save");
-        assert_eq!(page.dot_profile(), "Old one");
     }
 }
 
 #[gpui::test]
-fn the_dot_picker_saves_the_choice_and_empty_means_the_only_profile(cx: &mut TestAppContext) {
+fn the_dot_picker_saves_at_once_and_offers_only_profile_with_one(cx: &mut TestAppContext) {
     // Saved by name: the picker shows it as the listed "Work".
     let mut page = open_used(cx, Section::Integrations, "Work", false);
+    page.tap("slack-open-0");
     page.tap("settings-select-slack-dot-profile");
-    // Only profile, Personal, Work.
-    page.tap("settings-option-slack-dot-profile-1");
-    assert_eq!(page.dot_profile(), "Work", "not before Save");
-    page.tap("slack-dot-save");
+    // The list opens at its field, not at the other end of the row.
+    let left = |page: &mut Global, id| page.visual.debug_bounds(id).unwrap().left().as_f32();
+    let field = left(&mut page, "settings-select-slack-dot-profile");
+    let option = left(&mut page, "settings-option-slack-dot-profile-0");
+    assert!((option - field).abs() < 12., "{option} beside {field}");
+    // Personal, Work: "Only profile" means neither.
+    assert!(!page.on("settings-option-slack-dot-profile-2"));
+    page.tap("settings-option-slack-dot-profile-0");
     assert_eq!(page.dot_profile(), "default");
+}
+
+#[gpui::test]
+fn one_profile_can_be_left_as_the_only_one(cx: &mut TestAppContext) {
+    let mut page = open_global_with(cx, Section::Integrations, |s, ops| {
+        set_dot(s, "Personal");
+        ops.profiles.lock().unwrap().as_mut().unwrap().truncate(1);
+    });
+    page.tap("slack-open-0");
     page.tap("settings-select-slack-dot-profile");
     page.tap("settings-option-slack-dot-profile-0");
-    page.tap("slack-dot-save");
     assert_eq!(page.dot_profile(), "");
 }
 
 #[gpui::test]
-fn a_profile_made_from_the_dot_contact_is_not_selected(cx: &mut TestAppContext) {
+fn a_profile_made_from_a_dots_setup_is_not_selected(cx: &mut TestAppContext) {
     let mut page = open_used(cx, Section::Integrations, "Work", false);
+    page.tap("slack-open-0");
     page.tap("slack-dot-new-profile");
     let field = page
         .window
@@ -1863,16 +1902,542 @@ fn a_profile_made_from_the_dot_contact_is_not_selected(cx: &mut TestAppContext) 
     assert_eq!(page.dot_profile(), "Work");
 }
 
+impl Global {
+    fn slack(&self) -> watch::State {
+        watch::Shared::for_store(&locked(&self.s.store).unwrap())
+            .unwrap()
+            .snapshot()
+    }
+}
+
+#[gpui::test]
+fn a_dots_texts_save_themselves_and_every_step_shows(cx: &mut TestAppContext) {
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    page.tap("slack-open-0");
+    for step in 1..=6 {
+        page.scroll_to(match step {
+            1 => "slack-step-1",
+            2 => "slack-step-2",
+            3 => "slack-step-3",
+            4 => "slack-step-4",
+            5 => "slack-step-5",
+            _ => "slack-step-6",
+        });
+    }
+    page.tap("slack-open-ardia");
+    for _ in 0..400 {
+        page.visual.run_until_parked();
+        if *page.ops.opened.lock().unwrap() == 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(*page.ops.opened.lock().unwrap(), 1);
+    let [name, instructions, plugins] = page
+        .window
+        .update(&mut page.visual, |view, _, _| view.dot_text_fields())
+        .unwrap()
+        .expect("the setup is open");
+    page.type_name(name, "Coder");
+    page.type_name(instructions, "Open a PR");
+    page.type_name(plugins, "GitHub");
+    assert_eq!(page.slack().dots[0].name, "Dot", "not while typing");
+    page.visual
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    page.visual.run_until_parked();
+    let dot = page.slack().dots[0].clone();
+    assert_eq!(
+        (
+            dot.name.as_str(),
+            dot.instructions.as_str(),
+            dot.plugins.as_str()
+        ),
+        ("Coder", "Open a PR", "GitHub")
+    );
+}
+
+#[gpui::test]
+fn the_hint_to_test_shows_once_a_replaced_dot_is_saved(cx: &mut TestAppContext) {
+    use monocode_core::slack::setup::{Member, People};
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    assert!(page.on("slack-dot-soul-note"));
+    watch::Shared::for_store(&locked(&page.s.store).unwrap())
+        .unwrap()
+        .update(|state| state.dots[0].channel = "C1".into())
+        .unwrap();
+    page.tap("slack-open-0");
+    let member = |id: &str, name: &str| Member {
+        id: id.into(),
+        name: name.into(),
+        username: name.into(),
+        bot: true,
+        picture: None,
+    };
+    let people = People {
+        bots: vec![member("U0123ABCD", "one-dot"), member("UNEW", "new-dot")],
+        ..People::default()
+    };
+    let mut choose = |user: &str| {
+        let people = people.clone();
+        page.window
+            .update(&mut page.visual, |view, _, cx| {
+                view.choose_dot_from(people, user, cx)
+            })
+            .unwrap();
+        for _ in 0..40 {
+            page.visual.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        page.visual.refresh().unwrap();
+        (
+            page.slack().dots[0].user_id.clone(),
+            page.on("slack-test-next"),
+        )
+    };
+    assert_eq!(choose("U0123ABCD"), ("U0123ABCD".to_owned(), false));
+    assert_eq!(choose("UNEW"), ("UNEW".to_owned(), true));
+}
+
+#[gpui::test]
+fn dots_are_added_made_default_turned_off_and_removed(cx: &mut TestAppContext) {
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    page.tap("slack-add-dot");
+    assert_eq!(page.slack().dots.len(), 2);
+    assert!(page.on("slack-dot-page"), "the new one opens");
+    page.scroll_to("slack-dot-connect");
+    // Not set up yet: it can not be the default one or be turned off, only removed.
+    assert!(!page.on("slack-default-1") && !page.on("slack-enabled-1"));
+    assert!(page.on("slack-open-1") && page.on("slack-remove-1"));
+    assert!(!page.on("slack-remove-0"), "the other one is set up");
+    watch::Shared::for_store(&locked(&page.s.store).unwrap())
+        .unwrap()
+        .update(|state| {
+            state.dots[1].user_id = "U0000TWO".into();
+            state.dots[1].channel = "C2".into();
+        })
+        .unwrap();
+    page.tap("slack-enabled-0");
+    page.tap("slack-enabled-0");
+    assert!(!page.on("slack-remove-1"));
+    page.tap("slack-default-1");
+    let state = page.slack();
+    assert_eq!(state.default_dot, state.dots[1].id);
+    page.tap("slack-enabled-0");
+    assert!(!page.slack().dots[0].enabled);
+    page.tap("slack-remove-dot");
+    assert_eq!(page.slack().dots.len(), 2, "asks once more");
+    page.tap("slack-remove-dot");
+    assert_eq!(page.slack().dots.len(), 1);
+    assert!(!page.on("slack-dot-page"));
+
+    // One that was only begun goes from the list.
+    page.tap("slack-add-dot");
+    page.tap("slack-remove-1");
+    assert_eq!(page.slack().dots.len(), 2, "asks once more");
+    page.tap("slack-remove-1");
+    assert_eq!(page.slack().dots.len(), 1);
+    assert!(!page.on("slack-dot-page"));
+}
+
+#[gpui::test]
+fn the_browser_step_is_green_only_after_the_sign_in_was_checked(cx: &mut TestAppContext) {
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    page.tap("slack-open-0");
+    page.scroll_to("slack-step-1");
+    assert!(page.on("slack-step-1-open") && !page.on("slack-step-1-done"));
+    let id = page.slack().dots[0].id.clone();
+    let mut note = |profile: &str, works: bool| {
+        page.window
+            .update(&mut page.visual, |view, _, cx| {
+                view.note_sign_in(&id, profile, works, cx)
+            })
+            .unwrap();
+        page.visual.run_until_parked();
+        page.visual.refresh().unwrap();
+        page.on("slack-step-1-done")
+    };
+    assert!(!note("Personal", true), "checked in another profile");
+    assert!(note("Work", true));
+    assert!(!note("Work", false));
+}
+
+#[gpui::test]
+fn long_texts_of_the_dot_pages_wrap_and_stay_inside(cx: &mut TestAppContext) {
+    use monocode_core::slack::setup::{CONNECT_DOT, CONNECT_RISK};
+    let mut page = open_used(cx, Section::Integrations, "", false);
+    page.tap("slack-add-dot");
+    let bounds = |page: &mut Global, text: &str| {
+        let start: String = text.chars().take(24).collect();
+        let selector: &'static str = Box::leak(format!("slack-text:{start}").into_boxed_str());
+        page.visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{text} is not shown"))
+    };
+    let texts = [
+        CONNECT_DOT,
+        CONNECT_RISK,
+        "Under \"Your App Configuration Tokens\"",
+        "Install the app in your workspace and paste",
+        "The profile exists. Check sign-in",
+        "Ardia has several profiles. Choose the one",
+        "Automatic types in your browser. When",
+        "Your ChatGPT agents in Slack that Monos",
+        "Monos get rules about their Dot from here",
+        "None. A thread is watched when",
+    ];
+    // The narrowest window the app allows, and a wide one.
+    for width in [820., 1700.] {
+        page.visual
+            .simulate_resize(gpui::size(gpui::px(width), gpui::px(GLOBAL_HEIGHT)));
+        page.visual.run_until_parked();
+        page.visual.refresh().unwrap();
+        for text in texts {
+            if text.starts_with("The profile exists") || text.starts_with("Ardia has several") {
+                // Each belongs to one state of the first step.
+                let shown = format!("slack-text:{}", text.chars().take(24).collect::<String>());
+                if !page.on(Box::leak(shown.into_boxed_str())) {
+                    continue;
+                }
+            }
+            let card = page.visual.debug_bounds("slack-dots").unwrap();
+            let text_at = bounds(&mut page, text);
+            assert!(
+                text_at.right() <= card.right() - gpui::px(15.)
+                    && text_at.right() <= gpui::px(width),
+                "{width}: {text}: {text_at:?} in {card:?}"
+            );
+        }
+        if width < 1000. {
+            let height = bounds(&mut page, CONNECT_DOT).size.height.as_f32();
+            assert!(height > 30., "it has more than one line: {height}");
+        }
+        for button in [
+            "slack-open-0",
+            "slack-open-1",
+            "slack-remove-1",
+            "slack-enabled-0",
+        ] {
+            let card = page.visual.debug_bounds("slack-dots").unwrap();
+            let at = page.visual.debug_bounds(button).unwrap();
+            assert!(
+                at.right() <= card.right() - gpui::px(15.),
+                "{width}: {button}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn long_instructions_show_from_their_start_in_a_field_that_grows(cx: &mut TestAppContext) {
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    let text = "Work in a branch of your own and open a pull request. ".repeat(20);
+    watch::Shared::for_store(&locked(&page.s.store).unwrap())
+        .unwrap()
+        .update(|state| state.dots[0].instructions = text.trim().to_owned())
+        .unwrap();
+    page.tap("slack-enabled-0");
+    page.tap("slack-enabled-0");
+    page.tap("slack-open-0");
+    page.scroll_to("slack-dot-instructions");
+    let height = |page: &mut Global, id| page.visual.debug_bounds(id).unwrap().size.height.as_f32();
+    assert!(height(&mut page, "slack-dot-instructions") > 100.);
+    assert!(
+        height(&mut page, "slack-dot-plugins") < 40.,
+        "nothing in it"
+    );
+    let [_, instructions, _] = page
+        .window
+        .update(&mut page.visual, |view, _, _| view.dot_text_fields())
+        .unwrap()
+        .expect("the setup is open");
+    let caret = instructions.read_with(&page.visual, |input, _| input.caret());
+    assert_eq!(caret, 0, "its start is in view");
+}
+
+#[gpui::test]
+fn a_text_typed_just_before_the_page_closes_is_saved(cx: &mut TestAppContext) {
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    let type_in = |page: &mut Global, text: &str| {
+        let fields = page
+            .window
+            .update(&mut page.visual, |view, _, _| view.dot_text_fields())
+            .unwrap();
+        let [_, instructions, _] = fields.expect("the setup is open");
+        instructions.update(&mut page.visual, |input, cx| {
+            input.set_text(text.to_owned(), cx);
+            cx.emit(crate::input::Changed);
+        });
+    };
+    let saved = |page: &Global| page.slack().dots[0].instructions.clone();
+    page.tap("slack-open-0");
+    type_in(&mut page, "Work in a branch.");
+    page.visual.run_until_parked();
+    assert_ne!(saved(&page), "Work in a branch.", "not before the pause");
+    page.tap("slack-open-0");
+    assert!(!page.on("slack-dot-page"));
+    assert_eq!(saved(&page), "Work in a branch.");
+    // Settings itself closes.
+    page.tap("slack-open-0");
+    type_in(&mut page, "Open a pull request.");
+    page.window
+        .update(&mut page.visual, |_, window, _| window.remove_window())
+        .unwrap();
+    page.visual.run_until_parked();
+    assert_eq!(saved(&page), "Open a pull request.");
+}
+
+/// The open Dot as its page shows it.
+fn shown(page: &mut Global) -> Dot {
+    page.window
+        .update(&mut page.visual, |view, _, _| view.shown_dot())
+        .unwrap()
+        .expect("the setup is open")
+}
+
+#[gpui::test]
+fn a_dots_choice_shows_at_once_and_goes_back_when_it_is_refused(cx: &mut TestAppContext) {
+    use monocode_core::slack::dots::RouteChoice;
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    page.tap("slack-open-0");
+    let asked = *page.ops.listings.lock().unwrap();
+    page.tap("settings-select-slack-dot-route");
+    page.tap("settings-option-slack-dot-route-2");
+    assert_eq!(page.slack().dots[0].route, RouteChoice::ALL[2]);
+    assert_eq!(shown(&mut page).route, RouteChoice::ALL[2]);
+    assert!(!page.on("slack-dot-refused"));
+    assert_eq!(
+        *page.ops.listings.lock().unwrap(),
+        asked,
+        "Ardia has no part in how messages are sent"
+    );
+    // Before anything is saved.
+    let now = page
+        .window
+        .update(&mut page.visual, |view, _, cx| {
+            view.choose_for_dot(serde_json::json!({"route": RouteChoice::ALL[1].key()}), cx);
+            view.choose_for_dot(serde_json::json!({"route": RouteChoice::ALL[0].key()}), cx);
+            view.shown_dot().unwrap().route
+        })
+        .unwrap();
+    assert_eq!(now, RouteChoice::ALL[0]);
+    assert_eq!(page.slack().dots[0].route, RouteChoice::ALL[2]);
+    page.visual.run_until_parked();
+    assert_eq!(
+        page.slack().dots[0].route,
+        RouteChoice::ALL[0],
+        "the last choice stays"
+    );
+    // A profile that is gone by now is refused: the saved one shows again, with why.
+    page.ops.profiles.lock().unwrap().as_mut().unwrap().pop();
+    let now = page
+        .window
+        .update(&mut page.visual, |view, _, cx| {
+            view.choose_for_dot(serde_json::json!({"browserProfile": "p-none-9"}), cx);
+            view.shown_dot().unwrap().browser_profile
+        })
+        .unwrap();
+    assert_eq!(now, "p-none-9");
+    page.visual.run_until_parked();
+    page.visual.refresh().unwrap();
+    assert_eq!(shown(&mut page).browser_profile, "Work");
+    assert!(refused_in(&mut page, "slack-step-1"));
+}
+
+/// The reason a change was refused is inside `row`.
+fn refused_in(page: &mut Global, row: &'static str) -> bool {
+    let why = page.visual.debug_bounds("slack-dot-refused");
+    let row = page.visual.debug_bounds(row).unwrap();
+    why.is_some_and(|why| row.contains(&why.center()))
+}
+
+#[gpui::test]
+fn a_dot_that_is_already_another_one_is_refused_in_its_own_row(cx: &mut TestAppContext) {
+    use monocode_core::slack::setup::{Member, People};
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    watch::Shared::for_store(&locked(&page.s.store).unwrap())
+        .unwrap()
+        .update(|state| {
+            state.dots.push(Dot {
+                user_id: "UTAKEN".into(),
+                ..Dot::named("Second")
+            })
+        })
+        .unwrap();
+    page.tap("slack-open-0");
+    let people = People {
+        bots: vec![Member {
+            id: "UTAKEN".into(),
+            name: "second-dot".into(),
+            username: "second-dot".into(),
+            bot: true,
+            picture: None,
+        }],
+        ..People::default()
+    };
+    page.window
+        .update(&mut page.visual, |view, _, cx| {
+            view.choose_dot_from(people, "UTAKEN", cx)
+        })
+        .unwrap();
+    page.visual.run_until_parked();
+    page.scroll_to("slack-step-4");
+    assert!(refused_in(&mut page, "slack-step-4"));
+    assert!(!refused_in(&mut page, "slack-step-6"));
+    assert_eq!(page.slack().dots[0].user_id, "U0123ABCD");
+}
+
+#[gpui::test]
+fn a_choice_that_can_not_be_written_is_taken_back(cx: &mut TestAppContext) {
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    page.tap("slack-open-0");
+    let before = shown(&mut page);
+    let file = {
+        let store = locked(&page.s.store).unwrap();
+        watch::path_in(store.data_dir().expect("the test store is on disk"))
+    };
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    page.tap("settings-select-slack-dot-route");
+    page.tap("settings-option-slack-dot-route-2");
+    assert_eq!(shown(&mut page), before);
+    assert!(page.on("slack-dot-refused"));
+}
+
+#[gpui::test]
+fn a_mono_stops_watching_a_thread_and_it_is_logged(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let shared = watch::Shared::for_store(&locked(&s.store).unwrap()).unwrap();
+    let mono = s.id.clone();
+    shared
+        .update(|state| {
+            state.dots = vec![Dot {
+                channel: "C1".into(),
+                ..Dot::named("Dot")
+            }];
+            let dot = state.dots[0].id.clone();
+            for (thread, owner) in [("1.0", mono.as_str()), ("2.0", "another")] {
+                state.watch(watch::Watch {
+                    channel: "C1".into(),
+                    thread_ts: thread.into(),
+                    owner: watch::Owner::Mono(owner.into()),
+                    dm_user: None,
+                    created_at: 1,
+                    slow_until: None,
+                    dot: Some(dot.clone()),
+                    asked: None,
+                    person: false,
+                });
+            }
+        })
+        .unwrap();
+    let mut call = |request: &str, thread: &str| {
+        crate::monos::tests::call_now(
+            &s,
+            request,
+            "slack.unwatch",
+            serde_json::json!({"channel": "C1", "threadTs": thread, "evenIfWaiting": true}),
+            cx,
+        )
+    };
+    let gone = call("unwatch-1", "1.0").unwrap();
+    assert_eq!(gone["removed"][0]["threadTs"], "1.0");
+    let why = call("unwatch-2", "2.0").unwrap_err();
+    assert!(why.contains("only when the user asks"), "{why}");
+    let left = shared.snapshot().watches;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].thread_ts, "2.0");
+    let logged = || {
+        let filter = monocode_core::mono::action_log::Filter {
+            limit: 50,
+            ..Default::default()
+        };
+        let rows = locked(&s.store).unwrap().mono_actions(&s.id, &filter);
+        rows.unwrap()
+            .into_iter()
+            .filter(|e| e.action == "slack.unwatch")
+            .count()
+    };
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if logged() == 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(logged(), 2, "the refusal too");
+}
+
+#[gpui::test]
+fn watched_threads_are_removed_from_the_list(cx: &mut TestAppContext) {
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    let shared = watch::Shared::for_store(&locked(&page.s.store).unwrap()).unwrap();
+    shared
+        .update(|state| {
+            let dot = state.dots[0].id.clone();
+            for (thread, dot) in [
+                ("1.0", None),
+                ("2.0", Some(dot.clone())),
+                ("3.0", Some(dot)),
+            ] {
+                state.watch(watch::Watch {
+                    channel: "C1".into(),
+                    thread_ts: thread.into(),
+                    owner: watch::Owner::Session(1),
+                    dm_user: None,
+                    created_at: 0,
+                    slow_until: None,
+                    dot,
+                    asked: None,
+                    person: false,
+                });
+            }
+        })
+        .unwrap();
+    // Read when the page is opened or something changes.
+    page.tap("slack-enabled-0");
+    page.tap("slack-enabled-0");
+    // Both blocks keep the inner space of the card's rows.
+    for (block, inside) in [
+        ("slack-dots", "slack-open-0"),
+        ("slack-threads", "slack-thread-0"),
+    ] {
+        page.scroll_to(inside);
+        let outer = page.visual.debug_bounds(block).unwrap();
+        let inner = page.visual.debug_bounds(inside).unwrap();
+        assert!(
+            (inner.left() - outer.left()).as_f32() >= 15.
+                && (outer.right() - inner.right()).as_f32() >= 15.,
+            "{block}: {inner:?} in {outer:?}"
+        );
+    }
+    // The newest is first.
+    page.tap("slack-forget-0");
+    let left: Vec<String> = page
+        .slack()
+        .watches
+        .into_iter()
+        .map(|w| w.thread_ts)
+        .collect();
+    assert_eq!(left, ["1.0", "2.0"]);
+    page.tap("slack-forget-dot-0");
+    assert_eq!(page.slack().watches.len(), 1);
+}
+
 #[gpui::test]
 fn the_dot_page_says_when_only_profile_no_longer_works_and_shows_a_pinned_one(
     cx: &mut TestAppContext,
 ) {
     // Two profiles and nothing chosen, as after making the second one in Ardia itself.
     let mut page = open_used(cx, Section::Integrations, "", false);
+    page.tap("slack-open-0");
     page.scroll_to("settings-select-slack-dot-profile");
     assert!(page.on("slack-dot-profile-unclear"));
-    // A second profile made from here pins the first one behind the form, which then shows it.
-    set_dot(&page.s, "default");
+    // A second profile made from here pins the first one behind the page, which then shows it.
+    watch::Shared::for_store(&locked(&page.s.store).unwrap())
+        .unwrap()
+        .update(|state| state.dots[0].browser_profile = "default".into())
+        .unwrap();
     page.tap("slack-dot-new-profile");
     let field = page
         .window
@@ -1999,6 +2564,7 @@ fn a_mono_lists_its_profiles_and_changes_the_default_among_them_only(cx: &mut Te
 
 #[gpui::test]
 fn asking_for_a_profile_shows_one_card_that_only_the_computer_approves(cx: &mut TestAppContext) {
+    use monocode_core::mono::browser::copy::Lang;
     use monocode_core::mono::browser::trust::{approval, remote};
     let (s, _ops) = with_one_profile(cx);
     // The card is asked and waited for on a thread of its own, as browser cards are.
@@ -2018,6 +2584,12 @@ fn asking_for_a_profile_shows_one_card_that_only_the_computer_approves(cx: &mut 
         let card = queue.pending().remove(0);
         let text = card.text().headline;
         assert!(text.contains("Work"), "{text}");
+        assert_eq!(
+            card.text_in(Lang::En).allow_once,
+            "Allow",
+            "it stays allowed"
+        );
+        assert_eq!(remote::card_json(&card, Lang::Vi)["allowOnce"], "Cho phép");
         assert!(!card.offer_conversation);
         assert!(remote::answer(&s.id, &card.id, "allowOnce").is_err());
         assert_eq!(allowed(&s, cx), ["default"], "nothing before the answer");

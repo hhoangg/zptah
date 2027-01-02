@@ -126,6 +126,15 @@ pub fn field_box(id: impl Into<SharedString>, input: &Entity<Input>) -> Stateful
         .child(input.clone())
 }
 
+/// [`field_box`] around an [`Input`] of several lines: it grows with the text.
+pub fn text_box(id: impl Into<SharedString>, input: &Entity<Input>) -> Stateful<Div> {
+    field_box(id, input)
+        .h_auto()
+        .min_h(px(36.))
+        .items_start()
+        .py(px(7.))
+}
+
 /// One row of a pick-one list. The caller adds `on_click`.
 pub fn choice(
     id: impl Into<SharedString>,

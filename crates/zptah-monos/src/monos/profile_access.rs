@@ -25,13 +25,17 @@ pub(super) fn is_answer(message_id: &str) -> bool {
     message_id.starts_with(ANSWER)
 }
 
-/// The new id of a message whose turn failed: an answer stays an answer.
+/// The new id of a message whose turn failed. It keeps what the old one says of its text: an answer
+/// stays an answer, and a clicked choice never becomes words the user typed.
 pub(super) fn retry_id(old: &str, new: String) -> String {
-    if is_answer(old) {
-        format!("{ANSWER}{new}")
+    let kind = if is_answer(old) {
+        ANSWER
+    } else if mono::is_choice(old) {
+        mono::CHOICE_ID
     } else {
-        new
-    }
+        ""
+    };
+    format!("{kind}{new}")
 }
 
 /// What the Mono is told when the card for `profile` ended with `outcome`; `None` when nobody is

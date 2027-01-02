@@ -624,6 +624,22 @@ impl SettingsView {
             trusted_sites: None,
             _subscriptions: subscriptions,
         };
+        // A text typed just before Settings or the app closes is not lost.
+        cx.on_release(|this, cx| {
+            if let Some(save) = this.save_typed_texts(true, cx) {
+                save.detach();
+            }
+        })
+        .detach();
+        cx.on_app_quit(|this, cx| {
+            let save = this.save_typed_texts(false, cx);
+            async move {
+                if let Some(save) = save {
+                    save.await;
+                }
+            }
+        })
+        .detach();
         this.refresh_import();
         this.watch_mobile(cx);
         this.watch_connections(cx);

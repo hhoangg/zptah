@@ -1743,15 +1743,10 @@ impl ArdiaUpstream {
             ));
         }
         // A tab zptah opened (for any conversation) is never the user's own.
-        let zptah_tab = self
-            .controller
-            .sessions()
-            .iter()
-            .any(|s| self.controller.session_tabs(s).contains(&tab))
-            || {
-                let popups = self.controller.popup_ids();
-                popups.contains(&tab) || popups.contains(&active.target)
-            };
+        let zptah_tab = self.controller.is_booked(&tab) || {
+            let popups = self.controller.popup_ids();
+            popups.contains(&tab) || popups.contains(&active.target)
+        };
         if zptah_tab {
             self.audit(
                 id,

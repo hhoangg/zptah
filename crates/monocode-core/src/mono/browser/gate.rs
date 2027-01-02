@@ -57,6 +57,12 @@ pub fn end_conversation_everywhere(session: i64) {
     ardia::end_conversation_everywhere(session);
 }
 
+/// The habit run or heartbeat of app session `session` ended: its tabs are free for the Mono's
+/// next run.
+pub fn free_conversation_everywhere(session: i64) {
+    ardia::free_conversation_everywhere(session);
+}
+
 /// A stand-in route name for code that builds a [`Runtime`](super::Runtime) without a gate.
 pub const SHARED_ROUTE: &str = "shared";
 /// The tool the gate adds for the actions it can not detect itself.
@@ -399,6 +405,10 @@ pub trait Upstream: Send + Sync {
     fn run_started_by(&self, session: i64, user_message: &str, _typed_by_user: bool) {
         self.run_started(session, user_message);
     }
+    /// The words a person typed for the turn that starts in app session `session`; `None` when
+    /// nobody typed it (a habit, a workflow, Slack, another Mono, the app itself). Called after
+    /// [`Upstream::run_started_by`], at every turn.
+    fn owner_words(&self, _session: i64, _words: Option<&str>) {}
     /// The run of app session `session` ended (its approval channel was dropped).
     fn run_ended(&self, _session: i64) {}
     /// A page read in app session `session` carried an injection pattern; `page` is the address
@@ -433,6 +443,15 @@ impl RunContext {
     /// The context of the tool call on this thread, if the gate set one.
     pub fn current() -> Option<RunContext> {
         RUN.with(|slot| slot.borrow().clone())
+    }
+    /// Tests of an upstream alone: runs `work` as a tool call of app session `session_id`.
+    #[cfg(test)]
+    pub fn within<T>(session_id: i64, work: impl FnOnce() -> T) -> T {
+        let _scope = RunScope::enter(RunContext {
+            route: String::new(),
+            session_id,
+        });
+        work()
     }
 }
 
@@ -699,6 +718,11 @@ impl Gate {
     /// for an automation's stored prompt: its words count for the task but do not lift a Stop).
     pub fn begin_turn_as(&self, route: &str, request: &str, typed_by_user: bool) {
         self.inner.begin_turn(route, request, typed_by_user);
+    }
+
+    /// What a person typed for the turn that just began on `route` (`None`: nobody typed it).
+    pub fn owner_words(&self, route: &str, words: Option<&str>) {
+        self.inner.owner_words(route, words);
     }
 
     /// Tests of other features: the route's turn is never judged by the taint rule.

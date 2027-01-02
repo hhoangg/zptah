@@ -3,17 +3,12 @@
 use super::controller::*;
 use super::tests::*;
 use super::upstream::BIND_TRIES;
-use crate::slack::browser_send::{
-    session_name, type_message_tracked, Ardia, Driver, TURN, TYPING_MIN,
-};
+use crate::slack::browser_send::{session_name, type_message_tracked, Ardia, Driver, TYPING_MIN};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
-
-/// The session of a rig without a tab file.
-const SESSION: &str = "zptah-slack";
 
 const URL: &str = "https://app.slack.com/client/T1/C1";
 const USER_TAB: &str = "tab-user-own";
@@ -24,6 +19,7 @@ fn sender(r: &Rig, profile: &str) -> Ardia {
         controller: r.controller.clone(),
         bind_delay: Duration::ZERO,
         until: u64::MAX,
+        bound: Default::default(),
     }
 }
 
@@ -45,7 +41,11 @@ fn open_tabs(r: &Rig) -> Vec<String> {
 }
 
 fn tracked(r: &Rig) -> Vec<String> {
-    let session = session_name(&r.controller.instance());
+    tracked_in(r, PROFILE)
+}
+
+fn tracked_in(r: &Rig, profile: &str) -> Vec<String> {
+    let session = session_name(&r.controller.instance(), profile);
     r.controller.session_tabs(&session)
 }
 
@@ -237,9 +237,10 @@ fn a_send_waits_for_a_sweep_that_is_closing_tabs() {
     let sweep = std::thread::spawn(move || controller.sweep_stale_sessions());
     closing.recv().unwrap();
     let (touched_tx, touched) = mpsc::channel();
+    let driver = sender(&r, PROFILE);
     let controller = r.controller.clone();
     let send = std::thread::spawn(move || {
-        controller.touch_tabs(SESSION, TURN);
+        controller.touch_tabs(&driver.session(), &driver.turn());
         touched_tx.send(()).unwrap();
     });
     // A bounded look for a signal that must not come: without the lock it comes at once.
@@ -274,8 +275,9 @@ fn a_session_used_again_while_the_sweep_runs_is_not_closed() {
 #[test]
 fn no_match_on_the_page_is_a_count_of_zero_and_a_failed_command_an_error() {
     let r = slack_rig();
-    send(&r).unwrap();
     let driver = sender(&r, PROFILE);
+    driver.ready().unwrap();
+    driver.show(URL).unwrap();
     let links = r#"a[href*="thread_ts=1.000002"]"#;
     assert_eq!(driver.count(links), Ok(0));
     r.runner.lock().matches = 3;
@@ -359,14 +361,15 @@ fn a_new_tab_that_never_binds_is_closed_and_nothing_is_typed() {
 #[test]
 fn the_tab_is_closed_when_nothing_was_sent_for_the_stale_time() {
     let r = slack_rig();
-    let turn = r.controller.begin_call(TURN);
+    let driver = sender(&r, PROFILE);
+    let turn = r.controller.begin_call(&driver.turn());
     send(&r).unwrap();
     r.minutes(STALE_SESSION_MINUTES);
     r.controller.sweep_stale_sessions();
     assert_eq!(tracked(&r), ["tab-fake-1"], "a send is running");
     drop(turn);
-    r.controller.turn_ended(TURN);
-    r.controller.touch_tabs(SESSION, TURN);
+    r.controller.turn_ended(&driver.turn());
+    r.controller.touch_tabs(&driver.session(), &driver.turn());
     r.minutes(STALE_SESSION_MINUTES - 1);
     r.controller.sweep_stale_sessions();
     assert_eq!(tracked(&r), ["tab-fake-1"], "used not long ago");
@@ -377,7 +380,7 @@ fn the_tab_is_closed_when_nothing_was_sent_for_the_stale_time() {
 }
 
 #[test]
-fn a_tab_left_by_an_earlier_run_is_closed_before_the_next_send() {
+fn a_tab_left_by_an_earlier_run_is_used_again_by_the_next_send() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("_ardia").join("tabs.json");
     let r = slack_rig();
@@ -386,21 +389,47 @@ fn a_tab_left_by_an_earlier_run_is_closed_before_the_next_send() {
 
     let next = slack_rig();
     next.runner.lock().tabs.push("tab-fake-1".into());
-    next.runner.lock().next_tab = 1;
+    {
+        let mut st = next.runner.lock();
+        st.next_tab = 1;
+        st.tab_groups.insert("tab-fake-1".into(), "g-zptah".into());
+    }
     sender(&next, PROFILE).keep_tabs_in(Some(&file));
     send(&next).unwrap();
-    assert_eq!(open_tabs(&next), [USER_TAB, "tab-fake-2"]);
+    assert_eq!(open_tabs(&next), [USER_TAB, "tab-fake-1"]);
+    assert_eq!(next.runner.count("tabs open"), 0);
+
+    // One unused for more than the stale time is closed, not taken back.
+    let late = slack_rig();
+    late.runner.lock().tabs.push("tab-fake-1".into());
+    {
+        let mut st = late.runner.lock();
+        st.next_tab = 1;
+        st.tab_groups.insert("tab-fake-1".into(), "g-zptah".into());
+    }
+    late.minutes(STALE_SESSION_MINUTES);
+    sender(&late, PROFILE).keep_tabs_in(Some(&file));
+    send(&late).unwrap();
+    assert_eq!(open_tabs(&late), [USER_TAB, "tab-fake-2"]);
 }
 
 #[test]
-fn the_tab_of_another_profile_is_closed_when_the_profile_changes() {
+fn each_profile_keeps_its_own_tab() {
     let r = slack_rig();
-    send(&r).unwrap();
     let other = sender(&r, "default");
-    other.ready().unwrap();
-    other.show(URL).unwrap();
-    assert_eq!(open_tabs(&r), [USER_TAB, "tab-fake-2"]);
-    assert_eq!(tracked(&r), ["tab-fake-2"]);
+    for _ in 0..3 {
+        send(&r).unwrap();
+        other.ready().unwrap();
+        other.show(URL).unwrap();
+    }
+    assert_eq!(r.runner.count("tabs open"), 2, "two Dots in turn");
+    assert_eq!(tracked(&r), ["tab-fake-1"]);
+    assert_eq!(tracked_in(&r, "default"), ["tab-fake-2"]);
+    // The one no longer used closes by itself.
+    r.minutes(STALE_SESSION_MINUTES);
+    send(&r).unwrap();
+    r.controller.sweep_stale_sessions();
+    assert!(tracked_in(&r, "default").is_empty());
 }
 
 #[test]
@@ -435,4 +464,24 @@ fn a_tab_ardia_does_not_list_yet_is_waited_for_and_not_typed_in() {
     assert_eq!(driver.refs().unwrap(), Value::Null);
     driver.type_text("@e7", "hello").unwrap_err();
     assert_eq!(r.runner.count("--json type"), 0);
+}
+
+#[test]
+fn a_send_works_while_the_user_looks_at_the_sender_tab() {
+    let r = slack_rig();
+    send(&r).unwrap();
+    *r.platform.active.lock().unwrap() = true;
+    r.runner.lock().user_tab = Some(("tab-fake-1".into(), String::new(), String::new()));
+    // The first send opens a second tab, the next one uses it again.
+    for loads in [0, 1] {
+        let driver = sender(&r, PROFILE);
+        driver.ready().unwrap();
+        driver.show(URL).unwrap();
+        driver.refs().unwrap();
+        // Typing goes the same way as every command.
+        assert_eq!(driver.count("a"), Ok(0));
+        assert_eq!(r.runner.count("Page.navigate"), loads);
+        assert_eq!(r.runner.count("cdp --target tab-fake-1"), 0);
+        assert_eq!(tracked(&r), ["tab-fake-1", "tab-fake-2"]);
+    }
 }

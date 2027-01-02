@@ -507,6 +507,7 @@ impl Monos {
                 | "slack.read_thread"
                 | "slack.list_channels"
                 | "slack.wait_reply"
+                | "slack.watches"
         ) {
             let _ = call.reply.send(result);
             return;
@@ -1890,22 +1891,37 @@ impl Monos {
             | "slack.read_thread"
             | "slack.list_channels"
             | "slack.wait_reply"
+            | "slack.watches"
+            | "slack.unwatch"
             | "slack.config" => {
                 let owner = monocode_core::slack::watch::Owner::Mono(mono.id.clone());
                 // The Mono's shown name (its default when none was typed): the first line of a
                 // task for Dot names it.
                 let label = mono.label();
+                let dot = mono.dot.clone();
+                // A habit run or heartbeat has no owner who could ask for something.
+                let conversation =
+                    (!self.running.contains_key(&call.session)).then_some(call.session);
                 // On a thread of its own: a send or a wait blocks for up to minutes, which must
                 // not hold a worker of the background executor.
                 let store = self.store.clone();
-                let done = monocode_core::slack::actions::spawn(move || {
+                // These ask Slack only for the channels' names.
+                let short = matches!(action.as_str(), "slack.watches" | "slack.unwatch");
+                let work = move || {
                     let mut ctx =
                         monocode_core::slack::actions::Context::for_store(&*locked(&store)?)?;
                     ctx.label = label;
+                    ctx.dot = dot;
+                    ctx.conversation = conversation;
                     monocode_core::slack::actions::call(&ctx, owner, &action, &input)
-                });
+                };
                 cx.spawn(async move |this, cx| {
-                    let result = monocode_core::slack::actions::finished(done).await;
+                    let result = if short {
+                        cx.background_executor().spawn(async move { work() }).await
+                    } else {
+                        let done = monocode_core::slack::actions::spawn(work);
+                        monocode_core::slack::actions::finished(done).await
+                    };
                     let _ = this.update(cx, |this, cx| this.finish_call(call, result, cx));
                 })
                 .detach();

@@ -84,6 +84,17 @@ mod mac {
         let version = String::from_utf8(out.stdout).ok()?.trim().to_owned();
         (out.status.success() && !version.is_empty()).then_some(version)
     }
+    /// Shows Ardia, because the user clicked a button for it.
+    pub fn show() -> Result<(), String> {
+        let status = Command::new("open")
+            .args(["-b", BUNDLE_ID])
+            .status()
+            .map_err(|e| e.to_string())?;
+        status
+            .success()
+            .then_some(())
+            .ok_or_else(|| "Ardia could not be opened. Is it installed?".to_owned())
+    }
     pub fn launch() -> Result<(), String> {
         // `-g` background, `-j` hidden: measured not to steal focus or show a window. By bundle
         // id, so a renamed or moved app still starts.
@@ -142,6 +153,18 @@ impl Platform for RealPlatform {
         {
             None
         }
+    }
+}
+
+/// Opens Ardia in front for the user, who signs in to a site there. Only after their own click.
+pub fn open_for_user() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::show()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("Open Ardia yourself on this system.".into())
     }
 }
 

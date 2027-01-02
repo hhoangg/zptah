@@ -243,6 +243,8 @@ pub const ACTIONS: &[(&str, Kind)] = &[
     ("slack.read_thread", Kind::Read),
     ("slack.list_channels", Kind::Read),
     ("slack.wait_reply", Kind::Read),
+    ("slack.watches", Kind::Read),
+    ("slack.unwatch", Kind::Change(Class::Messages)),
 ];
 
 /// What `action` does, or `None` for an action nobody declared (it runs and is logged under "none").
@@ -517,6 +519,10 @@ pub fn verb(action: &str, input: &Value, lang: Lang) -> String {
         "slack.send" => (
             "post a message to Slack".into(),
             "gửi một tin nhắn lên Slack".into(),
+        ),
+        "slack.unwatch" => (
+            "stop watching a Slack thread".into(),
+            "ngừng theo dõi một thread Slack".into(),
         ),
         "cloud.delete" => (
             "delete a cloud workspace".into(),

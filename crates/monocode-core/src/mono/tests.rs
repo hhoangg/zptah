@@ -396,7 +396,7 @@ fn context_shows_how_to_delegate_without_running_help() {
 }
 
 #[test]
-fn a_resumed_codex_thread_gets_rules_it_has_not_seen_in_the_message() {
+fn a_resumed_conversation_gets_rules_it_has_not_seen_in_the_message() {
     use crate::provider::Kind;
     // A fresh thread takes them as developer instructions.
     assert!(rules_in_system(Kind::Codex, false, None, "new"));
@@ -405,8 +405,15 @@ fn a_resumed_codex_thread_gets_rules_it_has_not_seen_in_the_message() {
     assert!(!rules_in_system(Kind::Codex, true, None, "new"));
     assert!(!rules_in_system(Kind::Codex, true, Some("old"), "new"));
     assert!(rules_in_system(Kind::Codex, true, Some("new"), "new"));
-    // Claude's system prompt is sent with every process.
-    assert!(rules_in_system(Kind::Claude, true, None, "new"));
+    // Claude Code sends the system prompt of the first request again on every resume.
+    assert!(rules_in_system(Kind::Claude, false, None, "new"));
+    assert!(!rules_in_system(Kind::Claude, true, Some("old"), "new"));
+    assert!(rules_in_system(Kind::Claude, true, Some("new"), "new"));
+    // A receipt from before this was known claims rules that never arrived.
+    let (rules, old) = ("rules", files::content_hash("rules"));
+    let now = rules_receipt(Kind::Claude, rules);
+    assert!(!rules_in_system(Kind::Claude, true, Some(&old), &now));
+    assert_eq!(rules_receipt(Kind::Codex, rules), old);
     assert!(!rules_in_system(Kind::Devin, false, None, "new"));
 }
 
@@ -968,6 +975,20 @@ fn a_monos_rules_name_the_chief_only_while_it_is_on() {
         files::content_hash(&on),
         "the rules hash changes with the toggle"
     );
+}
+#[test]
+fn the_rules_carry_the_dot_section_last_and_the_choice_is_saved() {
+    let exe = std::path::Path::new("/bin/app");
+    let mut mono = Mono::default();
+    assert!(!instructions(&mono, exe).contains("## Dot"));
+    assert!(!serde_json::to_string(&mono).unwrap().contains("\"dot\""));
+    mono.dot_rules = Some("## Dot\nThe user's soul wins over this section.".into());
+    mono.dot = Some("d2".into());
+    assert!(instructions(&mono, exe).ends_with("soul wins over this section."));
+    let saved = serde_json::to_string(&mono).unwrap();
+    assert!(!saved.contains("## Dot"), "built again each time");
+    let back: Mono = serde_json::from_str(&saved).unwrap();
+    assert_eq!((back.dot.as_deref(), back.dot_rules), (Some("d2"), None));
 }
 #[test]
 fn the_help_and_the_rules_guide_monos_to_give_delegated_work_a_goal() {

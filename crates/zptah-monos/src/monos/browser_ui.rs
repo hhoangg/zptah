@@ -227,6 +227,9 @@ impl ArdiaProfileOps for RealOps {
     fn ardia_create_profile(&self, name: &str) -> Result<ArdiaProfile, String> {
         ardia::controller().create_profile(name)
     }
+    fn ardia_open(&self) -> Result<(), String> {
+        ardia::platform::open_for_user()
+    }
 }
 #[cfg(not(any(test, feature = "test-support")))]
 impl BrowserOps for RealOps {
@@ -276,6 +279,9 @@ impl ArdiaProfileOps for InertOps {
         Err(Readiness::NotRunning)
     }
     fn ardia_create_profile(&self, _name: &str) -> Result<ArdiaProfile, String> {
+        Err(Readiness::NotRunning.message())
+    }
+    fn ardia_open(&self) -> Result<(), String> {
         Err(Readiness::NotRunning.message())
     }
 }

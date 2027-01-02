@@ -1252,7 +1252,7 @@ pub fn context(
     let rules = if rules_in_system {
         String::new()
     } else {
-        format!("{}\n\n", instructions(chief))
+        format!("{}{}\n\n", super::RULES_NOW, instructions(chief))
     };
     format!(
         "<monocode_context>\nzptah adds this context, not the user. Act on it without quoting or describing it.\n\n{rules}<soul>\n{}\n</soul>\n\n<memory>\n{}\nTopic notes: {}\n</memory>{emoji}\n</monocode_context>",

@@ -37,6 +37,11 @@ impl Inner {
             .insert(route.to_owned(), defense::Turn::new(request, &page));
     }
 
+    pub(super) fn owner_words(&self, route: &str, words: Option<&str>) {
+        let upstream = self.lock_state().upstream.clone();
+        upstream.owner_words(self.session_of(route), words);
+    }
+
     /// Notes the page, and for a reply with page content: marks the turn as having read untrusted
     /// content, scans it, and on a pattern asks the user (once per turn) whether the Mono may see
     /// it. `Err` is the refusal to give the caller instead of the content. Returns the hits.

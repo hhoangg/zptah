@@ -534,7 +534,20 @@ impl Controller {
                 .into_iter()
                 .collect()
         };
+        if stale.is_empty() {
+            return stale;
+        }
+        // One the user looks at is left for now (`end_session` lets go of those they took over).
+        let viewed = self.viewed_tab();
         for session in &stale {
+            let ending = self.lock().pending_end.contains(session);
+            if !ending
+                && viewed
+                    .as_ref()
+                    .is_some_and(|t| self.session_tabs(session).contains(t))
+            {
+                continue;
+            }
             let _sweep = self.sweep_lock.lock().unwrap_or_else(|e| e.into_inner());
             // Used again while an earlier session was closed, or Ardia is gone.
             let skip = {
