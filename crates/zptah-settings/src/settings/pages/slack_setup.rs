@@ -83,8 +83,8 @@ pub(in crate::settings) struct DotPage {
     fields: Fields,
     /// A text field saves itself a moment after the last key.
     typing: Option<Task<()>>,
-    /// Why the last change was not saved.
-    refused: Option<String>,
+    /// Why the last change was not saved, and of which field: it is shown there.
+    refused: Option<(&'static str, String)>,
     new_profile: Option<(Entity<NewProfileDialog>, Subscription)>,
     created: Option<String>,
 }
@@ -209,6 +209,32 @@ fn choose(dot: &mut Dot, fields: &Value) {
     }
     if let Some(route) = fields["route"].as_str().and_then(RouteChoice::from_key) {
         dot.route = route;
+    }
+}
+
+/// The field a save is about: what was chosen, not what goes with it.
+fn field_of(fields: &Value) -> &'static str {
+    [
+        "browserProfile",
+        "dotUserId",
+        "ownerUserId",
+        "dotChannel",
+        "route",
+        "name",
+        "instructions",
+    ]
+    .into_iter()
+    .find(|key| fields.get(key).is_some())
+    .unwrap_or("plugins")
+}
+
+/// The row of a field, for one that is chosen in a row.
+fn step_of(field: &str) -> Option<Step> {
+    match field {
+        "browserProfile" => Some(Step::Browser),
+        "dotUserId" | "ownerUserId" => Some(Step::Dot),
+        "dotChannel" => Some(Step::Channel),
+        _ => None,
     }
 }
 
@@ -551,6 +577,7 @@ impl SettingsView {
         let id = page.id.clone();
         page.saving.push((save, fields.clone()));
         let (ardia, asks_slack) = rows_of(&fields);
+        let field = field_of(&fields);
         fields["dot"] = json!(id);
         let ops = self.profile_ops.clone();
         let (saved_now, after) = async_channel::bounded::<()>(1);
@@ -586,7 +613,7 @@ impl SettingsView {
                 let (note, dot, ctx) = match saved {
                     Ok(saved) => saved,
                     Err(error) => {
-                        page.refused = Some(slack::redact(&error));
+                        page.refused = Some((field, slack::redact(&error)));
                         return None;
                     }
                 };
@@ -799,9 +826,12 @@ impl SettingsView {
             return;
         };
         if people.has_twin(&user) {
-            page.refused = Some(format!(
-                "Two bots are called @{} in your workspace, so a mention could reach the wrong one. Rename one of them in ChatGPT, then choose again.",
-                member.name
+            page.refused = Some((
+                "dotUserId",
+                format!(
+                    "Two bots are called @{} in your workspace, so a mention could reach the wrong one. Rename one of them in ChatGPT, then choose again.",
+                    member.name
+                ),
             ));
             cx.notify();
             return;
@@ -1049,6 +1079,10 @@ impl SettingsView {
                     .child(text.clone())
                     .into_any_element(),
             });
+        let refused = page
+            .and_then(|p| p.refused.as_ref())
+            .filter(|(field, _)| step_of(field) == Some(step))
+            .map(|(_, why)| refusal(why));
         div()
             .id(("slack-step", number))
             .debug_selector(move || format!("slack-step-{number}"))
@@ -1095,6 +1129,7 @@ impl SettingsView {
                                 .children(controls),
                         )
                     })
+                    .children(refused)
                     .children(busy)
                     .children(said),
             )
@@ -1583,6 +1618,10 @@ impl SettingsView {
         ];
         let (unread, removing) = (page.plugins_unread, page.removing);
         let refused = page.refused.clone();
+        let refused_at = |fields: &[&str]| {
+            let (field, why) = refused.as_ref()?;
+            fields.contains(field).then(|| refusal(why))
+        };
         let dialog = page.new_profile.as_ref().map(|(dialog, _)| dialog.clone());
         let steps = [
             self.browser_row(&dot, cx),
@@ -1639,28 +1678,26 @@ impl SettingsView {
                 .py_2()
                 .pl_3()
                 .children(steps)
-                .children(refused.map(|why| {
-                    crate::cloud_dialog_ui::alert("slack-dot-refused", why)
-                }))
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .gap_3()
                         .pt_2()
-                        .child(labelled("Name").child(field_box("slack-dot-name", &name)))
+                        .child(labelled("Name").child(field_box("slack-dot-name", &name)).children(refused_at(&["name"])))
                         .child(
                             labelled("Instructions for every task")
-                                .child(text_box("slack-dot-instructions", &instructions)),
+                                .child(text_box("slack-dot-instructions", &instructions)).children(refused_at(&["instructions"])),
                         )
                         .child(
                             labelled("Plugins it has")
-                                .child(text_box("slack-dot-plugins", &plugins))
+                                .child(text_box("slack-dot-plugins", &plugins)).children(refused_at(&["plugins"]))
                                 .children(ask),
                         )
                         .child(
                             labelled("How messages are sent")
                                 .child(route)
+                                .children(refused_at(&["route"]))
                                 .child(slack_text("Automatic types in your browser. When nothing could be typed, the bot posts the message so it is not lost, but Dot does not answer messages of a bot: then open Slack and write to it yourself.", false)),
                         )
                         .child(div().flex().child(self.slack_button(
@@ -1674,6 +1711,11 @@ impl SettingsView {
                 .into_any_element(),
         )
     }
+}
+
+/// Why a change was not saved.
+fn refusal(why: &str) -> AnyElement {
+    crate::cloud_dialog_ui::alert("slack-dot-refused", why.to_owned()).into_any_element()
 }
 
 fn green() -> gpui::Hsla {

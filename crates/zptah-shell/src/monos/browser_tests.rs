@@ -2209,7 +2209,50 @@ fn a_dots_choice_shows_at_once_and_goes_back_when_it_is_refused(cx: &mut TestApp
     page.visual.run_until_parked();
     page.visual.refresh().unwrap();
     assert_eq!(shown(&mut page).browser_profile, "Work");
-    assert!(page.on("slack-dot-refused"));
+    assert!(refused_in(&mut page, "slack-step-1"));
+}
+
+/// The reason a change was refused is inside `row`.
+fn refused_in(page: &mut Global, row: &'static str) -> bool {
+    let why = page.visual.debug_bounds("slack-dot-refused");
+    let row = page.visual.debug_bounds(row).unwrap();
+    why.is_some_and(|why| row.contains(&why.center()))
+}
+
+#[gpui::test]
+fn a_dot_that_is_already_another_one_is_refused_in_its_own_row(cx: &mut TestAppContext) {
+    use monocode_core::slack::setup::{Member, People};
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    watch::Shared::for_store(&locked(&page.s.store).unwrap())
+        .unwrap()
+        .update(|state| {
+            state.dots.push(Dot {
+                user_id: "UTAKEN".into(),
+                ..Dot::named("Second")
+            })
+        })
+        .unwrap();
+    page.tap("slack-open-0");
+    let people = People {
+        bots: vec![Member {
+            id: "UTAKEN".into(),
+            name: "second-dot".into(),
+            username: "second-dot".into(),
+            bot: true,
+            picture: None,
+        }],
+        ..People::default()
+    };
+    page.window
+        .update(&mut page.visual, |view, _, cx| {
+            view.choose_dot_from(people, "UTAKEN", cx)
+        })
+        .unwrap();
+    page.visual.run_until_parked();
+    page.scroll_to("slack-step-4");
+    assert!(refused_in(&mut page, "slack-step-4"));
+    assert!(!refused_in(&mut page, "slack-step-6"));
+    assert_eq!(page.slack().dots[0].user_id, "U0123ABCD");
 }
 
 #[gpui::test]
@@ -2261,7 +2304,7 @@ fn a_mono_stops_watching_a_thread_and_it_is_logged(cx: &mut TestAppContext) {
             &s,
             request,
             "slack.unwatch",
-            serde_json::json!({"channel": "C1", "threadTs": thread}),
+            serde_json::json!({"channel": "C1", "threadTs": thread, "evenIfWaiting": true}),
             cx,
         )
     };
@@ -2489,6 +2532,7 @@ fn a_mono_lists_its_profiles_and_changes_the_default_among_them_only(cx: &mut Te
 
 #[gpui::test]
 fn asking_for_a_profile_shows_one_card_that_only_the_computer_approves(cx: &mut TestAppContext) {
+    use monocode_core::mono::browser::copy::Lang;
     use monocode_core::mono::browser::trust::{approval, remote};
     let (s, _ops) = with_one_profile(cx);
     // The card is asked and waited for on a thread of its own, as browser cards are.
@@ -2508,6 +2552,12 @@ fn asking_for_a_profile_shows_one_card_that_only_the_computer_approves(cx: &mut 
         let card = queue.pending().remove(0);
         let text = card.text().headline;
         assert!(text.contains("Work"), "{text}");
+        assert_eq!(
+            card.text_in(Lang::En).allow_once,
+            "Allow",
+            "it stays allowed"
+        );
+        assert_eq!(remote::card_json(&card, Lang::Vi)["allowOnce"], "Cho phép");
         assert!(!card.offer_conversation);
         assert!(remote::answer(&s.id, &card.id, "allowOnce").is_err());
         assert_eq!(allowed(&s, cx), ["default"], "nothing before the answer");
