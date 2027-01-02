@@ -1788,7 +1788,7 @@ const CLAUDE_READ_ONLY_DENIED: &str =
 
 /// The user clicked a choice a Mono wrote: their action, not their words.
 fn is_choice(message_id: Option<&str>) -> bool {
-    message_id.is_some_and(|id| id.starts_with(crate::mono::CHOICE_ID))
+    message_id.is_some_and(crate::mono::is_choice)
 }
 /// Whether a person typed the message that starts this run. Slack, schedules, workflows, other
 /// Monos and the app never do.

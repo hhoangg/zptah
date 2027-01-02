@@ -1239,6 +1239,39 @@ fn errored_user_message_still_blocks_later_messages(cx: &mut TestAppContext) {
     });
 }
 
+/// The words gates (closing tabs, unwatching threads) tell a clicked choice by its id.
+#[gpui::test]
+fn a_clicked_choice_stays_one_through_every_retry(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let text = "Close my tabs";
+    s.manager.update(cx, |m, cx| {
+        m.chats[&s.id].update(cx, |chat, _| {
+            chat.settings.account.id = "gone-account".into();
+        });
+        m.card_action(&s.id, &json!({"type": "choice", "text": text}), cx);
+    });
+    let mut ids = std::collections::HashSet::new();
+    for round in 0..3 {
+        s.manager.update(cx, |m, cx| {
+            // Its turn started, and failed.
+            let outbox = &mut m.roster.get_mut(&s.id).unwrap().outbox;
+            let sent = outbox.remove(0);
+            assert!(mono::is_choice(&sent.id), "round {round}: {}", sent.id);
+            assert!(ids.insert(sent.id.clone()), "a new id each time");
+            m.inflight.insert(s.id.clone(), sent);
+            m.chats[&s.id].update(cx, |chat, _| chat.finish_for_test("Codex exited"));
+            m.chat_changed(&s.id, cx);
+            let failed = m.roster.get(&s.id).unwrap().outbox[0].clone();
+            assert!(failed.error.is_some() && failed.text == text);
+            assert!(mono::is_choice(&failed.id), "round {round}: {}", failed.id);
+            // Retry.
+            m.queue_changed(&s.id, &failed.id, false, cx);
+            let again = &m.roster.get(&s.id).unwrap().outbox[0];
+            assert!(again.error.is_none() && again.id == failed.id);
+        });
+    }
+}
+
 /// A user message and a report that both failed, then a typed one behind them, on a chat whose
 /// account no longer exists (so nothing here starts a provider).
 fn held_queue(m: &mut Monos, id: &str, cx: &mut Context<Monos>) {

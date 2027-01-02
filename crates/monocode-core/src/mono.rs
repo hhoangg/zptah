@@ -428,6 +428,10 @@ pub type Work = (Vec<Document>, Vec<Launch>);
 /// Starts the id of a message whose text a Mono wrote and the user clicked (a choice on its card):
 /// the user's action, but not their words.
 pub const CHOICE_ID: &str = "choice-";
+/// The user clicked this message's text, which a Mono wrote: their action, not their words.
+pub fn is_choice(message_id: &str) -> bool {
+    message_id.starts_with(CHOICE_ID)
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
