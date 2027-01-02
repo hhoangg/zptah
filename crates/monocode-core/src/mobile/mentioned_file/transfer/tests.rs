@@ -706,3 +706,27 @@ fn the_budget_stops_a_device_that_asks_too_often() {
     }
     assert_eq!(busy, 5);
 }
+
+#[test]
+fn a_video_or_sound_is_still_binary_and_says_what_it_is() {
+    let world = World::new();
+    for (name, mime) in [
+        ("My Films/demo cut.mp4", "video/mp4"),
+        ("clip.M4V", "video/mp4"),
+        ("clip.mov", "video/quicktime"),
+        ("clip.webm", "video/webm"),
+        ("song.mp3", "audio/mpeg"),
+        ("song.m4a", "audio/mp4"),
+        ("song.wav", "audio/wav"),
+        ("clip.mkv", "application/octet-stream"),
+    ] {
+        // A NUL: the content reads as binary for an extension the list does not know.
+        let path = world.write(&format!("tmp/{name}"), "\0media");
+        let prepared = run(&world, Permission::Control, &asked(&path), true).unwrap();
+        assert_eq!(
+            (prepared.kind, prepared.mime),
+            (Kind::Binary, mime),
+            "{name}"
+        );
+    }
+}

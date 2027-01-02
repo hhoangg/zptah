@@ -935,11 +935,13 @@ fn emoji_element(pick: &Arc<EmojiPick>, id: &SharedString, run_ix: usize) -> Any
         .into_any_element()
 }
 fn is_file_chip(text: &str) -> bool {
-    !text.chars().any(char::is_whitespace)
-        && text
-            .rsplit('/')
-            .next()
-            .is_some_and(|name| name.contains('.'))
+    if text.chars().any(char::is_whitespace) {
+        // The rule of what a remote device may open: one absolute path, never a command.
+        return monocode_core::mobile::mentioned_file::mentions::is_spaced_file_path(text);
+    }
+    text.rsplit('/')
+        .next()
+        .is_some_and(|name| name.contains('.'))
 }
 /// Bind preview links to their document, independent of the focused pane.
 pub fn resolve_file_links(row: &mut MarkdownRow, base: &str) {
@@ -1357,6 +1359,21 @@ mod file_link_tests {
             Some("/project/docs/src/lib.rs")
         );
         assert_eq!(runs[2].style.link.as_deref(), Some("https://example.com"));
+    }
+}
+
+#[cfg(test)]
+mod file_chip_tests {
+    use super::is_file_chip;
+
+    #[test]
+    fn a_path_with_spaces_is_a_chip_and_a_command_is_not() {
+        assert!(is_file_chip("/Volumes/My Drive/films/demo.mp4"));
+        assert!(is_file_chip("~/My Films/demo.mp4:3"));
+        assert!(is_file_chip("src/main.rs"));
+        for text in ["cat /a/b.txt", "/bin/ls /tmp/a.txt", "two words.txt"] {
+            assert!(!is_file_chip(text), "{text}");
+        }
     }
 }
 

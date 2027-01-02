@@ -349,9 +349,15 @@ function matchLink(text: string, open: number, minLabel: number, memo: LinkMemo)
   if (close === -1 || close - open - 1 < minLabel || close - open - 1 > MAX_LABEL || text[close + 1] !== "(") return null;
   const start = close + 2;
   if (start === memo.failed) return null;
-  let at = start;
+  // `<...>`: a destination that may hold spaces, on one line.
+  const angled = text[start] === "<";
+  let at = angled ? start + 1 : start;
   let units = 0;
-  while (at < text.length && units < MAX_DESTINATION) {
+  while (angled && at < text.length && units < MAX_DESTINATION && !"<>\n".includes(text[at] as string)) {
+    at += 1;
+    units += 1;
+  }
+  while (!angled && at < text.length && units < MAX_DESTINATION) {
     const char = text[at] as string;
     if (char === "(") {
       let inner = at + 1;
@@ -366,9 +372,9 @@ function matchLink(text: string, open: number, minLabel: number, memo: LinkMemo)
     memo.failed = start;
     return null;
   };
-  if (units === 0) return fail();
-  const href = text.slice(start, at);
-  let end = at;
+  if (units === 0 || (angled && text[at] !== ">")) return fail();
+  const href = text.slice(angled ? start + 1 : start, at);
+  let end = angled ? at + 1 : at;
   if (/\s/.test(text[end] ?? "")) {
     let quote = end;
     while (/\s/.test(text[quote] ?? "")) quote += 1;

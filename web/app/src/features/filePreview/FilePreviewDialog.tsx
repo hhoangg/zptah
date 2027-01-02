@@ -1,7 +1,7 @@
 // The preview of a file an assistant message mentions (F-45, F-60): a dialog over the chat. It reads the file
 // through `chat.mentionedFile` (only when the desktop advertises `mentionedFiles`) and shows it by kind: text with
-// the file viewer's highlighted lines, markdown rendered, html in a sandboxed iframe, an image in a zoom viewer, or
-// a note that the file cannot be previewed.
+// the file viewer's highlighted lines, markdown rendered, html in a sandboxed iframe, an image in a zoom viewer, a video or
+// sound file in a player, or a note that the file cannot be previewed.
 import { useState } from "react";
 import { CodeLines } from "@/features/files/FileViewer";
 import { FileProblem } from "@/features/files/FileProblem";
@@ -20,7 +20,8 @@ import { SaveButton } from "./download";
 import { HtmlPreview } from "./HtmlPreview";
 import { ImageViewer } from "./ImageViewer";
 import { MarkdownPreview } from "./MarkdownPreview";
-import { formatSize, previewProblem, readAsset } from "./mentionedFile";
+import { MediaPlayer } from "./MediaPlayer";
+import { formatSize, isVideoName, previewProblem, readAsset } from "./mentionedFile";
 import { useMentionSource, useMentionedFile, type DownloadProgress, type PreviewData } from "./useMentionedFile";
 
 export interface PreviewTarget {
@@ -158,7 +159,7 @@ function PreviewContent({ conversationId, target }: { conversationId: string; ta
   const desktopCurrent = useCapability("mentionedFiles2");
   const fileTransfer = useCapability("fileTransfer");
   if (query.isError) {
-    const problem = previewProblem(query.error, { desktopCurrent, fileTransfer });
+    const problem = previewProblem(query.error, { desktopCurrent, fileTransfer, video: isVideoName(target.path) });
     return (
       <div data-testid="file-preview-error" data-problem={problem.kind} className="min-h-0 flex-1 overflow-auto">
         <FileProblem
@@ -210,6 +211,7 @@ function PreviewContent({ conversationId, target }: { conversationId: string; ta
 function DownloadOfKind({ conversationId, target, data }: { conversationId: string; target: PreviewTarget; data: PreviewData }) {
   const source = useMentionSource(conversationId);
   const name = data.meta.name;
+  if (data.kind === "media") return <SaveButton name={name} parts={data.chunks as BlobPart[]} />;
   if (data.kind === "text" || data.kind === "markdown") return <SaveButton name={name} parts={[new TextEncoder().encode(data.text)]} />;
   if (data.kind === "html") {
     return (
@@ -243,6 +245,8 @@ function PreviewKind({ conversationId, target, data }: { conversationId: string;
       return <HtmlPreview source={request} path={target.path} name={name} text={data.text} assets={data.meta.assets ?? NO_ASSETS} />;
     case "image":
       return <ImageViewer chunks={data.chunks} mime={data.mime} name={name} />;
+    case "media":
+      return <MediaPlayer chunks={data.chunks} mime={data.mime} name={name} />;
     case "binary":
       return (
         <div data-testid="preview-binary" className="min-h-0 flex-1 overflow-auto">
