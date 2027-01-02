@@ -963,6 +963,7 @@ fn a_staging_folder_is_swept_by_the_newest_entry_inside_not_its_own_time() {
             std::time::Duration::from_millis(1),
         );
         up.configure(Config {
+            profiles: Vec::new(),
             profile: PROFILE.into(),
             staging_dir: Some(root.clone()),
             ..Config::default()
@@ -1024,6 +1025,7 @@ fn without_act_settings_a_page_is_neither_opened_nor_read() {
         std::time::Duration::from_millis(1),
     );
     up.configure(Config {
+        profiles: Vec::new(),
         profile: PROFILE.into(),
         origins: Origins::default(),
         ..Config::default()
@@ -1035,6 +1037,7 @@ fn without_act_settings_a_page_is_neither_opened_nor_read() {
     let a = act();
     a.on_login();
     a.up.configure(Config {
+        profiles: Vec::new(),
         profile: PROFILE.into(),
         origins: Origins::default(),
         output_dir: None,

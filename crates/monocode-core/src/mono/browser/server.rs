@@ -4,6 +4,7 @@
 //! front of Ardia. Its address stays the same while the Mono's browser
 //! stays on, so a parked agent process keeps a working URL.
 use super::gate::{self, Gate};
+use super::ProfileRef;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -123,6 +124,31 @@ impl BrowserServers {
             {
                 Some(up) => up.end_mono_in_background(),
                 None => controller.end_mono_in_background(mono_id, None),
+            }
+        }
+    }
+    /// The Mono's allowed profiles or its default changed while its browser stays on: what a
+    /// running turn may use changes now, and the tabs in a removed profile are closed.
+    pub fn set_profiles(
+        &self,
+        mono_id: &str,
+        default: &str,
+        allowed: &[ProfileRef],
+        removed: &[String],
+    ) {
+        if let Some(up) = super::ardia::upstream::upstream_for(mono_id) {
+            up.set_profiles(default, allowed);
+        } else if !removed.is_empty() {
+            let controller = self
+                .controllers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(mono_id)
+                .cloned();
+            if let Some(controller) = controller {
+                for profile in removed {
+                    controller.end_mono_in_background(mono_id, Some(profile));
+                }
             }
         }
     }

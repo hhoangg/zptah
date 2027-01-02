@@ -529,6 +529,7 @@ pub const KNOWN_CAPABILITIES: &[&str] = &[
     "monoDelete",
     "monoBrowser",
     "monoBrowserSetup",
+    "monoBrowserProfiles",
     "visualControls",
     "workflows",
     "hostHealth",

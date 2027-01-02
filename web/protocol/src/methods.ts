@@ -529,6 +529,8 @@ export const MonoBrowserSettingsResultSchema = z.looseObject({
     enabled: z.boolean(),
     profileId: z.string(),
     profileName: z.string(),
+    /** Every profile the Mono may use; `profileId` (the default) is one of them. Absent on a desktop that knows only one. */
+    allowedProfileIds: z.array(z.string()).optional(),
     trust: BrowserTrustSchema.catch("read-only"),
     blockedOrigins: z.array(z.string()),
     allowedOrigins: z.array(z.string()),
@@ -1250,6 +1252,8 @@ export const METHODS = {
       monoId: z.string().min(1).max(256),
       enabled: z.boolean().optional(),
       profileId: z.string().min(1).max(64).optional(),
+      // The whole list from now on (capability `monoBrowserProfiles`); `profileId` beside it names the default.
+      allowedProfileIds: z.array(z.string().min(1).max(64)).min(1).max(32).optional(),
       trust: BrowserTrustSchema.optional(),
       addBlocked: z.array(z.string().min(1).max(512)).max(16).optional(),
       removeBlocked: z.array(z.string().min(1).max(512)).max(16).optional(),

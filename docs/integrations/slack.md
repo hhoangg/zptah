@@ -125,11 +125,11 @@ These are the results of testing against a real Dot in a real workspace:
 6. Invite the bot to the Dot channel (`/invite @zptah`).
 7. In Ardia, sign in to Slack at `app.slack.com` in the profile Monos use.
 8. In **Settings → Integrations → Slack → Dot contact**, set Dot's user id, Dot's channel and the
-   **Ardia profile**. Type the profile's name as Ardia shows it (for example `Main`, any case) or
-   its id; empty means Ardia's only profile, which is an error when Ardia has several. Saving
-   checks the text against Ardia's profiles: an unknown name or one shared by two profiles is
-   refused with the names to pick from. When Ardia is not running the text is saved unchecked and
-   **Test connection** checks it later. Dot's id comes from its Slack profile (**⋮ → Copy member ID**).
+   **Ardia profile**. Pick one of Ardia's profiles, or **Only profile**, which is an error when
+   Ardia has several (messages for Dot are then sent by the bot, and the page says so). Before zptah
+   makes a second profile it saves the first one here in place of **Only profile**. A saved name or id that Ardia does not list (it is closed, or the value is
+   old) stays shown and is left as it is unless you pick another. **New Ardia profile…** beside the
+   picker makes one without selecting it. Dot's id comes from its Slack profile (**⋮ → Copy member ID**).
 9. For the slow fallback, give Dot a recurring task (every 30 minutes) that reads the Dot channel
    and answers new messages starting with `[Mono` from you or the zptah bot, in their thread.
 

@@ -18,6 +18,7 @@ fn a_profile_change_closes_only_the_old_profiles_tabs() {
     assert_eq!(r.runner.lock().tabs, ["tab-fake-1"]);
     // The Mono picks another profile, and a tab of the new profile opens right away.
     up.configure(Config {
+        profiles: Vec::new(),
         profile: OTHER_PROFILE.into(),
         origins: no_limits(),
         output_dir: Some(std::env::temp_dir()),

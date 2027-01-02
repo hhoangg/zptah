@@ -2,6 +2,7 @@
 //! `zptah-settings` is a sibling of this crate,
 //! so it cannot call them: `register` hands each page to the `SettingsPages` registry in the base
 //! layer and Settings looks it up by section when the page is shown.
+mod ardia_profiles;
 mod chief;
 mod monos;
 mod site_adapters;
@@ -10,7 +11,7 @@ mod trusted_sites;
 use crate::settings_pages::{SettingsPage, SettingsPages};
 use gpui::App;
 
-/// Registers the three pages. The shell calls it before Settings can open; a second call just
+/// Registers the pages. The shell calls it before Settings can open; a second call just
 /// replaces the same entries.
 pub fn register(cx: &mut App) {
     use crate::prefs::Section;
@@ -22,6 +23,10 @@ pub fn register(cx: &mut App) {
         SettingsPage {
             section: Section::Chief,
             render: chief::chief_page,
+        },
+        SettingsPage {
+            section: Section::ArdiaProfiles,
+            render: ardia_profiles::ardia_profiles_page,
         },
         SettingsPage {
             section: Section::SiteAdapters,

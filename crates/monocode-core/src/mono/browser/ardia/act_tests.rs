@@ -114,6 +114,7 @@ pub(super) fn act() -> Act {
 impl Act {
     pub(super) fn configure(&self, project_dirs: Vec<PathBuf>) {
         self.up.configure(Config {
+            profiles: Vec::new(),
             profile: PROFILE.into(),
             origins: self.origins.clone(),
             output_dir: Some(self.path("out")),
@@ -1948,14 +1949,14 @@ fn the_users_adopted_tab_moves_like_any_tab_once_adopted() {
     assert_eq!(a.cards().len(), 1);
     // Policy: moving the adopted tab to an address outside the task asks no more than any
     // navigation (only the adoption itself asked).
-    let before = a.r.runner.count("--json open");
+    let before = a.r.runner.count("-- Page.navigate");
     let (error, text) = a.call(
         "browser_navigate",
         json!({"url": "https://elsewhere.example/x"}),
     );
     assert!(!error, "{text}");
     assert_eq!(a.cards().len(), 1, "no second card for the navigation");
-    assert_eq!(a.r.runner.count("--json open"), before + 1);
+    assert_eq!(a.r.runner.count("-- Page.navigate"), before + 1);
     // One of the Mono's own tabs moves without asking too, named by the task or not.
     let b = act();
     b.on_login();
@@ -2070,6 +2071,7 @@ fn the_core_api_stops_a_monos_conversation_by_id() {
     let mono = format!("mono-stop-{}", NEXT.fetch_add(1, Ordering::SeqCst));
     let up = ArdiaUpstream::with_bind_delay(&mono, r.controller.clone(), Duration::from_millis(1));
     up.configure(Config {
+        profiles: Vec::new(),
         profile: PROFILE.into(),
         ..Config::default()
     });

@@ -68,7 +68,7 @@ pub(super) struct ActMark {
     running: bool,
     /// The turn ended: looked at once more ([`ArdiaUpstream::collect_late_popups`]), then dropped.
     over: bool,
-    /// The Mono's profile then, which its popups belong to.
+    /// The profile of the tab then, which its popups belong to.
     profile: String,
     /// The risk of the act: what sending its form again would repeat (see [`Conv::popup_risk`]).
     risk: BTreeSet<Category>,
@@ -234,15 +234,26 @@ fn shown(url: &str) -> String {
     defense::redact_url_secrets(&one_line(url))
 }
 
+impl ActMark {
+    /// The act ran in a tab of `profile`.
+    pub(super) fn is_in(&self, profile: &str) -> bool {
+        self.profile == profile
+    }
+}
+
 impl ArdiaUpstream {
     fn targets_now(&self, id: i64) -> Option<PageTargets> {
         self.controller.page_targets(&self.session(id)).ok()
     }
 
-    /// The popups of this conversation in the Mono's current profile.
+    /// The popups of this conversation in the profiles the Mono may use.
     pub(super) fn popups_of(&self, id: i64) -> Vec<Popup> {
+        let config = self.config();
         self.controller
-            .session_popups(&self.session(id), Some(&self.config().profile))
+            .session_popups(&self.session(id), None)
+            .into_iter()
+            .filter(|p| config.allows(&p.profile))
+            .collect()
     }
 
     pub(super) fn is_popup(&self, id: i64, tab: &str) -> bool {
@@ -314,7 +325,9 @@ impl ArdiaUpstream {
                     at: self.controller.deadline_in(Duration::ZERO),
                     running: true,
                     over: false,
-                    profile: self.config().profile,
+                    profile: self
+                        .tab_profile(id, tab)
+                        .unwrap_or_else(|| self.config().profile),
                     risk,
                     window: window.clone(),
                     replaced: None,
@@ -724,9 +737,14 @@ impl ArdiaUpstream {
                 _ => break,
             }
         }
-        let to = next
-            .filter(|tab| self.usable(id, tab))
-            .or_else(|| self.own_tabs(id).last().cloned());
+        let to = next.filter(|tab| self.usable(id, tab)).or_else(|| {
+            // Never a tab of another account than the popup's.
+            let profile = self.tab_profile(id, &from);
+            self.own_tabs(id)
+                .into_iter()
+                .rev()
+                .find(|tab| self.tab_profile(id, tab) == profile)
+        });
         let back = to.and_then(|tab| self.bind(id, &tab).ok().map(|data| (tab, data)));
         Some(Left {
             note: match &back {
@@ -890,7 +908,9 @@ impl ArdiaUpstream {
         let Some((window, profile)) = window else {
             return;
         };
-        let mono_profile = self.config().profile;
+        let mono_profile = self
+            .tab_profile(id, tab)
+            .unwrap_or_else(|| self.config().profile);
         if *profile == mono_profile || !new_target {
             return;
         }

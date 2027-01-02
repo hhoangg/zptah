@@ -703,6 +703,7 @@ fn a_changed_profile_closes_popups_also_a_late_one() {
         .popups
         .push(("POPUPLATE5".into(), CHOOSER.into()));
     a.up.configure(Config {
+        profiles: Vec::new(),
         profile: "another-profile".into(),
         ..Config::default()
     });

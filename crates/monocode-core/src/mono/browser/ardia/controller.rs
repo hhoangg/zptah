@@ -35,6 +35,7 @@ const WATCH_RETRIES: u32 = 3;
 /// How many times ending a session looks again for tabs opened while it was closing them.
 const MAX_END_ROUNDS: usize = 5;
 
+mod create_profile;
 mod health;
 mod own_tab;
 mod popups;
@@ -269,6 +270,10 @@ pub struct Controller {
     quit_done: Condvar,
     /// One live check or launch at a time, so two Monos never start Ardia twice.
     launch_lock: Mutex<()>,
+    /// One profile creation at a time ([`Controller::create_profile`]).
+    create_lock: Mutex<()>,
+    /// Run before a second profile is made, with the only one there is.
+    only_profile: Mutex<Option<create_profile::OnlyProfileKeeper>>,
     /// Held while the sweep closes a session's tabs ([`Controller::touch_tabs`] waits on it).
     sweep_lock: Mutex<()>,
     launch_wait: Duration,
@@ -343,6 +348,8 @@ impl Controller {
             }),
             quit_done: Condvar::new(),
             launch_lock: Mutex::new(()),
+            create_lock: Mutex::new(()),
+            only_profile: Mutex::new(None),
             sweep_lock: Mutex::new(()),
             launch_wait,
             poll_every,
@@ -1127,7 +1134,11 @@ impl Controller {
                 if std::time::Instant::now() >= deadline {
                     return;
                 }
-                if self.close_tab(&session, &id).is_err() {
+                // One that Ardia refuses to close stays in the file; the others are still closed.
+                if !matches!(
+                    self.close_tab(&session, &id),
+                    Ok(()) | Err(Failure::Refused { .. })
+                ) {
                     return;
                 }
             }
@@ -1167,6 +1178,14 @@ impl Controller {
             .get(session)
             .map(|tabs| tabs.iter().map(|(t, _)| t.clone()).collect())
             .unwrap_or_default()
+    }
+    /// The profile zptah opened `id` in, when it is a tab of `session`.
+    pub fn tab_profile(&self, session: &str, id: &str) -> Option<String> {
+        self.lock()
+            .sessions
+            .get(session)
+            .and_then(|tabs| tabs.iter().find(|(t, _)| t == id))
+            .map(|(_, p)| p.clone())
     }
     /// The tabs zptah opened for `session` in `profile`: the only ones it may use.
     pub fn session_tabs_in(&self, session: &str, profile: &str) -> Vec<String> {
@@ -1222,9 +1241,18 @@ impl Controller {
     /// Closes one tab zptah opened. A tab Ardia no longer knows counts as closed.
     pub fn close_tab(&self, session: &str, id: &str) -> Result<(), Failure> {
         match self.cli.tabs_close(id) {
-            Ok(()) | Err(Failure::Refused { .. }) => {
+            Ok(()) => {
                 self.remove_tab(session, id);
                 Ok(())
+            }
+            // Refused is not closed, unless the tab is already gone.
+            Err(refused @ Failure::Refused { .. }) => {
+                if self.tab_gone(session, id) {
+                    self.remove_tab(session, id);
+                    Ok(())
+                } else {
+                    Err(refused)
+                }
             }
             Err(other) => {
                 // Ardia was closed: the sweep waits until it answers again.
@@ -1234,6 +1262,17 @@ impl Controller {
                 Err(other)
             }
         }
+    }
+
+    /// Whether Ardia says it has no such tab. `tabs.hold` names the ones that are gone; no
+    /// answer is no.
+    fn tab_gone(&self, session: &str, id: &str) -> bool {
+        let params = json!({"session": session, "tabs": [id], "seconds": HOLD_SECONDS});
+        self.cli.call("tabs.hold", &params).is_ok_and(|reply| {
+            reply["gone"]
+                .as_array()
+                .is_some_and(|gone| gone.iter().any(|g| g.as_str() == Some(id)))
+        })
     }
 
     /// Ends one browse session: releases its holds and closes the tabs zptah opened for it.
@@ -1277,7 +1316,9 @@ impl Controller {
         }
         for _ in 0..MAX_END_ROUNDS {
             for id in &tabs {
-                if self.close_tab(session, id).is_err() {
+                let closed = self.close_tab(session, id);
+                // One that stays open is tried again on its own: the others still close.
+                if !matches!(closed, Ok(()) | Err(Failure::Refused { .. })) {
                     // Ardia is gone: the ids stay in the file, and the session is ended again at
                     // the next good check or sweep (never left open for good).
                     if profile.is_none() {
@@ -1295,7 +1336,8 @@ impl Controller {
         if inner.sessions.get(session).is_some_and(|t| t.is_empty()) {
             inner.sessions.remove(session);
         }
-        if profile.is_none() && !popups_closed {
+        let tabs_left = inner.sessions.get(session).is_some_and(|t| !t.is_empty());
+        if profile.is_none() && (!popups_closed || tabs_left) {
             // One is still open: the session is ended again at the next good check or sweep.
             inner.pending_end.insert(session.to_owned());
         } else if profile.is_none() {

@@ -1,9 +1,11 @@
 //! The Browser page of a Mono's settings: its states, the Ardia readiness, profile and idle quit,
 //! and the safety rules. Nothing here runs or looks up Ardia; `Fake` stands in for it.
+use super::ardia_profiles_page::ArdiaProfilesSettings;
 use super::browser_sites::{SiteAdaptersSettings, SiteScope};
 use super::browser_ui::BrowserOps;
 use super::workflows_ui::tests::click;
 use super::*;
+use crate::ardia_profiles::ArdiaProfileOps;
 use crate::monos::tests::{Setup, setup};
 use crate::settings::{Section, SettingsView};
 use gpui::{TestAppContext, VisualTestContext};
@@ -12,6 +14,7 @@ use monocode_core::mono::browser::ardia::{ArdiaProfile, Owner, Readiness, Report
 use monocode_core::mono::browser::sites::rules::{self, HealthState, ToolStatus, YtDlp};
 use monocode_core::mono::browser::sites::{Registry, SiteRules};
 use monocode_core::mono::browser::{self, BrowserLevel, MonoBrowser, MonoBrowserStore};
+use monocode_core::slack::watch;
 use std::sync::{Arc, Mutex as StdMutex};
 
 /// Scrolls the Browser page until `selector` is well inside it, then clicks it: the cards below
@@ -54,6 +57,9 @@ pub(super) struct Fake {
     pub(super) can_launch: StdMutex<bool>,
     pub(super) start: StdMutex<Result<bool, Readiness>>,
     pub(super) quit: StdMutex<Result<(), String>>,
+    /// What creating a profile answers, and every name it was asked for.
+    pub(super) create: StdMutex<Result<(), String>>,
+    pub(super) creates: StdMutex<Vec<String>>,
     pub(super) started: StdMutex<u32>,
     pub(super) quit_calls: StdMutex<u32>,
     pub(super) idle: StdMutex<Vec<u32>>,
@@ -72,6 +78,8 @@ impl Default for Fake {
             can_launch: StdMutex::new(true),
             start: StdMutex::new(Ok(true)),
             quit: StdMutex::new(Ok(())),
+            create: StdMutex::new(Ok(())),
+            creates: StdMutex::new(Vec::new()),
             started: StdMutex::new(0),
             quit_calls: StdMutex::new(0),
             idle: StdMutex::new(Vec::new()),
@@ -91,13 +99,27 @@ impl Fake {
         *self.report.lock().unwrap() = report;
     }
 }
+impl ArdiaProfileOps for Fake {
+    fn ardia_profiles(&self) -> Result<Vec<ArdiaProfile>, Readiness> {
+        self.profiles.lock().unwrap().clone()
+    }
+    fn ardia_create_profile(&self, name: &str) -> Result<ArdiaProfile, String> {
+        self.creates.lock().unwrap().push(name.to_owned());
+        self.create.lock().unwrap().clone()?;
+        let made = ArdiaProfile {
+            id: "p-new-1".into(),
+            name: name.trim().to_owned(),
+        };
+        if let Ok(list) = self.profiles.lock().unwrap().as_mut() {
+            list.push(made.clone());
+        }
+        Ok(made)
+    }
+}
 impl BrowserOps for Fake {
     fn ardia_report(&self, profile: &str) -> Report {
         self.reports_for.lock().unwrap().push(profile.to_owned());
         self.report.lock().unwrap().clone()
-    }
-    fn ardia_profiles(&self) -> Result<Vec<ArdiaProfile>, Readiness> {
-        self.profiles.lock().unwrap().clone()
     }
     fn ardia_start(&self) -> Result<bool, Readiness> {
         *self.started.lock().unwrap() += 1;
@@ -257,6 +279,13 @@ impl Page {
             .read_with(&self.visual, |m, _| m.fields.get(key).cloned())
             .unwrap_or_else(|| panic!("no field {key}"));
         field.update(&mut self.visual, |f, cx| f.set_text(text.to_owned(), cx));
+        self.settle();
+    }
+    fn type_new_profile(&mut self, name: &str) {
+        let field = self.s.manager.read_with(&self.visual, |m, cx| {
+            m.browser_new_profile_name(cx).expect("the dialog is open")
+        });
+        field.update(&mut self.visual, |f, cx| f.set_text(name.to_owned(), cx));
         self.settle();
     }
     fn secrets(&self) -> MonoBrowserStore {
@@ -511,17 +540,10 @@ fn the_picker_lists_ardias_profiles_and_choosing_one_saves_its_id_and_name(
         ]
     );
     assert!(!page.on("mono-browser-ardia-start") && !page.on("mono-browser-ardia-open"));
-    page.click("mono-browser-profile");
-    assert!(page.ui(|u| u.select_is_open()));
-    assert!(page.on("menu-action-0") && page.on("menu-action-1"));
-    page.click("mono-browser-profile");
-    assert!(
-        !page.ui(|u| u.select_is_open()),
-        "the trigger closes it again"
-    );
+    assert!(page.on("mono-browser-profile-0") && page.on("mono-browser-profile-1"));
 
-    page.click("mono-browser-profile");
-    page.click("menu-action-1");
+    // The first profile ticked becomes the default, and the last one stays ticked.
+    page.click("mono-browser-profile-1");
     let setting = page.setting().unwrap();
     assert_eq!(
         (
@@ -531,9 +553,74 @@ fn the_picker_lists_ardias_profiles_and_choosing_one_saves_its_id_and_name(
         ("p-work-1", "Work")
     );
     assert!(setting.active());
-    assert!(!page.ui(|u| u.select_is_open()));
-    page.choose("default");
+    assert!(page.on("mono-browser-profile-is-default-1"));
+    page.click("mono-browser-profile-1");
+    assert!(page.setting().unwrap().allows_profile("p-work-1"));
+
+    // A second one is allowed beside it; the default stays until it is moved.
+    page.click("mono-browser-profile-0");
+    let setting = page.setting().unwrap();
+    assert_eq!(setting.allowed_profiles().len(), 2);
+    assert_eq!(setting.ardia_profile, "p-work-1");
+    page.click("mono-browser-profile-default-0");
     assert_eq!(page.setting().unwrap().ardia_profile, "default");
+    assert_eq!(page.setting().unwrap().allowed_profiles().len(), 2);
+
+    // Unticking takes that one off and leaves the other.
+    page.click("mono-browser-profile-1");
+    let setting = page.setting().unwrap();
+    assert!(setting.allows_profile("default") && !setting.allows_profile("p-work-1"));
+}
+
+#[gpui::test]
+fn new_ardia_profile_makes_one_lists_it_and_keeps_the_monos_profile(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    page.enable();
+    page.choose("p-work-1");
+    assert!(!page.on("ardia-new-profile-dialog"));
+    page.click("mono-browser-new-profile");
+    assert!(page.on("ardia-new-profile-dialog") && page.on("ardia-new-profile-dialog"));
+    page.type_new_profile("Second account");
+    page.click("ardia-new-profile-create");
+
+    assert_eq!(*page.ops.creates.lock().unwrap(), ["Second account"]);
+    assert!(!page.on("ardia-new-profile-dialog"));
+    assert!(page.on("mono-browser-new-profile-created"));
+    assert_eq!(page.ui(|u| u.ardia.listed().len()), 3);
+    let setting = page.setting().unwrap();
+    assert_eq!(
+        (
+            setting.ardia_profile.as_str(),
+            setting.ardia_profile_name.as_str()
+        ),
+        ("p-work-1", "Work"),
+        "the new profile is not selected"
+    );
+}
+
+#[gpui::test]
+fn a_refused_new_profile_keeps_the_dialog_with_the_reason(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    *page.ops.create.lock().unwrap() = Err("An Ardia profile called 'Work' already exists.".into());
+    page.enable();
+    page.click("mono-browser-new-profile");
+    page.type_new_profile("Work");
+    page.click("ardia-new-profile-create");
+    assert!(page.on("ardia-new-profile-dialog") && page.on("ardia-new-profile-error"));
+    assert!(!page.on("mono-browser-new-profile-created"));
+    page.click("ardia-new-profile-cancel");
+    assert!(!page.on("ardia-new-profile-dialog"));
+}
+
+#[gpui::test]
+fn new_ardia_profile_is_disabled_while_ardia_is_closed(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    *page.ops.profiles.lock().unwrap() = Err(Readiness::NotRunning);
+    page.enable();
+    assert!(page.on("mono-browser-new-profile"), "shown, but disabled");
+    page.click("mono-browser-new-profile");
+    assert!(!page.on("ardia-new-profile-dialog"));
+    assert!(page.ops.creates.lock().unwrap().is_empty());
 }
 
 #[gpui::test]
@@ -593,9 +680,8 @@ fn the_saved_profile_is_the_current_choice_even_when_the_list_cannot_be_read(
             .collect::<Vec<_>>()
     });
     assert_eq!(choices, [("p-work-1".to_owned(), "Work".to_owned(), true)]);
-    // The picker still opens, and a valid id always takes effect.
-    page.click("mono-browser-profile");
-    assert!(page.ui(|u| u.select_is_open()));
+    // The saved one is still listed, and a valid id always takes effect.
+    assert!(page.on("mono-browser-profile-0"));
     page.choose("default");
     assert_eq!(page.setting().unwrap().ardia_profile, "default");
     page.choose("../etc");
@@ -1324,9 +1410,19 @@ struct Global {
     visual: VisualTestContext,
     window: gpui::WindowHandle<SettingsView>,
     ops: Arc<Fake>,
+    profiles: gpui::Entity<ArdiaProfilesSettings>,
 }
 
 fn open_global(cx: &mut TestAppContext, start: Section) -> Global {
+    open_global_with(cx, start, |_, _| {})
+}
+
+/// [`open_global`] after `prepare` set up the Monos and the fake.
+fn open_global_with(
+    cx: &mut TestAppContext,
+    start: Section,
+    prepare: impl FnOnce(&Setup, &Fake),
+) -> Global {
     let s = setup(cx);
     cx.update(|cx| {
         cx.set_reduce_motion(true);
@@ -1337,7 +1433,11 @@ fn open_global(cx: &mut TestAppContext, start: Section) -> Global {
     let ops = Arc::new(Fake::default());
     s.manager
         .update(cx, |m, _| m.browser_ui.use_fakes(ops.clone()));
+    prepare(&s, &ops);
     let manager = s.manager.clone();
+    let profiles = cx.new(|cx| ArdiaProfilesSettings::new(s.manager.clone(), cx));
+    let (page, fake) = (profiles.clone(), ops.clone());
+    let store = crate::settings::cloud_env::StoreHandle(s.store.clone());
     let window = cx.update(|cx| {
         cx.open_window(
             gpui::WindowOptions {
@@ -1352,10 +1452,14 @@ fn open_global(cx: &mut TestAppContext, start: Section) -> Global {
                     let mut view = SettingsView::new(
                         start,
                         crate::settings::Preferences::default(),
-                        crate::settings::SettingsContext::default(),
+                        crate::settings::SettingsContext {
+                            store: Some(store),
+                            ..Default::default()
+                        },
                         cx,
                     );
                     view.stop_discovery_for_test();
+                    view.set_ardia_profiles(page.into(), fake, cx);
                     let sites = cx.new(|cx| SiteAdaptersSettings::new(manager.clone(), cx));
                     view.set_site_adapters(sites.into(), cx);
                     view
@@ -1372,6 +1476,7 @@ fn open_global(cx: &mut TestAppContext, start: Section) -> Global {
         visual,
         window,
         ops,
+        profiles,
     }
 }
 
@@ -1548,4 +1653,523 @@ fn the_global_page_checks_adapters_shows_health_and_saves_defaults(cx: &mut Test
     assert!(mono_error.is_none(), "the Mono's page is not told");
     assert!(page.on("global-sites-error"));
     assert!(!rules::global_rules().options.contains_key("hn.top"));
+}
+
+#[gpui::test]
+fn a_mono_creates_an_ardia_profile_and_keeps_its_own(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let ops = Arc::new(Fake::default());
+    s.manager
+        .update(cx, |m, _| m.browser_ui.use_fakes(ops.clone()));
+    let before = s.manager.read_with(cx, |m, _| {
+        m.roster.get(&s.id).and_then(|m| m.browser.clone())
+    });
+    let made = crate::monos::tests::call_now(
+        &s,
+        "profile-1",
+        "ardia.createProfile",
+        serde_json::json!({"name": "Second account"}),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(
+        made,
+        serde_json::json!({"id": "p-new-1", "name": "Second account"})
+    );
+    assert_eq!(*ops.creates.lock().unwrap(), ["Second account"]);
+    let after = s.manager.read_with(cx, |m, _| {
+        m.roster.get(&s.id).and_then(|m| m.browser.clone())
+    });
+    assert_eq!(before, after, "the Mono's browser setting is the owner's");
+    // Written to the Mono's action log.
+    let logged = || {
+        locked(&s.store)
+            .unwrap()
+            .mono_actions(
+                &s.id,
+                &monocode_core::mono::action_log::Filter {
+                    limit: 50,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .any(|e| e.action == "ardia.createProfile")
+    };
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if logged() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(logged());
+}
+
+// ---- Settings > Browser > Ardia profiles, and the Slack Dot contact ----
+
+/// Sets the Dot contact with `profile`.
+fn set_dot(s: &Setup, profile: &str) {
+    watch::Shared::for_store(&locked(&s.store).unwrap())
+        .unwrap()
+        .update(|state| {
+            state.dot.user_id = "U0123ABCD".into();
+            state.dot.browser_profile = profile.into();
+        })
+        .unwrap();
+}
+
+fn open_used(cx: &mut TestAppContext, start: Section, dot: &str, closed: bool) -> Global {
+    let dot = dot.to_owned();
+    let mut page = open_global_with(cx, start, move |s, ops| {
+        set_dot(s, &dot);
+        if closed {
+            *ops.profiles.lock().unwrap() = Err(Readiness::NotRunning);
+        }
+    });
+    page.manager(|m, cx| {
+        let id = m.roster.monos[0].id.clone();
+        m.roster.get_mut(&id).unwrap().browser = Some(MonoBrowser {
+            enabled: true,
+            ardia_profile: "p-work-1".into(),
+            ardia_profile_name: "Work".into(),
+            ..Default::default()
+        });
+        cx.notify();
+    });
+    page
+}
+
+impl Global {
+    fn rows(&self) -> Vec<(String, bool, bool)> {
+        self.profiles.read_with(&self.visual, |page, cx| {
+            page.rows(cx)
+                .into_iter()
+                .map(|row| (row.name, !row.monos.is_empty(), row.dot))
+                .collect()
+        })
+    }
+    fn dot_profile(&self) -> String {
+        watch::Shared::for_store(&locked(&self.s.store).unwrap())
+            .unwrap()
+            .snapshot()
+            .dot
+            .browser_profile
+    }
+    fn type_name(&mut self, field: gpui::Entity<crate::input::Input>, text: &str) {
+        field.update(&mut self.visual, |f, cx| f.set_text(text.to_owned(), cx));
+        self.visual.run_until_parked();
+        self.visual.refresh().unwrap();
+    }
+}
+
+#[gpui::test]
+fn the_ardia_profiles_page_says_who_uses_each_profile(cx: &mut TestAppContext) {
+    let mut page = open_used(cx, Section::ArdiaProfiles, "work", false);
+    assert!(page.on("ardia-profiles-page"));
+    assert_eq!(
+        page.rows(),
+        [
+            ("Personal".to_owned(), false, false),
+            ("Work".to_owned(), true, true)
+        ]
+    );
+    let used = page
+        .profiles
+        .read_with(&page.visual, |p, cx| p.rows(cx)[1].used_by());
+    assert!(used.starts_with("Used by "), "{used}");
+    assert!(!page.on("ardia-profiles-reason"));
+}
+
+#[gpui::test]
+fn the_ardia_profiles_page_shows_saved_profiles_and_no_button_while_ardia_is_closed(
+    cx: &mut TestAppContext,
+) {
+    let mut page = open_used(cx, Section::ArdiaProfiles, "Old one", true);
+    assert_eq!(
+        page.rows(),
+        [
+            ("Work".to_owned(), true, false),
+            ("Old one".to_owned(), false, true)
+        ]
+    );
+    assert!(page.on("ardia-profiles-reason"));
+    page.tap("ardia-profiles-new");
+    assert!(!page.on("ardia-new-profile-dialog"));
+}
+
+#[gpui::test]
+fn a_profile_made_on_the_ardia_profiles_page_is_listed(cx: &mut TestAppContext) {
+    let mut page = open_used(cx, Section::ArdiaProfiles, "work", false);
+    page.tap("ardia-profiles-new");
+    let field = page
+        .profiles
+        .read_with(&page.visual, |p, cx| p.new_profile_name(cx))
+        .expect("the dialog is open");
+    page.type_name(field, "Second account");
+    page.tap("ardia-new-profile-create");
+    assert_eq!(*page.ops.creates.lock().unwrap(), ["Second account"]);
+    assert!(!page.on("ardia-new-profile-dialog"));
+    assert!(page.on("ardia-profiles-created"));
+    assert_eq!(
+        page.rows().last(),
+        Some(&("Second account".to_owned(), false, false))
+    );
+}
+
+#[gpui::test]
+fn saving_the_dot_contact_keeps_a_profile_that_is_not_listed(cx: &mut TestAppContext) {
+    for closed in [false, true] {
+        let mut page = open_used(cx, Section::Integrations, "Old one", closed);
+        page.scroll_to("settings-select-slack-dot-profile");
+        assert!(page.on("settings-select-slack-dot-profile"));
+        assert_eq!(page.dot_profile(), "Old one", "opening changes nothing");
+        page.tap("slack-dot-save");
+        assert_eq!(page.dot_profile(), "Old one");
+    }
+}
+
+#[gpui::test]
+fn the_dot_picker_saves_the_choice_and_empty_means_the_only_profile(cx: &mut TestAppContext) {
+    // Saved by name: the picker shows it as the listed "Work".
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    page.tap("settings-select-slack-dot-profile");
+    // Only profile, Personal, Work.
+    page.tap("settings-option-slack-dot-profile-1");
+    assert_eq!(page.dot_profile(), "Work", "not before Save");
+    page.tap("slack-dot-save");
+    assert_eq!(page.dot_profile(), "default");
+    page.tap("settings-select-slack-dot-profile");
+    page.tap("settings-option-slack-dot-profile-0");
+    page.tap("slack-dot-save");
+    assert_eq!(page.dot_profile(), "");
+}
+
+#[gpui::test]
+fn a_profile_made_from_the_dot_contact_is_not_selected(cx: &mut TestAppContext) {
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    page.tap("slack-dot-new-profile");
+    let field = page
+        .window
+        .update(&mut page.visual, |view, _, cx| {
+            view.dot_new_profile_name(cx)
+        })
+        .unwrap()
+        .expect("the dialog is open");
+    page.type_name(field, "Second account");
+    page.tap("ardia-new-profile-create");
+    assert_eq!(*page.ops.creates.lock().unwrap(), ["Second account"]);
+    assert!(!page.on("ardia-new-profile-dialog"));
+    assert_eq!(page.dot_profile(), "Work");
+}
+
+#[gpui::test]
+fn the_dot_page_says_when_only_profile_no_longer_works_and_shows_a_pinned_one(
+    cx: &mut TestAppContext,
+) {
+    // Two profiles and nothing chosen, as after making the second one in Ardia itself.
+    let mut page = open_used(cx, Section::Integrations, "", false);
+    page.scroll_to("settings-select-slack-dot-profile");
+    assert!(page.on("slack-dot-profile-unclear"));
+    // A second profile made from here pins the first one behind the form, which then shows it.
+    set_dot(&page.s, "default");
+    page.tap("slack-dot-new-profile");
+    let field = page
+        .window
+        .update(&mut page.visual, |view, _, cx| {
+            view.dot_new_profile_name(cx)
+        })
+        .unwrap()
+        .expect("the dialog is open");
+    page.type_name(field, "Third");
+    page.tap("ardia-new-profile-create");
+    assert!(!page.on("slack-dot-profile-unclear"));
+    assert_eq!(page.dot_profile(), "default");
+}
+
+#[gpui::test]
+fn a_habit_run_may_not_make_a_profile(cx: &mut TestAppContext) {
+    let (s, ops) = with_one_profile(cx);
+    let run = crate::monos::tests::fake_run(&s, cx);
+    let reply = crate::monos::tests::call_from(
+        &s,
+        run,
+        "p-1",
+        "ardia.createProfile",
+        serde_json::json!({"name": "Second"}),
+        cx,
+    );
+    cx.run_until_parked();
+    let refused = reply.try_recv().unwrap().unwrap_err();
+    assert!(refused.contains("habit run"), "{refused}");
+    assert!(ops.creates.lock().unwrap().is_empty());
+}
+
+/// A Mono with the browser on and "Personal" as its only profile, and an app call of its chat.
+fn with_one_profile(cx: &mut TestAppContext) -> (Setup, Arc<Fake>) {
+    let s = setup(cx);
+    let ops = Arc::new(Fake::default());
+    s.manager.update(cx, |m, cx| {
+        m.browser_ui.use_fakes(ops.clone());
+        let mono = m.roster.get_mut(&s.id).unwrap();
+        mono.browser = Some(MonoBrowser {
+            enabled: true,
+            ardia_profile: "default".into(),
+            ardia_profile_name: "Personal".into(),
+            ..Default::default()
+        });
+        cx.notify();
+    });
+    (s, ops)
+}
+
+fn app(
+    s: &Setup,
+    request: &str,
+    action: &str,
+    profile: &str,
+    cx: &mut TestAppContext,
+) -> Result<serde_json::Value, String> {
+    app_from(s, s.session, request, action, profile, cx)
+}
+
+fn app_from(
+    s: &Setup,
+    session: i64,
+    request: &str,
+    action: &str,
+    profile: &str,
+    cx: &mut TestAppContext,
+) -> Result<serde_json::Value, String> {
+    let input = if profile.is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::json!({"profile": profile})
+    };
+    let reply = crate::monos::tests::call_from(s, session, request, action, input, cx);
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if let Ok(result) = reply.try_recv() {
+            return result;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("no reply to {action}");
+}
+
+fn allowed(s: &Setup, cx: &mut TestAppContext) -> Vec<String> {
+    s.manager.read_with(cx, |m, _| {
+        m.roster
+            .get(&s.id)
+            .and_then(|m| m.browser.as_ref())
+            .map(|b| b.allowed_profiles().into_iter().map(|p| p.id).collect())
+            .unwrap_or_default()
+    })
+}
+
+fn wait_until(cx: &mut TestAppContext, done: impl Fn(&mut TestAppContext) -> bool) {
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("it never happened");
+}
+
+#[gpui::test]
+fn a_mono_lists_its_profiles_and_changes_the_default_among_them_only(cx: &mut TestAppContext) {
+    let (s, _ops) = with_one_profile(cx);
+    let listed = app(&s, "p-1", "browser.profiles", "", cx).unwrap();
+    assert_eq!(
+        listed,
+        serde_json::json!({"profiles": [{"id": "default", "name": "Personal", "default": true}]})
+    );
+    let refused = app(&s, "p-2", "browser.setDefaultProfile", "Work", cx).unwrap_err();
+    assert!(refused.contains("is not one of them"), "{refused}");
+    assert_eq!(allowed(&s, cx), ["default"]);
+    s.manager.update(cx, |m, _| {
+        let setting = m.roster.get_mut(&s.id).unwrap().browser.as_mut().unwrap();
+        setting.allow_profile("p-work-1", "Work");
+    });
+    app(&s, "p-3", "browser.setDefaultProfile", "work", cx).unwrap();
+    assert_eq!(allowed(&s, cx), ["p-work-1", "default"]);
+}
+
+#[gpui::test]
+fn asking_for_a_profile_shows_one_card_that_only_the_computer_approves(cx: &mut TestAppContext) {
+    use monocode_core::mono::browser::trust::{approval, remote};
+    let (s, _ops) = with_one_profile(cx);
+    // The card is asked and waited for on a thread of its own, as browser cards are.
+    cx.executor().allow_parking();
+    let queue = approval::queue_for(&s.id);
+    for (request, answer, expected) in [
+        ("p-1", approval::UserAnswer::Deny, vec!["default"]),
+        (
+            "p-2",
+            approval::UserAnswer::AllowOnce,
+            vec!["default", "p-work-1"],
+        ),
+    ] {
+        let asked = app(&s, request, "browser.requestProfile", "Work", cx).unwrap();
+        assert_eq!(asked["status"], "asked");
+        wait_until(cx, |_| queue.has_pending());
+        let card = queue.pending().remove(0);
+        let text = card.text().headline;
+        assert!(text.contains("Work"), "{text}");
+        assert!(!card.offer_conversation);
+        assert!(remote::answer(&s.id, &card.id, "allowOnce").is_err());
+        assert_eq!(allowed(&s, cx), ["default"], "nothing before the answer");
+        let again = app(
+            &s,
+            &format!("{request}-again"),
+            "browser.requestProfile",
+            "Work",
+            cx,
+        );
+        assert!(again.unwrap_err().contains("already open"));
+        if answer == approval::UserAnswer::Deny {
+            // A paired device may refuse.
+            remote::answer(&s.id, &card.id, "deny").unwrap();
+        } else {
+            assert!(queue.answer(&card.id, answer));
+        }
+        let expected: Vec<String> = expected.into_iter().map(str::to_owned).collect();
+        wait_until(cx, |cx| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(250));
+            !queue.has_pending() && allowed(&s, cx) == expected
+        });
+    }
+    let asked = app(&s, "p-3", "browser.requestProfile", "p-work-1", cx).unwrap();
+    assert_eq!(asked, serde_json::json!({"status": "allowed"}));
+}
+
+#[gpui::test]
+fn a_habit_run_may_not_change_or_ask_for_a_profile(cx: &mut TestAppContext) {
+    let (s, _ops) = with_one_profile(cx);
+    let run = crate::monos::tests::fake_run(&s, cx);
+    for (request, action) in [
+        ("p-1", "browser.setDefaultProfile"),
+        ("p-2", "browser.requestProfile"),
+    ] {
+        let refused = app_from(&s, run, request, action, "Work", cx).unwrap_err();
+        assert!(refused.contains("habit run"), "{refused}");
+    }
+    assert_eq!(allowed(&s, cx), ["default"]);
+}
+
+fn work() -> monocode_core::mono::browser::ProfileRef {
+    monocode_core::mono::browser::ProfileRef {
+        id: "p-work-1".into(),
+        name: "Work".into(),
+    }
+}
+
+/// Keeps the chat in a turn, so a queued message stays queued and no provider is started.
+fn busy(s: &Setup, cx: &mut TestAppContext) {
+    let chat = s.manager.read_with(cx, |m, _| m.chats[&s.id].clone());
+    chat.update(cx, |view, _| view.busy = true);
+}
+
+fn queued(s: &Setup, cx: &mut TestAppContext) -> Vec<monocode_core::mono::Message> {
+    s.manager.read_with(cx, |m, _| {
+        m.roster
+            .get(&s.id)
+            .map(|m| m.outbox.clone())
+            .unwrap_or_default()
+    })
+}
+
+fn answered(
+    s: &Setup,
+    conversation: i64,
+    card: &str,
+    outcome: monocode_core::mono::browser::trust::approval::Outcome,
+    cx: &mut TestAppContext,
+) {
+    s.manager.update(cx, |m, cx| {
+        m.browser_access_answered(&s.id, conversation, card, &work(), outcome, cx)
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_answer_of_an_access_card_wakes_the_conversation_after_its_turn(cx: &mut TestAppContext) {
+    use monocode_core::mono::browser::trust::approval::{self, Outcome, UserAnswer};
+    for (answer, says, allows) in [
+        (UserAnswer::AllowOnce, "approved your request", true),
+        (UserAnswer::Deny, "Do not ask for it again", false),
+    ] {
+        let (s, _ops) = with_one_profile(cx);
+        cx.executor().allow_parking();
+        busy(&s, cx);
+        let queue = approval::queue_for(&s.id);
+        app(&s, "p-1", "browser.requestProfile", "Work", cx).unwrap();
+        wait_until(cx, |_| queue.has_pending());
+        let card = queue.pending().remove(0);
+        assert!(queue.answer(&card.id, answer));
+        wait_until(cx, |cx| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(250));
+            !queued(&s, cx).is_empty()
+        });
+        let messages = queued(&s, cx);
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        let message = &messages[0];
+        assert!(message.internal, "not the words of the user");
+        assert!(message.text.contains(says), "{}", message.text);
+        assert!(message.text.contains("\"Work\""), "{}", message.text);
+        assert_eq!(allowed(&s, cx).contains(&"p-work-1".to_owned()), allows);
+        // Held while the turn runs, and next once it ends.
+        s.manager.read_with(cx, |m, _| {
+            assert!(m.next_message(&s.id, true).is_none());
+            assert_eq!(
+                m.next_message(&s.id, false).map(|q| q.id),
+                Some(message.id.clone())
+            );
+        });
+        // The same card again adds nothing.
+        answered(&s, s.session, &card.id, Outcome::Answered(answer), cx);
+        assert_eq!(queued(&s, cx).len(), 1);
+    }
+}
+
+#[gpui::test]
+fn an_access_card_nobody_answered_says_so_and_a_withdrawn_one_says_nothing(
+    cx: &mut TestAppContext,
+) {
+    use monocode_core::mono::browser::trust::approval::Outcome;
+    let (s, _ops) = with_one_profile(cx);
+    busy(&s, cx);
+    answered(&s, s.session, "c1", Outcome::Withdrawn, cx);
+    assert!(queued(&s, cx).is_empty());
+    answered(&s, s.session, "c2", Outcome::TimedOut, cx);
+    let messages = queued(&s, cx);
+    assert!(messages[0].text.contains("Nobody answered"), "{messages:?}");
+    assert_eq!(allowed(&s, cx), ["default"]);
+}
+
+#[gpui::test]
+fn a_conversation_that_is_gone_is_not_told_the_answer(cx: &mut TestAppContext) {
+    use monocode_core::mono::browser::trust::approval::{Outcome, UserAnswer};
+    let (s, _ops) = with_one_profile(cx);
+    busy(&s, cx);
+    let approved = Outcome::Answered(UserAnswer::AllowOnce);
+    // Asked by a conversation the Mono no longer has.
+    answered(&s, s.session + 1000, "c1", approved, cx);
+    assert!(queued(&s, cx).is_empty());
+    // The owner approved all the same.
+    assert!(allowed(&s, cx).contains(&"p-work-1".to_owned()));
+    // A deleted Mono.
+    s.manager.update(cx, |m, cx| {
+        m.remove_mono(&s.id, cx);
+    });
+    cx.run_until_parked();
+    answered(&s, s.session, "c2", approved, cx);
+    assert!(
+        s.manager
+            .read_with(cx, |m, _| m.roster.get(&s.id).is_none())
+    );
 }

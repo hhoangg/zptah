@@ -29,6 +29,8 @@ mod bundled_reads_tests;
 #[cfg(test)]
 mod commands_tests;
 #[cfg(test)]
+mod create_profile_tests;
+#[cfg(test)]
 mod emailed_code_tests;
 #[cfg(test)]
 mod fake_page;
@@ -44,6 +46,8 @@ mod focus_tests;
 mod health_tests;
 #[cfg(test)]
 mod load_failed_tests;
+#[cfg(test)]
+mod multi_profile_tests;
 #[cfg(test)]
 mod nav_asks_tests;
 #[cfg(test)]

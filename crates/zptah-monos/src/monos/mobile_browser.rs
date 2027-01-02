@@ -37,7 +37,9 @@ impl Monos {
             .monos
             .iter()
             .filter_map(|m| m.browser.as_ref())
-            .map(|b| (b.ardia_profile.as_str(), b.ardia_profile_name.as_str()));
+            .flat_map(|b| b.allowed_profiles())
+            .collect::<Vec<_>>();
+        let saved = saved.iter().map(|p| (p.id.as_str(), p.name.as_str()));
         for (id, name) in listed.chain(saved) {
             if !browser::valid_ardia_profile(id) || known.iter().any(|k| k.id == id) {
                 continue;

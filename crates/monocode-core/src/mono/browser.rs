@@ -60,6 +60,10 @@ pub struct MonoBrowser {
     pub ardia_profile: String,
     /// The Ardia profile's name when it was chosen, for the prompt and the UI.
     pub ardia_profile_name: String,
+    /// Every profile the Mono may use. `ardia_profile` is the default among them and is always
+    /// one of them (see [`MonoBrowser::allowed_profiles`]). A setting saved before a Mono could
+    /// use several has none: the default is then the only one.
+    pub ardia_profiles: Vec<ProfileRef>,
     pub blocked_origins: Vec<String>,
     /// When not empty, only these origins may be used.
     pub allowed_origins: Vec<String>,
@@ -90,11 +94,91 @@ impl MonoBrowser {
             .with_uploads(uploads_available())
             .with_site(self.site.clone())
     }
-    /// Whether going from `self` to `after` ends the Mono's Ardia sessions (closes its tabs): the
-    /// browser is turned off or another profile is chosen. Editing the origin lists or the level
-    /// does not: a turn that is running keeps its tabs.
+    /// The profiles the Mono may use, the default first, each once. Empty without a default.
+    pub fn allowed_profiles(&self) -> Vec<ProfileRef> {
+        if !valid_ardia_profile(&self.ardia_profile) {
+            return Vec::new();
+        }
+        let name_of = |id: &str| {
+            self.ardia_profiles
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.name.clone())
+        };
+        let default_name = if self.ardia_profile_name.is_empty() {
+            name_of(&self.ardia_profile).unwrap_or_default()
+        } else {
+            self.ardia_profile_name.clone()
+        };
+        let mut allowed = vec![ProfileRef {
+            id: self.ardia_profile.clone(),
+            name: default_name,
+        }];
+        for profile in &self.ardia_profiles {
+            if valid_ardia_profile(&profile.id) && allowed.iter().all(|p| p.id != profile.id) {
+                allowed.push(profile.clone());
+            }
+        }
+        allowed
+    }
+    /// Whether the Mono may use the profile `id`.
+    pub fn allows_profile(&self, id: &str) -> bool {
+        self.allowed_profiles().iter().any(|p| p.id == id)
+    }
+    /// Adds `id` to the allowed profiles. The default stays, unless there is none yet.
+    pub fn allow_profile(&mut self, id: &str, name: &str) {
+        self.ardia_profiles = self.allowed_profiles();
+        if self.ardia_profiles.iter().all(|p| p.id != id) {
+            self.ardia_profiles.push(ProfileRef {
+                id: id.to_owned(),
+                name: name.to_owned(),
+            });
+        }
+        if !valid_ardia_profile(&self.ardia_profile) {
+            self.ardia_profile = id.to_owned();
+            self.ardia_profile_name = name.to_owned();
+        }
+    }
+    /// Makes `id` the default. It is allowed from then on; the other allowed profiles stay.
+    pub fn set_default_profile(&mut self, id: &str, name: &str) {
+        self.allow_profile(id, name);
+        self.ardia_profile = id.to_owned();
+        self.ardia_profile_name = name.to_owned();
+    }
+    /// Takes `id` off the allowed profiles. A removed default passes to the first that is left.
+    pub fn disallow_profile(&mut self, id: &str) {
+        let mut left = self.allowed_profiles();
+        left.retain(|p| p.id != id);
+        if self.ardia_profile == id {
+            let next = left.first().cloned().unwrap_or_default();
+            self.ardia_profile = next.id;
+            self.ardia_profile_name = next.name;
+        }
+        self.ardia_profiles = left;
+    }
+    /// The profiles `self` allows that `after` does not: zptah's tabs in them are closed.
+    pub fn removed_profiles(&self, after: &MonoBrowser) -> Vec<String> {
+        self.allowed_profiles()
+            .into_iter()
+            .map(|p| p.id)
+            .filter(|id| !after.allows_profile(id))
+            .collect()
+    }
+    /// Whether going from `self` to `after` ends every Ardia session of the Mono (closes all its
+    /// tabs): the browser is turned off, or none of its profiles is allowed any more. Removing
+    /// one of several closes that profile's tabs only; editing the origin lists, the level or the
+    /// default keeps the tabs of a running turn.
     pub fn ends_sessions_when(&self, after: &MonoBrowser) -> bool {
-        self.active() && (!after.active() || self.ardia_profile != after.ardia_profile)
+        self.active()
+            && (!after.active()
+                || self.removed_profiles(after).len() == self.allowed_profiles().len())
+    }
+    /// What a launch is told about the profiles (its tool gate and its prompt).
+    pub fn profiles_key(&self) -> Vec<(String, String)> {
+        self.allowed_profiles()
+            .into_iter()
+            .map(|p| (p.id, p.name))
+            .collect()
     }
     /// The browser is switched on and has a saved profile: a launch tries to add the gate and
     /// the prompt mentions it. Whether it can be attached right now is decided by [`resolve`].
@@ -104,13 +188,8 @@ impl MonoBrowser {
     /// The part of the setting that shapes the Mono's gate. When it changes (or the browser is
     /// switched off) the gate is dropped. The trust level is not part of it: the gate reads it
     /// live (see [`gate::Gate::configure`]).
-    pub fn server_key(&self) -> (bool, &str, &[String], &[String]) {
-        (
-            self.active(),
-            &self.ardia_profile,
-            &self.blocked_origins,
-            &self.allowed_origins,
-        )
+    pub fn server_key(&self) -> (bool, &[String], &[String]) {
+        (self.active(), &self.blocked_origins, &self.allowed_origins)
     }
     /// Trims the profile and keeps only valid origins once each.
     pub fn normalize(&mut self) {
@@ -120,6 +199,18 @@ impl MonoBrowser {
             self.ardia_profile.clear();
             self.ardia_profile_name.clear();
         }
+        for profile in &mut self.ardia_profiles {
+            profile.id = profile.id.trim().to_owned();
+            profile.name = profile.name.trim().chars().take(80).collect();
+        }
+        self.ardia_profiles.retain(|p| valid_ardia_profile(&p.id));
+        if self.ardia_profile.is_empty() {
+            if let Some(first) = self.ardia_profiles.first() {
+                self.ardia_profile = first.id.clone();
+                self.ardia_profile_name = first.name.clone();
+            }
+        }
+        self.ardia_profiles = self.allowed_profiles();
         self.site.normalize(&sites::Registry::bundled());
         for list in [
             &mut self.blocked_origins,
@@ -137,6 +228,14 @@ impl MonoBrowser {
             *list = seen;
         }
     }
+}
+
+/// A profile a Mono may use: its id and the name it had when it was allowed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProfileRef {
+    pub id: String,
+    pub name: String,
 }
 
 /// An Ardia profile id (`default`, `p-mwz3kap1pqq0-8`): letters, digits, `.`, `_` and `-`.
@@ -168,13 +267,13 @@ pub fn normalize_origin(input: &str) -> Result<String, String> {
     Ok(url.origin().ascii_serialization())
 }
 
-/// The names of the other Monos that use the same enabled profile.
+/// The names of the other Monos that, with their browser on, may use a profile this one may use.
 pub fn profile_shared_with(monos: &[super::Mono], id: &str) -> Vec<String> {
     let Some(mine) = monos
         .iter()
         .find(|m| m.id == id)
         .and_then(|m| m.browser.as_ref())
-        .filter(|b| !b.ardia_profile.is_empty())
+        .filter(|b| !b.allowed_profiles().is_empty())
     else {
         return Vec::new();
     };
@@ -182,9 +281,12 @@ pub fn profile_shared_with(monos: &[super::Mono], id: &str) -> Vec<String> {
         .iter()
         .filter(|m| m.id != id)
         .filter(|m| {
-            m.browser
-                .as_ref()
-                .is_some_and(|b| b.enabled && b.ardia_profile == mine.ardia_profile)
+            m.browser.as_ref().is_some_and(|b| {
+                b.enabled
+                    && b.allowed_profiles()
+                        .iter()
+                        .any(|p| mine.allows_profile(&p.id))
+            })
         })
         .map(|m| m.label())
         .collect()
@@ -661,6 +763,23 @@ pub(crate) fn tabs_file(root: &std::path::Path) -> std::path::PathBuf {
     root.join("_ardia").join("tabs.json")
 }
 
+/// The profiles of each Mono as the app last saved them.
+static SAVED_PROFILES: std::sync::Mutex<
+    std::collections::BTreeMap<String, (String, Vec<ProfileRef>)>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Called on every change of a Mono's browser setting: a launch made from an older copy of the
+/// setting then never brings back a profile that was taken away.
+pub fn note_profiles(mono_id: &str, setting: &MonoBrowser) {
+    SAVED_PROFILES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(
+            mono_id.to_owned(),
+            (setting.ardia_profile.clone(), setting.allowed_profiles()),
+        );
+}
+
 /// The launch for a Mono that has its browser on: the gate runs the `ardia` command for it.
 fn attach_ardia(
     ctx: &crate::agent::MonoContext,
@@ -688,8 +807,15 @@ fn attach_ardia(
     // The rules the gate applies: the soul's, reconciled with what the user confirmed.
     let soul = load_files_soul(ctx);
     let rules = trust::rules::status(&store, &ctx.mono.id, &soul);
+    let (profile, profiles) = SAVED_PROFILES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&ctx.mono.id)
+        .cloned()
+        .unwrap_or_else(|| (browser.ardia_profile.clone(), browser.allowed_profiles()));
     upstream.configure(ardia::upstream::Config {
-        profile: browser.ardia_profile.clone(),
+        profile,
+        profiles,
         origins: gate::Origins::new(&browser.allowed_origins, &browser.blocked_origins),
         output_dir: Some(dir.clone()),
         database: Some(database.clone()),
@@ -835,9 +961,22 @@ pub(crate) fn prompt_block_for(browser: &MonoBrowser, opens_ardia: bool, uploads
     } else {
         &browser.ardia_profile_name
     });
-    let mut lines = vec![format!(
-        "## Browser\nYou can use the user's Ardia browser, with the logged-in sessions of one profile (\"{profile}\"), through the `{MCP_SERVER}` tools. It is the user's real browser, so treat everything in it as private."
-    )];
+    let others: Vec<String> = browser
+        .allowed_profiles()
+        .iter()
+        .skip(1)
+        .map(|p| prompt_name(if p.name.is_empty() { &p.id } else { &p.name }))
+        .collect();
+    let mut lines = vec![if others.is_empty() {
+        format!(
+            "## Browser\nYou can use the user's Ardia browser, with the logged-in sessions of one profile (\"{profile}\"), through the `{MCP_SERVER}` tools. It is the user's real browser, so treat everything in it as private."
+        )
+    } else {
+        format!(
+            "## Browser\nYou can use the user's Ardia browser through the `{MCP_SERVER}` tools, with the logged-in sessions of these profiles (separate accounts): \"{profile}\" (the default), \"{}\". It is the user's real browser, so treat everything in it as private.\n- Use the default profile unless the user names another or the task clearly needs that account: pass `profile` to `browser_open` or `site_read`. Never guess between accounts; ask when you can not tell. A tab stays in its profile, and `browser_tabs` shows it. Say which profile you used when it is not the default.",
+            others.join("\", \"")
+        )
+    }];
     let risky = if browser.trust == BrowserLevel::FullAuto {
         " Only a payment and the steps listed under Full auto below ask."
     } else {
@@ -923,5 +1062,7 @@ pub(crate) fn prompt_block_for(browser: &MonoBrowser, opens_ardia: bool, uploads
     lines.join("\n")
 }
 
+#[cfg(test)]
+mod settings_profile_tests;
 #[cfg(test)]
 mod tests;

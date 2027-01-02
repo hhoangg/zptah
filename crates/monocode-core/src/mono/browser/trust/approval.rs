@@ -287,6 +287,11 @@ impl ApprovalQueue {
         }
     }
 
+    /// Whether an ask of `session_id` would show a card that somebody can answer.
+    pub fn can_ask(&self, session_id: i64) -> bool {
+        self.can_answer(session_id) && self.has_listener()
+    }
+
     /// Whether the latest run of `session_id` can answer a card.
     fn can_answer(&self, session_id: i64) -> bool {
         !self.lock().mute.contains(&session_id)

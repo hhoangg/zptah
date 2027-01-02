@@ -44,6 +44,79 @@ tabs are never touched, except when you ask the Mono to work in the tab you have
 Act level the Mono can ask for that, you approve it with the address shown, and the tab is let go
 of afterwards, never closed.
 
+## A new Ardia profile
+
+A second account needs a second profile. **New Ardia profile…** is in three places:
+
+- **Settings > Browser > Ardia profiles**, the main one. It lists Ardia's profiles, the Monos that
+  use each and whether the Slack Dot contact does. While Ardia is closed or Control is off it shows
+  the profiles saved on this computer, and the button is disabled with the reason.
+- **Settings > Integrations > Slack**, beside the Dot contact's profile picker.
+- The Ardia profile card of a Mono's Browser tab.
+
+A Mono can also make one with the app action `ardia.createProfile {name}`, which returns
+`{id,name}`. All of them ask Ardia for an empty profile: only the name is sent, so it shares no
+cookies, history or extensions with any other profile. Sign in to it in Ardia.
+
+- Nothing selects the new profile: the Mono and the Dot contact keep the one they had. Only you
+  choose which profile a Mono uses.
+- The name is 1 to 200 characters, and a name that is taken (ignoring case) is refused.
+- Ardia must be running with Control on; zptah does not start it for this. The button is disabled
+  otherwise. An Ardia without `profiles.create` is reported as "Update Ardia".
+- When Ardia's reply is lost, zptah lists the profiles before it reports a failure, so trying again
+  does not make a second one.
+- `ardia.createProfile` is for Monos only, is refused in a habit run or a heartbeat, and is written
+  to the activity log.
+- If **Settings > Integrations > Slack > Ardia profile** is **Only profile** when zptah makes the
+  second profile, the first one is saved there first, so Dot keeps working. A profile you chose is
+  never changed. If the second profile was made in Ardia itself, the Slack page says that "Only
+  profile" no longer works and asks you to choose.
+
+## Several profiles for a Mono
+
+A Mono may use more than one profile, one account each. One of them is its **default**.
+
+- **Browser tab of the Mono**: tick the profiles it may use and choose **Make default**. At least
+  one stays ticked while the browser is on. A Mono saved before this keeps its profile as the only
+  one and the default. The Slack Dot contact keeps its own single profile.
+- **Tabs**: `browser_open` (also `browser_tabs` `new`, and `site_read`) takes an optional
+  `profile`, by name or id, among the allowed ones; without it, the default. An unknown or
+  ambiguous one is an error that lists the allowed ones. A tab stays in its profile for its life,
+  every later action on it uses that account, and `browser_tabs` shows it. A lost tab is never
+  replaced by one of another profile. A profile deleted in Ardia is an error, with no fallback.
+- **The same rules in every profile**: levels, trusted and blocked sites, the payment card,
+  the cross-site data check and your browser rules. "Allow in this conversation" is kept per
+  profile, and an emailed code is typed only in the profile that sent the form. Approval cards and
+  the audit log name the profile.
+- **Taking a profile away** closes the tabs zptah opened in it, and only those, and ends the
+  conversation grants.
+
+The Mono can manage this only within your list:
+
+| Action | What it does |
+|---|---|
+| `browser.profiles {}` | The allowed profiles and the default. |
+| `browser.setDefaultProfile {profile}` | Changes the default among the allowed ones. No card. |
+| `browser.requestProfile {profile}` | Asks for one that is not allowed: one card naming the Mono and the profile. Approving adds it; denying changes nothing. Only the computer can approve it; a phone can deny. |
+
+The last two are refused in a habit run or a heartbeat.
+
+### From a phone
+
+With the capability `monoBrowserProfiles`, the `setting` of `mono.browserSettings` carries
+`allowedProfileIds` beside `profileId` (the default), and `mono.browserUpdate` takes
+`allowedProfileIds` (1 to 32 ids the computer knows, the whole list from then on):
+
+```json
+{"method": "mono.browserUpdate", "params": {"monoId": "m", "allowedProfileIds": ["default", "p-2"], "profileId": "p-2", "ticket": "..."}}
+{"monoId": "m", "setting": {"enabled": true, "profileId": "p-2", "profileName": "Work", "allowedProfileIds": ["p-2", "default"], "trust": "act", "blockedOrigins": [], "allowedOrigins": []}, "profiles": [{"id": "default", "name": "Main"}]}
+```
+
+`profileId` must be in the list; left out, the present default stays when it is still there. A
+client that sends `profileId` alone makes that the default and keeps the others. Allowing a profile
+or changing the default needs the passkey ticket, as choosing a profile always has; removing one
+that is not the default does not.
+
 ## Levels
 
 Set per Mono in its Browser settings:
@@ -143,6 +216,10 @@ step with the same risk rules, checks every address it names against your origin
 the parameters in the check. A run that could change something asks once for the whole run, and the
 approval covers exactly that content: if the flow changes before the run, it is checked again. A
 flow with a password, an upload step or any file path is never run.
+
+Two kinds of flow are not run, because Ardia would run them in a new tab of its default profile, so
+possibly in another account than the tab's: a flow that only reads data, and a flow with a step that
+opens a page or a tab. The Mono does those steps with the browser tools instead.
 
 ## Structured site reads
 

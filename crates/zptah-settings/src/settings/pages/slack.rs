@@ -2,17 +2,24 @@
 //! the listener switch and state, Test connection with the bot identity, and the watched threads.
 //! Every read and the test run on the background executor.
 use crate::{
+    ardia_profiles::{NewProfileDialog, NewProfileEvent, new_profile_button, unavailable},
     cloud_dialog_ui::{field_box, labelled},
     input::{self, Input},
     runtime::{Database, locked},
     settings::{SettingsView, widgets::secondary_button},
     theme::*,
 };
-use gpui::{AnyElement, Context, Entity, SharedString, Subscription, Task, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Entity, SharedString, Subscription, Task, Window, div, prelude::*, px,
+};
 use monocode_core::{
-    mono::vault::Vault,
+    mono::{
+        browser::ardia::{ArdiaProfile, Readiness},
+        vault::Vault,
+    },
     slack::{
         self, APP_TOKEN_ENTRY, BOT_TOKEN_ENTRY, TokenStatus,
+        browser_send::pick_profile,
         watch::{BotIdentity, DotConfig, Shared, Watch},
     },
 };
@@ -45,13 +52,21 @@ pub(in crate::settings) struct SlackState {
     dot_filled: bool,
     dot_saved: Option<Result<String, String>>,
     dot_task: Option<Task<()>>,
+    /// The Ardia profile chosen in the form: a name or an id, empty for the only one. It is sent
+    /// only when it differs from the saved one, so saving never changes a profile left alone.
+    dot_profile: String,
+    dot_profile_saved: String,
+    /// The last `profiles.list` answer.
+    profiles: Option<Result<Vec<ArdiaProfile>, Readiness>>,
+    profiles_task: Option<Task<()>>,
+    new_profile: Option<(Entity<NewProfileDialog>, Subscription)>,
+    created: Option<String>,
 }
 
 pub(in crate::settings) struct DotInputs {
     user: Entity<Input>,
     channel: Entity<Input>,
     instructions: Entity<Input>,
-    profile: Entity<Input>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -88,7 +103,141 @@ impl SettingsView {
         self.ctx.store.as_ref().map(|handle| handle.0.clone())
     }
 
+    /// Reads Ardia's profiles for the Dot picker. It never launches Ardia.
+    pub(in crate::settings) fn refresh_dot_profiles(&mut self, cx: &mut Context<Self>) {
+        let Some(ops) = self.profile_ops.clone() else {
+            return;
+        };
+        let work = cx
+            .background_executor()
+            .spawn(async move { ops.ardia_profiles() });
+        self.slack.profiles_task = Some(cx.spawn(async move |this, cx| {
+            let profiles = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.slack.profiles = Some(profiles);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The Name field of the open "New Ardia profile" dialog (tests type into it).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn dot_new_profile_name(&self, cx: &gpui::App) -> Option<Entity<Input>> {
+        self.slack
+            .new_profile
+            .as_ref()
+            .map(|(dialog, _)| dialog.read(cx).name_field())
+    }
+
+    /// Opens the shared dialog. A new profile is never selected for Dot by itself.
+    fn open_dot_new_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ops) = self.profile_ops.clone() else {
+            return;
+        };
+        let dialog = cx.new(|cx| NewProfileDialog::new(ops, window, cx));
+        let events = cx.subscribe(&dialog, |this, _, event: &NewProfileEvent, cx| {
+            match event {
+                NewProfileEvent::Created(made) => {
+                    this.slack.created = Some(made.name.clone());
+                    this.slack.new_profile = None;
+                    // Reads the saved contact again: its profile may just have been pinned.
+                    this.refresh_slack(cx);
+                }
+                NewProfileEvent::Failed => this.refresh_dot_profiles(cx),
+                NewProfileEvent::Closed => this.slack.new_profile = None,
+            }
+            cx.notify();
+        });
+        self.slack.created = None;
+        self.slack.new_profile = Some((dialog, events));
+        cx.notify();
+    }
+
+    /// The picker and "New Ardia profile…". A saved value Ardia did not list stays as a choice.
+    fn dot_profile_row(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.slack.dot_profile.clone();
+        let listed = match &self.slack.profiles {
+            Some(Ok(list)) => list.as_slice(),
+            _ => &[],
+        };
+        let chosen = (!current.is_empty())
+            .then(|| pick_profile(&current, listed).ok())
+            .flatten();
+        let mut options: Vec<(String, SharedString, Option<AnyElement>)> =
+            vec![(String::new(), "Only profile".into(), None)];
+        for profile in listed {
+            // The row of the saved profile keeps the saved text, a name or an id.
+            let value = if chosen.as_ref() == Some(&profile.id) {
+                current.clone()
+            } else {
+                profile.id.clone()
+            };
+            let name = if profile.name.is_empty() {
+                &profile.id
+            } else {
+                &profile.name
+            };
+            options.push((value, name.clone().into(), None));
+        }
+        if !current.is_empty() && chosen.is_none() {
+            let label = if matches!(self.slack.profiles, Some(Ok(_))) {
+                format!("{current} (not listed)")
+            } else {
+                current.clone()
+            };
+            options.push((current.clone(), label.into(), None));
+        }
+        let ready = self.profile_ops.is_some() && matches!(self.slack.profiles, Some(Ok(_)));
+        let reason = self.slack.profiles.as_ref().and_then(unavailable);
+        let listed_count = listed.len();
+        let select = self.select(
+            "slack-dot-profile",
+            "Ardia profile",
+            &current,
+            options,
+            Some(208.),
+            cx,
+            |this, value, cx| {
+                this.slack.dot_profile = value;
+                this.slack.dot_saved = None;
+                cx.notify();
+            },
+        );
+        let button = new_profile_button("slack-dot-new-profile", ready).when(ready, |d| {
+            d.on_click(cx.listener(|this, _, window, cx| this.open_dot_new_profile(window, cx)))
+        });
+        let created = self.slack.created.as_ref().map(|name| {
+            Self::slack_text(
+                format!("{name} was created in Ardia. Open Ardia to sign in."),
+                true,
+            )
+        });
+        // A second profile made in Ardia itself leaves "Only profile" with nothing to mean.
+        let unclear = (current.is_empty() && listed_count > 1).then(|| {
+            div()
+                .debug_selector(|| "slack-dot-profile-unclear".into())
+                .child(Self::slack_text(
+                    "Ardia has several profiles, so \"Only profile\" does not work and Dot messages are sent by the bot. Choose the profile signed in to Slack and save.",
+                    true,
+                ))
+        });
+        labelled("Ardia profile")
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(select)
+                    .child(button),
+            )
+            .children(reason.map(|why| Self::slack_text(why, false)))
+            .children(unclear)
+            .children(created)
+            .into_any_element()
+    }
+
     pub(in crate::settings) fn refresh_slack(&mut self, cx: &mut Context<Self>) {
+        self.refresh_dot_profiles(cx);
         self.slack.generation += 1;
         let generation = self.slack.generation;
         let Some(store) = self.slack_store() else {
@@ -106,7 +255,7 @@ impl SettingsView {
         }));
     }
 
-    fn dot_inputs(&mut self, cx: &mut Context<Self>) -> [Entity<Input>; 4] {
+    fn dot_inputs(&mut self, cx: &mut Context<Self>) -> [Entity<Input>; 3] {
         if self.slack.dot_inputs.is_none() {
             let field = |label: &str, placeholder: &str, cx: &mut Context<Self>| {
                 let (label, placeholder) = (label.to_owned(), placeholder.to_owned());
@@ -123,8 +272,7 @@ impl SettingsView {
                 "Added to every task sent to Dot",
                 cx,
             );
-            let profile = field("Ardia profile", "Name or id; empty: the only profile", cx);
-            let subscriptions = [&user, &channel, &instructions, &profile]
+            let subscriptions = [&user, &channel, &instructions]
                 .into_iter()
                 .map(|input| {
                     cx.subscribe(input, |this, _, _: &input::Submitted, cx| this.save_dot(cx))
@@ -134,7 +282,6 @@ impl SettingsView {
                 user,
                 channel,
                 instructions,
-                profile,
                 _subscriptions: subscriptions,
             });
         }
@@ -143,7 +290,6 @@ impl SettingsView {
             inputs.user.clone(),
             inputs.channel.clone(),
             inputs.instructions.clone(),
-            inputs.profile.clone(),
         ]
     }
 
@@ -153,19 +299,31 @@ impl SettingsView {
             return;
         };
         let text = |input: &Entity<Input>| input.read(cx).content.to_string();
-        let fields = serde_json::json!({
+        let mut fields = serde_json::json!({
             "dotUserId": text(&inputs.user),
             "dotChannel": text(&inputs.channel),
             "instructions": text(&inputs.instructions),
-            "browserProfile": text(&inputs.profile),
         });
+        let profile = self.slack.dot_profile.clone();
+        if profile != self.slack.dot_profile_saved {
+            fields["browserProfile"] = profile.clone().into();
+        }
+        let ops = self.profile_ops.clone();
         let work = cx.background_executor().spawn(async move {
             let (_, shared) = open(&store)?;
-            slack::actions::configure(&shared, &fields)
+            match ops {
+                Some(ops) => slack::actions::configure_with(&shared, &fields, &|| {
+                    ops.ardia_profiles().map_err(|why| why.message())
+                }),
+                None => slack::actions::configure(&shared, &fields),
+            }
         });
         self.slack.dot_task = Some(cx.spawn(async move |this, cx| {
             let saved = work.await;
             let _ = this.update(cx, |this, cx| {
+                if saved.is_ok() {
+                    this.slack.dot_profile_saved = profile;
+                }
                 this.slack.dot_saved = Some(saved.map(|done| match done["profileNote"].as_str() {
                     Some(note) => format!("Saved. {note}"),
                     None => "Saved.".to_owned(),
@@ -177,14 +335,24 @@ impl SettingsView {
 
     /// The Dot contact: who Dot is, its channel and the instructions every task carries.
     fn dot_form(&mut self, dot: &DotConfig, cx: &mut Context<Self>) -> AnyElement {
-        let [user, channel, instructions, profile] = self.dot_inputs(cx);
+        let [user, channel, instructions] = self.dot_inputs(cx);
+        // A profile saved behind the form (pinned when a second one was made) shows, unless the
+        // user has picked another and not saved it.
+        if self.slack.dot_filled
+            && self.slack.dot_profile == self.slack.dot_profile_saved
+            && self.slack.dot_profile_saved != dot.browser_profile
+        {
+            self.slack.dot_profile = dot.browser_profile.clone();
+            self.slack.dot_profile_saved = dot.browser_profile.clone();
+        }
         if !self.slack.dot_filled {
             self.slack.dot_filled = true;
+            self.slack.dot_profile = dot.browser_profile.clone();
+            self.slack.dot_profile_saved = dot.browser_profile.clone();
             for (input, value) in [
                 (&user, &dot.user_id),
                 (&channel, &dot.channel),
                 (&instructions, &dot.instructions),
-                (&profile, &dot.browser_profile),
             ] {
                 let value = value.clone();
                 input.update(cx, |input, cx| input.set_text(value, cx));
@@ -203,9 +371,7 @@ impl SettingsView {
             .child(Self::slack_text("Dot contact: the owner's ChatGPT agent in Slack that Monos hand coding tasks to, one thread per task.", true))
             .child(labelled("Dot user id").child(field_box("settings-slack-dot-user", &user)))
             .child(labelled("Default channel").child(field_box("settings-slack-dot-channel", &channel)))
-            .child(
-                labelled("Ardia profile").child(field_box("settings-slack-dot-profile", &profile)),
-            )
+            .child(self.dot_profile_row(cx))
             .child(
                 labelled("Default instructions")
                     .child(field_box("settings-slack-dot-instructions", &instructions)),
@@ -222,6 +388,12 @@ impl SettingsView {
                             .on_click(cx.listener(|this, _, _, cx| this.save_dot(cx))),
                     )
                     .child(status),
+            )
+            .children(
+                self.slack
+                    .new_profile
+                    .as_ref()
+                    .map(|(dialog, _)| dialog.clone()),
             )
             .into_any_element()
     }

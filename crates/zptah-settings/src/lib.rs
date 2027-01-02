@@ -1,6 +1,8 @@
 // The lower layers live in their own crates (`zptah-base`, `zptah-widgets`, `zptah-conversation`);
 // these re-exports keep every `crate::<module>::...` path in the moved modules
 // valid. Some modules are used only in tests, so a re-export can be unused.
+#[allow(unused_imports)]
+pub(crate) use zptah_base::ardia_profiles;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use zptah_base::cloud_fixtures;
 #[allow(unused_imports)]

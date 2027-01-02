@@ -220,6 +220,11 @@ pub struct CardFacts {
     pub sensitive_site: bool,
     /// The step may lead to an address the gate could not read (`Evaluation::destination_unknown`).
     pub destination_unknown: bool,
+    /// The Ardia profile the step acts in, when the Mono may use more than one.
+    pub profile: Option<String>,
+    /// The answer widens what a Mono may reach (another account): a paired device may deny it,
+    /// never allow it.
+    pub access_grant: bool,
 }
 
 impl CardFacts {
@@ -243,6 +248,8 @@ impl CardFacts {
             touched_urls: Vec::new(),
             sensitive_site: false,
             destination_unknown: false,
+            profile: None,
+            access_grant: false,
         }
     }
 }
@@ -1069,6 +1076,13 @@ pub fn card(lang: Lang, facts: &CardFacts) -> CardText {
         lines.push(match lang {
             Lang::En => format!("Details from {mono}: {}", quoted(details, MAX_QUOTE)),
             Lang::Vi => format!("Chi tiết từ {mono}: {}", quoted(details, MAX_QUOTE)),
+        });
+    }
+    if let Some(profile) = &facts.profile {
+        let profile = clean(profile, MAX_LABEL);
+        lines.push(match lang {
+            Lang::En => format!("Ardia profile: {profile}"),
+            Lang::Vi => format!("Hồ sơ Ardia: {profile}"),
         });
     }
     let purpose = facts

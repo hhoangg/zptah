@@ -19,7 +19,7 @@ fn a_remote_browser_change_is_checked_saved_and_logged(cx: &mut TestAppContext) 
     let o = ops.clone();
     s.manager.update(cx, |m, _| m.browser_ui.use_fakes(o));
     // The profiles Ardia lists for the web device become known.
-    let profiles = super::browser_ui::BrowserOps::ardia_profiles(&*ops).unwrap();
+    let profiles = crate::ardia_profiles::ArdiaProfileOps::ardia_profiles(&*ops).unwrap();
     s.manager
         .update(cx, |m, _| m.remember_browser_profiles(profiles));
     let settings = s

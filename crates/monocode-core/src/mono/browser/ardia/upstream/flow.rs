@@ -148,6 +148,7 @@ impl ArdiaUpstream {
         timeout: Duration,
     ) -> Result<Value, Failure> {
         let cancel = self.conv(id, |c| c.cancel.clone());
+        self.before_command(id, cmd, values)?;
         self.controller.cli().browse_cancellable(
             &self.session(id),
             cmd,
@@ -598,6 +599,8 @@ impl ArdiaUpstream {
     }
 
     pub(super) fn flow_run(&self, id: i64, args: &Value) -> Result<String, String> {
+        // The flow runs in the profile its card names, whatever changes while it is asked.
+        let _pin = self.pin(id, self.acting_profile(id));
         let act = self.act_allowed(id, "flow_run")?;
         let mut req = Self::run_request(args)?;
         self.not_stopped(id)?;
@@ -669,6 +672,25 @@ impl ArdiaUpstream {
                     ));
                 }
                 return Err(refusal.text);
+            }
+            // Ardia runs a data flow in a tab of its own, and a flow's own `open` in a new one,
+            // both in the default profile. zptah can not step in between.
+            let elsewhere = cls.flow.kind != model::Kind::Actions || opens_a_page(&cls.flow);
+            // Tests of what a flow is asked about and of its reply run it against the fake.
+            #[cfg(test)]
+            let elsewhere = elsewhere && !self.unsafe_flows_run();
+            if elsewhere {
+                self.flow_row(
+                    id,
+                    "flow_run",
+                    Some(&cls),
+                    &cls.flow.start_url,
+                    &Self::run_summary(&req, &cls),
+                    AuditDecision::Blocked,
+                    "Ardia would run the flow in another tab, of the default profile",
+                    None,
+                );
+                return Err("This flow was not run: Ardia would run it in a new tab of your default profile instead of this tab's. Do its steps with the browser tools (browser_navigate, browser_read, browser_click, browser_fill).".into());
             }
             let approval = self.approve_flow(id, &act, &req, &cls)?;
             // The session's own tab, on the flow's start page (the normal, origin-checked path).
@@ -1716,4 +1738,32 @@ impl ArdiaUpstream {
             }
         }
     }
+}
+
+/// A step that loads a page by itself or opens a tab, in any of the places a step says what it
+/// does.
+fn opens_a_page(flow: &model::Flow) -> bool {
+    let opens = |word: Option<&str>| {
+        matches!(
+            word,
+            Some("open" | "goto" | "navigate" | "visit" | "tab" | "window")
+        )
+    };
+    let new_tab = |words: &Value| {
+        words
+            .as_array()
+            .is_some_and(|w| w.iter().any(|w| w == "--new-tab"))
+    };
+    let raw = flow.raw["steps"].as_array().into_iter().flatten().any(|s| {
+        let action = &s["action"];
+        opens(s["command"][0].as_str())
+            || opens(action["type"].as_str())
+            || opens(action["argv"][0].as_str())
+            || new_tab(&s["command"])
+            || new_tab(&action["argv"])
+    });
+    raw || flow
+        .steps
+        .iter()
+        .any(|s| matches!(s.kind, model::StepKind::Open(_)))
 }

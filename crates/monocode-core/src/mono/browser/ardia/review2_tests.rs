@@ -9,6 +9,7 @@ use super::act_tests::{
     act, act_with, blocked, login_page, plain_page, with_user_tab, write, Act, LOGIN_URL,
 };
 use super::fake_page::{focus_button, focus_input, El, FailKind, Page};
+use super::flow_tests::calls_with;
 use super::review_tests::{categories, delete_page, focus_in_form, gate_for, gate_tool, SESSIONS};
 use super::tests::json_of;
 use crate::mono::browser::gate::{Gate, Policy, Upstream};
@@ -348,7 +349,11 @@ fn a_link_with_a_target_is_loaded_in_the_session_tab_and_never_clicked() {
         "the link was not clicked"
     );
     assert!(a.sent().is_empty(), "no click command: {:?}", a.sent());
-    assert_eq!(a.r.runner.count("open -- https://www.iana.org/docs"), 1);
+    assert_eq!(
+        a.r.runner
+            .count(r#"Page.navigate {"url":"https://www.iana.org/docs"#),
+        1
+    );
     assert!(a.r.runner.lock().popups.is_empty());
     assert!(a.r.runner.lock().switches.is_empty());
     assert!(a.rows_of("browser_click")[0]
@@ -367,7 +372,11 @@ fn a_link_with_a_target_to_a_blocked_origin_is_not_opened_anywhere() {
     a.on(page_with_links());
     let (error, text) = a.call("browser_click", json!({"ref": "e50"}));
     assert!(error && text.contains("link leads to"), "{text}");
-    assert_eq!(a.r.runner.count("open -- https://www.iana.org"), 0);
+    assert_eq!(
+        a.r.runner
+            .count(r#"Page.navigate {"url":"https://www.iana.org"#),
+        0
+    );
     assert!(a.sent().is_empty());
 }
 
@@ -931,4 +940,26 @@ fn the_policy_level_reaches_the_upstream_through_the_trait() {
     a.up.policy_changed(&Policy::ardia(BrowserLevel::Act, vec![]));
     let (error, text) = a.call("browser_click", json!({"ref": "e9"}));
     assert!(!error, "{text}");
+}
+
+#[test]
+fn a_click_is_not_sent_when_the_session_left_the_tab_it_was_judged_on() {
+    let a = act();
+    a.on(delete_page());
+    a.answer(Some(UserAnswer::AllowConversation));
+    a.r.runner.lock().moves_on_snapshot = Some("tab-of-someone-else".into());
+    let (error, text) = a.call("browser_click", json!({"ref": "e12"}));
+    assert!(error, "{text}");
+    assert!(calls_with(&a, "--json click").is_empty(), "{text}");
+    assert!(!a.rows_of("wrong_tab").is_empty());
+}
+
+#[test]
+fn a_click_after_which_the_session_left_the_tab_says_it_may_have_run() {
+    let a = act();
+    a.on(delete_page());
+    a.answer(Some(UserAnswer::AllowConversation));
+    a.r.runner.lock().moves_on_click = Some("tab-of-someone-else".into());
+    let (error, text) = a.call("browser_click", json!({"ref": "e12"}));
+    assert!(error && text.contains("may or may not have run"), "{text}");
 }
