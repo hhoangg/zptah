@@ -20,14 +20,15 @@ const THREAD: &[&str] = &["thread", "threads", "luồng", "luong"];
 const ABOUT: &[&str] = &[
     "the", "a", "all", "any", "both", "every", "of", "these", "those", "this", "that", "my",
     "mine", "your", "our", "their", "his", "her", "its", "them", "it", "other", "others", "old",
-    "older", "oldest", "earlier", "previous", "finished", "done", "answered", "stale", "unused",
-    "idle", "watched", "slack", "dot", "dots", "mono", "monos", "quoted", "one", "ones", "two",
-    "three", "four", "five", "only", "up", "out", "away", "too", "also", "please", "pls", "now",
-    "for", "me", "are", "is", "which", "thanks", "hết", "het", "giúp", "giup", "hộ", "dùm", "em",
-    "anh", "chị", "mình", "minh", "tôi", "toi", "cho", "tất", "tat", "cả", "ca", "các", "cac",
-    "những", "nhung", "mấy", "may", "cái", "cai", "cũ", "cu", "của", "cua", "đó", "này", "nay",
-    "kia", "khác", "khac", "nó", "chúng", "chung", "đi", "di", "luôn", "luon", "nhé", "nhe", "nha",
-    "ạ", "với", "voi", "nữa", "nua", "hai", "ba", "bốn", "năm", "xong", "do", "and", "và", "va",
+    "older", "oldest", "earlier", "previous", "former", "removed", "con", "finished", "done",
+    "answered", "stale", "unused", "idle", "watched", "slack", "dot", "dots", "mono", "monos",
+    "quoted", "one", "ones", "two", "three", "four", "five", "only", "up", "out", "away", "too",
+    "also", "please", "pls", "now", "for", "me", "are", "is", "which", "thanks", "hết", "het",
+    "giúp", "giup", "hộ", "dùm", "em", "anh", "chị", "mình", "minh", "tôi", "toi", "cho", "tất",
+    "tat", "cả", "ca", "các", "cac", "những", "nhung", "mấy", "may", "cái", "cai", "cũ", "cu",
+    "của", "cua", "đó", "này", "nay", "kia", "khác", "khac", "nó", "chúng", "chung", "đi", "di",
+    "luôn", "luon", "nhé", "nhe", "nha", "ạ", "với", "voi", "nữa", "nua", "hai", "ba", "bốn",
+    "năm", "xong", "do", "and", "và", "va",
 ];
 /// "Remove them": what was spoken of just before.
 const THEM: &[&str] = &[
@@ -332,9 +333,39 @@ fn request_words(clause: &str) -> usize {
     .map_or(0, |m| m.as_str().split_whitespace().count())
 }
 
-/// The message asks to stop watching threads. Answers the words of `names` it uses (of Monos and
-/// Dots, see [`name_words`]): then only their threads are meant.
-pub(super) fn asks_to_unwatch(text: &str, names: &[String]) -> Option<Vec<String>> {
+/// Which threads a message asks to stop watching.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Request {
+    /// The words of names it uses (of Monos and Dots, see [`name_words`]): only theirs are meant.
+    pub named: Vec<String>,
+    /// "The old Dot's threads", "thread của Dot cũ": only those of an earlier Dot are meant.
+    pub earlier_dot: bool,
+}
+
+/// "Dot cũ", "the earlier Dot", also with a name: "Dot An cũ". In "the old threads of Dot" the
+/// threads are old, not the Dot. `dots`: the words of the names of the Dots of now.
+fn means_earlier_dot(words: &[String], dots: &[String]) -> bool {
+    let dot = |w: &String| matches!(w.as_str(), "dot" | "dots");
+    let name = |w: &String| dots.contains(w);
+    let old = |w: &String| {
+        matches!(
+            w.as_str(),
+            "old" | "older" | "earlier" | "previous" | "former" | "removed"
+        )
+    };
+    words.iter().enumerate().any(|(at, word)| {
+        if matches!(word.as_str(), "cũ" | "cu") {
+            words[..at].last().is_some_and(|w| dot(w) || name(w))
+        } else if old(word) {
+            words.get(at + 1).is_some_and(|w| dot(w) || name(w))
+        } else {
+            false
+        }
+    })
+}
+
+/// The message asks to stop watching threads. `monos`, `dots`: the words of the names it may use.
+pub(super) fn asks_to_unwatch(text: &str, monos: &[String], dots: &[String]) -> Option<Request> {
     let text = plain(text);
     if !plainly_asked(&text) {
         return None;
@@ -343,7 +374,7 @@ pub(super) fn asks_to_unwatch(text: &str, names: &[String]) -> Option<Vec<String
     if all.iter().flatten().any(|w| has(SHUTS, w)) {
         return None;
     }
-    let named = |w: &String| names.contains(w);
+    let named = |w: &String| monos.contains(w) || dots.contains(w);
     let about = |w: &String| {
         has(ABOUT, w)
             || has(THREAD, w)
@@ -385,8 +416,15 @@ pub(super) fn asks_to_unwatch(text: &str, names: &[String]) -> Option<Vec<String
                 (them && (spoken_of || unwatch)).then(|| vec![rest, before])
             };
             if let Some(meant) = meant {
-                let used = meant.into_iter().flatten().filter(|w| named(w)).cloned();
-                return Some(used.collect());
+                return Some(Request {
+                    earlier_dot: meant.iter().any(|words| means_earlier_dot(words, dots)),
+                    named: meant
+                        .into_iter()
+                        .flatten()
+                        .filter(|w| named(w))
+                        .cloned()
+                        .collect(),
+                });
             }
             before = clause;
         }

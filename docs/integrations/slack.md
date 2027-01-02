@@ -129,14 +129,17 @@ These are the results of testing against a real Dot in a real workspace:
   channel's name, age, state, whether it still waits, and whether a Dot or **a person** should
   answer. `slack.unwatch {channel, threadTs, evenIfWaiting?}` stops watching one; nothing is deleted
   in Slack.
-  - A Mono removes its own thread with one of your Dots without asking.
+  - A Mono removes its own thread with one of your Dots without asking, once the Dot has answered.
   - Any other thread (another Mono's or a session's, an earlier Dot's, one with a person) goes only
     when you ask for it in that Mono's chat, in the message of that turn ("stop watching the old
     threads", "xoá mấy thread cũ đi"), or answer "yes" when it names the thread and asks. A
     message that also forbids, leaves something out or puts it off makes the Mono ask. Habits, heartbeats, Slack
     messages, other Monos and reports never count.
-  - A thread that still waits for an answer is refused until the call says `evenIfWaiting: true`,
-    which a Mono is told to do only after asking you.
+  - A thread that still waits for an answer needs your word too, also the Mono's own, and the call
+    has to say `evenIfWaiting: true`. Without your word that flag changes nothing.
+  - "Bỏ theo dõi mấy thread của Dot cũ" or "remove the earlier Dot's threads" means only threads of
+    a Dot you removed or replaced. That Dot never answers, so nothing more is asked. Only a reply
+    that has arrived and not reached its Mono yet is mentioned first.
   - The answer lists what was removed, and the Mono's action log keeps it.
 - The listener is a Socket Mode WebSocket that runs while the app runs, so no public URL is needed.
   It reconnects with backoff, acknowledges every envelope and deduplicates messages by

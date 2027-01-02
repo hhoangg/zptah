@@ -316,7 +316,8 @@ fn send(ctx: &Context, owner: Owner, input: &Value) -> Result<Value, String> {
     Ok(json!({"channel": channel, "ts": ts, "threadTs": thread, "via": "bot"}))
 }
 
-fn register(
+/// Watches the thread of a message the bot wrote, which is never for a Dot.
+pub(super) fn register(
     ctx: &Context,
     owner: Owner,
     channel: &str,
@@ -335,7 +336,7 @@ fn register(
             slow_until: None,
             dot: None,
             asked: None,
-            person: false,
+            person: true,
         });
     })
 }

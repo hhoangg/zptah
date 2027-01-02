@@ -97,7 +97,7 @@ pub struct Watch {
     /// The last message sent to that Dot here, and whether it answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked: Option<Asked>,
-    /// The bot's last message in the Dot's thread was for someone else: a person may answer it.
+    /// The bot's last message in the thread was not for a Dot: a person may answer it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub person: bool,
 }
@@ -309,7 +309,7 @@ impl State {
         if watch.dot.is_none() {
             if let Some(old) = self.watch_in(Some(&watch.channel), &watch.thread_ts) {
                 watch.dot = old.dot.clone();
-                watch.person = old.dot.is_some();
+                watch.person |= old.dot.is_some();
                 watch.asked = old.asked.clone();
                 watch.slow_until = watch.slow_until.or(old.slow_until);
             }

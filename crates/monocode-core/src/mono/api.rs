@@ -132,13 +132,23 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "force",
             "confirm",
             "createMono",
+            "evenIfWaiting",
         ]
         .contains(&key.as_str())
             && !value.is_boolean()
         {
             return Err(format!("{key} must be true or false"));
         }
-        if ["limit", "offset", "maxChars", "number", "lines", "hours"].contains(&key.as_str())
+        if [
+            "limit",
+            "offset",
+            "maxChars",
+            "number",
+            "lines",
+            "hours",
+            "timeoutSec",
+        ]
+        .contains(&key.as_str())
             && value.as_u64().is_none()
         {
             return Err(format!("{key} must be a non-negative integer"));
@@ -170,6 +180,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "force",
             "confirm",
             "createMono",
+            "evenIfWaiting",
             "before",
             "limit",
             "offset",
@@ -177,6 +188,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "number",
             "lines",
             "hours",
+            "timeoutSec",
             "id",
             "sessionId",
             "session",
@@ -588,6 +600,49 @@ mod tests {
         assert!(validate("sessions.delete", &json!({"sessionId":1,"cloud":"delete"})).is_ok());
         assert!(validate("sessions.delete", &json!({"sessionId":1,"cloud":"bogus"})).is_err());
     }
+    /// The handlers' own tests call them directly, so every argument goes through here too.
+    #[test]
+    fn every_argument_of_the_slack_and_profile_actions_passes_with_its_type() {
+        let sample = |field: &str| match field {
+            "evenIfWaiting" => json!(true),
+            "timeoutSec" => json!(20),
+            "channel" => json!("C1"),
+            "user" | "mention" => json!("U1"),
+            "threadTs" | "sinceTs" => json!("1700000000.000100"),
+            "text" | "title" | "dot" | "profile" | "name" => json!("words"),
+            other => panic!("{other} needs a sample"),
+        };
+        let slack = crate::slack::actions::ACTIONS
+            .map(|action| (action, crate::slack::actions::fields(action).unwrap()));
+        let profiles = [
+            ("ardia.createProfile", "name"),
+            ("browser.profiles", ""),
+            ("browser.setDefaultProfile", "profile"),
+            ("browser.requestProfile", "profile"),
+        ];
+        for (action, fields) in slack.into_iter().chain(profiles) {
+            let mut all = json!({});
+            for field in fields.split_whitespace() {
+                let one = json!({ field: sample(field) });
+                assert_eq!(validate(action, &one), Ok(()), "{action} {field}");
+                all[field] = sample(field);
+                let wrong = if sample(field).is_string() {
+                    json!(true)
+                } else {
+                    json!("true")
+                };
+                let refused = validate(action, &json!({ field: wrong })).unwrap_err();
+                assert!(refused.contains(field), "{action}: {refused}");
+            }
+            assert_eq!(validate(action, &all), Ok(()), "{action}");
+            assert!(
+                validate(action, &json!({"other": "x"})).is_err(),
+                "{action}"
+            );
+        }
+        assert!(validate("slack.unwatch", &json!({"evenIfWaiting": false})).is_ok());
+    }
+
     #[test]
     fn remove_worktree_is_a_boolean_on_delete_only() {
         let delete = |input| validate("sessions.delete", &input);

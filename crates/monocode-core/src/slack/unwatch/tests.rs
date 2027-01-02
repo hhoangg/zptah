@@ -8,7 +8,7 @@ use crate::slack::test_server;
 use crate::slack::watch::{path_in, Pending, Shared};
 
 fn asks_to_unwatch(text: &str) -> bool {
-    asks_with(text, &["writer".to_owned(), "coder".to_owned()]).is_some()
+    asks_with(text, &["writer".to_owned(), "coder".to_owned()], &[]).is_some()
 }
 
 #[test]
@@ -356,18 +356,29 @@ fn the_list_says_whose_a_thread_is_and_who_should_answer() {
 }
 
 #[test]
-fn an_own_thread_of_a_dot_needs_no_words_but_a_waiting_one_says_so() {
-    let (_dir, ctx) = ctx(None);
+fn an_own_thread_of_a_dot_needs_no_words_until_it_waits_for_an_answer() {
+    let chat = 9_200_301;
+    let (_dir, ctx) = ctx(Some(chat));
     let gone = unwatch(&ctx, "C0DOT", "1.1", false).unwrap();
     assert_eq!(gone["removed"][0]["threadTs"], "1.1");
     assert_eq!(gone["removed"][0]["dot"], "Dot");
     assert!(!watched(&ctx, "1.1"));
+    for flag in [false, true] {
+        let why = unwatch(&ctx, "C0DOT", "2.1", flag).unwrap_err();
+        assert!(
+            why.contains("waits for an answer") && why.contains("ask once"),
+            "{why}"
+        );
+    }
+    {
+        // The Mono can not say it for the owner.
+        let _turn = begin(chat, Some("tidy up your work"));
+        unwatch(&ctx, "C0DOT", "2.1", true).unwrap_err();
+        assert!(watched(&ctx, "2.1"));
+    }
+    let _yes = begin(chat, Some("yes"));
     let why = unwatch(&ctx, "C0DOT", "2.1", false).unwrap_err();
-    assert!(
-        why.contains("waits for an answer") && why.contains("evenIfWaiting"),
-        "{why}"
-    );
-    assert!(watched(&ctx, "2.1"));
+    assert!(why.contains("evenIfWaiting:true"), "{why}");
     unwatch(&ctx, "C0DOT", "2.1", true).unwrap();
     assert!(!watched(&ctx, "2.1"));
     assert!(unwatch(&ctx, "C0DOT", "2.1", true)
@@ -412,8 +423,26 @@ fn a_silent_dot_may_still_answer() {
             });
         })
         .unwrap();
-    let why = unwatch(&ctx, "C0DOT", "1.1", false).unwrap_err();
-    assert!(why.contains("late answer"), "{why}");
+    let still_waits = |when: &str| {
+        let why = unwatch(&ctx, "C0DOT", "1.1", true).unwrap_err();
+        assert!(why.contains("late answer"), "{when}: {why}");
+    };
+    still_waits("silent");
+    // Neither is an answer in this thread.
+    ctx.shared.update(|s| s.dot_works("dot-now")).unwrap();
+    still_waits("it answered in another thread");
+    ctx.shared
+        .update(|s| {
+            let watch = s.watches.iter_mut().find(|w| w.thread_ts == "1.1").unwrap();
+            watch.asked.as_mut().unwrap().silent = true;
+            s.forget_old_silence(i64::MAX);
+        })
+        .unwrap();
+    still_waits("the silence is old");
+    ctx.shared
+        .update(|s| s.dot_answered("C0DOT", "1.1", 9))
+        .unwrap();
+    unwatch(&ctx, "C0DOT", "1.1", false).unwrap();
 }
 
 #[test]
@@ -424,6 +453,113 @@ fn a_named_mono_means_its_threads_only() {
     unwatch(&ctx, "C0DOT", "7.1", true).unwrap_err();
     unwatch(&ctx, "C0OLD", "3.1", true).unwrap_err();
     unwatch(&ctx, "C0DOT", "4.1", true).unwrap();
+}
+
+#[test]
+fn the_threads_of_an_earlier_dot_go_on_one_request_and_no_others() {
+    for (n, text) in [
+        "bỏ theo dõi giúp mình mấy thread của Dot cũ nhé",
+        "bo theo doi giup minh may thread cua Dot cu nhe",
+        "stop watching the threads of the old Dot",
+        "remove the earlier Dot's threads",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let chat = 9_200_401 + n as i64;
+        let (_dir, ctx) = ctx(Some(chat));
+        ctx.shared
+            .update(|s| {
+                // "Waiting": asked, and it never answered. "Watching": nothing is noted.
+                let set = |s: &mut State, thread: &str, asked: Option<Asked>| {
+                    let watch = s.watches.iter_mut().find(|w| w.thread_ts == thread);
+                    watch.unwrap().asked = asked;
+                };
+                let due = Asked {
+                    answer_by: Some(i64::MAX),
+                    ..Asked::default()
+                };
+                set(s, "3.1", Some(due));
+                set(s, "6.1", None);
+            })
+            .unwrap();
+        let _turn = begin(chat, Some(text));
+        for (channel, thread) in [("C0OLD", "3.1"), ("C0OLD", "6.1"), ("C0DOT", "7.1")] {
+            unwatch(&ctx, channel, thread, false).unwrap_or_else(|e| panic!("{text}: {e}"));
+        }
+        for (channel, thread) in [("C0DOT", "2.1"), ("C0DOT", "4.1"), ("C0TEAM", "5.1")] {
+            unwatch(&ctx, channel, thread, true).unwrap_err();
+            assert!(watched(&ctx, thread), "{text}: {thread}");
+        }
+    }
+}
+
+#[test]
+fn an_old_dot_is_told_from_old_threads() {
+    let (monos, dots) = (["writer".to_owned()], ["an".to_owned()]);
+    for (text, earlier) in [
+        ("remove the old threads of Dot", false),
+        ("bỏ theo dõi mấy thread cũ của Dot An", false),
+        ("bỏ theo dõi thread của Dot An", false),
+        ("bỏ theo dõi thread cũ của Writer", false),
+        ("bỏ theo dõi thread của Dot An cũ", true),
+        ("bỏ theo dõi thread của con Dot cũ", true),
+        ("remove the threads of the old An Dot", true),
+        ("remove the threads of the former Dot", true),
+        ("remove the removed Dot's threads", true),
+    ] {
+        let request = asks_with(text, &monos, &dots).unwrap_or_else(|| panic!("{text}"));
+        assert_eq!(request.earlier_dot, earlier, "{text}");
+    }
+}
+
+#[test]
+fn an_earlier_dot_with_the_name_of_one_of_now_is_not_that_one() {
+    let chat = 9_200_601;
+    let (_dir, ctx) = ctx(Some(chat));
+    ctx.shared
+        .update(|s| s.dots[0].name = "Dot An".into())
+        .unwrap();
+    let _turn = begin(chat, Some("bỏ theo dõi thread của Dot An cũ"));
+    let why = unwatch(&ctx, "C0DOT", "2.1", true).unwrap_err();
+    assert!(why.contains("is with Dot An, a Dot they have now"), "{why}");
+    let why = unwatch(&ctx, "C0TEAM", "5.1", true).unwrap_err();
+    assert!(why.contains("may be with a person"), "{why}");
+    unwatch(&ctx, "C0OLD", "3.1", false).unwrap();
+}
+
+#[test]
+fn a_message_to_a_person_is_no_thread_of_an_earlier_dot() {
+    let chat = 9_200_701;
+    let (_dir, ctx) = ctx(Some(chat));
+    let me = Owner::Mono("me".into());
+    super::super::actions::register(&ctx, me, "C0DOT", "8.1", "8.1", None).unwrap();
+    let _turn = begin(chat, Some("bỏ theo dõi mấy thread của Dot cũ"));
+    let why = unwatch(&ctx, "C0DOT", "8.1", true).unwrap_err();
+    assert!(why.contains("is with a person"), "{why}");
+}
+
+#[test]
+fn a_reply_of_an_earlier_dot_is_not_dropped_unsaid() {
+    let chat = 9_200_501;
+    let (_dir, ctx) = ctx(Some(chat));
+    ctx.shared
+        .update(|s| {
+            s.pending.push(Pending {
+                owner: Owner::Mono("me".into()),
+                message: Incoming {
+                    channel: "C0OLD".into(),
+                    ts: "3.5".into(),
+                    thread_ts: Some("3.1".into()),
+                    ..Incoming::default()
+                },
+            });
+        })
+        .unwrap();
+    let _turn = begin(chat, Some("bỏ theo dõi mấy thread của Dot cũ"));
+    let why = unwatch(&ctx, "C0OLD", "3.1", false).unwrap_err();
+    assert!(why.contains("handed"), "{why}");
+    unwatch(&ctx, "C0OLD", "3.1", true).unwrap();
 }
 
 #[test]
