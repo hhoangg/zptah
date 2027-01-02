@@ -24,6 +24,7 @@ pub mod setup;
 pub mod socket;
 #[cfg(test)]
 mod test_server;
+pub mod unwatch;
 pub mod watch;
 
 /// The vault entry holding the bot token (`xoxb-`).

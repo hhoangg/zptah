@@ -125,6 +125,19 @@ These are the results of testing against a real Dot in a real workspace:
   request can take 20 s); on `timedOut` the answer carries `sinceTs` and the agent calls again with it to keep waiting. A
   reply handed over by a wait is not delivered again as a turn. It is usually better to let the
   reply arrive as a turn. A long `slack.send` is retried with the same request ID, never a new one.
+- `slack.watches {}` lists the watched threads for a Mono: whose each is, its Dot or *earlier Dot*, the
+  channel's name, age, state, whether it still waits, and whether a Dot or **a person** should
+  answer. `slack.unwatch {channel, threadTs, evenIfWaiting?}` stops watching one; nothing is deleted
+  in Slack.
+  - A Mono removes its own thread with one of your Dots without asking.
+  - Any other thread (another Mono's or a session's, an earlier Dot's, one with a person) goes only
+    when you ask for it in that Mono's chat, in the message of that turn ("stop watching the old
+    threads", "xoá mấy thread cũ đi"), or answer "yes" when it names the thread and asks. A
+    message that also forbids, leaves something out or puts it off makes the Mono ask. Habits, heartbeats, Slack
+    messages, other Monos and reports never count.
+  - A thread that still waits for an answer is refused until the call says `evenIfWaiting: true`,
+    which a Mono is told to do only after asking you.
+  - The answer lists what was removed, and the Mono's action log keeps it.
 - The listener is a Socket Mode WebSocket that runs while the app runs, so no public URL is needed.
   It reconnects with backoff, acknowledges every envelope and deduplicates messages by
   `channel:ts`. Watches, the deduplication list and any message not delivered yet are kept in

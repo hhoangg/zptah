@@ -15,6 +15,7 @@ use monocode_core::{
         dots::Dot,
         setup::{self, Checks},
         socket::{self, Status},
+        unwatch,
         watch::{Owner, Shared, State, Watch},
     },
 };
@@ -44,6 +45,10 @@ pub(in crate::settings) struct SlackInfo {
 pub(in crate::settings) struct SlackState {
     pub info: Option<Result<SlackInfo, String>>,
     generation: u64,
+    /// Numbers the saves of a Dot's fields.
+    pub saves: u64,
+    /// Closed when the newest save of a Dot is done: the next one waits for it.
+    pub last_save: Option<async_channel::Receiver<()>>,
     task: Option<Task<()>>,
     /// The last check of each Dot, by id.
     checks: HashMap<String, Checks>,
@@ -91,7 +96,7 @@ fn info(state: &State) -> SlackInfo {
 }
 
 /// The saved state, with the Monos' names for its threads.
-fn read_info(store: &Database) -> Result<SlackInfo, String> {
+pub(super) fn read_info(store: &Database) -> Result<SlackInfo, String> {
     let mut found = open(store)?.read(info)?;
     found.monos = monocode_core::mono::saved_names(&*locked(store)?);
     Ok(found)
@@ -127,24 +132,6 @@ fn age(created_at: i64) -> String {
         created_at.max(0) as u64 * 1000,
         monocode_core::time::now_ms(),
     )
-}
-
-/// Where a watched thread is: its Dot, or the channel's name. Never an id.
-fn thread_place(info: &SlackInfo, channels: &HashMap<String, String>, watch: &Watch) -> String {
-    let of = |id: &String| info.dots.iter().find(|d| d.id == *id);
-    if let Some(dot) = watch.dot.as_ref().and_then(of) {
-        return dot.name.clone();
-    }
-    match channels.get(&watch.channel) {
-        Some(name) => format!("#{name}"),
-        // Its Dot was removed, or it is from before a thread kept its Dot.
-        None if watch.dot.is_some() || watch.asked.is_some() => "earlier Dot".into(),
-        None if info.dots.iter().any(|d| d.channel == watch.channel) => "earlier Dot".into(),
-        None if watch.dm_user.is_some() || watch.channel.starts_with('D') => {
-            "direct message".into()
-        }
-        None => "unknown channel".into(),
-    }
 }
 
 /// A text of the page. It wraps in a row of controls too, where it is never wider than the row.
@@ -222,6 +209,17 @@ impl SettingsView {
                 }
             });
         }));
+    }
+
+    /// Shows what a save read after it. A read that began before the save is dropped.
+    pub(super) fn show_slack_info(
+        &mut self,
+        info: Result<SlackInfo, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.slack.generation += 1;
+        self.slack.info = Some(info);
+        cx.notify();
     }
 
     /// Checks every Dot for its status line. Only when the page opens and after a change, never on
@@ -314,17 +312,19 @@ impl SettingsView {
         let Some(store) = self.slack_store() else {
             return;
         };
-        let work = cx
-            .background_executor()
-            .spawn(async move { open(&store)?.update(change) });
+        let work = cx.background_executor().spawn(async move {
+            let saved = open(&store).and_then(|shared| shared.update_or_undo(change));
+            (saved, read_info(&store))
+        });
         cx.spawn(async move |this, cx| {
-            let saved = work.await;
+            let (saved, info) = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.slack.error = saved.err();
-                this.refresh_slack_info(cx);
+                this.show_slack_info(info, cx);
             });
         })
         .detach();
+        cx.notify();
     }
 
     fn add_dot(&mut self, cx: &mut Context<Self>) {
@@ -503,22 +503,11 @@ impl SettingsView {
         }
         let now = (monocode_core::time::now_ms() / 1000) as i64;
         for (ix, watch) in info.watches.iter().rev().take(SHOWN_WATCHES).enumerate() {
-            let asked = watch.asked.as_ref();
-            let state = if asked.is_some_and(|a| a.silent) {
-                "no answer"
-            } else if watch.slow(now) {
-                "posted by the bot: Dot may never answer"
-            } else if watch.answered() {
-                "answered"
-            } else if asked.is_some() {
-                "waiting"
-            } else {
-                "watching"
-            };
+            let state = unwatch::standing(watch, now);
             let text = format!(
                 "{} · {} · {} · {state}",
                 thread_owner(info, &watch.owner),
-                thread_place(info, &self.slack.channels, watch),
+                unwatch::place(&info.dots, &self.slack.channels, watch),
                 age(watch.created_at),
             );
             let (channel, thread) = (watch.channel.clone(), watch.thread_ts.clone());
@@ -710,8 +699,9 @@ mod tests {
                 slow_until: None,
                 dot: dot.map(str::to_owned),
                 asked: None,
+                person: false,
             };
-            thread_place(&found, &names, &watch)
+            unwatch::place(&found.dots, &names, &watch)
         };
         assert_eq!(place("C0000DOT", Some("dot-1")), "Coder");
         assert_eq!(place("C0000NAMED", None), "#general");

@@ -203,26 +203,34 @@ pub fn check(
     dot: Option<&Dot>,
     list_profiles: &dyn Fn() -> Result<Vec<ArdiaProfile>, String>,
 ) -> Checks {
+    let mut out = vec![(Step::Browser, check_browser(dot, list_profiles))];
+    out.extend(check_slack(ctx, dot));
+    out
+}
+
+/// The step that asks Ardia.
+pub fn check_browser(
+    dot: Option<&Dot>,
+    list_profiles: &dyn Fn() -> Result<Vec<ArdiaProfile>, String>,
+) -> Found {
     let fail = |error: String| Found::Wrong(super::redact(&error));
-    let empty = Dot::default();
-    let dot = dot.unwrap_or(&empty);
-    let browser = match list_profiles() {
+    let wanted = dot.map_or("", |dot| dot.browser_profile.as_str());
+    match list_profiles() {
         Err(error) => fail(error),
-        Ok(list) => match browser_send::pick_profile(&dot.browser_profile, &list) {
+        Ok(list) => match browser_send::pick_profile(wanted, &list) {
             // No tab is opened here, so the sign-in itself is not known.
             Ok(_) => Found::Unproven(
                 "The profile exists. Check sign-in to be sure Slack is open in it.".into(),
             ),
             Err(error) => fail(error),
         },
-    };
-    let mut out = vec![(Step::Browser, browser)];
-    out.extend(check_slack(ctx, dot));
-    out
+    }
 }
 
 /// The steps that only ask Slack.
-fn check_slack(ctx: &Context, dot: &Dot) -> Checks {
+pub fn check_slack(ctx: &Context, dot: Option<&Dot>) -> Checks {
+    let empty = Dot::default();
+    let dot = dot.unwrap_or(&empty);
     let tokens = super::token_status(&ctx.vault);
     let app = if !tokens.app {
         Found::Wrong("There is no Slack app yet.".into())

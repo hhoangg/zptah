@@ -12,6 +12,8 @@ fn ctx() -> (tempfile::TempDir, Context) {
         label: "Test Mono".into(),
         tabs_file: None,
         dot: None,
+        monos: Default::default(),
+        conversation: None,
     };
     (dir, ctx)
 }
@@ -232,6 +234,7 @@ fn an_agent_sees_a_silent_dot() {
                 slow_until: None,
                 dot: Some(id),
                 asked: None,
+                person: false,
             });
             s.asked("C1", "1.0", "1.0", 0, false);
             s.went_silent("C1", "1.0", 0);

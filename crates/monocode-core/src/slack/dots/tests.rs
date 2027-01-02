@@ -22,6 +22,7 @@ fn watch(dot: Option<&str>, channel: &str, thread: &str) -> Watch {
         slow_until: None,
         dot: dot.map(str::to_owned),
         asked: None,
+        person: false,
     }
 }
 

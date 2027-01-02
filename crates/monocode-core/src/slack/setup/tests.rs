@@ -29,6 +29,8 @@ fn ctx(answers: Vec<(&'static str, Value)>) -> (tempfile::TempDir, Context) {
         label: String::new(),
         tabs_file: None,
         dot: None,
+        monos: Default::default(),
+        conversation: None,
     };
     (dir, ctx)
 }
@@ -84,7 +86,10 @@ fn two_bots_that_fit_are_not_chosen_for_the_owner() {
 
 fn slack_checks(answers: Vec<(&'static str, Value)>, dot: &Dot) -> Vec<Found> {
     let (_dir, ctx) = ctx(answers);
-    check_slack(&ctx, dot).into_iter().map(|(_, f)| f).collect()
+    check_slack(&ctx, Some(dot))
+        .into_iter()
+        .map(|(_, f)| f)
+        .collect()
 }
 
 fn me() -> (&'static str, Value) {
@@ -129,7 +134,7 @@ fn a_finished_setup_is_done_and_learns_who_the_dot_is() {
         ("conversations.members", members),
     ];
     let (_dir, ctx) = ctx(answers);
-    let checks = check_slack(&ctx, &dot());
+    let checks = check_slack(&ctx, Some(&dot()));
     assert!(checks[1..].iter().all(|(_, f)| f.done()), "{checks:?}");
     let learned = ctx.shared.snapshot().dots[0].clone();
     assert_eq!(
@@ -138,7 +143,7 @@ fn a_finished_setup_is_done_and_learns_who_the_dot_is() {
     );
     // Nobody is known as the owner: replies could not be told apart.
     ctx.shared.update(|s| s.owner_user_id.clear()).unwrap();
-    let checks = check_slack(&ctx, &dot());
+    let checks = check_slack(&ctx, Some(&dot()));
     assert!(checks[2].1.text().contains("Choose yourself"), "{checks:?}");
 }
 

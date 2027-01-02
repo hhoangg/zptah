@@ -10,6 +10,8 @@
 //! - `slack.list_channels {}` lists the channels the bot can see.
 //! - `slack.wait_reply {channel, threadTs, timeoutSec?, sinceTs?}` waits (at most 35 s) for a
 //!   reply from someone other than the bot.
+//! - `slack.watches {}` and `slack.unwatch {channel, threadTs, evenIfWaiting?}` are for Monos: the
+//!   watched threads, and one of them no longer watched ([`super::unwatch`]).
 //!
 //! The owner's identity (the browser send) is used only for a Dot, only in that Dot's channel. Callers run [`call`] through [`spawn`], on a thread of its own, because a
 //! send or a wait blocks for seconds to minutes.
@@ -23,12 +25,14 @@ use crate::mono::vault::Vault;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
-pub const ACTIONS: [&str; 5] = [
+pub const ACTIONS: [&str; 7] = [
     "slack.send",
     "slack.config",
     "slack.read_thread",
     "slack.list_channels",
     "slack.wait_reply",
+    "slack.watches",
+    "slack.unwatch",
 ];
 /// One Slack request gives up after this long (see `api.rs`).
 const SLACK_REQUEST_SECS: u64 = 20;
@@ -48,7 +52,7 @@ pub fn is_action(action: &str) -> bool {
 pub fn is_read(action: &str) -> bool {
     matches!(
         action,
-        "slack.read_thread" | "slack.list_channels" | "slack.config"
+        "slack.read_thread" | "slack.list_channels" | "slack.config" | "slack.watches"
     )
 }
 
@@ -61,6 +65,8 @@ pub fn fields(action: &str) -> Option<&'static str> {
         // Read-only for agents: Settings writes it through `super::config`.
         "slack.config" => "",
         "slack.wait_reply" => "channel threadTs timeoutSec sinceTs",
+        "slack.watches" => "",
+        "slack.unwatch" => "channel threadTs evenIfWaiting",
         _ => return None,
     })
 }
@@ -79,6 +85,11 @@ pub struct Context {
     pub tabs_file: Option<std::path::PathBuf>,
     /// The calling Mono's own choice of Dot (`Mono::dot`); `None` for the default.
     pub dot: Option<String>,
+    /// The names of the Monos, by id.
+    pub monos: std::collections::HashMap<String, String>,
+    /// The chat whose owner may ask for what only they may ([`super::unwatch`]); `None` when no
+    /// chat of a Mono calls, as in a habit run or heartbeat.
+    pub conversation: Option<i64>,
 }
 
 impl Context {
@@ -89,6 +100,8 @@ impl Context {
             shared: Shared::for_store(store)?,
             base: None,
             dot: None,
+            monos: crate::mono::saved_names(store),
+            conversation: None,
             label: String::new(),
             tabs_file: store
                 .data_dir()
@@ -193,6 +206,17 @@ pub fn call(ctx: &Context, owner: Owner, action: &str, input: &Value) -> Result<
             Ok(json!({"channels": ctx.client()?.list_channels(MAX_CHANNELS)?}))
         }
         "slack.wait_reply" => wait_reply(ctx, owner, input),
+        "slack.watches" => super::unwatch::list(ctx, &owner),
+        "slack.unwatch" => {
+            let channel = required(id(input, "channel")?, "channel")?;
+            let thread = required(ts(input, "threadTs")?, "threadTs")?;
+            let even_if_waiting = match input.get("evenIfWaiting") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(yes)) => *yes,
+                Some(_) => return Err("evenIfWaiting must be true or false".into()),
+            };
+            super::unwatch::remove(ctx, &owner, channel, thread, even_if_waiting)
+        }
         "slack.config" => Ok(super::config::read(
             &ctx.shared.snapshot(),
             ctx.dot.as_deref(),
@@ -311,6 +335,7 @@ fn register(
             slow_until: None,
             dot: None,
             asked: None,
+            person: false,
         });
     })
 }
@@ -348,6 +373,7 @@ fn send_to_dot(
             slow_until: slow.then_some(now + SLOW_WAIT_SECS),
             dot: Some(dot.id.clone()),
             asked: None,
+            person: false,
         });
         s.asked(&channel, &thread, ts, now, slow);
         s.note_route(&dot.id, &delivery);
@@ -558,6 +584,8 @@ mod tests {
             label: "Test Mono".into(),
             tabs_file: None,
             dot: None,
+            monos: Default::default(),
+            conversation: None,
         };
         (dir, ctx)
     }

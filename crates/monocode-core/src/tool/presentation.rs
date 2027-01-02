@@ -428,6 +428,8 @@ pub fn app_activity(action: &str, running: bool) -> (&'static str, &'static str)
         "slack.read_thread" | "slack.wait_reply" => ("Reading", "Read", "a Slack thread"),
         "slack.list_channels" => ("Checking", "Checked", "Slack channels"),
         "slack.config" => ("Reading", "Read", "Slack settings"),
+        "slack.watches" => ("Checking", "Checked", "watched Slack threads"),
+        "slack.unwatch" => ("Removing", "Removed", "a watched Slack thread"),
         "terminals.open" => ("Opening", "Opened", "a terminal"),
         "terminals.send" => ("Typing in", "Typed in", "a terminal"),
         "terminals.read" | "terminals.list" => ("Reading", "Read", "terminals"),

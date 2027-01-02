@@ -22,6 +22,7 @@ pub mod heartbeat;
 pub mod memory;
 pub mod move_api;
 pub mod needs_input;
+pub mod owner_words;
 pub mod peer_commands;
 pub mod peer_queue;
 pub mod peers;

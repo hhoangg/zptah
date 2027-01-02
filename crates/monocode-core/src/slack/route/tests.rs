@@ -140,6 +140,8 @@ fn ctx(base: String) -> (tempfile::TempDir, Context) {
         label: "Infra".into(),
         tabs_file: None,
         dot: None,
+        monos: Default::default(),
+        conversation: None,
     };
     (dir, ctx)
 }

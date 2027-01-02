@@ -455,6 +455,7 @@ impl State {
     pub fn asked(&mut self, channel: &str, thread: &str, ts: &str, now: i64, slow: bool) {
         let wait = if slow { SLOW_WAIT_SECS } else { ANSWER_SECS };
         if let Some(watch) = self.watch_mut(channel, thread) {
+            watch.person = false;
             // About this message, not an earlier one of the thread.
             watch.slow_until = slow.then_some(now + wait);
             watch.asked = Some(Asked {

@@ -466,43 +466,14 @@ fn fold(text: &str) -> String {
 /// The message without what it quotes: a diff comment carries a line of the code, and a pasted
 /// block is not the user's request. A short quoted name stays ("close the tab \"Inbox\"").
 fn own_words(text: &str) -> String {
-    static CODE: OnceLock<Regex> = OnceLock::new();
-    static QUOTE: OnceLock<Regex> = OnceLock::new();
-    let mut fenced = false;
-    let text = text
-        .lines()
-        .filter(|line| {
-            let line = line.trim_start();
-            if line.starts_with("```") || line.starts_with("~~~") {
-                fenced = !fenced;
-                return false;
-            }
-            !fenced && !line.starts_with('>')
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let text = regex(&CODE, r"`[^`]*`?").replace_all(&text, " , ");
-    // A quote that never ends takes the rest with it.
-    let quote = regex(
-        &QUOTE,
-        r#""([^"]*)("|$)|“([^”]*)(”|$)|«([^»]*)(»|$)|(?:^|\s)'([^']*)'(?:[\s.,!?;]|$)|‘([^’]*)(’|$)"#,
-    );
-    let text = quote.replace_all(&text, |found: &regex::Captures| {
-        let inner = [1, 3, 5, 7, 8]
-            .iter()
-            .find_map(|i| found.get(*i))
-            .map_or("", |m| m.as_str());
+    crate::mono::owner_words::unquoted(text, |inner| {
         let words = words_of(&plain(inner));
         let request = words
             .iter()
             .any(|w| is_tab(w) || CLOSE.contains(&w.as_str()));
-        if request || inner.chars().count() > SHORT_QUOTE || inner.contains('\n') {
-            " , ".to_owned()
-        } else {
-            format!(" {inner} ")
-        }
-    });
-    text.into_owned()
+        (!request && inner.chars().count() <= SHORT_QUOTE && !inner.contains('\n'))
+            .then(|| inner.to_owned())
+    })
 }
 
 /// Lower case, one form for each accent, and "don't" as "do not".

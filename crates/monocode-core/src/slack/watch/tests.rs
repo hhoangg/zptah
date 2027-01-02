@@ -26,6 +26,7 @@ fn watch(channel: &str, thread: &str, owner: Owner, dm_user: Option<&str>) -> Wa
         slow_until: None,
         dot: Some("d1".into()),
         asked: None,
+        person: false,
     }
 }
 

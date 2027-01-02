@@ -64,6 +64,8 @@ pub(super) struct Fake {
     /// What creating a profile answers, and every name it was asked for.
     pub(super) create: StdMutex<Result<(), String>>,
     pub(super) creates: StdMutex<Vec<String>>,
+    /// How often the profiles were asked for.
+    pub(super) listings: StdMutex<usize>,
     /// How often Ardia was opened for the user.
     pub(super) opened: StdMutex<usize>,
     pub(super) started: StdMutex<u32>,
@@ -86,6 +88,7 @@ impl Default for Fake {
             quit: StdMutex::new(Ok(())),
             create: StdMutex::new(Ok(())),
             creates: StdMutex::new(Vec::new()),
+            listings: StdMutex::new(0),
             opened: StdMutex::new(0),
             started: StdMutex::new(0),
             quit_calls: StdMutex::new(0),
@@ -108,6 +111,7 @@ impl Fake {
 }
 impl ArdiaProfileOps for Fake {
     fn ardia_profiles(&self) -> Result<Vec<ArdiaProfile>, Readiness> {
+        *self.listings.lock().unwrap() += 1;
         self.profiles.lock().unwrap().clone()
     }
     fn ardia_create_profile(&self, name: &str) -> Result<ArdiaProfile, String> {
@@ -2152,6 +2156,70 @@ fn long_instructions_show_from_their_start_in_a_field_that_grows(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn a_mono_stops_watching_a_thread_and_it_is_logged(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let shared = watch::Shared::for_store(&locked(&s.store).unwrap()).unwrap();
+    let mono = s.id.clone();
+    shared
+        .update(|state| {
+            state.dots = vec![Dot {
+                channel: "C1".into(),
+                ..Dot::named("Dot")
+            }];
+            let dot = state.dots[0].id.clone();
+            for (thread, owner) in [("1.0", mono.as_str()), ("2.0", "another")] {
+                state.watch(watch::Watch {
+                    channel: "C1".into(),
+                    thread_ts: thread.into(),
+                    owner: watch::Owner::Mono(owner.into()),
+                    dm_user: None,
+                    created_at: 1,
+                    slow_until: None,
+                    dot: Some(dot.clone()),
+                    asked: None,
+                    person: false,
+                });
+            }
+        })
+        .unwrap();
+    let mut call = |request: &str, thread: &str| {
+        crate::monos::tests::call_now(
+            &s,
+            request,
+            "slack.unwatch",
+            serde_json::json!({"channel": "C1", "threadTs": thread}),
+            cx,
+        )
+    };
+    let gone = call("unwatch-1", "1.0").unwrap();
+    assert_eq!(gone["removed"][0]["threadTs"], "1.0");
+    let why = call("unwatch-2", "2.0").unwrap_err();
+    assert!(why.contains("only when the user asks"), "{why}");
+    let left = shared.snapshot().watches;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].thread_ts, "2.0");
+    let logged = || {
+        let filter = monocode_core::mono::action_log::Filter {
+            limit: 50,
+            ..Default::default()
+        };
+        let rows = locked(&s.store).unwrap().mono_actions(&s.id, &filter);
+        rows.unwrap()
+            .into_iter()
+            .filter(|e| e.action == "slack.unwatch")
+            .count()
+    };
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if logged() == 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(logged(), 2, "the refusal too");
+}
+
+#[gpui::test]
 fn watched_threads_are_removed_from_the_list(cx: &mut TestAppContext) {
     let mut page = open_used(cx, Section::Integrations, "Work", false);
     let shared = watch::Shared::for_store(&locked(&page.s.store).unwrap()).unwrap();
@@ -2172,6 +2240,7 @@ fn watched_threads_are_removed_from_the_list(cx: &mut TestAppContext) {
                     slow_until: None,
                     dot,
                     asked: None,
+                    person: false,
                 });
             }
         })
