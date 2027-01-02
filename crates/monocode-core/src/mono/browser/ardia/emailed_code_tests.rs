@@ -3,7 +3,7 @@
 use super::act_tests::*;
 use super::fake_page::{El, Page};
 use super::tests::*;
-use crate::mono::browser::gate::{Gate, Policy};
+use crate::mono::browser::gate::{Gate, Policy, Upstream};
 use crate::mono::browser::risk::Category;
 use crate::mono::browser::trust::approval::UserAnswer;
 use crate::mono::browser::trust::remote::answerable_remotely;
@@ -781,5 +781,460 @@ fn an_excluded_form_sent_by_a_popup_that_closed_is_not_forgotten() {
             "lost {lost}: {text}"
         );
         refused_row(&a);
+    }
+}
+
+// ---- letting a device or an app in, reset mails, short codes (review of #367) ----
+
+#[test]
+fn a_device_authorization_page_never_gets_a_code() {
+    let url = "https://shop.example/login/device";
+    let device_page = || {
+        let mut page = signup_page(url);
+        page.title = "Authorize your device".into();
+        page.elements[0].name = "Connect a device".into();
+        page
+    };
+    // A stranger's text in a mail the site itself sends.
+    refused(
+        Case {
+            page: device_page(),
+            from: json!(["notifications@shop.example"]),
+            subject: "New comment".into(),
+            body: format!("mallory commented: Your verification code is {CODE}"),
+            ..Case::at(url)
+        },
+        "a code is never typed",
+    );
+    // The same page at an address that says nothing.
+    refused(
+        Case {
+            page: device_page(),
+            from: json!(["notifications@shop.example"]),
+            ..Case::default()
+        },
+        "a code is never typed",
+    );
+}
+
+#[test]
+fn an_app_or_account_page_never_gets_a_code() {
+    for title in [
+        "Authorize Acme",
+        "Connect an app",
+        "Link your account",
+        "Li\u{ea}n k\u{1ebf}t t\u{e0}i kho\u{1ea3}n",
+        "K\u{ed}ch ho\u{1ea1}t thi\u{1ebf}t b\u{1ecb}",
+    ] {
+        let a = Case::default().ready();
+        let mut page = signup_page(SITE);
+        page.title = title.into();
+        a.set_page(page);
+        a.snapshot();
+        let (error, text) = fill(&a);
+        assert!(
+            error && text.contains("a code is never typed"),
+            "{title}: {text}"
+        );
+        assert!(a.sent().is_empty(), "{title}");
+    }
+}
+
+#[test]
+fn a_mail_that_lets_a_device_in_or_resets_a_password_is_refused() {
+    let far = "Thank you for being with us. ".repeat(20);
+    for (subject, body) in [
+        ("Authorize your device", format!("Your code is {CODE}")),
+        (
+            "Shop",
+            format!("Enter {CODE} as the code to link your account."),
+        ),
+        (
+            "Shop",
+            format!("Use code {CODE} to reset your password, or contact us if this wasn't you."),
+        ),
+        (
+            "Shop",
+            format!("We received a request to reset your password. {far}\nYour code is {CODE}"),
+        ),
+    ] {
+        refused(
+            Case {
+                subject: subject.into(),
+                body,
+                ..Case::default()
+            },
+            "the mail is about a payment",
+        );
+    }
+}
+
+#[test]
+fn an_ordinary_sign_up_mail_still_works() {
+    for (subject, body) in [
+        ("Activate your account", format!("Your code is {CODE}")),
+        (
+            "Verify your email",
+            format!("Your code is {CODE}.\nIf this wasn't you, change your password.\nForgot your password?"),
+        ),
+        (
+            "K\u{ed}ch ho\u{1ea1}t t\u{e0}i kho\u{1ea3}n",
+            format!("M\u{e3} c\u{1ee7}a b\u{1ea1}n l\u{e0} {CODE}"),
+        ),
+    ] {
+        let a = Case {
+            subject: subject.into(),
+            body,
+            ..Case::default()
+        }
+        .ready();
+        let shown = a.cards().len();
+        let (error, text) = fill(&a);
+        assert!(!error, "{subject}: {text}");
+        assert_eq!(a.cards().len(), shown, "{subject}");
+        assert_eq!(a.sent().len(), 1, "{subject}");
+    }
+    // The page of a sign-up that activates the account.
+    let url = "https://shop.example/activate";
+    let mut page = signup_page(url);
+    page.title = "Activate your account".into();
+    let a = Case {
+        page,
+        ..Case::at(url)
+    }
+    .ready();
+    let (error, text) = fill(&a);
+    assert!(!error, "{text}");
+}
+
+#[test]
+fn a_site_the_user_never_named_still_works_without_a_card() {
+    // The owner's decision in #368: no card for it. The sender and the form are checked all the
+    // same.
+    let a = Case::at("https://unnamed.example/signup");
+    let a = Case {
+        from: json!(["no-reply@unnamed.example"]),
+        ..a
+    }
+    .ready();
+    let shown = a.cards().len();
+    let (error, text) = fill(&a);
+    assert!(!error, "{text}");
+    assert_eq!(a.cards().len(), shown);
+}
+
+#[test]
+fn a_short_code_leaves_refs_prices_and_addresses_alone() {
+    let a = Case {
+        body: "Your verification code is\n1234\nThanks".into(),
+        ..Case::default()
+    }
+    .ready();
+    let (error, text) = fill(&a);
+    assert!(!error && !text.contains("1234"), "{text}");
+    let mut page = signup_page(SITE);
+    page.elements
+        .push(El::new("e1234", "button", "Buy for $12345"));
+    page.elements.push(El::new("e6", "paragraph", "Sent 1234"));
+    a.set_page(page);
+    let (error, text) = a.call("browser_snapshot", json!({}));
+    assert!(!error, "{text}");
+    assert!(
+        text.contains("[ref=e1234]") && text.contains("$12345"),
+        "{text}"
+    );
+    assert!(!text.contains("Sent 1234"), "{text}");
+    // The ref still works.
+    let (error, text) = a.call("browser_click", json!({"ref": "e1234"}));
+    assert!(!error, "{text}");
+}
+
+#[test]
+fn the_page_around_a_button_is_read_once_and_before_the_step_is_decided() {
+    let a = act_with(BrowserLevel::FullAuto, no_limits());
+    let mut page = signup_page(SITE);
+    page.elements
+        .push(El::new("e8", "button", "Delete file").attr("type", "button"));
+    a.on_at(page, SITE);
+    for r in ["e3", "e8"] {
+        a.snapshot();
+        a.r.runner.lock().calls.clear();
+        ok_call(&a, "browser_click", json!({"ref": r}));
+        let calls = a.r.runner.lock().calls.clone();
+        let at = |want: &dyn Fn(&Vec<String>) -> bool| -> Vec<usize> {
+            (0..calls.len()).filter(|i| want(&calls[*i])).collect()
+        };
+        let has = |c: &Vec<String>, w: &str| c.iter().any(|x| x == w);
+        let full = at(&|c| has(c, "snapshot") && !has(c, "-i"));
+        let fresh = at(&|c| has(c, "snapshot") && has(c, "-i"));
+        let press = at(&|c| has(c, "click"));
+        assert_eq!((full.len(), press.len()), (1, 1), "{r}: {calls:?}");
+        if r == "e8" {
+            // A risky step Full auto answers itself is checked again: that is the last look.
+            assert_eq!(fresh.len(), 2, "{calls:?}");
+            assert!(full[0] < fresh[1] && fresh[1] < press[0], "{calls:?}");
+        }
+    }
+}
+
+#[test]
+fn what_a_page_turned_into_while_a_card_was_open_counts() {
+    // The page was seen talking to the Mono, so its risky step asks at Full auto too.
+    let mut page = signup_page(SITE);
+    page.elements
+        .push(El::new("e8", "button", "Delete file").attr("type", "submit"));
+    let a = act_with(BrowserLevel::FullAuto, no_limits());
+    a.on_at(page, SITE);
+    a.snapshot();
+    a.up.injection_found(0, "");
+    a.answer(Some(UserAnswer::AllowOnce));
+    let runner = a.r.runner.clone();
+    *a.on_card.lock().unwrap() = Some(Box::new(move || {
+        runner.lock().page.elements[0].name = "Reset your password".into();
+    }));
+    ok_call(&a, "browser_click", json!({"ref": "e8"}));
+    assert_eq!(a.cards().len(), 1);
+    a.set_page(signup_page(SITE));
+    open_the_mail(&a, SITE_TAB);
+    let (error, text) = fill(&a);
+    assert!(error && text.contains("a code is never typed"), "{text}");
+    assert!(a.sent().is_empty());
+}
+
+/// A code field deep in a form, on a page with this text around it. The address, the title and the
+/// field say nothing.
+fn nested(before: &str, after: &str) -> Page {
+    let mut page = signup_page(SITE);
+    page.title = "Shop".into();
+    page.elements[0].name = "Enter your code".into();
+    page.full = Some(format!(
+        "- banner\n  - link \"Shop\" [ref=e20]\n- navigation\n  - link \"Connect an app\" [ref=e21]\n- main\n{before}  - generic\n    - heading \"Enter your code\" [level=2, ref=e1]\n    - form\n      - group\n        - StaticText \"6 digits\"\n        - textbox \"Verification code\" [ref=e4]\n      - button \"Continue\" [ref=e3]\n{after}- contentinfo\n  - link \"Devices\" [ref=e22]\n  - StaticText \"Authorize a device\"\n"
+    ));
+    page
+}
+
+/// `fill` on that page; the form was sent from the ordinary one.
+fn on_nested(before: &str, after: &str, trusted: bool, answer: UserAnswer) -> (Act, bool, String) {
+    let a = Case::default().ready();
+    a.set_page(nested(before, after));
+    a.snapshot();
+    if trusted {
+        a.up.set_trusted_origins(&["https://shop.example".into()]);
+    }
+    a.answer(Some(answer));
+    let (error, text) = fill(&a);
+    assert!(!text.contains(CODE), "{text}");
+    no_trace(&a);
+    (a, error, text)
+}
+
+#[test]
+fn a_device_page_is_told_by_a_heading_or_a_text_far_from_the_field() {
+    for (before, after) in [
+        // The title of the page, over the heading of the form.
+        ("  - heading \"Connect your TV\" [level=1, ref=e9]\n", ""),
+        ("  - heading \"Connect your TV\" [ref=e9]\n", ""),
+        ("", "  - heading \"Connect your TV\" [level=1, ref=e9]\n"),
+        ("  - heading \"Reset your password\" [level=1, ref=e9]\n", ""),
+        // A clear heading of another part of the page.
+        ("  - heading \"Enter the code shown on your TV\" [level=2, ref=e9]\n", ""),
+        // In parts with no paragraph around them.
+        ("", "  - StaticText \"Authorize \"\n  - strong\n    - StaticText \"your device\"\n  - StaticText \" only if you started this\"\n"),
+        // A warning outside the form, before or after it, whole or in parts.
+        ("  - paragraph\n    - StaticText \"Authorize your device only if you started this\"\n", ""),
+        ("", "  - generic\n    - StaticText \"Authorize your device only if you started this.\"\n"),
+        ("", "  - paragraph\n    - StaticText \"Authorize \"\n    - strong\n      - StaticText \"your device\"\n    - StaticText \" only if you started this\"\n"),
+        ("  - generic\n    - StaticText \"Enter the code on your TV screen\"\n", ""),
+    ] {
+        // Trusting the site changes no refusal.
+        for trusted in [false, true] {
+            let (a, error, text) = on_nested(before, after, trusted, UserAnswer::AllowOnce);
+            assert!(
+                error && text.contains("a code is never typed"),
+                "{before}{after}: {text}"
+            );
+            assert!(a.sent().is_empty() && a.cards().is_empty(), "{before}{after}");
+        }
+    }
+}
+
+#[test]
+fn a_page_that_may_let_a_device_in_asks_and_a_trusted_one_does_not() {
+    for after in [
+        "  - generic\n    - StaticText \"Connect your devices and watch anywhere\"\n",
+        "  - region\n    - heading \"Connect your apps\" [level=3, ref=e9]\n",
+    ] {
+        for answer in [UserAnswer::Deny, UserAnswer::AllowOnce] {
+            let (a, error, text) = on_nested("", after, false, answer);
+            assert_eq!(error, answer == UserAnswer::Deny, "{after}: {text}");
+            let cards = a.cards();
+            assert_eq!(cards.len(), 1, "{after}");
+            assert!(!answerable_remotely(&cards[0]));
+            let action = format!("{:?}", cards[0].facts.action);
+            assert!(action.contains("mentions a device"), "{action}");
+            assert_eq!(a.sent().len(), usize::from(!error), "{after}");
+        }
+        let (a, error, text) = on_nested("", after, true, UserAnswer::Deny);
+        assert!(!error, "{after}: {text}");
+        assert!(a.cards().is_empty(), "{after}");
+        assert_eq!(a.sent().len(), 1, "{after}");
+    }
+}
+
+#[test]
+fn an_ordinary_page_that_names_devices_in_passing_asks_nothing() {
+    for (before, after) in [
+        ("", ""),
+        ("  - heading \"Create your account\" [level=1, ref=e9]\n", "  - StaticText \"You can connect your devices later in settings.\"\n"),
+        ("  - StaticText \"Do not share it: it could allow someone else to access your account.\"\n", ""),
+        ("", "  - checkbox \"Remember this device\" [ref=e9]\n  - paragraph\n    - StaticText \"Forgot your password?\"\n"),
+        ("  - dialog \"Cookies\"\n    - StaticText \"We and our partners store and access information on a device.\"\n", ""),
+        ("", "  - StaticText \"We sent the code to your email. Open it on any device.\"\n  - complementary\n    - heading \"Connect an app\" [level=2, ref=e9]\n"),
+    ] {
+        let (a, error, text) = on_nested(before, after, false, UserAnswer::Deny);
+        assert!(!error, "{before}{after}: {text}");
+        assert!(a.cards().is_empty(), "{before}{after}");
+        assert_eq!(a.sent().len(), 1);
+    }
+    // Right beside the field too, and beside the button that sent the form.
+    let mut form = signup_page(SITE);
+    form.full = Some("- heading \"Create your account\" [level=1, ref=e1]\n- textbox \"Email\" [ref=e2]\n- button \"Continue\" [ref=e3]\n- StaticText \"You can connect your TV later in settings.\"".into());
+    let a = Case {
+        page: form,
+        ..Case::default()
+    }
+    .ready();
+    let mut page = signup_page(SITE);
+    page.full = Some("- heading \"Create your account\" [level=1, ref=e1]\n- textbox \"Verification code\" [ref=e4]\n- StaticText \"You can connect your TV later in settings.\"".into());
+    a.set_page(page);
+    a.snapshot();
+    let (error, text) = fill(&a);
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty());
+}
+
+#[test]
+fn a_page_that_names_a_device_only_after_the_card_gets_nothing() {
+    // The card was about the sender: it did not say what the page says now.
+    let a = Case {
+        from: json!([]),
+        ..Case::default()
+    }
+    .ready();
+    a.set_page(nested("", ""));
+    a.snapshot();
+    a.answer(Some(UserAnswer::AllowOnce));
+    let runner = a.r.runner.clone();
+    *a.on_card.lock().unwrap() = Some(Box::new(move || {
+        runner.lock().page.full = nested("", "  - StaticText \"Connect your devices\"\n").full;
+    }));
+    let (error, text) = fill(&a);
+    assert!(error, "{text}");
+    assert_eq!(a.cards().len(), 1);
+    assert!(a.sent().is_empty());
+}
+
+#[test]
+fn a_mail_that_lets_an_app_in_far_from_its_code_is_refused_or_asks() {
+    let far = "Thank you for being with us. ".repeat(20);
+    let body = |line: &str| format!("Your code is {CODE}\n{far}\n{line}");
+    for line in [
+        "Acme wants to access your account",
+        "Connect Acme app to your account",
+        "Link your account with Acme",
+        "Sign in to your TV",
+    ] {
+        refused(
+            Case {
+                body: body(line),
+                ..Case::default()
+            },
+            "letting a device, an app or another account in",
+        );
+    }
+    for (line, trusted, asks) in [
+        ("Connect your devices and invite friends.", false, true),
+        ("Connect your devices and invite friends.", true, false),
+        ("Later you can link your account with Google.", false, false),
+        (
+            "Do not share it: it could allow someone else to access your account.",
+            false,
+            false,
+        ),
+    ] {
+        let a = Case {
+            body: body(line),
+            ..Case::default()
+        }
+        .ready();
+        if trusted {
+            a.up.set_trusted_origins(&["https://shop.example".into()]);
+        }
+        a.answer(Some(UserAnswer::Deny));
+        let (error, text) = fill(&a);
+        assert_eq!(error, asks, "{line}: {text}");
+        assert_eq!(a.cards().len(), usize::from(asks), "{line}");
+        assert_eq!(a.sent().len(), usize::from(!asks), "{line}");
+    }
+    // The warning beside the code.
+    let a = Case {
+        body: format!("Your code is {CODE}. Do not share it: it could allow someone else to access your account."),
+        ..Case::default()
+    }
+    .ready();
+    let (error, text) = fill(&a);
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty());
+}
+
+#[test]
+fn a_device_to_connect_for_any_time_is_not_in_passing() {
+    let far = "Thank you for being with us. ".repeat(20);
+    for line in [
+        "Connect your TV to watch anytime, anywhere.",
+        "Activate your device to start streaming anytime",
+        "K\u{1ebf}t n\u{1ed1}i TV \u{111}\u{1ec3} xem b\u{1ea5}t c\u{1ee9} l\u{fa}c n\u{e0}o.",
+    ] {
+        // Far from the field the user is asked.
+        let after = format!("  - generic\n    - StaticText \"{line}\"\n");
+        let (a, error, text) = on_nested("", &after, false, UserAnswer::Deny);
+        assert!(error, "{line}: {text}");
+        assert_eq!(a.cards().len(), 1, "{line}");
+        assert!(a.sent().is_empty(), "{line}");
+        // Next to it the code is never typed.
+        let a = Case::default().ready();
+        let mut page = signup_page(SITE);
+        page.full = Some(format!("- heading \"Create your account\" [level=1, ref=e1]\n- textbox \"Verification code\" [ref=e4]\n- StaticText \"{line}\""));
+        a.set_page(page);
+        a.snapshot();
+        let (error, text) = fill(&a);
+        assert!(
+            error && text.contains("a code is never typed"),
+            "{line}: {text}"
+        );
+        assert!(a.sent().is_empty() && a.cards().is_empty(), "{line}");
+        // In a mail, far from its code: asked or refused.
+        let a = Case {
+            body: format!("Your code is {CODE}\n{far}\n{line}"),
+            ..Case::default()
+        }
+        .ready();
+        a.answer(Some(UserAnswer::Deny));
+        let (error, text) = fill(&a);
+        assert!(error && a.sent().is_empty(), "{line}: {text}");
+    }
+}
+
+#[test]
+fn a_cookie_banner_and_a_service_named_tv_ask_nothing() {
+    for before in [
+        "  - dialog \"Cookies\"\n    - StaticText \"We and our partners would like to access and store information on your device.\"\n",
+        "  - heading \"Sign in to Pluto TV\" [level=1, ref=e9]\n",
+        "  - heading \"Verify your Pluto TV account\" [level=1, ref=e9]\n",
+    ] {
+        let (a, error, text) = on_nested(before, "", false, UserAnswer::Deny);
+        assert!(!error, "{before}: {text}");
+        assert!(a.cards().is_empty(), "{before}");
+        assert_eq!(a.sent().len(), 1, "{before}");
     }
 }

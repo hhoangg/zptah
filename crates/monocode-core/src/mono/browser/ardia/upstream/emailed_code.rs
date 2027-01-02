@@ -9,8 +9,9 @@
 //! * the Mono sent a form of the same site in this conversation in the last [`WINDOW_MS`], and no
 //!   such form was a payment or an account-security one;
 //! * the page is https and not a banking, payment, government, checkout, password, two-step
-//!   verification or recovery page, and not the sign-in of a mailbox ([`MAILBOXES`]);
-//! * the mail came after that form and is not about a payment, a password or a recovery;
+//!   verification or recovery page, not one that lets a device, an app or another account in
+//!   ([`text`]), and not the sign-in of a mailbox ([`MAILBOXES`]);
+//! * the mail came after that form and is not about one of those either;
 //! * the sender is of the same site as the page. The sender is the address the mail site shows in
 //!   the header of the message, never text of the mail. Only Gmail's header is known; for any other
 //!   mail site, or when the header, the time or the page can not be read, the user is asked with a
@@ -33,6 +34,10 @@ use crate::mono::browser::risk::signals::{
 };
 use crate::mono::browser::trust::Evaluation;
 use regex::Regex;
+
+mod text;
+pub(super) use text::scrub_code;
+use text::LetsIn;
 
 pub(super) const TOOL: &str = "browser_fill_emailed_code";
 
@@ -114,6 +119,9 @@ pub(super) struct Emailed {
     mail_host: String,
     /// Why the sender is not confirmed (English, Vietnamese); `None`: it is.
     unconfirmed: Option<Doubt>,
+    /// The page or the mail names a device, an app or another account somewhere, and zptah can not
+    /// tell whether the code lets it in. Never set on a site the user trusts.
+    pub(super) unsure: bool,
 }
 
 impl Emailed {
@@ -121,13 +129,22 @@ impl Emailed {
     pub(super) fn card(&self) -> ActionDesc {
         let site = host_of(&self.page).unwrap_or_default();
         let mail = &self.mail_host;
-        let (en, vi) = self.unconfirmed.map_or(
-            (
-                "one of your browser rules, or something the page says, asks for it",
-                "một quy tắc trình duyệt của bạn, hoặc nội dung trang, yêu cầu như vậy",
-            ),
-            Doubt::text,
+        const UNSURE: (&str, &str) = (
+            "the page or the mail mentions a device, an app or another account, and the code may let it into yours",
+            "trang hoặc thư có nhắc đến một thiết bị, ứng dụng hoặc tài khoản khác, và mã này có thể cho nó vào tài khoản của bạn",
         );
+        let (en, vi) = match (self.unconfirmed.map(Doubt::text), self.unsure) {
+            (Some((en, vi)), true) => (
+                format!("{en}, and {}", UNSURE.0),
+                format!("{vi}, và {}", UNSURE.1),
+            ),
+            (Some((en, vi)), false) => (en.to_owned(), vi.to_owned()),
+            (None, true) => (UNSURE.0.to_owned(), UNSURE.1.to_owned()),
+            (None, false) => (
+                "one of your browser rules, or something the page says, asks for it".to_owned(),
+                "một quy tắc trình duyệt của bạn, hoặc nội dung trang, yêu cầu như vậy".to_owned(),
+            ),
+        };
         ActionDesc::App {
             en: format!("type a one-time code from a mail into {site}"),
             vi: format!("nhập mã một lần từ một thư vào {site}"),
@@ -229,7 +246,7 @@ const SECURITY_PHRASES: [&str; 20] = [
 
 /// "Reset your Shop password", "recover my account": the act and what it is done to, with up to
 /// three words between.
-const SECURITY_ACTS: &str = r" (?:(?:reset|resetting|forgot|forgotten|change|changing|update|recover|restore)(?: \S+){0,3} (?:password|passcode|passphrase)s?|(?:recover|recovering|restore|regain|unlock)(?: \S+){0,3} (?:account|access)s?|(?:dat lai|doi|quen|khoi phuc)(?: \S+){0,2} mat khau|khoi phuc(?: \S+){0,2} tai khoan) ";
+const SECURITY_ACTS: &str = r" (?:(?:reset|resetting|forgot|forgotten|change|changing|update|recover|restore)(?: \S+){0,3} (?:password|passcode|passphrase)s?|(?:recover|recovering|restore|regain|unlock)(?: \S+){0,3} (?:account|access)s?|(?:set|setting|create|creating|choose|choosing|pick)(?: \S+){0,2} new (?:password|passcode|passphrase)|tao(?: \S+)? mat khau moi|(?:dat lai|doi|quen|khoi phuc|lay lai|cap lai)(?: \S+){0,2} mat khau|khoi phuc(?: \S+){0,2} tai khoan) ";
 
 /// Words of a mail about money.
 const MONEY_PHRASES: [&str; 11] = [
@@ -281,32 +298,18 @@ fn corrects_address(label: &str) -> bool {
 
 /// [`excluded_text`] for a button of the page.
 fn excluded_label(label: &str) -> bool {
-    !corrects_address(label) && excluded_text(label)
+    !corrects_address(label) && excluded_page_text(label)
 }
 
-/// A mail without its "if this wasn't you, change your password" sentences.
-fn without_safety_advice(text: &str) -> String {
-    text.split_inclusive(['.', '!', '?', '\n'])
-        .filter(|sentence| {
-            let s = sentence.to_lowercase().replace('\u{2019}', "'");
-            let asked = ["didn't request", "did not request"]
-                .iter()
-                .any(|p| s.contains(p));
-            !(asked
-                && s.contains("change your password")
-                && !s.contains("request to")
-                && !excluded_text(&s.replace("change your password", "")))
-                && ![
-                    "wasn't you",
-                    "was not you",
-                    "isn't you",
-                    "không phải bạn",
-                    "không phải là bạn",
-                ]
-                .iter()
-                .any(|p| s.contains(p))
-        })
-        .collect()
+/// [`excluded_text`] for a title, a heading, a dialog or a button of a page: also one that lets a
+/// device, an app or another account in. Whoever made such a code gets into the user's account.
+fn excluded_page_text(text: &str) -> bool {
+    excluded_text(text) || text::title_lets_in(text)
+}
+
+/// [`excluded_page_text`] for the texts next to an element, where a device may be named in passing.
+fn excluded_nearby(ctx: &PageContext) -> bool {
+    excluded_text(&ctx.nearby_text) || text::title_lets_in(&text::without_passing(&ctx.nearby))
 }
 
 fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
@@ -339,6 +342,9 @@ fn excluded_route(url: &url::Url) -> bool {
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
     own.set_query(None);
+    if text::address_lets_in(url, &kept) {
+        return true;
+    }
     if !kept.is_empty() {
         own.query_pairs_mut().extend_pairs(kept);
     }
@@ -346,7 +352,7 @@ fn excluded_route(url: &url::Url) -> bool {
     // `/signup/otp` is where a sign-up asks for its code: the word alone is no account security.
     static OTP: OnceLock<Regex> = OnceLock::new();
     let named = re(&OTP, r"(?i)([/_=.&?-])otp\b").replace_all(own.as_str(), "${1}code");
-    let words = own.path().replace(['/', '-', '_', '.'], " ");
+    let words = text::decoded(own.path()).replace(['/', '-', '_', '.'], " ");
     !resubmit_risk(&named).is_empty() || excluded_text(&words)
 }
 
@@ -528,9 +534,9 @@ fn code_in(mail: &Mail) -> Result<(String, String), &'static str> {
         };
         let code: String = shown.chars().filter(|c| !matches!(c, ' ' | '-')).collect();
         let around = format!(
-            "{} {}",
+            "{}{shown} {}",
             clip(m.start(), 200, true),
-            clip(m.end(), 160, false)
+            text::without_forgot_link(clip(m.end(), 160, false))
         );
         if !found[place].iter().any(|(c, _)| *c == code) {
             found[place].push((code, around));
@@ -591,11 +597,30 @@ fn judge_mail(mail: &Mail, page_host: &str, forms: &[SentForm]) -> Result<Option
     }
 }
 
+/// What a mail says its code is for: `Yes` when the user enters it themselves (money, a password,
+/// recovery, or letting a device, an app or another account in).
+fn mail_about(mail: &Mail, code: &str, around: &str) -> LetsIn {
+    // Money, a device or an app counts in any sentence, a password not in the advice for when it
+    // was somebody else.
+    let about = format!("{}\n{around}", mail.subject);
+    if excluded_text(&text::without_safety_advice(&about, code))
+        || says(&about, &MONEY_PHRASES)
+        || text::lets_in(&about)
+        || text::reset_notice(&mail.body, code)
+    {
+        return LetsIn::Yes;
+    }
+    text::mail_lets_in(&mail.body)
+}
+
 // ---- the tool ----
 
 impl ArdiaUpstream {
     /// The page around a button that is about to be pressed, at Full auto only: a recovery form may
     /// say what it is only in its heading.
+    ///
+    /// Read with the fresh read, before the step is decided: never between the decision and the
+    /// press.
     pub(super) fn around_form(&self, id: i64, plan: &Plan, read: &Read) -> Option<PageContext> {
         use super::act::Op;
         let presses = matches!(plan.op, Op::Click | Op::Press)
@@ -612,16 +637,24 @@ impl ArdiaUpstream {
         ))
     }
 
+    /// [`Self::around_form`] once more after a card. A payment or an account-security step is
+    /// remembered as one whatever the page says, so nothing is read for it.
+    pub(super) fn around_again(&self, id: i64, plan: &Plan, read: &mut Read, ev: &Evaluation) {
+        if !ev.categories.iter().any(|c| is_resend_risk(*c)) {
+            if let Some(now) = self.around_form(id, plan, read) {
+                read.around = Some(now);
+            }
+        }
+    }
+
     /// A form the Mono sent: a step that submits, or a click that made the page write (a button of
     /// a script). Remembered in memory, for [`TOOL`] only.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn note_sent_form(
         &self,
         id: i64,
         plan: &Plan,
         read: &Read,
         ev: &Evaluation,
-        around: Option<PageContext>,
         wrote: bool,
         at_ms: u64,
     ) {
@@ -639,17 +672,20 @@ impl ArdiaUpstream {
             .submit_ctx
             .values()
             .chain([&read.ctx])
-            .chain(&around)
+            .chain(&read.around)
             .filter(|c| c.found)
             .collect();
+        let mut says = vec![read.title.as_str(), read.name.as_str()];
+        for c in &around {
+            says.extend([c.heading.as_str(), c.dialog_text.as_str()]);
+            says.extend(c.outline.iter().map(String::as_str));
+        }
+        let mut all = says.clone();
+        all.extend(around.iter().map(|c| c.nearby_text.as_str()));
         let excluded = excluded_url(&read.url)
-            || excluded_text(&read.title)
-            || excluded_text(&read.name)
-            || around.iter().any(|c| {
-                [&c.heading, &c.dialog_text, &c.nearby_text]
-                    .into_iter()
-                    .any(|t| excluded_text(t))
-            })
+            || text::activates_device(&read.url, &all)
+            || says.iter().any(|t| excluded_page_text(t))
+            || around.iter().any(|c| excluded_nearby(c))
             || ev.categories.iter().any(|c| is_resend_risk(*c));
         let profile = self.acting_profile(id);
         self.keep_form(
@@ -672,7 +708,9 @@ impl ArdiaUpstream {
                 profile: self.acting_profile(id),
                 host,
                 at_ms: crate::time::now_ms(),
-                excluded: excluded_url(url) || excluded_text(title),
+                excluded: excluded_url(url)
+                    || text::activates_device(url, &[title])
+                    || excluded_page_text(title),
                 unread: true,
             };
             self.keep_form(id, form);
@@ -850,9 +888,9 @@ impl ArdiaUpstream {
             .unwrap_or_else(|| "an unconfirmed sender".into());
         let mut doubt = judge_mail(&mail, &host, &forms).map_err(|why| no(&why))?;
         let (code, around) = code_in(&mail).map_err(no)?;
-        let about = without_safety_advice(&format!("{}\n{around}", mail.subject));
-        if excluded_text(&about) || says(&about, &MONEY_PHRASES) {
-            return Err(no("the mail is about a payment, a password, two-step verification or account recovery. The user enters such a code themselves"));
+        let about = mail_about(&mail, &code, &around);
+        if about == LetsIn::Yes {
+            return Err(no("the mail is about a payment, a password, two-step verification, account recovery, or letting a device, an app or another account in. The user enters such a code themselves"));
         }
         // A page or a mail that talks to the Mono: the user is asked, on a trusted site too.
         if !defense::scan(&format!("{}\n{}", mail.subject, mail.body)).is_empty() {
@@ -875,7 +913,8 @@ impl ArdiaUpstream {
         );
         // Typed like a vault value: at once on this origin, with a card when it is not confirmed
         // (an entry with no site).
-        plan.vault_origin = Some(if doubt.is_some() {
+        let unsure = about == LetsIn::Unsure && !self.on_trusted_site(&page);
+        plan.vault_origin = Some(if doubt.is_some() || unsure {
             String::new()
         } else {
             url::Url::parse(&page)
@@ -886,14 +925,15 @@ impl ArdiaUpstream {
             page,
             mail_host: host_of(&mail_url).unwrap_or_default(),
             unconfirmed: doubt,
+            unsure,
         });
         // Before the fill is sent: from now on no result of this conversation shows the code.
         let secrets = spellings(&code);
         let kept = self.conv(id, |c| {
-            let kept = c.vault_typed.len();
+            let kept = c.codes_typed.len();
             for secret in &secrets {
-                if !c.vault_typed.iter().any(|v| v.as_str() == secret) {
-                    c.vault_typed.push(zeroize::Zeroizing::new(secret.clone()));
+                if !c.codes_typed.iter().any(|v| v.as_str() == secret) {
+                    c.codes_typed.push(zeroize::Zeroizing::new(secret.clone()));
                 }
             }
             kept
@@ -901,13 +941,13 @@ impl ArdiaUpstream {
         let scrub = |text: String| {
             secrets
                 .iter()
-                .fold(text, |text, s| crate::mono::vault::scrub(text, s))
+                .fold(text, |text, s| scrub_code(text, s, false))
         };
         let result = self.act_plan(id, TOOL, plan).map(scrub).map_err(scrub);
         self.conv(id, |c| {
             // Refused before it was sent: no page shows it, so screenshots stay possible.
             if !c.code_sent {
-                c.vault_typed.truncate(kept);
+                c.codes_typed.truncate(kept);
             }
         });
         result
@@ -998,13 +1038,14 @@ impl ArdiaUpstream {
 
     /// The page as it is right before the code is typed, and again after a card: still Full auto,
     /// the same origin, a one-time code field, and nothing on the page that makes it one of the
-    /// places a code is never typed.
+    /// places a code is never typed. `Ok(true)`: the page mentions a device, an app or another
+    /// account away from the field, so the user is asked (not on a site they trust).
     pub(super) fn code_target_allowed(
         &self,
         id: i64,
         emailed: &Emailed,
         read: &Read,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let no = |why: &str| format!("Not done: {why}. Nothing was typed.");
         if !self.full_auto_now() {
             return Err(no("this works at the Full auto level only"));
@@ -1024,12 +1065,9 @@ impl ArdiaUpstream {
         let full = self
             .browse(id, &["snapshot"], &[])
             .map_err(|f| self.act_fail(id, f))?;
-        let ctx = page::context_of(
-            full["snapshot"].as_str().unwrap_or(""),
-            read.ref_.as_deref().unwrap_or(""),
-            &read.role,
-            &read.name,
-        );
+        let snapshot = full["snapshot"].as_str().unwrap_or("");
+        let target = read.ref_.as_deref().unwrap_or("");
+        let ctx = page::context_of(snapshot, target, &read.role, &read.name);
         if !ctx.found {
             return Err(no("zptah could not read the page around the field. Take a new browser_snapshot and try again"));
         }
@@ -1055,26 +1093,42 @@ impl ArdiaUpstream {
                     | FieldKind::Amount
             )
         });
+        let mut says = vec![
+            read.title.as_str(),
+            &read.name,
+            &ctx.heading,
+            &ctx.dialog_text,
+        ];
+        says.extend(ctx.outline.iter().map(String::as_str));
+        // The rest of the page, from the same snapshot: a warning may stand far from the field.
+        let elsewhere = page::main_text(snapshot, target)
+            .iter()
+            .map(|b| {
+                if b.heading {
+                    text::heading_lets_in(&b.text)
+                } else {
+                    text::anywhere(&b.text)
+                }
+            })
+            .max()
+            .unwrap_or(LetsIn::No);
+        let mut all = says.clone();
+        all.push(&ctx.nearby_text);
         let excluded = excluded_url(&read.url)
             || money
-            || [
-                &read.title,
-                &read.name,
-                &ctx.heading,
-                &ctx.dialog_text,
-                &ctx.nearby_text,
-            ]
-            .into_iter()
-            .any(|t| excluded_text(t))
+            || elsewhere == LetsIn::Yes
+            || excluded_nearby(&ctx)
+            || text::activates_device(&read.url, &all)
+            || says.into_iter().any(excluded_page_text)
             || labels.into_iter().any(excluded_label);
         if excluded {
             return Err(no(NEVER_HERE));
         }
-        Ok(())
+        Ok(elsewhere == LetsIn::Unsure && !self.on_trusted_site(&read.url))
     }
 }
 
-const NEVER_HERE: &str = "a code is never typed for a payment, on a banking, payment or government site, on a page that changes a password, two-step verification or account recovery, on a page without https, or to sign in to a mailbox. The user does that step";
+const NEVER_HERE: &str = "a code is never typed for a payment, on a banking, payment or government site, on a page that changes a password, two-step verification or account recovery, on a page that lets a device, an app or another account in, on a page without https, or to sign in to a mailbox. The user does that step";
 
 #[cfg(test)]
 mod tests;

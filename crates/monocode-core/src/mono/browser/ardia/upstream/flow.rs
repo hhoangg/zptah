@@ -955,11 +955,22 @@ impl ArdiaUpstream {
         };
         let data = match sent {
             Ok(data) => data,
-            Err(Failure::Refused { code, message, .. }) => {
+            Err(Failure::Refused {
+                code,
+                message,
+                data,
+            }) => {
                 // Refused: usually nothing ran, but a flow can stop midway, so the page is
                 // looked at all the same.
                 let effects = self.watch_after(id, &tab, watch);
-                self.act_did_not_run(id, &tab);
+                // A step that ran may have opened a popup that is still on its way: the mark
+                // stays, so that popup is this conversation's.
+                let ran = data["steps"]
+                    .as_array()
+                    .is_some_and(|steps| steps.iter().any(|s| s["ok"] == true));
+                if !ran {
+                    self.act_did_not_run(id, &tab);
+                }
                 let note = format!(
                     "{}{}",
                     clean(&message),

@@ -81,21 +81,36 @@ the code and types it on the path of a vault value: stdin, scrubbed from every l
 
 - **Refused**: no form sent by the Mono on this site in the last 15 minutes; a mail older than that form; a sender of
   another site; a page that is not https, or is a banking, payment, government, checkout, password, two-step
-  verification or recovery page, or the sign-in of a mailbox; a mail about one of those; a field that is not a one-time
+  verification or recovery page, a page that lets a device, an app or another account in (`/login/device`, "Authorize
+  your device", "Link your account", also in Vietnamese), or the sign-in of a mailbox; a mail about one of those, where a
+  reset notice counts anywhere in the body and "if this wasn't you, change your password" or "Forgot your password?" in
+  a footer does not; "Activate your account" and "Verify your email" are ordinary sign-ups, while a "Device verification" page at a
+  sign-in is refused like the other device pages, and so is `/activate/...` when neither the address nor the page says
+  that it activates the account. The whole page is read for it, not only the text beside the field: the headings the
+  field stands under, and any text that says so clearly ("Authorize your device only if you started this", "Enter the
+  code on your TV screen"), but not the navigation, the footer, a sidebar or a frame. The whole mail is read the same
+  way ("Acme wants to access your account", "Link your account with Acme", "Sign in to your TV"); a field that is not a one-time
   code field, or is inside a frame; a mail with no code or more than one. The page checks run on the fresh read and again after a card.
 - **Asks** (credential entry: at every level, never granted, answered on the computer only): a mail site other than
   Gmail, or a sender or time zptah could not read; a page and a sender that only share a name above them (they may be
   two customers of one service); a click at a point or a flow run on the site in that time (zptah did not read what it
-  sent); a page or mail that looks like an injection. A browser rule about `credential_entry` applies too.
+  sent); a page or mail that looks like an injection; a page or a mail that names a device, an app or another account
+  away from the code so that zptah cannot tell what it means ("Connect your devices"; "you can connect your devices
+  later" is only in passing and asks nothing). A browser rule about `credential_entry` applies too.
 - **Sender**: the `email` attribute of the name in Gmail's message header, never the body. It is confirmed when it is the
   page's host (without `www.`) or a name under it, or when the page is a usual name of the sender's site (`app.`,
   `login.`, `accounts.` and the like). The time comes from Gmail's message id.
-- **Trusted sites** change none of the refusals and none of these cards: trusting a page says nothing about whose code it
-  is given.
+- **Trusted sites** change none of the refusals. They drop one card, the last one above (a device, an app or an account
+  named somewhere); the others stay: trusting a page says nothing about whose code it is given.
 - **Log**: `browser.emailedCode` (class Browser) with the site and the sender's domain, done or refused, never the code.
 - **Known limits**: the Mono may see the code in the inbox list or by reading the mail itself, so it can be in its
-  transcript. A code split over several one-character fields is not supported. A From address can be forged; that only
-  puts the forger's own code on the real site. Gmail's page structure and message id are not a documented interface: when
+  transcript. A code split over several one-character fields is not supported. A From address can be forged, and a site
+  that mails comments or invitations sends a stranger's text from its real address: that puts the stranger's code on the
+  real site. A device or app authorization code would give them the user's account, so such pages are refused; they are
+  told by their address and words, and one that says neither, or says it only in a frame or on a button outside the form,
+  is not recognised. A code shorter than 6 characters is
+  hidden in later results only where it stands alone, not in a ref, a price or an address, unless the word before it
+  names it (`?code=1234`); the logs hide it in addresses too. Gmail's page structure and message id are not a documented interface: when
   they change, zptah asks or refuses.
 
 ## What else holds

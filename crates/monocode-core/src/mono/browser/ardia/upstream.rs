@@ -373,6 +373,9 @@ struct Conv {
     /// later browser result of the conversation is scrubbed of them, since a one-time code field
     /// is often plain text and a "show password" toggle shows a password field.
     vault_typed: Vec<zeroize::Zeroizing<String>>,
+    /// The emailed codes typed in this conversation, hidden the same way (a short one by whole
+    /// tokens only, see [`emailed_code::scrub_code`]).
+    codes_typed: Vec<zeroize::Zeroizing<String>>,
     /// The forms the Mono sent lately (in memory only), for `browser_fill_emailed_code`.
     sent_forms: Vec<emailed_code::SentForm>,
     /// The code of the running `browser_fill_emailed_code` was sent to the page.
@@ -380,6 +383,17 @@ struct Conv {
 }
 
 impl Conv {
+    /// A text without the vault values and the codes typed in this conversation. `addresses`: a
+    /// short code is hidden in an address too.
+    fn without_typed(&self, text: String, addresses: bool) -> String {
+        let text = self.vault_typed.iter().fold(text, |text, value| {
+            crate::mono::vault::scrub(text, value.as_str())
+        });
+        self.codes_typed.iter().fold(text, |text, code| {
+            emailed_code::scrub_code(text, code.as_str(), addresses)
+        })
+    }
+
     /// The tab is closed or let go: nothing is remembered about what it posted.
     fn forget_posts(&mut self, tab: &str) {
         self.post_entries.remove(tab);
@@ -1341,11 +1355,7 @@ impl ArdiaUpstream {
         // A vault value typed earlier in this conversation never comes back in a later result
         // (a page read, a snapshot of form values, an eval, the console, a flow's output).
         let outcome = self.conv(conversation, |c| {
-            let scrub = |text: String| {
-                c.vault_typed.iter().fold(text, |text, value| {
-                    crate::mono::vault::scrub(text, value.as_str())
-                })
-            };
+            let scrub = |text: String| c.without_typed(text, false);
             match outcome {
                 Ok(text) => Ok(scrub(text)),
                 Err(error) => Err(scrub(error)),
@@ -1402,7 +1412,9 @@ impl ArdiaUpstream {
             ReadTool::Read => self.read(id, args)?,
             // An image cannot be scrubbed: no screenshot once a vault value was typed in this
             // conversation.
-            ReadTool::Screenshot if self.conv(id, |c| !c.vault_typed.is_empty()) => {
+            ReadTool::Screenshot
+                if self.conv(id, |c| !c.vault_typed.is_empty() || !c.codes_typed.is_empty()) =>
+            {
                 return Err("No screenshot in this conversation: a vault value or a one-time code was typed here, and a picture of the page could show it. Use browser_snapshot or browser_read, which hide it.".into())
             }
             ReadTool::Screenshot => self.screenshot(id)?,
@@ -1494,9 +1506,7 @@ impl ArdiaUpstream {
     /// may put one in its address (`/verify/<code>`).
     fn without_typed(&self, id: i64, text: String) -> String {
         match self.convs().get(&id) {
-            Some(c) => c.vault_typed.iter().fold(text, |text, value| {
-                crate::mono::vault::scrub(text, value.as_str())
-            }),
+            Some(c) => c.without_typed(text, true),
             None => text,
         }
     }

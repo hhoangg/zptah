@@ -152,6 +152,13 @@ impl State {
                 if flow["writes"] == true && !flags.contains(&"--yes") {
                     return out(1, FLOW_RUN_NO_YES.into());
                 }
+                if let Some(steps) = self.flow_run_refused.take() {
+                    return out(
+                        1,
+                        json!({"success": false, "data": {"steps": steps}, "error": "a step failed", "code": "failed"})
+                            .to_string(),
+                    );
+                }
                 match self.flow_run_fails.take() {
                     Some(FailKind::Gone) => {
                         self.up = false;

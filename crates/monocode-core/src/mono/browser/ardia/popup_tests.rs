@@ -771,3 +771,31 @@ fn an_ordinary_click_is_not_slowed_when_the_page_changed() {
     click(&a, "e62");
     assert_eq!(a.r.runner.count("Target.getTargets") - before, 2);
 }
+
+#[test]
+fn a_flow_that_was_refused_midway_keeps_the_popup_of_the_steps_that_ran() {
+    for (steps, ours) in [
+        (
+            json!([{"seq": 1, "ok": true}, {"seq": 2, "ok": false}]),
+            true,
+        ),
+        (json!([{"seq": 1, "ok": false}]), false),
+        (json!([]), false),
+        (json!(null), false),
+    ] {
+        let a = super::flow_tests::flow_act();
+        a.r.runner.lock().flow_run_refused = Some(steps.clone());
+        let (error, text) = super::flow_tests::run(&a, json!({"name": super::flow_tests::NAME}));
+        assert!(error && text.contains("a step failed"), "{text}");
+        // It appears after the one look of the refused call.
+        a.r.runner
+            .lock()
+            .popups
+            .push(("POPUPSLOW".into(), CHOOSER.into()));
+        assert_eq!(
+            list(&a).contains("POPUPSLOW (popup opened by"),
+            ours,
+            "{steps}"
+        );
+    }
+}
