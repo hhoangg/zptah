@@ -317,6 +317,18 @@ describe("several browser profiles", () => {
     await waitFor(() => expect(updates[1]).toEqual({ monoId: MONO, profileId: "p-two", ticket: "ticket-1" }));
   });
 
+  it("keeps the last profile ticked while the browser is off too, so no empty list is ever sent", async () => {
+    setting = { ...two, enabled: false };
+    mount();
+    const list = await screen.findByRole("list", { name: "Browser profiles" });
+    // Nothing is being sent: the other box is usable, and the last one is still locked.
+    expect(within(list).getByRole("checkbox", { name: "Second account" })).toBeEnabled();
+    const last = within(list).getByRole("checkbox", { name: "Mono profile" });
+    expect(last).toBeDisabled();
+    await userEvent.click(last);
+    expect(updates).toEqual([]);
+  });
+
   it("keeps the single choice on a desktop that sends no list", async () => {
     setting = { ...two, allowedProfileIds: undefined };
     mount();

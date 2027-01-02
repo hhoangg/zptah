@@ -86,6 +86,8 @@ pub(super) struct State {
     pub unlisted: bool,
     /// `tabs close` refuses and the tab stays.
     pub close_refused: bool,
+    /// `tabs close` refuses this one tab only.
+    pub close_refused_tab: Option<String>,
     /// How many binds answer that the page has not attached yet.
     pub detached: usize,
     pub next_tab: u32,
@@ -607,7 +609,7 @@ impl Runner for FakeRunner {
                 if st.close_times_out {
                     return Err(RunFailure::TimedOut);
                 }
-                if st.close_refused {
+                if st.close_refused || st.close_refused_tab.as_deref() == Some(arg(2)) {
                     return Ok(Output {
                         code: 1,
                         stdout: String::new(),
@@ -2835,6 +2837,34 @@ fn quitting_the_app_closes_only_its_own_tabs_in_the_users_ardia_within_the_bound
         0,
         "the user's Ardia keeps running"
     );
+}
+
+#[test]
+fn a_tab_ardia_will_not_close_does_not_keep_the_others_open() {
+    let r = rig(true);
+    let _up = two_tabs(&r);
+    r.runner.lock().close_refused_tab = Some("tab-fake-1".into());
+    let session = r.controller.sessions().remove(0);
+    r.controller.end_session(&session);
+    assert_eq!(r.runner.lock().tabs, ["tab-fake-1"]);
+    assert_eq!(r.controller.session_tabs(&session), ["tab-fake-1"]);
+
+    // It stays on the list of ends to finish: the next sweep closes it.
+    r.runner.lock().close_refused_tab = None;
+    assert_eq!(r.controller.sweep_stale_sessions(), [session]);
+    assert!(r.runner.lock().tabs.is_empty());
+}
+
+#[test]
+fn quitting_the_app_goes_on_past_a_tab_ardia_will_not_close() {
+    let r = rig(true);
+    r.controller.ensure_live(PROFILE).unwrap();
+    let _up = two_tabs(&r);
+    r.runner.lock().close_refused_tab = Some("tab-fake-1".into());
+    r.controller
+        .shutdown(std::time::Instant::now() + Duration::from_secs(5));
+    assert_eq!(r.runner.lock().tabs, ["tab-fake-1"]);
+    assert_eq!(r.platform.quits.load(Ordering::SeqCst), 0);
 }
 
 #[test]

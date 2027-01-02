@@ -198,7 +198,6 @@ function BrowserSettings({ desktopId, monoId, status }: { desktopId: string; mon
                 profiles={data.profiles}
                 allowed={several}
                 defaultId={setting.profileId}
-                enabled={setting.enabled}
                 busy={busy}
                 canRaise={canRaise}
                 onChange={(change) => void run(change)}
@@ -293,7 +292,6 @@ function ProfileList({
   profiles,
   allowed,
   defaultId,
-  enabled,
   busy,
   canRaise,
   onChange,
@@ -301,7 +299,6 @@ function ProfileList({
   profiles: MonoBrowserSettingsResult["profiles"];
   allowed: string[];
   defaultId: string;
-  enabled: boolean;
   busy: boolean;
   canRaise: boolean;
   onChange: (change: BrowserChange) => void;
@@ -311,8 +308,9 @@ function ProfileList({
     <ul aria-label="Browser profiles">
       {profiles.map((profile) => {
         const checked = allowed.includes(profile.id);
-        // Taking one off only lowers, except the default, which passes to another. The last one stays while the browser is on.
-        const locked = checked ? allowed.length === 1 && (enabled || !canRaise) : !canRaise;
+        // Taking one off only lowers, except the default, which passes to another. The last one stays: the protocol and the
+        // computer refuse an empty list from the web.
+        const locked = checked ? allowed.length === 1 : !canRaise;
         const removingDefault = checked && profile.id === defaultId;
         return (
           <li key={profile.id} className="flex min-h-11 items-center gap-2 px-2">

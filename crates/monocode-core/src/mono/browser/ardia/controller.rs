@@ -1134,7 +1134,11 @@ impl Controller {
                 if std::time::Instant::now() >= deadline {
                     return;
                 }
-                if self.close_tab(&session, &id).is_err() {
+                // One that Ardia refuses to close stays in the file; the others are still closed.
+                if !matches!(
+                    self.close_tab(&session, &id),
+                    Ok(()) | Err(Failure::Refused { .. })
+                ) {
                     return;
                 }
             }
@@ -1312,7 +1316,9 @@ impl Controller {
         }
         for _ in 0..MAX_END_ROUNDS {
             for id in &tabs {
-                if self.close_tab(session, id).is_err() {
+                let closed = self.close_tab(session, id);
+                // One that stays open is tried again on its own: the others still close.
+                if !matches!(closed, Ok(()) | Err(Failure::Refused { .. })) {
                     // Ardia is gone: the ids stay in the file, and the session is ended again at
                     // the next good check or sweep (never left open for good).
                     if profile.is_none() {
@@ -1330,7 +1336,8 @@ impl Controller {
         if inner.sessions.get(session).is_some_and(|t| t.is_empty()) {
             inner.sessions.remove(session);
         }
-        if profile.is_none() && !popups_closed {
+        let tabs_left = inner.sessions.get(session).is_some_and(|t| !t.is_empty());
+        if profile.is_none() && (!popups_closed || tabs_left) {
             // One is still open: the session is ended again at the next good check or sweep.
             inner.pending_end.insert(session.to_owned());
         } else if profile.is_none() {
