@@ -106,7 +106,7 @@ pub fn configure_with(
             }
         }
     }
-    let dot = shared.update(|s| -> Result<Dot, String> {
+    let dot = shared.update_or_undo(|s| -> Result<Dot, String> {
         // On a copy: a refusal leaves everything as it was.
         let mut next = s.clone();
         let id = match id {

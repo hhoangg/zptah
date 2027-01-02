@@ -2155,6 +2155,80 @@ fn long_instructions_show_from_their_start_in_a_field_that_grows(cx: &mut TestAp
     assert_eq!(caret, 0, "its start is in view");
 }
 
+/// The open Dot as its page shows it.
+fn shown(page: &mut Global) -> Dot {
+    page.window
+        .update(&mut page.visual, |view, _, _| view.shown_dot())
+        .unwrap()
+        .expect("the setup is open")
+}
+
+#[gpui::test]
+fn a_dots_choice_shows_at_once_and_goes_back_when_it_is_refused(cx: &mut TestAppContext) {
+    use monocode_core::slack::dots::RouteChoice;
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    page.tap("slack-open-0");
+    let asked = *page.ops.listings.lock().unwrap();
+    page.tap("settings-select-slack-dot-route");
+    page.tap("settings-option-slack-dot-route-2");
+    assert_eq!(page.slack().dots[0].route, RouteChoice::ALL[2]);
+    assert_eq!(shown(&mut page).route, RouteChoice::ALL[2]);
+    assert!(!page.on("slack-dot-refused"));
+    assert_eq!(
+        *page.ops.listings.lock().unwrap(),
+        asked,
+        "Ardia has no part in how messages are sent"
+    );
+    // Before anything is saved.
+    let now = page
+        .window
+        .update(&mut page.visual, |view, _, cx| {
+            view.choose_for_dot(serde_json::json!({"route": RouteChoice::ALL[1].key()}), cx);
+            view.choose_for_dot(serde_json::json!({"route": RouteChoice::ALL[0].key()}), cx);
+            view.shown_dot().unwrap().route
+        })
+        .unwrap();
+    assert_eq!(now, RouteChoice::ALL[0]);
+    assert_eq!(page.slack().dots[0].route, RouteChoice::ALL[2]);
+    page.visual.run_until_parked();
+    assert_eq!(
+        page.slack().dots[0].route,
+        RouteChoice::ALL[0],
+        "the last choice stays"
+    );
+    // A profile that is gone by now is refused: the saved one shows again, with why.
+    page.ops.profiles.lock().unwrap().as_mut().unwrap().pop();
+    let now = page
+        .window
+        .update(&mut page.visual, |view, _, cx| {
+            view.choose_for_dot(serde_json::json!({"browserProfile": "p-none-9"}), cx);
+            view.shown_dot().unwrap().browser_profile
+        })
+        .unwrap();
+    assert_eq!(now, "p-none-9");
+    page.visual.run_until_parked();
+    page.visual.refresh().unwrap();
+    assert_eq!(shown(&mut page).browser_profile, "Work");
+    assert!(page.on("slack-dot-refused"));
+}
+
+#[gpui::test]
+fn a_choice_that_can_not_be_written_is_taken_back(cx: &mut TestAppContext) {
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    page.tap("slack-open-0");
+    let before = shown(&mut page);
+    let file = {
+        let store = locked(&page.s.store).unwrap();
+        watch::path_in(store.data_dir().expect("the test store is on disk"))
+    };
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    page.tap("settings-select-slack-dot-route");
+    page.tap("settings-option-slack-dot-route-2");
+    assert_eq!(shown(&mut page), before);
+    assert!(page.on("slack-dot-refused"));
+}
+
 #[gpui::test]
 fn a_mono_stops_watching_a_thread_and_it_is_logged(cx: &mut TestAppContext) {
     let s = setup(cx);

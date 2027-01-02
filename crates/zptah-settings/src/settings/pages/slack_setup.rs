@@ -4,7 +4,7 @@
 //!
 //! Nothing here runs without the owner's click, and the work runs off the UI thread. Pasted tokens
 //! go straight to the vault (the configuration token nowhere); their fields are emptied at once.
-use super::slack::slack_text;
+use super::slack::{read_info, slack_text};
 use crate::{
     ardia_profiles::{NewProfileDialog, NewProfileEvent, new_profile_button, unavailable},
     cloud_dialog_ui::{field_box, labelled, text_box},
@@ -53,6 +53,10 @@ pub(in crate::settings) struct DotPage {
     pub id: String,
     pub checks: Option<Checks>,
     checking: Option<Task<()>>,
+    checking_browser: Option<Task<()>>,
+    /// What the owner just chose and is being saved, by save: shown at once, gone when the save
+    /// returns, with or without success.
+    saving: Vec<(u64, Value)>,
     people: Option<Result<People, String>>,
     /// The bots' pictures, by address.
     pictures: HashMap<String, Arc<Image>>,
@@ -187,11 +191,51 @@ fn take(field: &Entity<Input>, cx: &mut Context<SettingsView>) -> Option<Secret>
     })
 }
 
+/// Puts the chosen `fields` into the shown Dot. What they mean in full is the save's to decide.
+fn choose(dot: &mut Dot, fields: &Value) {
+    for (key, to) in [
+        ("browserProfile", &mut dot.browser_profile),
+        ("dotUserId", &mut dot.user_id),
+        ("handle", &mut dot.handle),
+        ("ownerUserId", &mut dot.owner_user_id),
+        ("dotChannel", &mut dot.channel),
+        ("name", &mut dot.name),
+        ("instructions", &mut dot.instructions),
+        ("plugins", &mut dot.plugins),
+    ] {
+        if let Some(value) = fields[key].as_str() {
+            *to = value.to_owned();
+        }
+    }
+    if let Some(route) = fields["route"].as_str().and_then(RouteChoice::from_key) {
+        dot.route = route;
+    }
+}
+
+/// Which rows a saved change can turn: the one that asks Ardia, and those that ask Slack.
+fn rows_of(fields: &Value) -> (bool, bool) {
+    let any = |keys: &[&str]| keys.iter().any(|key| fields.get(key).is_some());
+    (
+        any(&["browserProfile"]),
+        any(&["dotUserId", "ownerUserId", "dotChannel"]),
+    )
+}
+
 impl SettingsView {
-    fn page_dot(&self) -> Option<Dot> {
+    /// The open Dot as it is saved.
+    fn saved_dot(&self) -> Option<Dot> {
         let page = self.slack.page.as_ref()?;
         let info = self.slack.info.as_ref()?.as_ref().ok()?;
         info.dots.iter().find(|d| d.id == page.id).cloned()
+    }
+
+    /// The open Dot as it is shown: with the choices that are still being saved.
+    fn page_dot(&self) -> Option<Dot> {
+        let mut dot = self.saved_dot()?;
+        for (_, fields) in &self.slack.page.as_ref()?.saving {
+            choose(&mut dot, fields);
+        }
+        Some(dot)
     }
 
     fn slack_context(&self) -> Option<impl FnOnce() -> Result<Slack, String> + Send + use<>> {
@@ -204,6 +248,8 @@ impl SettingsView {
             id: dot.id.clone(),
             checks: None,
             checking: None,
+            checking_browser: None,
+            saving: Vec::new(),
             people: None,
             pictures: HashMap::new(),
             picturing: None,
@@ -232,19 +278,65 @@ impl SettingsView {
 
     /// Checks every row, and reads the members and channels they choose from.
     pub(super) fn check_dot(&mut self, cx: &mut Context<Self>) {
+        self.check_dot_browser(cx);
+        self.check_dot_slack(cx);
+    }
+
+    /// Takes in what a check of some rows found. The Dot's status line follows once all are known.
+    fn note_rows(&mut self, found: Checks) {
+        let Some(page) = self.slack.page.as_mut() else {
+            return;
+        };
+        let checks = page.checks.get_or_insert_default();
+        checks.retain(|(step, _)| !found.iter().any(|(new, _)| new == step));
+        checks.extend(found);
+        let knows = |step: Step| checks.iter().any(|(s, _)| *s == step);
+        if knows(Step::Browser) && knows(Step::Channel) {
+            // In the order of the page: the status line tells the first thing that is wrong.
+            checks.sort_by_key(|(step, _)| *step as u8);
+            let (id, checks) = (page.id.clone(), checks.clone());
+            self.note_checks(id, checks);
+        }
+    }
+
+    /// Checks the first row, the only one that asks Ardia.
+    fn check_dot_browser(&mut self, cx: &mut Context<Self>) {
         let (Some(context), Some(page)) = (self.slack_context(), self.slack.page.as_mut()) else {
             return;
         };
         let id = page.id.clone();
         let ops = self.profile_ops.clone();
         let work = cx.background_executor().spawn(async move {
-            let ctx = context()?;
-            let dot = ctx.shared.snapshot().dot_by_id(&id).cloned();
-            let profiles = || match &ops {
+            let dot = context()?.shared.snapshot().dot_by_id(&id).cloned();
+            let found = setup::check_browser(dot.as_ref(), &|| match &ops {
                 Some(ops) => ops.ardia_profiles().map_err(|why| why.message()),
                 None => slack::browser_send::profiles(),
-            };
-            let checks = setup::check(&ctx, dot.as_ref(), &profiles);
+            });
+            Ok::<_, String>((id, found))
+        });
+        page.checking_browser = Some(cx.spawn(async move |this, cx| {
+            let found = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if let (Ok((id, found)), Some(page)) = (found, this.slack.page.as_ref())
+                    && page.id == id
+                {
+                    this.note_rows(vec![(Step::Browser, found)]);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Checks the rows that ask Slack.
+    fn check_dot_slack(&mut self, cx: &mut Context<Self>) {
+        let (Some(context), Some(page)) = (self.slack_context(), self.slack.page.as_mut()) else {
+            return;
+        };
+        let id = page.id.clone();
+        let work = cx.background_executor().spawn(async move {
+            let ctx = context()?;
+            let dot = ctx.shared.snapshot().dot_by_id(&id).cloned();
+            let checks = setup::check_slack(&ctx, dot.as_ref());
             let connected = checks.iter().any(|(s, f)| *s == Step::Allow && f.done());
             let lists = connected.then(|| {
                 let owner = setup::known_owner(&ctx);
@@ -260,7 +352,6 @@ impl SettingsView {
                     (found, this.slack.page.as_mut())
                     && page.id == id
                 {
-                    page.checks = Some(checks.clone());
                     page.checking = None;
                     if let Some((people, channels)) = lists {
                         page.people = Some(people.map_err(|e| slack::redact(&e)));
@@ -271,7 +362,7 @@ impl SettingsView {
                         _ => Vec::new(),
                     };
                     this.note_channels(&named);
-                    this.note_checks(id, checks);
+                    this.note_rows(checks);
                     this.load_pictures(cx);
                     this.watch_invite(inviting, cx);
                 }
@@ -417,7 +508,14 @@ impl SettingsView {
                 if let Some(page) = this.slack.page.as_mut() {
                     page.said = said.map(|said| (step, said));
                 }
-                this.check_dot(cx);
+                // What it saved shows now, not after the check.
+                this.refresh_slack_info(cx);
+                if step == Step::Browser {
+                    this.check_dot_browser(cx);
+                } else {
+                    this.check_dot_slack(cx);
+                }
+                cx.notify();
             });
         }));
         cx.notify();
@@ -430,6 +528,9 @@ impl SettingsView {
     }
 
     /// `replaced`: this save makes the Dot another one, which is to be tested next.
+    ///
+    /// The page shows the choice at once. When the save returns, the page shows what is saved then:
+    /// the choice, or the value from before with why it was refused. Checks come after that.
     fn save_dot_as(
         &mut self,
         mut fields: Value,
@@ -437,55 +538,96 @@ impl SettingsView {
         replaced: bool,
         cx: &mut Context<Self>,
     ) {
-        let (Some(context), Some(page)) = (self.slack_context(), self.slack.page.as_ref()) else {
+        let (Some(context), Some(store)) = (self.slack_context(), self.slack_store()) else {
+            return;
+        };
+        let before = self.slack.last_save.take();
+        self.slack.saves += 1;
+        let save = self.slack.saves;
+        let Some(page) = self.slack.page.as_mut() else {
+            self.slack.last_save = before;
             return;
         };
         let id = page.id.clone();
-        let saved_id = id.clone();
+        page.saving.push((save, fields.clone()));
+        let (ardia, asks_slack) = rows_of(&fields);
         fields["dot"] = json!(id);
         let ops = self.profile_ops.clone();
-        let work = cx.background_executor().spawn(async move {
-            let ctx = context()?;
-            let saved = match ops {
-                Some(ops) => config::configure_with(&ctx.shared, &fields, &|| {
-                    ops.ardia_profiles().map_err(|why| why.message())
-                }),
-                None => config::configure(&ctx.shared, &fields),
-            }?;
-            let note = saved["profileNote"].as_str().map(str::to_owned);
-            let dot = ctx.shared.snapshot().dot_by_id(&id).cloned();
-            let by_hand = match dot.filter(|d| invite && d.usable()) {
-                // The change is saved: an invite that failed is something to do by hand.
-                Some(dot) => {
-                    setup::invite(&ctx, &dot).unwrap_or_else(|error| Some(slack::redact(&error)))
-                }
-                None => None,
-            };
-            Ok::<_, String>(by_hand.or(note))
-        });
+        let (saved_now, after) = async_channel::bounded::<()>(1);
+        self.slack.last_save = Some(after);
         // Not kept in the page: a second change never cancels the first one's save.
         cx.spawn(async move |this, cx| {
-            let saved = work.await;
-            let _ = this.update(cx, |this, cx| {
+            // One after the other, so the last choice is the one that stays.
+            if let Some(before) = before {
+                let _ = before.recv().await;
+            }
+            let wanted = id.clone();
+            let work = cx.background_executor().spawn(async move {
+                let saved = context().and_then(|ctx| {
+                    let saved = match ops {
+                        Some(ops) => config::configure_with(&ctx.shared, &fields, &|| {
+                            ops.ardia_profiles().map_err(|why| why.message())
+                        }),
+                        None => config::configure(&ctx.shared, &fields),
+                    }?;
+                    let dot = ctx.shared.snapshot().dot_by_id(&wanted).cloned();
+                    let note = saved["profileNote"].as_str().map(str::to_owned);
+                    Ok((note, dot.filter(|d| invite && d.usable()), ctx))
+                });
+                (saved, read_info(&store))
+            });
+            let (saved, info) = work.await;
+            drop(saved_now);
+            let invites = this.update(cx, |this, cx| {
+                this.show_slack_info(info, cx);
                 // Another Dot may be open by now.
-                let Some(page) = this.slack.page.as_mut().filter(|p| p.id == saved_id) else {
-                    this.refresh_slack_info(cx);
+                let page = this.slack.page.as_mut().filter(|p| p.id == id)?;
+                page.saving.retain(|(n, _)| *n != save);
+                let (note, dot, ctx) = match saved {
+                    Ok(saved) => saved,
+                    Err(error) => {
+                        page.refused = Some(slack::redact(&error));
+                        return None;
+                    }
+                };
+                if replaced {
+                    page.test_next = true;
+                    page.asked = None;
+                }
+                page.refused = None;
+                if let Some(note) = note {
+                    page.said = Some((Step::Browser, Err(note)));
+                }
+                if ardia {
+                    this.check_dot_browser(cx);
+                }
+                match dot {
+                    Some(dot) => Some((ctx, dot)),
+                    None => {
+                        if asks_slack {
+                            this.check_dot_slack(cx);
+                        }
+                        None
+                    }
+                }
+            });
+            let Ok(Some((ctx, dot))) = invites else {
+                return;
+            };
+            // The change is saved: an invite that failed is something to do by hand.
+            let invited = cx.background_executor().spawn(async move {
+                setup::invite(&ctx, &dot).unwrap_or_else(|error| Some(slack::redact(&error)))
+            });
+            let by_hand = invited.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(page) = this.slack.page.as_mut().filter(|p| p.id == id) else {
                     return;
                 };
-                match saved {
-                    Ok(note) => {
-                        if replaced {
-                            page.test_next = true;
-                            page.asked = None;
-                        }
-                        page.refused = None;
-                        if let Some(note) = note {
-                            page.said = Some((Step::Channel, Err(note)));
-                        }
-                    }
-                    Err(error) => page.refused = Some(slack::redact(&error)),
+                if let Some(by_hand) = by_hand {
+                    page.said = Some((Step::Channel, Err(by_hand)));
                 }
-                this.check_dot(cx);
+                this.check_dot_slack(cx);
+                cx.notify();
             });
         })
         .detach();
@@ -700,7 +842,7 @@ impl SettingsView {
 
     /// Asks the open Dot one question and shows each tick as it comes.
     fn ask_dot(&mut self, question: &'static str, for_plugins: bool, cx: &mut Context<Self>) {
-        let Some(dot) = self.page_dot() else {
+        let Some(dot) = self.saved_dot() else {
             return;
         };
         let (ticks, seen) = async_channel::unbounded::<Asked>();
@@ -783,6 +925,18 @@ impl SettingsView {
             fields.instructions.clone(),
             fields.plugins.clone(),
         ])
+    }
+
+    /// Saves `fields` of the open Dot, as a choice in one of its lists does.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn choose_for_dot(&mut self, fields: Value, cx: &mut Context<Self>) {
+        self.save_dot(fields, false, cx);
+    }
+
+    /// The open Dot as the page shows it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn shown_dot(&self) -> Option<Dot> {
+        self.page_dot()
     }
 
     /// Chooses another Slack user for the open Dot, as a click in the list of `people` does.
@@ -1340,10 +1494,11 @@ impl SettingsView {
             }
         }
         if !dot.channel.is_empty() && self.done(Step::Dot) && !self.done(Step::Channel) {
-            let dot = dot.clone();
             controls.push(
                 self.slack_button("slack-invite", "Invite them", cx, move |this, cx| {
-                    let dot = dot.clone();
+                    let Some(dot) = this.saved_dot() else {
+                        return;
+                    };
                     this.step_work(
                         Step::Channel,
                         "Inviting…",
