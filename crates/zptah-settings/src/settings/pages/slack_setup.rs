@@ -83,6 +83,8 @@ pub(in crate::settings) struct DotPage {
     fields: Fields,
     /// A text field saves itself a moment after the last key.
     typing: Option<Task<()>>,
+    /// That moment is not over yet.
+    unsaved: bool,
     /// Why the last change was not saved, and of which field: it is shown there.
     refused: Option<(&'static str, String)>,
     new_profile: Option<(Entity<NewProfileDialog>, Subscription)>,
@@ -269,7 +271,41 @@ impl SettingsView {
         Some(move || Slack::for_store(&*crate::runtime::locked(&store)?))
     }
 
+    /// Closes the open Dot. What was just typed is saved first.
+    pub(super) fn leave_dot(&mut self, cx: &mut Context<Self>) {
+        if self.slack.page.as_ref().is_some_and(|p| p.unsaved) {
+            self.save_texts(cx);
+        }
+        self.slack.page = None;
+    }
+
+    /// Saves what was just typed when the page goes away without [`Self::leave_dot`]: Settings is
+    /// closed (`after_others`: once the saves before it are done), or the app quits.
+    pub(in crate::settings) fn save_typed_texts(
+        &mut self,
+        after_others: bool,
+        cx: &gpui::App,
+    ) -> Option<Task<()>> {
+        let page = self.slack.page.as_mut().filter(|p| p.unsaved)?;
+        page.unsaved = false;
+        let id = page.id.clone();
+        let mut fields = self.changed_texts(cx)?;
+        fields["dot"] = json!(id);
+        let context = self.slack_context()?;
+        let before = self.slack.last_save.take().filter(|_| after_others);
+        Some(cx.background_executor().spawn(async move {
+            if let Some(before) = before {
+                let _ = before.recv().await;
+            }
+            let saved = context().and_then(|ctx| config::configure(&ctx.shared, &fields));
+            if let Err(error) = saved {
+                log::warn!("slack: {}", slack::redact(&error));
+            }
+        }))
+    }
+
     pub(super) fn open_dot(&mut self, dot: &Dot, cx: &mut Context<Self>) {
+        self.leave_dot(cx);
         self.slack.page = Some(DotPage {
             id: dot.id.clone(),
             checks: None,
@@ -294,6 +330,7 @@ impl SettingsView {
             removing: false,
             fields: Fields::new(dot, cx),
             typing: None,
+            unsaved: false,
             refused: None,
             new_profile: None,
             created: None,
@@ -608,7 +645,12 @@ impl SettingsView {
             let invites = this.update(cx, |this, cx| {
                 this.show_slack_info(info, cx);
                 // Another Dot may be open by now.
-                let page = this.slack.page.as_mut().filter(|p| p.id == id)?;
+                let Some(page) = this.slack.page.as_mut().filter(|p| p.id == id) else {
+                    if let Err(error) = &saved {
+                        this.slack.error = Some(slack::redact(error));
+                    }
+                    return None;
+                };
                 page.saving.retain(|(n, _)| *n != save);
                 let (note, dot, ctx) = match saved {
                     Ok(saved) => saved,
@@ -665,6 +707,7 @@ impl SettingsView {
         let Some(page) = self.slack.page.as_mut() else {
             return;
         };
+        page.unsaved = true;
         page.typing = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
             let _ = this.update(cx, |this, cx| this.save_texts(cx));
@@ -674,9 +717,16 @@ impl SettingsView {
     /// Saves the text fields that differ from what is saved. Plugins Dot itself wrote are left out
     /// until the owner keeps them: nothing from Slack reaches a Mono's rules unread.
     fn save_texts(&mut self, cx: &mut Context<Self>) {
-        let (Some(dot), Some(page)) = (self.page_dot(), self.slack.page.as_ref()) else {
-            return;
-        };
+        if let Some(page) = self.slack.page.as_mut() {
+            page.unsaved = false;
+        }
+        if let Some(fields) = self.changed_texts(cx) {
+            self.save_dot(fields, false, cx);
+        }
+    }
+
+    fn changed_texts(&self, cx: &gpui::App) -> Option<Value> {
+        let (dot, page) = (self.page_dot()?, self.slack.page.as_ref()?);
         let text = |field: &Entity<Input>| field.read(cx).content.trim().to_owned();
         let mut fields = json!({});
         let name = text(&page.fields.name);
@@ -691,9 +741,7 @@ impl SettingsView {
         if !page.plugins_unread && plugins != dot.plugins {
             fields["plugins"] = json!(plugins);
         }
-        if fields != json!({}) {
-            self.save_dot(fields, false, cx);
-        }
+        (fields != json!({})).then_some(fields)
     }
 
     fn keep_plugins(&mut self, cx: &mut Context<Self>) {

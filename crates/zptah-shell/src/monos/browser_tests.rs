@@ -2155,6 +2155,38 @@ fn long_instructions_show_from_their_start_in_a_field_that_grows(cx: &mut TestAp
     assert_eq!(caret, 0, "its start is in view");
 }
 
+#[gpui::test]
+fn a_text_typed_just_before_the_page_closes_is_saved(cx: &mut TestAppContext) {
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    let type_in = |page: &mut Global, text: &str| {
+        let fields = page
+            .window
+            .update(&mut page.visual, |view, _, _| view.dot_text_fields())
+            .unwrap();
+        let [_, instructions, _] = fields.expect("the setup is open");
+        instructions.update(&mut page.visual, |input, cx| {
+            input.set_text(text.to_owned(), cx);
+            cx.emit(crate::input::Changed);
+        });
+    };
+    let saved = |page: &Global| page.slack().dots[0].instructions.clone();
+    page.tap("slack-open-0");
+    type_in(&mut page, "Work in a branch.");
+    page.visual.run_until_parked();
+    assert_ne!(saved(&page), "Work in a branch.", "not before the pause");
+    page.tap("slack-open-0");
+    assert!(!page.on("slack-dot-page"));
+    assert_eq!(saved(&page), "Work in a branch.");
+    // Settings itself closes.
+    page.tap("slack-open-0");
+    type_in(&mut page, "Open a pull request.");
+    page.window
+        .update(&mut page.visual, |_, window, _| window.remove_window())
+        .unwrap();
+    page.visual.run_until_parked();
+    assert_eq!(saved(&page), "Open a pull request.");
+}
+
 /// The open Dot as its page shows it.
 fn shown(page: &mut Global) -> Dot {
     page.window

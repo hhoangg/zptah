@@ -53,7 +53,7 @@ pub(in crate::settings) struct SlackState {
     /// The last check of each Dot, by id.
     checks: HashMap<String, Checks>,
     checks_task: Option<Task<()>>,
-    error: Option<String>,
+    pub error: Option<String>,
     /// The Dot whose setup is open.
     pub page: Option<DotPage>,
     /// The last `profiles.list` answer.
@@ -450,7 +450,7 @@ impl SettingsView {
             cx,
             move |this, cx| {
                 if opened {
-                    this.slack.page = None;
+                    this.leave_dot(cx);
                     this.check_dots(cx);
                     cx.notify();
                 } else {
