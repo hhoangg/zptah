@@ -437,6 +437,24 @@ impl Input {
         input.max_height = 124.;
         input
     }
+    /// A text of a settings page: one row that grows with it, so its start stays in view.
+    pub fn growing_field(label: &str, placeholder: &str, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::commit_message(cx);
+        input.label = label.to_owned().into();
+        input.placeholder = placeholder.to_owned().into();
+        input.max_height = 400.;
+        input
+    }
+    /// Where the caret is, in bytes.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn caret(&self) -> usize {
+        self.cursor()
+    }
+    /// Shows `text` from its start: the caret goes there, not to the end.
+    pub fn set_text_from_start(&mut self, text: String, cx: &mut Context<Self>) {
+        self.set_text(text, cx);
+        self.select_range(0..0, cx);
+    }
     /// An action's shell command: three rows growing to six.
     pub fn action_command(cx: &mut Context<Self>) -> Self {
         let mut input = Self::commit_message(cx);

@@ -212,6 +212,9 @@ fn the_status_line_is_the_first_thing_wrong() {
     assert_eq!(line(&automatic, false, &all, None), (true, "Ready.".into()));
     let (good, text) = line(&automatic, true, &all, None);
     assert!(!good && text.contains("daily limit"), "{text}");
+    let unproven = vec![(Step::Browser, Found::Unproven("Check sign-in".into()))];
+    assert!(!unproven[0].1.done(), "no green check");
+    assert_eq!(line(&automatic, false, &unproven, None).1, "Ready.");
     let off = vec![(Step::Browser, Found::Wrong("Ardia is off".into()))];
     assert_eq!(
         line(&automatic, false, &off, None),

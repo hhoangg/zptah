@@ -138,6 +138,7 @@ can leave and come back.
    **Open Ardia** shows it so you can sign in. Then
    **Check sign-in**. **Only profile** works while Ardia has one; before zptah makes a second, it
    saves the first one for your Dots. With two or more it is not offered. Checking opens Slack in a tab of its own there and looks which workspace it is.
+   The row turns green only after that check, for as long as zptah runs.
 2. **Slack app.** Open Slack's page, generate an **app configuration token** and paste its Access
    Token (`xoxe.xoxp-…`). zptah creates the app and saves its `xapp-` token. The configuration token
    is used for that one call and not saved. **Create it by hand** opens Slack's form filled in; then

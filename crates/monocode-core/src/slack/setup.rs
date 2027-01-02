@@ -176,12 +176,16 @@ pub enum Found {
     Wrong(String),
     /// It can not be checked until an earlier step is done.
     Waiting(String),
+    /// Nothing wrong is known, and only the owner's own check can say that it works.
+    Unproven(String),
 }
 
 impl Found {
     pub fn text(&self) -> &str {
         match self {
-            Self::Done(text) | Self::Wrong(text) | Self::Waiting(text) => text,
+            Self::Done(text) | Self::Wrong(text) | Self::Waiting(text) | Self::Unproven(text) => {
+                text
+            }
         }
     }
 
@@ -205,7 +209,8 @@ pub fn check(
     let browser = match list_profiles() {
         Err(error) => fail(error),
         Ok(list) => match browser_send::pick_profile(&dot.browser_profile, &list) {
-            Ok(_) => Found::Done(
+            // No tab is opened here, so the sign-in itself is not known.
+            Ok(_) => Found::Unproven(
                 "The profile exists. Check sign-in to be sure Slack is open in it.".into(),
             ),
             Err(error) => fail(error),
@@ -374,7 +379,9 @@ pub fn status_line(
     if silent {
         return (false, format!("{} {}.", dot.name, dots::SILENT));
     }
-    let wrong = checks.iter().find(|(_, found)| !found.done());
+    let wrong = checks
+        .iter()
+        .find(|(_, found)| matches!(found, Found::Wrong(_) | Found::Waiting(_)));
     // A bot-only Dot needs no browser.
     let wrong =
         wrong.filter(|(step, _)| *step != Step::Browser || dot.route != dots::RouteChoice::Bot);

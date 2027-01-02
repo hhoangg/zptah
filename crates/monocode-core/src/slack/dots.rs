@@ -138,7 +138,12 @@ impl Dot {
 
     /// On, and with what a send needs.
     pub fn usable(&self) -> bool {
-        self.enabled && !self.user_id.is_empty() && !self.channel.is_empty()
+        self.enabled && self.set_up()
+    }
+
+    /// The setup got as far as a Dot and its channel.
+    pub fn set_up(&self) -> bool {
+        !self.user_id.is_empty() && !self.channel.is_empty()
     }
 
     /// Whether this Dot wrote `msg`. Its posts carry a `bot_id` (seen live). An app event can name

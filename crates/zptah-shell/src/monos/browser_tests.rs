@@ -1728,6 +1728,7 @@ fn set_dot(s: &Setup, profile: &str) {
         .update(|state| {
             state.dots = vec![Dot {
                 user_id: "U0123ABCD".into(),
+                channel: "C1".into(),
                 browser_profile: profile.into(),
                 ..Dot::named("Dot")
             }];
@@ -2001,6 +2002,20 @@ fn dots_are_added_made_default_turned_off_and_removed(cx: &mut TestAppContext) {
     assert_eq!(page.slack().dots.len(), 2);
     assert!(page.on("slack-dot-page"), "the new one opens");
     page.scroll_to("slack-dot-connect");
+    // Not set up yet: it can not be the default one or be turned off, only removed.
+    assert!(!page.on("slack-default-1") && !page.on("slack-enabled-1"));
+    assert!(page.on("slack-open-1") && page.on("slack-remove-1"));
+    assert!(!page.on("slack-remove-0"), "the other one is set up");
+    watch::Shared::for_store(&locked(&page.s.store).unwrap())
+        .unwrap()
+        .update(|state| {
+            state.dots[1].user_id = "U0000TWO".into();
+            state.dots[1].channel = "C2".into();
+        })
+        .unwrap();
+    page.tap("slack-enabled-0");
+    page.tap("slack-enabled-0");
+    assert!(!page.on("slack-remove-1"));
     page.tap("slack-default-1");
     let state = page.slack();
     assert_eq!(state.default_dot, state.dots[1].id);
@@ -2011,6 +2026,129 @@ fn dots_are_added_made_default_turned_off_and_removed(cx: &mut TestAppContext) {
     page.tap("slack-remove-dot");
     assert_eq!(page.slack().dots.len(), 1);
     assert!(!page.on("slack-dot-page"));
+
+    // One that was only begun goes from the list.
+    page.tap("slack-add-dot");
+    page.tap("slack-remove-1");
+    assert_eq!(page.slack().dots.len(), 2, "asks once more");
+    page.tap("slack-remove-1");
+    assert_eq!(page.slack().dots.len(), 1);
+    assert!(!page.on("slack-dot-page"));
+}
+
+#[gpui::test]
+fn the_browser_step_is_green_only_after_the_sign_in_was_checked(cx: &mut TestAppContext) {
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    page.tap("slack-open-0");
+    page.scroll_to("slack-step-1");
+    assert!(page.on("slack-step-1-open") && !page.on("slack-step-1-done"));
+    let id = page.slack().dots[0].id.clone();
+    let mut note = |profile: &str, works: bool| {
+        page.window
+            .update(&mut page.visual, |view, _, cx| {
+                view.note_sign_in(&id, profile, works, cx)
+            })
+            .unwrap();
+        page.visual.run_until_parked();
+        page.visual.refresh().unwrap();
+        page.on("slack-step-1-done")
+    };
+    assert!(!note("Personal", true), "checked in another profile");
+    assert!(note("Work", true));
+    assert!(!note("Work", false));
+}
+
+#[gpui::test]
+fn long_texts_of_the_dot_pages_wrap_and_stay_inside(cx: &mut TestAppContext) {
+    use monocode_core::slack::setup::{CONNECT_DOT, CONNECT_RISK};
+    let mut page = open_used(cx, Section::Integrations, "", false);
+    page.tap("slack-add-dot");
+    let bounds = |page: &mut Global, text: &str| {
+        let start: String = text.chars().take(24).collect();
+        let selector: &'static str = Box::leak(format!("slack-text:{start}").into_boxed_str());
+        page.visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{text} is not shown"))
+    };
+    let texts = [
+        CONNECT_DOT,
+        CONNECT_RISK,
+        "Under \"Your App Configuration Tokens\"",
+        "Install the app in your workspace and paste",
+        "The profile exists. Check sign-in",
+        "Ardia has several profiles. Choose the one",
+        "Automatic types in your browser. When",
+        "Your ChatGPT agents in Slack that Monos",
+        "Monos get rules about their Dot from here",
+        "None. A thread is watched when",
+    ];
+    // The narrowest window the app allows, and a wide one.
+    for width in [820., 1700.] {
+        page.visual
+            .simulate_resize(gpui::size(gpui::px(width), gpui::px(GLOBAL_HEIGHT)));
+        page.visual.run_until_parked();
+        page.visual.refresh().unwrap();
+        for text in texts {
+            if text.starts_with("The profile exists") || text.starts_with("Ardia has several") {
+                // Each belongs to one state of the first step.
+                let shown = format!("slack-text:{}", text.chars().take(24).collect::<String>());
+                if !page.on(Box::leak(shown.into_boxed_str())) {
+                    continue;
+                }
+            }
+            let card = page.visual.debug_bounds("slack-dots").unwrap();
+            let text_at = bounds(&mut page, text);
+            assert!(
+                text_at.right() <= card.right() - gpui::px(15.)
+                    && text_at.right() <= gpui::px(width),
+                "{width}: {text}: {text_at:?} in {card:?}"
+            );
+        }
+        if width < 1000. {
+            let height = bounds(&mut page, CONNECT_DOT).size.height.as_f32();
+            assert!(height > 30., "it has more than one line: {height}");
+        }
+        for button in [
+            "slack-open-0",
+            "slack-open-1",
+            "slack-remove-1",
+            "slack-enabled-0",
+        ] {
+            let card = page.visual.debug_bounds("slack-dots").unwrap();
+            let at = page.visual.debug_bounds(button).unwrap();
+            assert!(
+                at.right() <= card.right() - gpui::px(15.),
+                "{width}: {button}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn long_instructions_show_from_their_start_in_a_field_that_grows(cx: &mut TestAppContext) {
+    let mut page = open_used(cx, Section::Integrations, "Work", false);
+    let text = "Work in a branch of your own and open a pull request. ".repeat(20);
+    watch::Shared::for_store(&locked(&page.s.store).unwrap())
+        .unwrap()
+        .update(|state| state.dots[0].instructions = text.trim().to_owned())
+        .unwrap();
+    page.tap("slack-enabled-0");
+    page.tap("slack-enabled-0");
+    page.tap("slack-open-0");
+    page.scroll_to("slack-dot-instructions");
+    let height = |page: &mut Global, id| page.visual.debug_bounds(id).unwrap().size.height.as_f32();
+    assert!(height(&mut page, "slack-dot-instructions") > 100.);
+    assert!(
+        height(&mut page, "slack-dot-plugins") < 40.,
+        "nothing in it"
+    );
+    let [_, instructions, _] = page
+        .window
+        .update(&mut page.visual, |view, _, _| view.dot_text_fields())
+        .unwrap()
+        .expect("the setup is open");
+    let caret = instructions.read_with(&page.visual, |input, _| input.caret());
+    assert_eq!(caret, 0, "its start is in view");
 }
 
 #[gpui::test]

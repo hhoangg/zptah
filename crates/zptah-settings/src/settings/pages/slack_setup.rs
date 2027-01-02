@@ -7,7 +7,7 @@
 use super::slack::slack_text;
 use crate::{
     ardia_profiles::{NewProfileDialog, NewProfileEvent, new_profile_button, unavailable},
-    cloud_dialog_ui::{field_box, labelled},
+    cloud_dialog_ui::{field_box, labelled, text_box},
     input::{self, Input},
     popover::Align,
     settings::{SettingsView, widgets::secondary_button},
@@ -127,20 +127,20 @@ impl Fields {
         let app_token = make("App-level token", "xapp-…", "", true, cx);
         let bot_token = make("Bot token", "xoxb-…", "", true, cx);
         let name = make("Name", "Dot", &dot.name, false, cx);
-        let instructions = make(
+        let long = |label: &str, hint: &str, text: &str, cx: &mut Context<_>| {
+            cx.new(|cx| {
+                let mut input = Input::growing_field(label, hint, cx);
+                input.set_text_from_start(text.to_owned(), cx);
+                input
+            })
+        };
+        let instructions = long(
             "Instructions",
             "Put in front of every task, for example: work in a branch and open a PR",
             &dot.instructions,
-            false,
             cx,
         );
-        let plugins = make(
-            "Plugins",
-            "For example: GitHub, Figma",
-            &dot.plugins,
-            false,
-            cx,
-        );
+        let plugins = long("Plugins", "For example: GitHub, Figma", &dot.plugins, cx);
         let mut subscriptions = vec![
             cx.subscribe(&config_token, |this, _, _: &input::Submitted, cx| {
                 this.create_slack_app(cx)
@@ -266,6 +266,11 @@ impl SettingsView {
                         page.people = Some(people.map_err(|e| slack::redact(&e)));
                         page.channels = Some(channels.map_err(|e| slack::redact(&e)));
                     }
+                    let named = match &page.channels {
+                        Some(Ok(list)) => list.clone(),
+                        _ => Vec::new(),
+                    };
+                    this.note_channels(&named);
                     this.note_checks(id, checks);
                     this.load_pictures(cx);
                     this.watch_invite(inviting, cx);
@@ -625,11 +630,18 @@ impl SettingsView {
         let Some(dot) = self.page_dot() else {
             return;
         };
+        // Until it answers, and when it fails, the row has no green check.
+        self.note_sign_in(&dot.id, &dot.browser_profile, false, cx);
+        let (id, profile) = (dot.id, dot.browser_profile);
+        let checked = profile.clone();
         self.step_work(
             Step::Browser,
             "Opening Slack in Ardia…",
-            move |ctx| setup::check_sign_in(&ctx, &dot.browser_profile),
-            |_, text, _| Some(text),
+            move |ctx| setup::check_sign_in(&ctx, &checked),
+            move |this, _, cx| {
+                this.note_sign_in(&id, &profile, true, cx);
+                None
+            },
             cx,
         );
     }
@@ -734,7 +746,7 @@ impl SettingsView {
                     .collect();
                 page.plugins_unread = true;
                 let field = page.fields.plugins.clone();
-                field.update(cx, |field, cx| field.set_text(short, cx));
+                field.update(cx, |field, cx| field.set_text_from_start(short, cx));
                 Some("Your Dot answered. Read its list in Plugins, then keep it.".into())
             },
             cx,
@@ -855,7 +867,13 @@ impl SettingsView {
             .and_then(|p| p.checks.as_ref())
             .and_then(|checks| checks.iter().find(|(s, _)| *s == step))
             .map(|(_, found)| found);
+        let signed_in =
+            step == Step::Browser && self.page_dot().is_some_and(|dot| self.signed_in(&dot));
         let (mark, color, line) = match found {
+            Some(Found::Unproven(_)) if signed_in => {
+                ("✓", green(), "Signed in to Slack.".to_owned())
+            }
+            Some(Found::Unproven(text)) => ("·", content(0.4), text.clone()),
             Some(Found::Done(text)) => ("✓", green(), text.clone()),
             Some(Found::Wrong(text)) => ("!", amber(), text.clone()),
             Some(Found::Waiting(text)) => ("·", content(0.4), text.clone()),
@@ -885,6 +903,14 @@ impl SettingsView {
             .py_2()
             .child(
                 div()
+                    .debug_selector(move || {
+                        let state = match mark {
+                            "✓" => "done",
+                            "!" => "wrong",
+                            _ => "open",
+                        };
+                        format!("slack-step-{number}-{state}")
+                    })
                     .w(px(16.))
                     .flex_shrink_0()
                     .text_size(px(13.))
@@ -1021,6 +1047,8 @@ impl SettingsView {
             controls.push(
                 div()
                     .debug_selector(|| "slack-dot-profile-unclear".into())
+                    .min_w_0()
+                    .max_w_full()
                     .child(slack_text(
                         "Ardia has several profiles. Choose the one signed in to Slack: until then messages are not sent by the browser.",
                         true,
@@ -1163,6 +1191,8 @@ impl SettingsView {
             controls.push(
                 div()
                     .debug_selector(|| "slack-dot-connect".into())
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -1333,6 +1363,8 @@ impl SettingsView {
             controls.push(
                 div()
                     .debug_selector(|| "slack-test-next".into())
+                    .min_w_0()
+                    .max_w_full()
                     .child(slack_text(
                         "You replaced this Dot. Send a test message to see that the new one answers.",
                         true,
@@ -1369,7 +1401,13 @@ impl SettingsView {
                         .gap_2()
                         .text_size(px(12.))
                         .child(div().w(px(12.)).text_color(color).child(mark))
-                        .child(div().flex_1().text_color(content(0.7)).child(text)),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(content(0.7))
+                                .child(text),
+                        ),
                 );
             }
             controls.push(list.into_any_element());
@@ -1458,11 +1496,11 @@ impl SettingsView {
                         .child(labelled("Name").child(field_box("slack-dot-name", &name)))
                         .child(
                             labelled("Instructions for every task")
-                                .child(field_box("slack-dot-instructions", &instructions)),
+                                .child(text_box("slack-dot-instructions", &instructions)),
                         )
                         .child(
                             labelled("Plugins it has")
-                                .child(field_box("slack-dot-plugins", &plugins))
+                                .child(text_box("slack-dot-plugins", &plugins))
                                 .children(ask),
                         )
                         .child(

@@ -54,6 +54,13 @@ pub(in crate::settings) struct SlackState {
     /// The last `profiles.list` answer.
     pub profiles: Option<Result<Vec<ArdiaProfile>, Readiness>>,
     profiles_task: Option<Task<()>>,
+    /// The profile each Dot's sign-in to Slack was checked in, by the Dot's id. Only for this run
+    /// of the app: a sign-in ends at any time.
+    signed_in: HashMap<String, String>,
+    /// The names of the channels the bot can list, by id.
+    channels: HashMap<String, String>,
+    /// The Dot whose "Remove" in the list waits for a second click.
+    removing: Option<String>,
 }
 
 fn open(store: &Database) -> Result<Shared, String> {
@@ -122,11 +129,35 @@ fn age(created_at: i64) -> String {
     )
 }
 
+/// Where a watched thread is: its Dot, or the channel's name. Never an id.
+fn thread_place(info: &SlackInfo, channels: &HashMap<String, String>, watch: &Watch) -> String {
+    let of = |id: &String| info.dots.iter().find(|d| d.id == *id);
+    if let Some(dot) = watch.dot.as_ref().and_then(of) {
+        return dot.name.clone();
+    }
+    match channels.get(&watch.channel) {
+        Some(name) => format!("#{name}"),
+        // Its Dot was removed, or it is from before a thread kept its Dot.
+        None if watch.dot.is_some() || watch.asked.is_some() => "earlier Dot".into(),
+        None if info.dots.iter().any(|d| d.channel == watch.channel) => "earlier Dot".into(),
+        None if watch.dm_user.is_some() || watch.channel.starts_with('D') => {
+            "direct message".into()
+        }
+        None => "unknown channel".into(),
+    }
+}
+
+/// A text of the page. It wraps in a row of controls too, where it is never wider than the row.
 pub(super) fn slack_text(text: impl Into<SharedString>, strong: bool) -> AnyElement {
+    let text = text.into();
+    let start: String = text.chars().take(24).collect();
     div()
+        .debug_selector(move || format!("slack-text:{start}"))
+        .min_w_0()
+        .max_w_full()
         .text_size(px(12.))
         .text_color(content(if strong { 0.7 } else { 0.5 }))
-        .child(text.into())
+        .child(text)
         .into_any_element()
 }
 
@@ -206,19 +237,30 @@ impl SettingsView {
                 Some(ops) => ops.ardia_profiles().map_err(|why| why.message()),
                 None => monocode_core::slack::browser_send::profiles(),
             };
-            let dots = ctx.shared.snapshot().dots;
-            let found = dots
+            let state = ctx.shared.snapshot();
+            // Only threads without a Dot of the list are shown by their channel.
+            let named = |w: &Watch| {
+                w.dot
+                    .as_ref()
+                    .is_some_and(|id| state.dot_by_id(id).is_some())
+            };
+            let channels = (!state.watches.iter().all(named))
+                .then(|| setup::channels(&ctx).ok())
+                .flatten();
+            let found = state
+                .dots
                 .iter()
                 .filter(|dot| dot.enabled)
                 .map(|dot| (dot.id.clone(), setup::check(&ctx, Some(dot), &profiles)))
                 .collect();
-            Ok::<HashMap<String, Checks>, String>(found)
+            Ok::<(HashMap<String, Checks>, _), String>((found, channels))
         });
         self.slack.checks_task = Some(cx.spawn(async move |this, cx| {
             let found = work.await;
             let _ = this.update(cx, |this, cx| {
-                if let Ok(found) = found {
+                if let Ok((found, channels)) = found {
                     this.slack.checks = found;
+                    this.note_channels(channels.as_deref().unwrap_or_default());
                 }
                 this.refresh_slack_info(cx);
             });
@@ -228,6 +270,39 @@ impl SettingsView {
     /// The open Dot's page checked its rows: the status line follows.
     pub(super) fn note_checks(&mut self, id: String, checks: Checks) {
         self.slack.checks.insert(id, checks);
+    }
+
+    pub(super) fn note_channels(&mut self, list: &[(String, String)]) {
+        self.slack.channels.extend(list.iter().cloned());
+    }
+
+    /// Whether the sign-in to Slack was checked in the profile this Dot uses now.
+    pub(super) fn signed_in(&self, dot: &Dot) -> bool {
+        self.slack.signed_in.get(&dot.id) == Some(&dot.browser_profile)
+    }
+
+    /// What "Check sign-in" found for a Dot in `profile`.
+    pub fn note_sign_in(&mut self, dot: &str, profile: &str, works: bool, cx: &mut Context<Self>) {
+        if works {
+            self.slack.signed_in.insert(dot.into(), profile.into());
+        } else {
+            self.slack.signed_in.remove(dot);
+        }
+        cx.notify();
+    }
+
+    /// "Remove" in the list: the second click removes the Dot and its threads.
+    fn remove_listed_dot(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.slack.removing.as_ref() != Some(&id) {
+            self.slack.removing = Some(id);
+            cx.notify();
+            return;
+        }
+        self.slack.removing = None;
+        if self.slack.page.as_ref().is_some_and(|p| p.id == id) {
+            self.slack.page = None;
+        }
+        self.change_slack(move |s| s.remove_dot(&id), cx);
     }
 
     /// Changes the saved state and shows the result.
@@ -324,7 +399,9 @@ impl SettingsView {
             dot.name.clone()
         };
         let mut buttons = Vec::new();
-        if info.default != dot.id {
+        // One that is not set up yet can not be used: it is set up, or removed.
+        let set_up = dot.set_up();
+        if set_up && info.default != dot.id {
             let id = dot.id.clone();
             buttons.push(self.small_button(
                 format!("slack-default-{ix}"),
@@ -337,7 +414,7 @@ impl SettingsView {
             ));
         }
         let (id, on) = (dot.id.clone(), dot.enabled);
-        buttons.push(self.small_button(
+        let switch = self.small_button(
             format!("slack-enabled-{ix}"),
             if on { "Turn off" } else { "Turn on" },
             cx,
@@ -353,7 +430,19 @@ impl SettingsView {
                 );
                 this.check_dots(cx);
             },
-        ));
+        );
+        if set_up {
+            buttons.push(switch);
+        } else {
+            let id = dot.id.clone();
+            let sure = self.slack.removing.as_ref() == Some(&dot.id);
+            buttons.push(self.small_button(
+                format!("slack-remove-{ix}"),
+                if sure { "Really remove?" } else { "Remove" },
+                cx,
+                move |this, cx| this.remove_listed_dot(id.clone(), cx),
+            ));
+        }
         let shown = dot.clone();
         buttons.push(self.small_button(
             format!("slack-open-{ix}"),
@@ -414,10 +503,6 @@ impl SettingsView {
         }
         let now = (monocode_core::time::now_ms() / 1000) as i64;
         for (ix, watch) in info.watches.iter().rev().take(SHOWN_WATCHES).enumerate() {
-            let dot = watch
-                .dot
-                .as_ref()
-                .and_then(|id| info.dots.iter().find(|d| d.id == *id));
             let asked = watch.asked.as_ref();
             let state = if asked.is_some_and(|a| a.silent) {
                 "no answer"
@@ -433,7 +518,7 @@ impl SettingsView {
             let text = format!(
                 "{} · {} · {} · {state}",
                 thread_owner(info, &watch.owner),
-                dot.map_or(watch.channel.as_str(), |d| d.name.as_str()),
+                thread_place(info, &self.slack.channels, watch),
                 age(watch.created_at),
             );
             let (channel, thread) = (watch.channel.clone(), watch.thread_ts.clone());
@@ -604,5 +689,35 @@ mod tests {
         assert_eq!(owner("mono-1"), "Rocket");
         assert_eq!(owner("mono-gone"), "A removed Mono");
         assert_eq!(thread_owner(&found, &Owner::Session(7)), "Session 7");
+    }
+
+    #[test]
+    fn a_watched_thread_never_shows_a_channel_id() {
+        let mut found = info(&State::default());
+        found.dots = vec![Dot {
+            id: "dot-1".into(),
+            channel: "C0000DOT".into(),
+            ..Dot::named("Coder")
+        }];
+        let names = HashMap::from([("C0000NAMED".to_owned(), "general".to_owned())]);
+        let place = |channel: &str, dot: Option<&str>| {
+            let watch = Watch {
+                channel: channel.into(),
+                thread_ts: "1.0".into(),
+                owner: Owner::Session(1),
+                dm_user: None,
+                created_at: 0,
+                slow_until: None,
+                dot: dot.map(str::to_owned),
+                asked: None,
+            };
+            thread_place(&found, &names, &watch)
+        };
+        assert_eq!(place("C0000DOT", Some("dot-1")), "Coder");
+        assert_eq!(place("C0000NAMED", None), "#general");
+        assert_eq!(place("C0000GONE", Some("dot-gone")), "earlier Dot");
+        assert_eq!(place("C0000DOT", None), "earlier Dot");
+        assert_eq!(place("D0000DM", None), "direct message");
+        assert_eq!(place("C0000GONE", None), "unknown channel");
     }
 }
