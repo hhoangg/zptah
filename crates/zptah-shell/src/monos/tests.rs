@@ -5321,6 +5321,29 @@ mod reset_flow {
     }
 
     #[gpui::test]
+    fn a_reset_drops_the_queued_answer_of_an_access_card(cx: &mut TestAppContext) {
+        let s = setup(cx);
+        conversation(&s, "claude", Some(A), &[]);
+        recorder(&s, Vec::new(), cx);
+        cx.update(|cx| {
+            s.manager.update(cx, |m, _| {
+                let mono = m.roster.get_mut(&s.id).unwrap();
+                mono.outbox.push(queued("browser-profile-answer-c1"));
+                mono.outbox.push(queued("waiting"));
+            })
+        });
+        let answer = phone_reset(&s, cx);
+        cx.run_until_parked();
+
+        assert_eq!(answer_of(&answer), Some(Ok(Value::Null)));
+        let outbox: Vec<String> = cx.update(|cx| {
+            let mono = s.manager.read(cx).roster.get(&s.id).unwrap().clone();
+            mono.outbox.iter().map(|m| m.id.clone()).collect()
+        });
+        assert_eq!(outbox, vec!["waiting".to_string()]);
+    }
+
+    #[gpui::test]
     fn a_phone_reset_without_a_saved_conversation_starts_a_fresh_one(cx: &mut TestAppContext) {
         let s = setup(cx);
         let calls = recorder(&s, Vec::new(), cx);

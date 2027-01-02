@@ -345,7 +345,8 @@ impl Monos {
             mono.session_id = None;
             mono.unavailable_session = None;
             mono.seen_rows = 0;
-            mono.outbox.retain(|m| !delivered.contains(&m.id));
+            mono.outbox
+                .retain(|m| !delivered.contains(&m.id) && !super::profile_access::is_answer(&m.id));
             // A command whose message the old conversation took will not come back.
             self.chief_mono_lost(id, true, "The Mono's conversation was reset", cx);
             self.save(cx);

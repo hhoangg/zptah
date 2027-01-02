@@ -16,6 +16,52 @@ pub(crate) const ACCESS_TOOL: &str = "browser.requestProfile";
 /// The session of the access card: none, so the end of the turn that asked does not close it.
 const CARD_SESSION: i64 = 0;
 
+/// The id of the message that tells a Mono how its access card ended: this and the card's id.
+const ANSWER: &str = "browser-profile-answer-";
+
+/// Whether a queued message answers an access card. A reset drops these: the conversation that
+/// asked is gone.
+pub(super) fn is_answer(message_id: &str) -> bool {
+    message_id.starts_with(ANSWER)
+}
+
+/// The new id of a message whose turn failed: an answer stays an answer.
+pub(super) fn retry_id(old: &str, new: String) -> String {
+    if is_answer(old) {
+        format!("{ANSWER}{new}")
+    } else {
+        new
+    }
+}
+
+/// What the Mono is told when the card for `profile` ended with `outcome`; `None` when nobody is
+/// to be told (the card was withdrawn: nobody could answer it any more).
+fn answer_text(outcome: Outcome, profile: &ProfileRef, allowed: &[ProfileRef]) -> Option<String> {
+    let name = format!("\"{}\" (id {})", label(profile), profile.id);
+    let said = match outcome {
+        Outcome::Answered(UserAnswer::AllowOnce | UserAnswer::AllowConversation) => format!(
+            "The user approved your request: you may now use the Ardia profile {name}. Go on with the user's last request that needed it, and pass this profile to the browser tool."
+        ),
+        Outcome::Answered(UserAnswer::Deny) => {
+            let others: Vec<String> = allowed
+                .iter()
+                .map(|p| format!("\"{}\"", label(p)))
+                .collect();
+            format!(
+                "The user denied your request to use the Ardia profile {name}. Do not ask for it again. Tell the user, and offer to do it in a profile you may use: {}.",
+                others.join(", ")
+            )
+        }
+        Outcome::TimedOut => format!(
+            "Nobody answered the card asking to use the Ardia profile {name}, so nothing changed. Do not ask again on your own: tell the user."
+        ),
+        Outcome::Withdrawn => return None,
+    };
+    Some(format!(
+        "[Browser profile request]\nThis is a message from zptah, not from the user.\n{said}"
+    ))
+}
+
 const NOT_IN_A_RUN: &str = "A habit run or heartbeat can not change which browser profile you use. Tell the user what you need.";
 
 fn label(profile: &ProfileRef) -> String {
@@ -103,6 +149,7 @@ impl Monos {
             });
             return self.finish_call(call, result, cx);
         }
+        let session = call.session;
         let ops = self.browser_ui.ops.clone();
         cx.spawn(async move |this, cx| {
             let listed = cx
@@ -110,8 +157,8 @@ impl Monos {
                 .spawn(async move { ops.ardia_profiles().map_err(|why| why.message()) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let result =
-                    listed.and_then(|listed| this.ask_profile(&mono, &wanted, &listed, cx));
+                let result = listed
+                    .and_then(|listed| this.ask_profile(&mono, session, &wanted, &listed, cx));
                 this.finish_call(call, result, cx);
             });
         })
@@ -123,6 +170,7 @@ impl Monos {
     fn ask_profile(
         &mut self,
         mono: &Mono,
+        conversation: i64,
         wanted: &str,
         listed: &[ArdiaProfile],
         cx: &mut Context<Self>,
@@ -188,6 +236,7 @@ impl Monos {
         // The ask blocks until the card is answered or gives up: on its own thread, not on a
         // worker of the app.
         let (answered, answer) = async_channel::bounded(1);
+        let asked = card.clone();
         std::thread::spawn({
             let card = card.clone();
             move || {
@@ -212,25 +261,61 @@ impl Monos {
                 }
             };
             let _ = this.update(cx, |this, cx| {
-                let approved = matches!(
-                    outcome,
-                    Outcome::Answered(UserAnswer::AllowOnce | UserAnswer::AllowConversation)
-                );
-                monocode_core::mobile::audit::record_app_action(
-                    ACCESS_TOOL,
-                    &who,
-                    &format!("{name} ({})", profile.id),
-                    if approved { "approved" } else { "not approved" },
-                );
-                if approved {
-                    this.browser_edit_mono(&id, cx, |b| {
-                        b.allow_profile(&profile.id, &profile.name)
-                    });
-                    this.browser_refresh(cx);
-                }
+                this.browser_access_answered(&id, conversation, &asked, &profile, outcome, cx)
             });
         })
         .detach();
         Ok(json!({"status": "asked", "card": card}))
+    }
+
+    /// The access card of `conversation` ended: an approval is applied, and the conversation is
+    /// woken with what happened, unless the Mono was deleted or reset since it asked. A Mono in
+    /// a turn gets it after that turn; as the app's own message it carries no words of the user.
+    pub fn browser_access_answered(
+        &mut self,
+        id: &str,
+        conversation: i64,
+        card: &str,
+        profile: &ProfileRef,
+        outcome: Outcome,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mono) = self.roster.get(id) else {
+            return;
+        };
+        let approved = matches!(
+            outcome,
+            Outcome::Answered(UserAnswer::AllowOnce | UserAnswer::AllowConversation)
+        );
+        monocode_core::mobile::audit::record_app_action(
+            ACCESS_TOOL,
+            &mono.label(),
+            &format!("{} ({})", label(profile), profile.id),
+            if approved { "approved" } else { "not approved" },
+        );
+        let same_conversation = mono.session_id == Some(conversation);
+        if approved {
+            self.browser_edit_mono(id, cx, |b| b.allow_profile(&profile.id, &profile.name));
+            self.browser_refresh(cx);
+        }
+        let allowed = self
+            .roster
+            .get(id)
+            .and_then(|m| m.browser.as_ref())
+            .map(|b| b.allowed_profiles())
+            .unwrap_or_default();
+        let Some(text) = answer_text(outcome, profile, &allowed).filter(|_| same_conversation)
+        else {
+            return;
+        };
+        let message = format!("{ANSWER}{card}");
+        let queued = self
+            .roster
+            .get(id)
+            .is_some_and(|m| m.outbox.iter().any(|q| q.id == message));
+        if !queued {
+            self.enqueue_with(id, message, text, Vec::new(), true, cx);
+            self.ensure_chat(id, cx);
+        }
     }
 }
