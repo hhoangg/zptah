@@ -291,6 +291,14 @@ fn several_categories_share_one_card_with_a_line_each() {
 }
 
 #[test]
+fn a_card_that_gives_lasting_access_does_not_say_once() {
+    let mut facts = click("Use", &[]);
+    facts.access_grant = true;
+    assert_eq!(card(Lang::En, &facts).allow_once, "Allow");
+    assert_eq!(card(Lang::Vi, &facts).allow_once, "Cho phép");
+}
+
+#[test]
 fn the_buttons_follow_the_language_and_the_conversation_grant_is_offered_only_when_allowed() {
     let plain = card(Lang::En, &click("Delete", &[Category::Destructive]));
     assert_eq!(plain.allow_once, "Allow once");

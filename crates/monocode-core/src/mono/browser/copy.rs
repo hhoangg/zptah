@@ -1103,7 +1103,12 @@ pub fn card(lang: Lang, facts: &CardFacts) -> CardText {
         headline,
         lines,
         purpose,
-        allow_once: b.allow_once,
+        // What this card allows stays allowed.
+        allow_once: match (facts.access_grant, lang) {
+            (false, _) => b.allow_once,
+            (true, Lang::En) => "Allow",
+            (true, Lang::Vi) => "Cho phép",
+        },
         allow_conversation: grantable.then_some(b.allow_conversation),
         deny: b.deny,
         show_tab: b.show_tab,
