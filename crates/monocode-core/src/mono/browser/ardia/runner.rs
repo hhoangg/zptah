@@ -495,7 +495,21 @@ pub enum CloseReply {
     Asking,
 }
 
+/// The code of [`Failure::users_tab`].
+const USERS_TAB: &str = "users_tab";
+
 impl Failure {
+    /// Not closed, because the user made the tab their own.
+    pub fn users_tab() -> Self {
+        Self::Refused {
+            code: Some(USERS_TAB.into()),
+            message: "The user pinned this tab or moved it out of the zptah group, so it is theirs now and stays open. Close it only when they ask for it.".into(),
+            data: Box::new(Value::Null),
+        }
+    }
+    pub fn is_users_tab(&self) -> bool {
+        matches!(self, Self::Refused { code: Some(code), .. } if code == USERS_TAB)
+    }
     pub fn code(&self) -> Option<&str> {
         match self {
             Self::Refused { code, .. } => code.as_deref(),

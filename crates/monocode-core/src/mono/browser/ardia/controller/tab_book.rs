@@ -425,6 +425,41 @@ impl Controller {
         result
     }
 
+    /// Closes a tab of `session` because its Mono or a check of its page wants it closed. Looks
+    /// first: one the user pinned or moved out of the group is theirs and stays open
+    /// ([`Failure::users_tab`]), and when that is not known nothing is closed.
+    pub fn close_own(&self, session: &str, id: &str) -> Result<(), Failure> {
+        let holds = || self.session_tabs(session).iter().any(|t| t == id);
+        if !holds() {
+            return Ok(());
+        }
+        let rows = self.let_go_of_users_tabs()?;
+        let Some(row) = rows.iter().find(|r| r.id == id) else {
+            // Gone already: closing it only takes it out of the book.
+            return self.close_tab(session, id);
+        };
+        // From the row, not from the book: another look may have let go of it meanwhile.
+        let theirs = row.pinned || self.tab_entry(id).is_none_or(|e| users_now(&e, row));
+        self.let_go_if_users(row);
+        if theirs {
+            return Err(Failure::users_tab());
+        }
+        self.close_tab(session, id)
+    }
+
+    /// [`Self::close_own`] for a tab that must not stay: when it could not be closed now, or Ardia
+    /// could not say whose it is, that is done at the next good look.
+    pub fn close_own_or_later(&self, session: &str, id: &str) -> Result<(), Failure> {
+        let result = self.close_own(session, id);
+        if result
+            .as_ref()
+            .is_err_and(|failure| !failure.is_users_tab())
+        {
+            self.close_later(id);
+        }
+        result
+    }
+
     /// An id of the tab file, with or without an entry.
     pub fn is_booked(&self, id: &str) -> bool {
         self.lock().persisted.contains(id)

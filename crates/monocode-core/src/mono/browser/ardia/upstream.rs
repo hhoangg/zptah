@@ -1738,13 +1738,15 @@ impl ArdiaUpstream {
             Ok(data) => Ok((tab, data)),
             Err(error) => {
                 let _cleanup = budget::cleanup();
-                if self.discard_new_tab(id, &tab, url) {
-                    Err(error)
-                } else {
-                    Err(format!(
+                Err(match self.discard_new_tab(id, &tab, url) {
+                    Ok(()) => error,
+                    Err(failure) if failure.is_users_tab() => {
+                        format!("{error} {}", failure.text())
+                    }
+                    Err(_) => format!(
                         "{error} The new tab could not be closed and stays open; zptah tries to close it again later."
-                    ))
-                }
+                    ),
+                })
             }
         }
     }
@@ -1772,20 +1774,19 @@ impl ArdiaUpstream {
         )
     }
 
-    /// Closes a tab just opened. One that Ardia did not close stays in the tab book
-    /// (`false`), so its close is tried again, and the audit says so.
-    fn discard_new_tab(&self, id: i64, tab: &str, url: &str) -> bool {
-        let closed = self.controller.close_tab(&self.session(id), tab).is_ok();
-        if !closed {
-            self.controller.close_later(tab);
-            self.audit(
-                id,
-                "tab_close_failed",
-                url,
-                "a new tab that did not work could not be closed: it is still open in Ardia",
-            );
+    /// Closes a tab just opened. One that Ardia did not close stays in the tab book, so its close
+    /// is tried again, and the audit says so. One the user took over meanwhile stays open.
+    fn discard_new_tab(&self, id: i64, tab: &str, url: &str) -> Result<(), Failure> {
+        let result = self.controller.close_own_or_later(&self.session(id), tab);
+        if let Err(failure) = &result {
+            let why = if failure.is_users_tab() {
+                "a new tab that did not work stays open: the user took it over"
+            } else {
+                "a new tab that did not work could not be closed: it is still open in Ardia"
+            };
+            self.audit(id, "tab_close_failed", url, why);
         }
-        closed
+        result
     }
 
     /// The tab the conversation works in: the bound one, or its last own tab bound again (Ardia
@@ -2037,7 +2038,7 @@ impl ArdiaUpstream {
     fn drop_new_tab(&self, id: i64, tab: &str) {
         let _cleanup = budget::cleanup();
         let url = self.conv(id, |c| c.page.clone());
-        self.discard_new_tab(id, tab, &url);
+        let _ = self.discard_new_tab(id, tab, &url);
         self.conv(id, |c| {
             if c.bound.as_deref() == Some(tab) {
                 c.bound = None;
@@ -2085,19 +2086,29 @@ impl ArdiaUpstream {
         });
         let book = self.popups_of(id);
         let popup = book.iter().any(|p| p.target == tab);
-        let closed = self.owns(id, tab) && self.close_owned(id, tab).is_ok();
+        let result = self.owns(id, tab).then(|| {
+            let _cleanup = budget::cleanup();
+            self.close_owned(id, tab)
+        });
+        let closed = matches!(result, Some(Ok(())));
+        let taken = matches!(&result, Some(Err(failure)) if failure.is_users_tab());
+        // Not closed now: it is at the next good look, and no call uses it until then.
+        let later = matches!(result, Some(Err(_))) && !taken && !popup;
+        if later {
+            self.controller.close_later(tab);
+        }
         // A closed popup leaves the conversation in the tab that opened it.
         let left = (closed && popup)
             .then(|| self.leave(id, &book, &[tab.to_owned()]))
             .flatten();
         // The user's own tab is never closed: it is left open and unbound.
-        let unbound_user_tab = self.is_user_tab(id, tab);
-        if closed || unbound_user_tab {
+        let unbound_user_tab = taken || self.is_user_tab(id, tab);
+        if closed || unbound_user_tab || later {
             self.conv(id, |c| {
                 if c.bound.as_deref() == Some(tab) {
                     c.bound = None;
                 }
-                if unbound_user_tab {
+                if c.user_tab.as_deref() == Some(tab) {
                     c.user_tab = None;
                 }
             });
@@ -2683,10 +2694,15 @@ impl ArdiaUpstream {
                     ));
                 }
                 let book = self.popups_of(id);
-                self.close_owned(id, &tab).map_err(|f| {
+                if let Err(failure) = self.close_owned(id, &tab) {
+                    if failure.is_users_tab() {
+                        self.forget_closed(id, &tab);
+                        self.audit(id, "tab_rejected", "", "close of a tab the user took over");
+                        return Err(format!("{tab}: {}", failure.text()));
+                    }
                     self.audit(id, "browser_tabs", "", "its own tab could not be closed");
-                    self.fail(id, f)
-                })?;
+                    return Err(self.fail(id, failure));
+                }
                 if book.iter().any(|p| p.target == tab) {
                     self.audit(id, "browser_tabs", "", "close popup");
                     let left = self.leave(id, &book, std::slice::from_ref(&tab));

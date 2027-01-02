@@ -285,6 +285,105 @@ fn a_refused_close_stays_in_the_book_and_is_tried_again() {
 }
 
 #[test]
+fn a_mono_can_not_close_a_tab_the_user_took_over_in_either_way() {
+    for pinned in [true, false] {
+        for args in [
+            json!({"action": "close", "tab": "tab-fake-1"}),
+            json!({"action": "close", "tabs": ["tab-fake-1"]}),
+        ] {
+            let r = rig(true);
+            let up = upstream(&r, no_limits(), None);
+            open(&up, 1, "https://example.com/");
+            {
+                let mut st = r.runner.lock();
+                if pinned {
+                    st.pinned.insert("tab-fake-1".into());
+                } else {
+                    st.tab_groups.clear();
+                }
+            }
+            let (error, text) = within(&up, 1, "browser_tabs", args.clone());
+            assert!(error && !text.contains("Closed"), "{args}: {text}");
+            assert_eq!(tabs(&r), ["tab-fake-1"], "{args}");
+            assert_eq!(r.runner.count("tabs close"), 0, "{args}");
+            assert!(!r.controller.is_booked("tab-fake-1"), "theirs: {args}");
+            // Not at the end of the conversation either.
+            up.end_conversation(1);
+            assert_eq!(tabs(&r), ["tab-fake-1"], "{args}");
+        }
+    }
+}
+
+#[test]
+fn a_tab_stopped_on_a_blocked_page_stays_open_when_it_is_the_users() {
+    use crate::mono::browser::gate::Origins;
+    for case in ["pinned", "moved", "unknown"] {
+        let r = rig(true);
+        let origins = Origins::new(&[], &["https://blocked.example".to_owned()]);
+        let up = upstream(&r, origins, None);
+        open(&up, 1, "https://example.com/");
+        {
+            let mut st = r.runner.lock();
+            match case {
+                "pinned" => drop(st.pinned.insert("tab-fake-1".into())),
+                "moved" => st.tab_groups.clear(),
+                _ => st.list_refused = true,
+            }
+            // Not a navigation: that looks whose the tab is before it loads anything.
+            st.url = "https://blocked.example/".into();
+        }
+        let (error, text) = within(&up, 1, "browser_snapshot", json!({}));
+        assert!(error && text.contains("withheld"), "{case}: {text}");
+        assert!(!text.contains("the tab was closed"), "{case}: {text}");
+        assert_eq!(tabs(&r), ["tab-fake-1"], "{case}");
+        assert!(r.controller.session_tabs("zptah-mono-1-1").is_empty());
+        if case == "unknown" {
+            assert!(r.controller.is_booked("tab-fake-1"));
+            r.runner.lock().list_refused = false;
+            r.minutes(1);
+            r.controller.book_tick();
+            assert!(tabs(&r).is_empty(), "closed once it is known to be zptah's");
+        } else {
+            assert!(text.contains("stays open for the user"), "{case}: {text}");
+            assert!(!r.controller.is_booked("tab-fake-1"), "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_new_tab_that_did_not_work_stays_when_the_user_pinned_it() {
+    let r = rig(true);
+    {
+        let mut st = r.runner.lock();
+        st.detached = 99;
+        st.pinned.insert("tab-fake-1".into());
+    }
+    let up = upstream(&r, no_limits(), None);
+    let args = json!({"url": "https://example.com/"});
+    let (error, text) = within(&up, 1, "browser_open", args);
+    assert!(error && text.contains("theirs now"), "{text}");
+    assert!(!text.contains("tries to close it again"), "{text}");
+    assert_eq!(tabs(&r), ["tab-fake-1"]);
+    assert!(!r.controller.is_booked("tab-fake-1"));
+}
+
+#[test]
+fn a_tab_is_not_closed_when_ardia_can_not_say_whose_it_is() {
+    let r = rig(true);
+    let up = upstream(&r, no_limits(), None);
+    open(&up, 1, "https://example.com/");
+    r.runner.lock().list_refused = true;
+    let args = json!({"action": "close", "tab": "tab-fake-1"});
+    let (error, text) = within(&up, 1, "browser_tabs", args.clone());
+    assert!(error, "{text}");
+    assert_eq!(r.runner.count("tabs close"), 0);
+    r.runner.lock().list_refused = false;
+    let (error, text) = within(&up, 1, "browser_tabs", args);
+    assert!(!error && text.contains("Closed tab"), "{text}");
+    assert!(tabs(&r).is_empty());
+}
+
+#[test]
 fn a_page_that_asks_before_it_closes_is_not_a_closed_tab() {
     let r = rig(true);
     let up = upstream(&r, no_limits(), None);

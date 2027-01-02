@@ -260,13 +260,14 @@ impl ArdiaUpstream {
         self.popups_of(id).iter().any(|p| p.target == tab)
     }
 
-    /// Closes a tab or a popup of this conversation.
+    /// Closes a tab or a popup of this conversation: the one way a Mono's own tab is closed by a
+    /// tool call. Never one the user took over ([`Failure::is_users_tab`]).
     pub(super) fn close_owned(&self, id: i64, tab: &str) -> Result<(), Failure> {
         let session = self.session(id);
         if self.is_popup(id, tab) {
             self.controller.close_popup(&session, tab)
         } else {
-            self.controller.close_tab(&session, tab)
+            self.controller.close_own(&session, tab)
         }
     }
 

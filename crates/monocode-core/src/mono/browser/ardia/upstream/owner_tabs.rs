@@ -352,7 +352,7 @@ impl ArdiaUpstream {
         Ok(())
     }
 
-    fn forget_closed(&self, id: i64, tab: &str) {
+    pub(super) fn forget_closed(&self, id: i64, tab: &str) {
         self.conv(id, |c| {
             if c.bound.as_deref() == Some(tab) {
                 c.bound = None;

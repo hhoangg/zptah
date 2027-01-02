@@ -92,7 +92,7 @@ impl ArdiaUpstream {
                 c.pointer.forget_page(&tab);
             });
             if self.bind(id, &tab).is_err() {
-                let _ = self.controller.close_tab(&self.session(id), &tab);
+                let _ = self.controller.close_own_or_later(&self.session(id), &tab);
                 if self.conv(id, |c| c.lost) {
                     return Err("Ardia can not be reached (it is not running).".into());
                 }
