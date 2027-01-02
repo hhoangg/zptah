@@ -348,7 +348,7 @@ pub(super) fn key(request: &Request) -> String {
             .mono
             .as_ref()
             .and_then(|mono| mono.mono.browser.as_ref())
-            .map(|b| (b.trust, b.server_key())),
+            .map(|b| (b.trust, b.server_key(), b.profiles_key())),
         // What this launch really did about the browser (set before the key is taken): a process
         // started without the server, or with a "could not attach" notice, must not serve a
         // launch that has the server, and the other way round.

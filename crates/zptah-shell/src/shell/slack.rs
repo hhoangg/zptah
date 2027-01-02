@@ -36,6 +36,12 @@ impl Shell {
             return;
         };
         drop(store);
+        let dot = shared.clone();
+        monocode_core::mono::browser::ardia::controller().set_only_profile_keeper(
+            std::sync::Arc::new(move |only| {
+                monocode_core::slack::actions::pin_dot_profile(&dot, only)
+            }),
+        );
         let (events, incoming) = async_channel::unbounded();
         self._slack_listener = Some(socket::spawn(vault, shared.clone(), events));
         cx.spawn(async move |this, cx| {

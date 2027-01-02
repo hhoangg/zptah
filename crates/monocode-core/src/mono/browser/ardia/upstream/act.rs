@@ -316,6 +316,11 @@ impl ArdiaUpstream {
         f: impl FnOnce(&mut TrustState, &ActConfig) -> R,
     ) -> Option<R> {
         let act = self.config().act?;
+        // A grant is one account's: with several profiles it is kept per profile.
+        let scope = {
+            let profile = self.acting_profile(session);
+            self.named_profile(&profile).map(|_| profile)
+        };
         let mut map = self.trust_map();
         let state = map.entry(session).or_insert_with(|| {
             TrustState::new(GrantBook::stored_or_memory(
@@ -326,6 +331,7 @@ impl ArdiaUpstream {
         });
         // The user's trusted sites follow the settings: read at every call.
         state.set_trusted_origins(&self.trusted_origins());
+        state.grants_mut().set_scope(scope);
         Some(f(state, &act))
     }
 
@@ -476,9 +482,13 @@ impl ArdiaUpstream {
         let Some(store) = store else {
             return;
         };
-        row.profile = row
-            .profile
-            .or_else(|| config.act.as_ref().and_then(|a| a.profile.clone()));
+        row.profile = row.profile.or_else(|| {
+            config
+                .act
+                .as_ref()
+                .and_then(|a| a.profile.as_ref())
+                .map(|_| self.acting_profile(row.session_id))
+        });
         for text in [&mut row.url, &mut row.summary, &mut row.reason] {
             *text = self.without_typed(row.session_id, std::mem::take(text));
         }
@@ -682,6 +692,8 @@ impl ArdiaUpstream {
         };
         self.ready(id)?;
         let tab = self.bound_tab(id)?;
+        // Everything the decision is made from is read from this tab.
+        self.ensure_on(id, &tab)?;
         if self.conv(id, |c| c.halted.contains(&tab)) {
             return Err("This tab was stopped for the rest of the turn because it reached a page this Mono may not use. Do not go back to it.".into());
         }
@@ -1134,6 +1146,8 @@ impl ArdiaUpstream {
         facts.touched_urls.extend(sensitive.cloned());
         // The gate's own word goes on the card, for what no address on it can say.
         facts.sensitive_site = ev.sensitive_site;
+        let profile = self.acting_profile(id);
+        facts.profile = self.named_profile(&profile);
         facts.destination_unknown = ev.destination_unknown;
         let level = self.level_now(act);
         // Only steps already found risky get here, so this adds no card to ordinary browsing.
@@ -1205,6 +1219,19 @@ impl ArdiaUpstream {
             Outcome::Answered(_) if stopped => {
                 Err((STOPPED.into(), AuditDecision::Stopped, card))
             }
+            // The card named a profile. An approval never reaches another, nor one the Mono
+            // lost while it waited.
+            Outcome::Answered(UserAnswer::AllowOnce | UserAnswer::AllowConversation)
+                if !profile.is_empty()
+                    && (!self.config().allows(&profile) || self.acting_profile(id) != profile) =>
+            {
+                Err((
+                    "Nothing was done: the Ardia profile changed while the question waited. Look at your tabs with browser_tabs and try again."
+                        .into(),
+                    AuditDecision::Blocked,
+                    card,
+                ))
+            }
             Outcome::Answered(UserAnswer::AllowOnce) => Ok((Answer::AllowedOnce, card)),
             Outcome::Answered(UserAnswer::AllowConversation) => Ok((Answer::AllowedTask, card)),
             Outcome::Answered(UserAnswer::Deny) => Err((
@@ -1249,17 +1276,13 @@ impl ArdiaUpstream {
             values.truncate(1);
             values.extend(staged.iter().map(|p| p.to_string_lossy().into_owned()));
         }
-        let mut cmd = plan.cmd.clone();
+        let cmd = plan.cmd.clone();
         // A link that opens a window of its own is not clicked: its address is loaded in the
         // session's own tab (the origin check of the address was part of the decision).
         let in_this_tab = read
             .new_window
             .as_ref()
             .filter(|_| plan.op == Op::Click || press_effect(plan, read) == PressEffect::Presses);
-        if let Some(url) = in_this_tab {
-            cmd = vec!["open"];
-            values = vec![url.clone()];
-        }
         let value_refs: Vec<&str> = values.iter().map(String::as_str).collect();
         let reason = ev.reason.clone();
         // What the act may do outside the tab (a new window, the window's profile).
@@ -1287,7 +1310,9 @@ impl ArdiaUpstream {
             self.conv(id, |c| c.code_sent = true);
         }
         let sent_at = crate::time::now_ms();
-        let sent = if plan.vault_origin.is_some() && cmd == plan.cmd {
+        let sent = if let Some(url) = in_this_tab {
+            self.load_in(id, &read.tab, url)
+        } else if plan.vault_origin.is_some() {
             self.browse_secret(id, &cmd, &value_refs)
         } else {
             self.browse(id, &cmd, &value_refs)
@@ -1753,8 +1778,7 @@ impl ArdiaUpstream {
                     .into(),
             );
         }
-        let profile = self.config().profile;
-        if active.profile != profile {
+        if !self.config().allows(&active.profile) {
             self.row(
                 id,
                 "browser_tabs",
@@ -1763,11 +1787,13 @@ impl ArdiaUpstream {
                 true,
                 None,
                 AuditDecision::Blocked,
-                "the user's tab is not in this Mono's Ardia profile",
+                "the user's tab is not in an Ardia profile of this Mono",
                 None,
             );
-            return Err("The tab the user has open now is not in the Ardia profile of this Mono, so it was not taken. Ask the user to open the page in that profile, or use browser_open.".into());
+            return Err("The tab the user has open now is not in an Ardia profile you may use, so it was not taken. Ask the user to open the page in that profile, or use browser_open.".into());
         }
+        // The card, the rows and any grant are about the account of the user's tab.
+        let _pin = self.pin(id, active.profile.clone());
         if url.trim().is_empty() {
             return Err("The user's tab shows no page yet, so it was not taken.".into());
         }
@@ -1849,6 +1875,14 @@ impl ArdiaUpstream {
             }
         }
         self.not_stopped(id)?;
+        if !self.config().allows(&active.profile) {
+            return Err(
+                "That Ardia profile is not yours to use any more, so the tab was not taken.".into(),
+            );
+        }
+        self.conv(id, |c| {
+            c.user_profiles.insert(tab.clone(), active.profile.clone())
+        });
         // Only now is that exact id bound, and the reply must say it is the one that was bound.
         let bound = self.bind(id, &tab)?;
         // The card named a site: a tab that went to another one while it waited is not the tab

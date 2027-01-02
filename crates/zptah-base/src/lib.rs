@@ -8,6 +8,7 @@
 pub mod activity;
 pub mod app_control;
 pub mod arcade;
+pub mod ardia_profiles;
 pub mod assets;
 pub mod avatar;
 pub mod beta_badge;

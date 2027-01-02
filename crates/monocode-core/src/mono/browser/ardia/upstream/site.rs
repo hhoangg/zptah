@@ -72,6 +72,8 @@ struct Read {
     channel: ChannelKind,
     raw: Raw,
     items: Vec<serde_json::Map<String, Value>>,
+    /// The Ardia profile of the tab that was read (`None`: a public read).
+    profile: Option<String>,
 }
 
 /// A failed read: the adapter when it was found, and why.
@@ -161,7 +163,20 @@ impl ArdiaUpstream {
                 .and_then(|v| v.parse().ok());
         }
         let limit_hint = request.limit;
-        match self.site_run(id, &request.command, &request.args, limit_hint) {
+        // The profile the read is made in, when it uses the browser.
+        let named = args["profile"]
+            .as_str()
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        let wanted = match named {
+            Some(profile) => self.profile_for(Some(profile))?,
+            None => self.acting_profile(id),
+        };
+        let _pin = self.pin(id, wanted);
+        self.conv(id, |c| c.named = named.is_some());
+        let read = self.site_run(id, &request.command, &request.args, limit_hint);
+        self.conv(id, |c| c.named = false);
+        match read {
             Ok(read) => {
                 let shaped = match sites::shape(&read.adapter, &request, read.items) {
                     Ok(s) => s,
@@ -194,7 +209,13 @@ impl ArdiaUpstream {
                 self.audit(id, "site_read", &read.raw.url, &entry);
                 Ok(format!(
                     "{}{}",
-                    reply_header(read.channel, &read.raw.url),
+                    match read.profile.as_deref().and_then(|p| self.named_profile(p)) {
+                        Some(name) => format!(
+                            "{}Ardia profile: {name}\n",
+                            reply_header(read.channel, &read.raw.url)
+                        ),
+                        None => reply_header(read.channel, &read.raw.url),
+                    },
                     envelope
                 ))
             }
@@ -396,8 +417,8 @@ impl ArdiaUpstream {
             ));
         }
         self.site_classify(id, adapter, channel, &url)?;
-        let raw = match call {
-            Some(call) => setup.fetcher.fetch(adapter, &call)?,
+        let (raw, profile) = match call {
+            Some(call) => (setup.fetcher.fetch(adapter, &call)?, None),
             None => self.site_browser(id, adapter, &url)?,
         };
         // A redirect may only land on the adapter's own sites, and never on a blocked one.
@@ -422,6 +443,7 @@ impl ArdiaUpstream {
             channel,
             raw,
             items,
+            profile,
         })
     }
 
@@ -481,7 +503,12 @@ impl ArdiaUpstream {
 
     /// The browser channel: the conversation's own tab goes to `url`, then reads it. The page it
     /// ends on must be one of the adapter's sites.
-    fn site_browser(&self, id: i64, adapter: &Adapter, url: &str) -> Result<Raw, SiteError> {
+    fn site_browser(
+        &self,
+        id: i64,
+        adapter: &Adapter,
+        url: &str,
+    ) -> Result<(Raw, Option<String>), SiteError> {
         let browser = adapter
             .browser
             .as_ref()
@@ -490,11 +517,15 @@ impl ArdiaUpstream {
         self.ready(id).map_err(unavailable)?;
         // Never in the user's own tab or in a popup (a login window would be lost): when the
         // conversation works in one, the read gets a new tab of its own.
-        let in_user_tab = self
-            .conv(id, |c| c.bound.clone())
-            .is_some_and(|tab| self.is_user_tab(id, &tab) || self.is_popup(id, &tab));
-        if in_user_tab {
-            self.open(id, url).map_err(unavailable)?;
+        // Nor in a tab of another profile than the one the read is for.
+        let wanted = self.acting_profile(id);
+        let new_tab = self.conv(id, |c| c.bound.clone()).is_some_and(|tab| {
+            self.is_user_tab(id, &tab)
+                || self.is_popup(id, &tab)
+                || self.tab_profile(id, &tab).is_some_and(|p| p != wanted)
+        });
+        if new_tab {
+            self.open_in(id, url, Some(&wanted)).map_err(unavailable)?;
         } else {
             self.navigate(id, url).map_err(unavailable)?;
         }
@@ -506,6 +537,7 @@ impl ArdiaUpstream {
             cmd.extend(["-s", selector]);
         }
         let (data, tab) = self.in_tab(id, &cmd, &[]).map_err(unavailable)?;
+        let read_in = self.tab_profile(id, &tab);
         let page = match browser.read {
             sites::BrowserRead::Text => data["finalUrl"]
                 .as_str()
@@ -526,12 +558,13 @@ impl ArdiaUpstream {
             sites::BrowserRead::Text => data["content"].as_str().unwrap_or(""),
             sites::BrowserRead::Snapshot => data["snapshot"].as_str().unwrap_or(""),
         };
-        Ok(Raw {
+        let raw = Raw {
             status: 200,
             body: cap(body),
             url: page,
             retry_after_s: None,
-        })
+        };
+        Ok((raw, read_in))
     }
 
     /// One audit row per failed call: command, adapter hash, the error code. Never data.

@@ -908,6 +908,8 @@ impl ArdiaUpstream {
             return Err("This tab was stopped for the rest of the turn because it reached a page this Mono may not use. Do not go back to it.".into());
         }
         self.hold(id)?;
+        // Everything the decision is made from is read from this tab.
+        self.ensure_on(id, &tab)?;
         self.run_pointer(id, &act, name, args, &call, &tab)
     }
 

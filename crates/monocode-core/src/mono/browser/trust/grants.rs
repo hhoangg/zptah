@@ -12,9 +12,14 @@ use super::super::{MonoBrowserStore, BROWSER_TABLES, UNAVAILABLE};
 use rusqlite::params;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Between a site and the profile its grant is limited to, in the stored key.
+const SCOPE: char = '\u{1f}';
+
 /// How a grant key is shown to the user. A site is shown as it is; a flow grant
 /// (`flow:<name>@<site>:<hash>`, see the flow tools) as `Flow <name> on <site>`, never as the key.
 pub fn grant_label(key: &str) -> String {
+    // The profile a grant is limited to is not shown as part of the site.
+    let key = key.split(SCOPE).next().unwrap_or(key);
     let flow = key
         .strip_prefix("flow:")
         .and_then(|rest| rest.rsplit_once(':'))
@@ -41,6 +46,8 @@ pub struct GrantBook {
     mono_id: String,
     conversation: i64,
     store: Option<MonoBrowserStore>,
+    /// The Ardia profile grants are read and made for (`None`: the Mono has only one).
+    scope: Option<String>,
     memory: BTreeMap<String, BTreeSet<Category>>,
     /// How many times the book was read (a test counts them).
     #[cfg(test)]
@@ -53,6 +60,7 @@ impl GrantBook {
             mono_id: mono_id.to_owned(),
             conversation,
             store: None,
+            scope: None,
             memory: BTreeMap::new(),
             #[cfg(test)]
             reads: Default::default(),
@@ -78,6 +86,18 @@ impl GrantBook {
         }
     }
 
+    /// Limits what is read and granted from now on to the profile `scope`.
+    pub fn set_scope(&mut self, scope: Option<String>) {
+        self.scope = scope;
+    }
+
+    fn key(&self, site: &str) -> String {
+        match &self.scope {
+            Some(scope) => format!("{site}{SCOPE}{scope}"),
+            None => site.to_owned(),
+        }
+    }
+
     /// Records a grant for `site` (a registrable domain). Never-granted categories are dropped.
     /// Returns the categories that were actually granted.
     pub fn grant(&mut self, site: &str, categories: &BTreeSet<Category>) -> BTreeSet<Category> {
@@ -92,7 +112,7 @@ impl GrantBook {
         match &self.store {
             Some(store) => {
                 if store
-                    .save_grants(&self.mono_id, self.conversation, site, &granted)
+                    .save_grants(&self.mono_id, self.conversation, &self.key(site), &granted)
                     .is_err()
                 {
                     // Not stored: the next action asks again, which is the safe side.
@@ -101,7 +121,7 @@ impl GrantBook {
             }
             None => self
                 .memory
-                .entry(site.to_owned())
+                .entry(self.key(site))
                 .or_default()
                 .extend(granted.iter().copied()),
         }
@@ -128,7 +148,13 @@ impl GrantBook {
                 .collect(),
         };
         for (site, category) in listed.into_iter().filter(|(_, c)| !never_granted(*c)) {
-            by_site.entry(site).or_default().insert(category);
+            let site = match &self.scope {
+                Some(scope) => site.strip_suffix(&format!("{SCOPE}{scope}")),
+                None => (!site.contains(SCOPE)).then_some(site.as_str()),
+            };
+            if let Some(site) = site {
+                by_site.entry(site.to_owned()).or_default().insert(category);
+            }
         }
         by_site
     }
@@ -138,8 +164,12 @@ impl GrantBook {
         #[cfg(test)]
         self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         match &self.store {
-            Some(store) => store.grants_for(&self.mono_id, self.conversation, site),
-            None => self.memory.get(site).cloned().unwrap_or_default(),
+            Some(store) => store.grants_for(&self.mono_id, self.conversation, &self.key(site)),
+            None => self
+                .memory
+                .get(&self.key(site))
+                .cloned()
+                .unwrap_or_default(),
         }
     }
 
@@ -161,9 +191,9 @@ impl GrantBook {
             Some(store) => {
                 let _ = store.revoke_grants(&self.mono_id, Some(self.conversation), Some(site));
             }
-            None => {
-                self.memory.remove(site);
-            }
+            None => self
+                .memory
+                .retain(|key, _| key.split(SCOPE).next() != Some(site)),
         }
     }
 
@@ -174,9 +204,9 @@ impl GrantBook {
             Some(store) => {
                 let _ = store.revoke_grants(&self.mono_id, None, Some(site));
             }
-            None => {
-                self.memory.remove(site);
-            }
+            None => self
+                .memory
+                .retain(|key, _| key.split(SCOPE).next() != Some(site)),
         }
     }
 
@@ -273,7 +303,7 @@ impl MonoBrowserStore {
             return Ok(());
         };
         match conn.execute(
-            "DELETE FROM mono_browser_grants WHERE mono_id=?1 AND (?2 IS NULL OR conversation=?2) AND (?3 IS NULL OR site=?3)",
+            "DELETE FROM mono_browser_grants WHERE mono_id=?1 AND (?2 IS NULL OR conversation=?2) AND (?3 IS NULL OR site=?3 OR substr(site,1,length(?3)+1)=?3||char(31))",
             params![mono_id, conversation, site],
         ) {
             Ok(_) => Ok(()),

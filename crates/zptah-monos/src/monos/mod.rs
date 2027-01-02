@@ -2,6 +2,7 @@
 //! overview, settings and floating windows.
 pub mod ask_sweep;
 pub use zptah_base::avatar;
+pub mod ardia_profiles_page;
 pub mod browser_approval;
 pub mod browser_ardia;
 pub mod browser_sites;
@@ -53,6 +54,7 @@ pub mod peer_overview;
 pub mod peer_primary;
 mod peer_queue;
 mod playbook_ui;
+mod profile_access;
 mod quick_actions_ui;
 pub mod reset;
 pub mod scheduler;
@@ -2007,7 +2009,8 @@ impl Monos {
                             queued.error = Some(report_error(&status));
                             requeued = Some(queued.id.clone());
                         } else {
-                            sent.id = mono::new_id();
+                            // A new id, still told apart when a reset drops such answers.
+                            sent.id = profile_access::retry_id(&sent.id, mono::new_id());
                             sent.error = Some(report_error(&status));
                             requeued = Some(sent.id.clone());
                             mono.outbox.insert(0, sent);
@@ -2715,8 +2718,8 @@ impl gpui::Render for Monos {
             )
             .children(self.settings_modal(&mono, window, cx))
             .children(self.reset_modal(window, cx))
+            .children(self.browser_new_profile_modal())
             .children(self.emoji_select_popover(cx))
-            .children(self.browser_select_popover(cx))
             .children(self.picker_surface(cx))
             .children(self.options_surface(cx))
             .children(self.background_modal())

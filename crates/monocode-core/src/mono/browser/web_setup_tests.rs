@@ -12,6 +12,7 @@ fn on() -> MonoBrowser {
         enabled: true,
         ardia_profile: "p-mono".into(),
         ardia_profile_name: "Mono profile".into(),
+        ardia_profiles: vec![],
         blocked_origins: vec!["https://bank.example".into()],
         allowed_origins: vec!["https://a.example".into(), "https://b.example".into()],
         trusted_origins: vec![],

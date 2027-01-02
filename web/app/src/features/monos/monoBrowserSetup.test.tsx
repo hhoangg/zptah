@@ -44,10 +44,11 @@ const handlers = FIXTURE_HANDLERS as unknown as Record<string, (p: never, c: nev
 let updates: Array<Record<string, unknown>>;
 let previous: PersistAdapter;
 
-type Setting = { enabled: boolean; profileId: string; profileName: string; trust: "read-only" | "act" | "full-auto"; blockedOrigins: string[]; allowedOrigins: string[] };
+type Setting = { enabled: boolean; profileId: string; profileName: string; allowedProfileIds?: string[]; trust: "read-only" | "act" | "full-auto"; blockedOrigins: string[]; allowedOrigins: string[] };
 let setting: Setting;
 let setupAllowed: boolean;
-const answer = () => ({ monoId: MONO, setting, profiles: [{ id: "p-mono", name: "Mono profile" }], setupAllowed, levels: [], fullAutoWarning: WARNING });
+let profiles: Array<{ id: string; name: string }>;
+const answer = () => ({ monoId: MONO, setting, profiles, setupAllowed, levels: [], fullAutoWarning: WARNING });
 
 beforeEach(() => {
   globalThis.indexedDB = new IDBFactory();
@@ -59,6 +60,7 @@ beforeEach(() => {
   updates = [];
   setting = { enabled: false, profileId: "", profileName: "", trust: "read-only", blockedOrigins: [], allowedOrigins: [] };
   setupAllowed = true;
+  profiles = [{ id: "p-mono", name: "Mono profile" }];
   api.requestMonoBrowserTicket.mockReset().mockResolvedValue("ticket-1");
   handlers["mono.browserSettings"] = () => answer();
   handlers["mono.browserUpdate"] = ((p: Record<string, unknown>) => {
@@ -66,6 +68,7 @@ beforeEach(() => {
     if (p.enabled !== undefined) setting = { ...setting, enabled: p.enabled as boolean };
     if (p.trust !== undefined) setting = { ...setting, trust: p.trust as Setting["trust"] };
     if (p.profileId !== undefined) setting = { ...setting, profileId: p.profileId as string, profileName: "Mono profile" };
+    if (Array.isArray(p.allowedProfileIds)) setting = { ...setting, allowedProfileIds: p.allowedProfileIds as string[] };
     if (Array.isArray(p.addBlocked)) setting = { ...setting, blockedOrigins: [...setting.blockedOrigins, ...(p.addBlocked as string[])] };
     return answer();
   }) as never;
@@ -283,5 +286,53 @@ describe("Full access for a Mono from the web", () => {
     await user.click(within(section).getByRole("switch", { name: "Use the browser" }));
     await waitFor(() => expect(updates).toHaveLength(1));
     expect(updates[0]).toEqual({ monoId: MONO, enabled: true, ticket: "ticket-1" });
+  });
+});
+
+describe("several browser profiles", () => {
+  const two: Setting = { enabled: true, profileId: "p-mono", profileName: "Mono profile", allowedProfileIds: ["p-mono"], trust: "read-only", blockedOrigins: [], allowedOrigins: [] };
+  beforeEach(() => {
+    profiles = [
+      { id: "p-mono", name: "Mono profile" },
+      { id: "p-two", name: "Second account" },
+    ];
+    setting = { ...two };
+  });
+
+  it("asks for a passkey to allow another, not to take one off", () => {
+    expect(raises(two, { allowedProfileIds: ["p-mono", "p-two"] })).toBe(true);
+    expect(raises({ ...two, allowedProfileIds: ["p-mono", "p-two"] }, { allowedProfileIds: ["p-mono"] })).toBe(false);
+    expect(raises({ ...two, allowedProfileIds: ["p-mono", "p-two"] }, { profileId: "p-two" })).toBe(true);
+    expect(raises({ ...two, allowedProfileIds: ["p-mono", "p-two"] }, { allowedProfileIds: ["p-two"] })).toBe(true);
+  });
+
+  it("ticks a second profile with a ticket and keeps the last one ticked", async () => {
+    mount();
+    const list = await screen.findByRole("list", { name: "Browser profiles" });
+    expect(within(list).getByRole("checkbox", { name: "Mono profile" })).toBeDisabled();
+    expect(within(list).getByText("Default")).toBeInTheDocument();
+    await userEvent.click(within(list).getByRole("checkbox", { name: "Second account" }));
+    await waitFor(() => expect(updates).toEqual([{ monoId: MONO, allowedProfileIds: ["p-mono", "p-two"], ticket: "ticket-1" }]));
+    await userEvent.click(await screen.findByRole("button", { name: "Make Second account the default" }));
+    await waitFor(() => expect(updates[1]).toEqual({ monoId: MONO, profileId: "p-two", ticket: "ticket-1" }));
+  });
+
+  it("keeps the last profile ticked while the browser is off too, so no empty list is ever sent", async () => {
+    setting = { ...two, enabled: false };
+    mount();
+    const list = await screen.findByRole("list", { name: "Browser profiles" });
+    // Nothing is being sent: the other box is usable, and the last one is still locked.
+    expect(within(list).getByRole("checkbox", { name: "Second account" })).toBeEnabled();
+    const last = within(list).getByRole("checkbox", { name: "Mono profile" });
+    expect(last).toBeDisabled();
+    await userEvent.click(last);
+    expect(updates).toEqual([]);
+  });
+
+  it("keeps the single choice on a desktop that sends no list", async () => {
+    setting = { ...two, allowedProfileIds: undefined };
+    mount();
+    expect(await screen.findByRole("combobox", { name: "Browser profile" })).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "Second account" })).not.toBeInTheDocument();
   });
 });

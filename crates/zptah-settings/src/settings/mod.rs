@@ -437,6 +437,9 @@ pub struct SettingsView {
     /// The Chief page, once the app has installed it.
     chief: Option<AnyView>,
     /// The Site adapters page, once the app has installed it.
+    ardia_profiles: Option<AnyView>,
+    /// Lists and makes Ardia profiles for the Slack Dot contact; none until the app installs it.
+    profile_ops: Option<std::sync::Arc<dyn crate::ardia_profiles::ArdiaProfileOps>>,
     site_adapters: Option<AnyView>,
     /// The Trusted sites page, once the app has installed it.
     trusted_sites: Option<AnyView>,
@@ -615,6 +618,8 @@ impl SettingsView {
             slack: pages::SlackState::default(),
             emoji_library,
             chief: None,
+            ardia_profiles: None,
+            profile_ops: None,
             site_adapters: None,
             trusted_sites: None,
             _subscriptions: subscriptions,
@@ -908,6 +913,20 @@ impl SettingsView {
         cx.notify();
     }
     /// Installs the Site adapters page, which the Monos manager draws and changes.
+    pub fn set_ardia_profiles(
+        &mut self,
+        view: AnyView,
+        ops: std::sync::Arc<dyn crate::ardia_profiles::ArdiaProfileOps>,
+        cx: &mut Context<Self>,
+    ) {
+        self.ardia_profiles = Some(view);
+        self.profile_ops = Some(ops);
+        if self.section == Section::Integrations {
+            self.refresh_dot_profiles(cx);
+        }
+        cx.notify();
+    }
+
     pub fn set_site_adapters(&mut self, view: AnyView, cx: &mut Context<Self>) {
         self.site_adapters = Some(view);
         cx.notify();

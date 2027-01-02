@@ -5,8 +5,9 @@
 //! Everything that runs or looks up Ardia goes through `BrowserOps` and runs on a worker: the
 //! controller blocks on `ardia` processes, so nothing here calls it from a render.
 use super::browser_ui::{action, note};
-use super::panels::{card, setting};
+use super::panels::{SettingsSection, card, setting};
 use super::*;
+use crate::ardia_profiles::{NewProfileDialog, NewProfileEvent, new_profile_button};
 use crate::popover::Choice;
 use monocode_core::mono::browser;
 use monocode_core::mono::browser::ardia::controller::{DEFAULT_IDLE_MINUTES, IDLE_SETTING_KEY};
@@ -19,6 +20,13 @@ const MAX_IDLE_MINUTES: u32 = 10_080;
 pub const NO_UPLOADS_NOTE: &str = "Uploads are not available on this system.";
 pub const CONTROL_NOTE: &str = "Ardia's Control lets any local program drive this browser, not only zptah. That is how Ardia works. zptah quits an Ardia it started when it has been idle.";
 
+/// The "New Ardia profile" dialog opened from a Mono's page.
+pub(super) struct OpenNewProfile {
+    mono: String,
+    dialog: Entity<NewProfileDialog>,
+    _events: Subscription,
+}
+
 /// What the Ardia cards keep between frames.
 #[derive(Default)]
 pub struct ArdiaUi {
@@ -28,6 +36,10 @@ pub struct ArdiaUi {
     pub(super) profiles: Option<Result<Vec<ArdiaProfile>, Readiness>>,
     pub(super) starting: bool,
     pub(super) quitting: bool,
+    /// The "New Ardia profile" dialog while it is open.
+    pub(super) new_profile: Option<OpenNewProfile>,
+    /// The Mono and the name of the profile last made from its page.
+    pub(super) created: Option<(String, String)>,
     /// Bumped by every refresh so a slow, older answer is dropped.
     generation: u64,
     pub idle_minutes: u32,
@@ -78,21 +90,20 @@ impl Monos {
             .map(|p| Choice {
                 value: p.id.clone(),
                 label: label(&p.id, &p.name),
-                checked: p.id == saved.ardia_profile,
+                checked: saved.allows_profile(&p.id),
             })
             .collect();
-        if browser::valid_ardia_profile(&saved.ardia_profile)
-            && !choices.iter().any(|c| c.value == saved.ardia_profile)
-        {
-            choices.insert(
-                0,
-                Choice {
-                    label: label(&saved.ardia_profile, &saved.ardia_profile_name),
-                    value: saved.ardia_profile,
-                    checked: true,
-                },
-            );
-        }
+        let unlisted: Vec<Choice<String>> = saved
+            .allowed_profiles()
+            .into_iter()
+            .filter(|p| !choices.iter().any(|c| c.value == p.id))
+            .map(|p| Choice {
+                label: label(&p.id, &p.name),
+                value: p.id,
+                checked: true,
+            })
+            .collect();
+        choices.splice(0..0, unlisted);
         choices
     }
 
@@ -310,47 +321,167 @@ impl Monos {
         )
     }
 
-    fn browser_profile_card(&mut self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
-        let label = self
-            .browser_ardia_choices()
-            .into_iter()
-            .find(|c| c.checked)
-            .map(|c| c.label.to_string())
-            .unwrap_or_else(|| "Choose a profile".into());
-        let trigger = div()
+    /// Opens the dialog. The Mono keeps its profile: making one never selects it.
+    fn browser_open_new_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mono) = self.active.clone() else {
+            return;
+        };
+        let ops = self.browser_ui.profile_ops();
+        let dialog = cx.new(|cx| NewProfileDialog::new(ops, window, cx));
+        let of = mono.clone();
+        let events = cx.subscribe(&dialog, move |this, _, event: &NewProfileEvent, cx| {
+            match event {
+                NewProfileEvent::Created(made) => {
+                    this.browser_ui.ardia.created = Some((of.clone(), made.name.clone()));
+                    this.browser_ui.ardia.new_profile = None;
+                    this.browser_ardia_refresh(cx);
+                }
+                NewProfileEvent::Failed => this.browser_ardia_refresh(cx),
+                NewProfileEvent::Closed => this.browser_ui.ardia.new_profile = None,
+            }
+            cx.notify();
+        });
+        self.browser_ui.ardia.created = None;
+        self.browser_ui.ardia.new_profile = Some(OpenNewProfile {
+            mono,
+            dialog,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    /// The dialog, while the page it was opened from is the one shown.
+    pub(super) fn browser_new_profile_modal(&self) -> Option<Entity<NewProfileDialog>> {
+        let open = self.browser_ui.ardia.new_profile.as_ref()?;
+        (self.settings == Some(SettingsSection::Browser)
+            && self.active.as_ref() == Some(&open.mono))
+        .then(|| open.dialog.clone())
+    }
+
+    /// The Name field of the open dialog (tests type into it).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn browser_new_profile_name(&self, cx: &App) -> Option<Entity<crate::input::Input>> {
+        self.browser_new_profile_modal()
+            .map(|dialog| dialog.read(cx).name_field())
+    }
+
+    fn browser_new_profile_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let ready = matches!(self.browser_ui.ardia.profiles, Some(Ok(_)));
+        new_profile_button("mono-browser-new-profile", ready)
+            .when(ready, |d| {
+                d.on_click(
+                    cx.listener(|this, _, window, cx| this.browser_open_new_profile(window, cx)),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The profiles as a list to tick, the default marked.
+    fn browser_profile_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let setting = self.browser_setting();
+        let choices = self.browser_ardia_choices();
+        let ticked = choices.iter().filter(|c| c.checked).count();
+        let mut list = div()
             .id("mono-browser-profile")
             .debug_selector(|| "mono-browser-profile".into())
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .relative()
-            .h(px(28.))
-            .min_w(px(160.))
-            .max_w(px(260.))
-            .px_2p5()
+            .px_3()
+            .pb_2()
             .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .rounded_md()
-            .border_1()
-            .border_color(content(0.1))
-            .text_size(px(12.))
-            .text_color(content(0.85))
-            .cursor_pointer()
-            .hover(|s| s.bg(content(0.06)))
-            .on_click(cx.listener(|this, _, window, cx| this.browser_open_select(window, cx)))
-            .child(self.browser_ui.profile_anchor.probe())
-            .child(div().min_w_0().truncate().child(label))
-            .child(icon("chevron-down", 12.).text_color(content(0.5)));
+            .flex_col();
+        if choices.is_empty() {
+            return list
+                .child(note(
+                    "mono-browser-profile-none",
+                    "No profile is chosen.",
+                    0.6,
+                ))
+                .into_any_element();
+        }
+        for (index, choice) in choices.into_iter().enumerate() {
+            let id = choice.value.clone();
+            let checked = choice.checked;
+            let locked = checked && ticked == 1 && setting.enabled;
+            let default = id == setting.ardia_profile;
+            let (toggled, made) = (id.clone(), id.clone());
+            let row = div()
+                .id(("mono-browser-profile-row", index))
+                .debug_selector(move || format!("mono-browser-profile-{index}"))
+                .role(Role::CheckBox)
+                .aria_label(choice.label.clone())
+                .flex_1()
+                .min_w_0()
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(px(12.))
+                .text_color(content(0.85))
+                .child(
+                    div()
+                        .w(px(12.))
+                        .flex_none()
+                        .when(checked, |d| d.child(icon("check", 12.))),
+                )
+                .child(div().min_w_0().truncate().child(choice.label))
+                .when(!locked, |d| {
+                    d.cursor_pointer().on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.browser_toggle_profile(&toggled, cx)
+                        }),
+                    )
+                });
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(row)
+                    .when(default, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(move || {
+                                    format!("mono-browser-profile-is-default-{index}")
+                                })
+                                .text_size(px(11.))
+                                .text_color(content(0.5))
+                                .child("Default"),
+                        )
+                    })
+                    .when(checked && !default, |d| {
+                        d.child(
+                            div()
+                                .id(("mono-browser-profile-default", index))
+                                .debug_selector(move || {
+                                    format!("mono-browser-profile-default-{index}")
+                                })
+                                .role(Role::Button)
+                                .aria_label("Make default")
+                                .text_size(px(11.))
+                                .text_color(content(0.6))
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(content(0.9)))
+                                .child("Make default")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.browser_choose_profile(&made, cx)
+                                })),
+                        )
+                    }),
+            );
+        }
+        list.into_any_element()
+    }
+
+    fn browser_profile_card(&mut self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
         let shared = browser::profile_shared_with(&self.roster.monos, &mono.id);
         let can_launch = self.browser_ui.ops.ardia_can_launch();
         let starting = self.browser_ui.ardia.starting;
         let mut card_ = card()
             .child(setting(
-                "Ardia profile",
-                Some("The signed-in browser profile this Mono drives."),
-                trigger.into_any_element(),
+                "Ardia profiles",
+                Some("The signed-in browser profiles this Mono may drive. It uses the default unless you name another."),
+                self.browser_new_profile_button(cx),
             ))
+            .child(self.browser_profile_list(cx))
             .child(div().h(px(1.)).bg(content(0.05)));
         match self.browser_ui.ardia.profiles.clone() {
             Some(Err(Readiness::NotRunning)) => {
@@ -358,7 +489,7 @@ impl Monos {
                 card_ = card_.child(if can_launch {
                     row.child(div().flex_1().min_w_0().child(note(
                         "mono-browser-profiles-closed",
-                        "Ardia is closed, so its profiles are not listed. The saved profile keeps working.",
+                        "Ardia is closed, so its profiles are not listed and no new one can be made. The saved profile keeps working.",
                         0.6,
                     )))
                     .child(
@@ -372,7 +503,7 @@ impl Monos {
                     row.child(note("mono-browser-ardia-open", "Open Ardia", 0.9))
                         .child(note(
                             "mono-browser-profiles-closed",
-                            "Ardia's profiles are listed while it runs. The saved profile keeps working.",
+                            "Ardia's profiles are listed, and new ones made, while it runs. The saved profile keeps working.",
                             0.6,
                         ))
                 });
@@ -380,11 +511,26 @@ impl Monos {
             Some(Err(why)) => {
                 card_ = card_.child(div().px_3().py_2().child(note(
                     "mono-browser-profiles-note",
-                    format!("Ardia's profiles could not be listed. {}", why.problem()),
+                    format!(
+                        "Ardia's profiles could not be listed, so no new one can be made. {} {}",
+                        why.problem(),
+                        why.fix()
+                    ),
                     0.6,
                 )));
             }
             _ => {}
+        }
+        if let Some((of, name)) = self.browser_ui.ardia.created.as_ref()
+            && *of == mono.id
+        {
+            card_ = card_.child(div().px_3().py_2().child(note(
+                "mono-browser-new-profile-created",
+                format!(
+                    "{name} was created in Ardia. Open Ardia to sign in, or choose it here for this Mono."
+                ),
+                0.8,
+            )));
         }
         if !shared.is_empty() {
             card_ = card_.child(div().px_3().py_2().child(note(

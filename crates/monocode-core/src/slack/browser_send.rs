@@ -409,6 +409,16 @@ fn failure(what: &str, failure: Failure) -> String {
     format!("Ardia could not {what}: {}", failure.text())
 }
 
+const NOT_LISTED: &str = "not_listed";
+
+fn left_tab() -> Failure {
+    Failure::Refused {
+        code: Some("wrong_tab".into()),
+        message: "The browser is not on zptah's Slack tab, so nothing more was done.".into(),
+        data: Box::new(Value::Null),
+    }
+}
+
 /// Ardia's profiles, or why they cannot be listed (Ardia is not running, for one).
 pub fn profiles() -> Result<Vec<ArdiaProfile>, String> {
     ardia::controller().profiles().map_err(|r| r.message())
@@ -483,8 +493,39 @@ impl Ardia {
         session_name(&self.controller.instance())
     }
 
-    /// One command in the sender's session. None starts once the time is up.
+    /// The tab `show` bound, the only one this sender works in.
+    fn tab(&self) -> Result<String, Failure> {
+        self.controller
+            .session_tabs_in(&self.session(), &self.profile)
+            .into_iter()
+            .next()
+            .ok_or_else(left_tab)
+    }
+
+    /// One command in the sender's tab. `ardia browse` acts in whatever tab its session is on,
+    /// so that is checked first: nothing is read or typed anywhere else.
     fn browse(&self, cmd: &[&str], values: &[&str]) -> Result<Value, Failure> {
+        let tab = self.tab()?;
+        let listed = self.run(&["tab", "list"], &[])?;
+        let on = listed["tabs"]
+            .as_array()
+            .and_then(|tabs| tabs.iter().find(|t| t["active"] == true));
+        match on {
+            Some(t) if t["appTabId"] == tab.as_str() || t["targetId"] == tab.as_str() => {
+                self.run(cmd, values)
+            }
+            Some(_) => Err(left_tab()),
+            // Ardia leaves out a page still on `about:blank`, as a new tab's can be.
+            None => Err(Failure::Refused {
+                code: Some(NOT_LISTED.into()),
+                message: "The Slack tab is still loading.".into(),
+                data: Box::new(Value::Null),
+            }),
+        }
+    }
+
+    /// One command in the sender's session. None starts once the time is up.
+    fn run(&self, cmd: &[&str], values: &[&str]) -> Result<Value, Failure> {
         let step = STEP.min(self.left());
         if step.is_zero() {
             return Err(Failure::BudgetSpent);
@@ -492,6 +533,30 @@ impl Ardia {
         self.controller
             .cli()
             .browse_timeout(&self.session(), cmd, values, step)
+    }
+}
+
+impl Ardia {
+    /// Loads `url` in the sender's tab, which is named to Ardia. Never `ardia browse open`: it
+    /// opens a tab of the default profile instead, and the session moves there.
+    fn load(&self, url: &str) -> Result<(), String> {
+        let failed = |f| failure("open Slack", f);
+        let tab = self.tab().map_err(failed)?;
+        let params = serde_json::json!({ "url": url }).to_string();
+        let sent = self
+            .browse(&["cdp", "--target", &tab], &["Page.navigate", &params])
+            .map_err(failed)?;
+        let result = match &sent["result"] {
+            Value::Null => &sent,
+            result => result,
+        };
+        if let Some(why) = result["errorText"].as_str().filter(|w| !w.is_empty()) {
+            return Err(format!("Ardia could not open Slack: {why}"));
+        }
+        // The page before is still there until this one loads.
+        self.browse(&["wait", "--load", "load"], &[])
+            .map(drop)
+            .map_err(failed)
     }
 }
 
@@ -518,17 +583,17 @@ impl Driver for Ardia {
         // A new tab is already loading the address.
         match bound {
             Bound::Opened => Ok(()),
-            Bound::Reused => self
-                .browse(&["open"], &[url])
-                .map(drop)
-                .map_err(|f| failure("open Slack", f)),
+            Bound::Reused => self.load(url),
         }
     }
 
     fn refs(&self) -> Result<Value, String> {
-        self.browse(&["snapshot", "-i"], &[])
-            .map(|data| data["refs"].clone())
-            .map_err(|f| failure("read the Slack page", f))
+        match self.browse(&["snapshot", "-i"], &[]) {
+            Ok(data) => Ok(data["refs"].clone()),
+            // Nothing to read yet: the caller waits for the message box.
+            Err(f) if f.code() == Some(NOT_LISTED) => Ok(Value::Null),
+            Err(f) => Err(failure("read the Slack page", f)),
+        }
     }
 
     fn count(&self, selector: &str) -> Result<u64, String> {

@@ -555,7 +555,12 @@ fn origins_are_normalized_and_the_default_list_is_prefilled_and_valid() {
     assert_eq!(b.ardia_profile, "p-1");
     assert_eq!(b.ardia_profile_name, "Work");
     assert_eq!(b.blocked_origins, ["https://a.example"]);
+    // A broken default gives way to one the Mono was already allowed, and to nothing else.
     b.ardia_profile = "../x".into();
+    b.normalize();
+    assert_eq!(b.ardia_profile, "p-1");
+    b.ardia_profile = "../x".into();
+    b.ardia_profiles.clear();
     b.normalize();
     assert!(b.ardia_profile.is_empty() && b.ardia_profile_name.is_empty());
 }

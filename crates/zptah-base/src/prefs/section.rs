@@ -22,6 +22,9 @@ pub enum Section {
     Chief,
     /// The zptah Vault: passwords, codes and other secrets every Mono can use.
     Vault,
+    /// Settings > Browser > Ardia profiles: the browser profiles, who uses each, and a new one.
+    #[serde(rename = "ardia-profiles")]
+    ArdiaProfiles,
     /// Settings > Browser > Site adapters: which structured site reads (`site_read`) run for all
     /// Monos. A Mono's own page holds only its exceptions.
     #[serde(rename = "site-adapters")]
@@ -114,7 +117,7 @@ impl<'de> Deserialize<'de> for Section {
 
 impl Section {
     /// Every page, in search order.
-    pub const ALL: [Section; 18] = [
+    pub const ALL: [Section; 19] = [
         Section::General,
         Section::Remote,
         Section::Devices,
@@ -130,6 +133,7 @@ impl Section {
         Section::Projects,
         Section::Chief,
         Section::Vault,
+        Section::ArdiaProfiles,
         Section::SiteAdapters,
         Section::TrustedSites,
         Section::Advanced,
@@ -182,6 +186,7 @@ impl Section {
             Section::Monos => "monos",
             Section::Chief => "chief",
             Section::Vault => "vault",
+            Section::ArdiaProfiles => "ardia-profiles",
             Section::SiteAdapters => "site-adapters",
             Section::TrustedSites => "trusted-sites",
             Section::Integrations => "integrations",
@@ -208,6 +213,7 @@ impl Section {
             Section::Monos => "Monos",
             Section::Chief => "Chief",
             Section::Vault => "Vault",
+            Section::ArdiaProfiles => "Ardia profiles",
             Section::SiteAdapters => "Site adapters",
             Section::TrustedSites => "Trusted sites",
             Section::Integrations => "Integrations",
@@ -247,6 +253,9 @@ impl Section {
             }
             Section::Vault => {
                 "Passwords, codes and other secrets every Mono can use. Monos type them into pages without seeing them; only you can reveal a value."
+            }
+            Section::ArdiaProfiles => {
+                "The profiles of your Ardia browser: which Monos and the Slack Dot contact use each, and a new one for another account."
             }
             Section::SiteAdapters => {
                 "The reads a Mono can make in one call from common sites, for all Monos: which adapters and public channels run, their defaults and their health."
@@ -296,6 +305,9 @@ impl Section {
             Section::Vault => {
                 "vault password passwords secret secrets code codes login credential credentials username otp key"
             }
+            Section::ArdiaProfiles => {
+                "ardia profile profiles browser account sign in new create second dot mono"
+            }
             Section::SiteAdapters => {
                 "browser site read adapters structured github hacker news arxiv youtube reddit wikipedia stack overflow npm pypi crates lobsters dev.to bluesky v2ex public channel health check ardia"
             }
@@ -329,6 +341,7 @@ impl Section {
             Section::Monos => "ghost",
             Section::Chief => "sparkles",
             Section::Vault => "lock",
+            Section::ArdiaProfiles => "globe",
             Section::SiteAdapters => "globe",
             Section::TrustedSites => "globe",
             Section::Integrations => "inbox-hi",

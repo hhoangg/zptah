@@ -30,6 +30,8 @@ export const KNOWN_CAPABILITIES = [
   "monoBrowser",
   /** A Control device may raise a Mono's browser (on, profile, higher level, sites), each time with a passkey ticket. */
   "monoBrowserSetup",
+  /** `mono.browserSettings` carries `allowedProfileIds` and `mono.browserUpdate` takes it: a Mono may use several Ardia profiles. */
+  "monoBrowserProfiles",
   /** The desktop answers `visual.dispatch`: the controls of an inline visual (tabs, slider, button...) work on the web. */
   "visualControls",
   /** The desktop answers `workflows.list` and `workflows.runs`: the read-only Workflows screen. */

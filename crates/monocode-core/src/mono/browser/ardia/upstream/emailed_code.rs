@@ -106,6 +106,8 @@ pub(super) struct SentForm {
     excluded: bool,
     /// Sent by a click at a point or a flow: zptah did not read which form it was, if any.
     unread: bool,
+    /// The Ardia profile of the tab it was sent in.
+    profile: String,
 }
 
 /// What a plan carries about the mail its code came from.
@@ -685,9 +687,11 @@ impl ArdiaUpstream {
             || says.iter().any(|t| excluded_page_text(t))
             || around.iter().any(|c| excluded_nearby(c))
             || ev.categories.iter().any(|c| is_resend_risk(*c));
+        let profile = self.acting_profile(id);
         self.keep_form(
             id,
             SentForm {
+                profile,
                 host,
                 at_ms,
                 excluded,
@@ -701,6 +705,7 @@ impl ArdiaUpstream {
     pub(super) fn note_unread_form(&self, id: i64, url: &str, title: &str) {
         if let Some(host) = host_of(url) {
             let form = SentForm {
+                profile: self.acting_profile(id),
                 host,
                 at_ms: crate::time::now_ms(),
                 excluded: excluded_url(url)
@@ -813,6 +818,7 @@ impl ArdiaUpstream {
         self.not_stopped(id)?;
         self.ready(id)?;
         let tab = self.bound_tab(id)?;
+        self.ensure_on(id, &tab)?;
         if mail_tab == tab {
             return Err(no("`mail_tab` is the current tab. Select the tab with the code field first (browser_tabs select, then a new browser_snapshot), and name the tab of the open mail in `mail_tab`"));
         }
@@ -844,10 +850,23 @@ impl ArdiaUpstream {
         if forms.iter().any(|f| f.excluded) {
             return Err(no(NEVER_HERE));
         }
+        // A code asked for by one account is never typed in another's tab.
+        let profile = self.acting_profile(id);
+        let forms: Vec<SentForm> = forms.into_iter().filter(|f| f.profile == profile).collect();
+        if forms.is_empty() {
+            return Err(no("the form of this site was sent in a tab of another Ardia profile. Type the code in the profile that asked for it"));
+        }
 
         // The mail is read in its own tab; the page's tab is the current one again after it,
         // whatever happened there.
-        let read = self.open_mail(id, mail_tab, &host);
+        let read = self.open_mail(id, mail_tab, &host).and_then(|read| {
+            // A code read in another tab than the named one could be another account's.
+            match self.on_tab(id, mail_tab) {
+                Ok(true) => Ok(read),
+                Ok(false) => Err(self.left_tab(id, "while the mail was read")),
+                Err(failure) => Err(self.fail(id, failure)),
+            }
+        });
         if let Err(why) = self.bind(id, &tab) {
             // The popup with the field closed while the mail was read: back to its opener, so
             // that no later step meant for the popup runs in the tab of the mail.

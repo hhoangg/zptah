@@ -238,6 +238,13 @@ impl Shell {
             let chief =
                 cx.new(|cx| crate::monos::chief_settings::ChiefSettings::new(monos.clone(), cx));
             view.update(cx, |view, cx| view.set_chief_settings(chief.into(), cx));
+            let profiles = cx.new(|cx| {
+                crate::monos::ardia_profiles_page::ArdiaProfilesSettings::new(monos.clone(), cx)
+            });
+            let ops = monos.read(cx).browser_ui.profile_ops();
+            view.update(cx, |view, cx| {
+                view.set_ardia_profiles(profiles.into(), ops, cx)
+            });
             let sites = cx.new(|cx| {
                 crate::monos::browser_sites::SiteAdaptersSettings::new(monos.clone(), cx)
             });
@@ -1150,6 +1157,7 @@ mod tests {
             (Section::Skills, "settings-nav-skills"),
             (Section::Monos, "settings-nav-monos"),
             (Section::Vault, "settings-nav-vault"),
+            (Section::ArdiaProfiles, "settings-nav-ardia-profiles"),
             (Section::SiteAdapters, "settings-nav-site-adapters"),
             (Section::TrustedSites, "settings-nav-trusted-sites"),
             (Section::Projects, "settings-nav-projects"),

@@ -585,7 +585,7 @@ fn with_a_bound_tab_the_flow_moves_that_tab_to_the_start_page_first() {
     a.on_at(plain_page(), "https://example.com/elsewhere");
     let (error, text) = run(&a, json!({"name": NAME}));
     assert!(!error, "{text}");
-    let open = calls_with(&a, "--json open -- https://example.com/");
+    let open = calls_with(&a, r#"Page.navigate {"url":"https://example.com/"#);
     let run_at = calls_with(&a, "flow run");
     assert_eq!(open.len(), 1, "{:?}", a.r.runner.calls());
     assert_eq!(run_at.len(), 1);
@@ -1892,5 +1892,35 @@ fn at_full_auto_a_flow_save_off_the_web_that_replaces_a_flow_shows_a_card() {
     match &a.cards()[0].facts.action {
         ActionDesc::FlowSave { replaces, .. } => assert!(*replaces),
         other => panic!("{other:?}"),
+    }
+}
+
+// ---- the flow and the click stay in the tab's own profile ----
+
+#[test]
+fn a_data_flow_is_not_run_because_ardia_would_use_another_profile() {
+    let a = flow_act_with(BrowserLevel::Act, no_limits(), data_flow());
+    a.up.refuse_unsafe_flows();
+    let (error, text) = run(&a, json!({"name": NAME}));
+    assert!(error && text.contains("default profile"), "{text}");
+    assert!(runs(&a).is_empty());
+    assert!(a.cards().is_empty(), "not asked about");
+    assert_eq!(a.rows_of("flow_run")[0].decision, "blocked");
+}
+
+#[test]
+fn a_flow_with_a_step_that_opens_a_page_is_not_run() {
+    for (place, value) in [
+        ("command", json!(["open", "https://example.com/"])),
+        ("action", json!({"type": "open"})),
+        ("command", json!(["click", "@e1", "--new-tab"])),
+    ] {
+        let mut flow = quiet_flow();
+        flow["steps"][0][place] = value;
+        let a = flow_act_with(BrowserLevel::Act, no_limits(), flow);
+        a.up.refuse_unsafe_flows();
+        let (error, text) = run(&a, json!({"name": NAME}));
+        assert!(error, "{place}: {text}");
+        assert!(runs(&a).is_empty(), "{place}");
     }
 }
