@@ -34,6 +34,10 @@ These are the results of testing against a real Dot in a real workspace:
   a `mention` or `user` that is a Dot, the Dot chosen in the Mono's settings, the default Dot. The
   last two count only when the message names no channel, user or mention. A Mono can also be set to
   use none.
+- A Dot that is not set up yet (no Dot or no channel chosen) offers **Set up** and **Remove** in the
+  list; **Make default** and **Turn off** come once it is.
+- **Watched threads** are listed with the name of their Mono and Dot. One without a Dot of the list
+  shows its channel's name, or "earlier Dot" when the bot can not see that channel.
 - A Dot that is **off** is never written to. Replies in its threads still arrive.
 - **What Monos know.** With a usable Dot, a Mono's rules get a short `## Dot` section: who it is, one
   thread per task, what a task must say, how the reply arrives. Its first line says that the Mono's
