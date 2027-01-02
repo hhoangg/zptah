@@ -303,6 +303,8 @@ struct Conv {
     profile: Option<String>,
     /// The profile a tab is being opened in, for the rows and cards of that call.
     opening: Option<String>,
+    /// The call itself named the profile in `opening` (`site_read` with `profile`).
+    named: bool,
     /// The profile of each of the user's tabs the conversation was given.
     user_profiles: HashMap<String, String>,
     /// Tabs stopped for the rest of the turn.
@@ -1790,20 +1792,22 @@ impl ArdiaUpstream {
     }
 
     /// The tab the conversation works in: the bound one, or its last own tab bound again (Ardia
-    /// was relaunched and restored it).
+    /// was relaunched and restored it). A call pinned to a profile takes a tab of that one only.
     fn bound_tab(&self, id: i64) -> Result<String, String> {
-        if let Some(tab) = self.conv(id, |c| c.bound.clone()) {
-            if self.usable(id, &tab) {
-                return Ok(tab);
-            }
+        if let Some(tab) = self.bound_here(id) {
+            return Ok(tab);
         }
         self.take_back_tabs(id);
         // Never a tab of another profile than the one the conversation was working in.
-        let last = self.conv(id, |c| c.profile.clone());
-        if last.as_ref().is_some_and(|p| !self.config().allows(p)) {
+        let (last, named) = self.conv(id, |c| (c.profile.clone(), c.named));
+        // A call that named another profile has chosen the account itself.
+        if !named && last.as_ref().is_some_and(|p| !self.config().allows(p)) {
             return Err("The Ardia profile you were working in is not yours to use any more, and no tab of another one is taken in its place. Open a page with browser_open, or choose a tab with browser_tabs.".into());
         }
-        let same = |tab: &String| last.is_none() || self.tab_profile(id, tab) == last;
+        let wanted = self
+            .conv(id, |c| c.opening.clone())
+            .or_else(|| last.clone());
+        let same = |tab: &String| wanted.is_none() || self.tab_profile(id, tab) == wanted;
         let popup = || {
             self.popups_of(id)
                 .iter()
@@ -1826,6 +1830,15 @@ impl ArdiaUpstream {
                 "No tab is open in this conversation. Open a page with browser_open first.".into(),
             ),
         }
+    }
+
+    /// The bound tab, when the conversation may work in it and it is in the profile the call is
+    /// pinned to.
+    fn bound_here(&self, id: i64) -> Option<String> {
+        let (bound, pinned) = self.conv(id, |c| (c.bound.clone(), c.opening.clone()));
+        bound.filter(|tab| {
+            self.usable(id, tab) && (pinned.is_none() || self.tab_profile(id, tab) == pinned)
+        })
     }
 
     /// One `ardia browse` command in the bound tab. `Err` when the tab was stopped this turn.
@@ -2268,7 +2281,7 @@ impl ArdiaUpstream {
         let last = self.conv(id, |c| {
             c.profile
                 .clone()
-                .filter(|p| !config.allows(p))
+                .filter(|p| !c.named && !config.allows(p))
                 .or_else(|| c.opening.clone())
                 .or_else(|| c.profile.clone())
         });
@@ -2283,9 +2296,7 @@ impl ArdiaUpstream {
             }
         }
         // A tab that is there but can not be bound is an error, never a reason to open another.
-        let had = self
-            .conv(id, |c| c.bound.clone())
-            .is_some_and(|tab| self.usable(id, &tab));
+        let had = self.bound_here(id).is_some();
         match self.bound_tab(id) {
             Err(error) if had => return Err(error),
             Err(_) => return self.open_in(id, url, last.as_deref(), false),

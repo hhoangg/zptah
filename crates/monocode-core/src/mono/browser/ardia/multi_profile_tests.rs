@@ -10,11 +10,11 @@ use crate::mono::browser::{BrowserLevel, ProfileRef};
 use serde_json::{json, Value};
 use std::time::Duration;
 
-const MAIN: &str = "default";
+pub(super) const MAIN: &str = "default";
 const SHOP: &str = "https://shop.example/account";
-const NEWS: &str = "https://news.example/";
+pub(super) const NEWS: &str = "https://news.example/";
 
-fn allow(a: &Act, default: &str, ids: &[&str]) {
+pub(super) fn allow(a: &Act, default: &str, ids: &[&str]) {
     let name = |id: &str| if id == MAIN { "Main" } else { "Secondary" };
     a.up.configure(Config {
         profile: default.into(),
@@ -62,7 +62,7 @@ fn open(a: &Act, url: &str, profile: Option<&str>) -> (bool, String) {
     a.call("browser_open", args)
 }
 
-fn opened(a: &Act, url: &str, profile: Option<&str>) -> String {
+pub(super) fn opened(a: &Act, url: &str, profile: Option<&str>) -> String {
     let (error, text) = open(a, url, profile);
     assert!(!error, "{text}");
     text

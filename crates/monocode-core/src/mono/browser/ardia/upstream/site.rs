@@ -72,6 +72,8 @@ struct Read {
     channel: ChannelKind,
     raw: Raw,
     items: Vec<serde_json::Map<String, Value>>,
+    /// The Ardia profile of the tab that was read (`None`: a public read).
+    profile: Option<String>,
 }
 
 /// A failed read: the adapter when it was found, and why.
@@ -162,12 +164,19 @@ impl ArdiaUpstream {
         }
         let limit_hint = request.limit;
         // The profile the read is made in, when it uses the browser.
-        let wanted = match args["profile"].as_str().map(str::trim) {
-            Some(named) if !named.is_empty() => self.profile_for(Some(named))?,
-            _ => self.acting_profile(id),
+        let named = args["profile"]
+            .as_str()
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        let wanted = match named {
+            Some(profile) => self.profile_for(Some(profile))?,
+            None => self.acting_profile(id),
         };
         let _pin = self.pin(id, wanted);
-        match self.site_run(id, &request.command, &request.args, limit_hint) {
+        self.conv(id, |c| c.named = named.is_some());
+        let read = self.site_run(id, &request.command, &request.args, limit_hint);
+        self.conv(id, |c| c.named = false);
+        match read {
             Ok(read) => {
                 let shaped = match sites::shape(&read.adapter, &request, read.items) {
                     Ok(s) => s,
@@ -200,10 +209,7 @@ impl ArdiaUpstream {
                 self.audit(id, "site_read", &read.raw.url, &entry);
                 Ok(format!(
                     "{}{}",
-                    match self
-                        .named_profile(&self.acting_profile(id))
-                        .filter(|_| read.channel == ChannelKind::Browser)
-                    {
+                    match read.profile.as_deref().and_then(|p| self.named_profile(p)) {
                         Some(name) => format!(
                             "{}Ardia profile: {name}\n",
                             reply_header(read.channel, &read.raw.url)
@@ -411,8 +417,8 @@ impl ArdiaUpstream {
             ));
         }
         self.site_classify(id, adapter, channel, &url)?;
-        let raw = match call {
-            Some(call) => setup.fetcher.fetch(adapter, &call)?,
+        let (raw, profile) = match call {
+            Some(call) => (setup.fetcher.fetch(adapter, &call)?, None),
             None => self.site_browser(id, adapter, &url)?,
         };
         // A redirect may only land on the adapter's own sites, and never on a blocked one.
@@ -437,6 +443,7 @@ impl ArdiaUpstream {
             channel,
             raw,
             items,
+            profile,
         })
     }
 
@@ -496,7 +503,12 @@ impl ArdiaUpstream {
 
     /// The browser channel: the conversation's own tab goes to `url`, then reads it. The page it
     /// ends on must be one of the adapter's sites.
-    fn site_browser(&self, id: i64, adapter: &Adapter, url: &str) -> Result<Raw, SiteError> {
+    fn site_browser(
+        &self,
+        id: i64,
+        adapter: &Adapter,
+        url: &str,
+    ) -> Result<(Raw, Option<String>), SiteError> {
         let browser = adapter
             .browser
             .as_ref()
@@ -526,6 +538,7 @@ impl ArdiaUpstream {
             cmd.extend(["-s", selector]);
         }
         let (data, tab) = self.in_tab(id, &cmd, &[]).map_err(unavailable)?;
+        let read_in = self.tab_profile(id, &tab);
         let page = match browser.read {
             sites::BrowserRead::Text => data["finalUrl"]
                 .as_str()
@@ -546,12 +559,13 @@ impl ArdiaUpstream {
             sites::BrowserRead::Text => data["content"].as_str().unwrap_or(""),
             sites::BrowserRead::Snapshot => data["snapshot"].as_str().unwrap_or(""),
         };
-        Ok(Raw {
+        let raw = Raw {
             status: 200,
             body: cap(body),
             url: page,
             retry_after_s: None,
-        })
+        };
+        Ok((raw, read_in))
     }
 
     /// One audit row per failed call: command, adapter hash, the error code. Never data.

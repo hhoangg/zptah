@@ -2923,6 +2923,35 @@ fn quitting_the_app_closes_only_its_own_tabs_in_the_users_ardia_within_the_bound
 }
 
 #[test]
+fn a_tab_ardia_will_not_close_does_not_keep_the_others_open() {
+    let r = rig(true);
+    let _up = two_tabs(&r);
+    r.runner.lock().close_refused.insert("tab-fake-1".into());
+    let session = r.controller.sessions().remove(0);
+    r.controller.end_session(&session);
+    assert_eq!(r.runner.lock().tabs, ["tab-fake-1"]);
+    assert!(r.controller.session_tabs(&session).is_empty());
+    assert!(r.controller.is_booked("tab-fake-1"), "kept to try again");
+
+    r.runner.lock().close_refused.clear();
+    r.minutes(1);
+    r.controller.book_tick();
+    assert!(r.runner.lock().tabs.is_empty());
+}
+
+#[test]
+fn quitting_the_app_goes_on_past_a_tab_ardia_will_not_close() {
+    let r = rig(true);
+    r.controller.ensure_live(PROFILE).unwrap();
+    let _up = two_tabs(&r);
+    r.runner.lock().close_refused.insert("tab-fake-1".into());
+    r.controller
+        .shutdown(std::time::Instant::now() + Duration::from_secs(5));
+    assert_eq!(r.runner.lock().tabs, ["tab-fake-1"]);
+    assert_eq!(r.platform.quits.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn the_event_watcher_starts_only_after_ardia_answers() {
     let r = rig_with(false, |p| p.launch_works = false);
     assert_eq!(

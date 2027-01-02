@@ -3,6 +3,7 @@
 //! conversation's own tab, taint, fencing and the audit row. Public replies come from a fake
 //! fetcher and pages from the fake `ardia` of `tests.rs`: nothing goes to the network.
 use super::act_tests::*;
+use super::multi_profile_tests::{allow, opened, MAIN, NEWS};
 use super::tests::*;
 use crate::mono::browser::gate::Upstream;
 use crate::mono::browser::gate::{Gate, Policy};
@@ -579,4 +580,132 @@ fn an_injection_in_the_data_is_flagged_and_still_fenced() {
             .contains("prompt injection")),
         "{result}"
     );
+}
+
+/// Two tabs in the default profile, and a Mono that may also use "Main".
+fn two_profiles() -> Act {
+    let a = act();
+    allow(&a, PROFILE, &[PROFILE, MAIN]);
+    a.up.set_sites(
+        registry(&[("demo/front.toml", BROWSER)]),
+        FakeFetch::new(Ok(hits(&[]))),
+    );
+    opened(&a, NEWS, None);
+    // The same site: without `new_tab` the first tab would be used again.
+    let (error, text) = a.call(
+        "browser_open",
+        json!({"url": "https://news.example/two", "new_tab": true}),
+    );
+    assert!(!error, "{text}");
+    // The opened pages' elements would be the snapshot otherwise.
+    a.set_page(super::fake_page::Page::default());
+    a.r.runner.lock().snapshot = Some(FRONT_SNAPSHOT.into());
+    a
+}
+
+/// `site_read` in "Main" answered from a tab of "Main", and no tab of the default one was moved.
+fn assert_read_in_main(a: &Act) {
+    let (error, text) = a.call(
+        "site_read",
+        json!({"command": "demo.front", "profile": "Main"}),
+    );
+    assert!(!error, "{text}");
+    assert!(text.contains("Ardia profile: Main"), "{text}");
+    assert_tab_read_is_main(a);
+}
+
+/// The last tab bound (the one read) is in "Main", and no tab of the default one was moved.
+fn assert_tab_read_is_main(a: &Act) {
+    let st = a.r.runner.lock();
+    let read = st
+        .calls
+        .iter()
+        .rev()
+        .find_map(|call| {
+            call.windows(2)
+                .find(|w| w[0] == "tab" && w[1].starts_with("tab-fake-"))
+                .map(|w| w[1].clone())
+        })
+        .expect("a tab was bound");
+    assert_eq!(st.tab_profile[&read], MAIN, "{:?}", st.calls);
+    assert!(
+        !st.calls.iter().any(|call| {
+            call.iter().any(|arg| arg == "Page.navigate")
+                && call
+                    .iter()
+                    .any(|arg| arg == "tab-fake-1" || arg == "tab-fake-2")
+        }),
+        "{:?}",
+        st.calls
+    );
+}
+
+#[test]
+fn a_read_in_another_profile_does_not_use_a_tab_left_in_this_one() {
+    let a = two_profiles();
+    // The current tab is closed: another of the default profile is still there.
+    let (error, text) = a.call(
+        "browser_tabs",
+        json!({"action": "close", "tab": "tab-fake-2"}),
+    );
+    assert!(!error, "{text}");
+    assert_read_in_main(&a);
+}
+
+#[test]
+fn a_read_in_another_profile_stays_there_when_the_connection_is_lost_and_it_runs_again() {
+    let a = two_profiles();
+    {
+        let mut st = a.r.runner.lock();
+        st.gone_on_next_browse = true;
+        st.daemon_only = true;
+    }
+    assert_read_in_main(&a);
+    assert!(!a.r.runner.lock().gone_on_next_browse, "it was lost once");
+}
+
+#[test]
+fn a_named_profile_is_read_after_the_one_in_use_was_taken_away() {
+    let a = two_profiles();
+    let (error, text) = a.call(
+        "browser_tabs",
+        json!({"action": "close", "tab": "tab-fake-2"}),
+    );
+    assert!(!error, "{text}");
+    allow(&a, MAIN, &[MAIN]);
+    let (error, text) = a.call(
+        "site_read",
+        json!({"command": "demo.front", "profile": "Main"}),
+    );
+    assert!(!error, "{text}");
+    assert_tab_read_is_main(&a);
+}
+
+#[test]
+fn a_read_in_another_profile_takes_its_own_tab_on_the_site_and_opens_no_new_one() {
+    let a = two_profiles();
+    {
+        let mut st = a.r.runner.lock();
+        for (tab, url) in [
+            ("tab-fake-1", "https://news.demo.example/one"),
+            ("tab-fake-2", NEWS),
+            ("tab-fake-3", "https://news.demo.example/main"),
+        ] {
+            st.tab_urls.insert(tab.into(), url.into());
+        }
+    }
+    opened(&a, "https://news.demo.example/main", Some("Main"));
+    // The conversation goes back to the default profile, to a tab on the same site.
+    opened(&a, "https://news.demo.example/one", None);
+    a.set_page(super::fake_page::Page::default());
+    let before = {
+        let mut st = a.r.runner.lock();
+        assert_eq!(st.tabs, ["tab-fake-1", "tab-fake-2", "tab-fake-3"]);
+        assert_eq!(st.tab_profile["tab-fake-3"], MAIN);
+        st.snapshot = Some(FRONT_SNAPSHOT.into());
+        st.calls.clear();
+        st.tabs.clone()
+    };
+    assert_read_in_main(&a);
+    assert_eq!(a.r.runner.lock().tabs, before, "no new tab");
 }
