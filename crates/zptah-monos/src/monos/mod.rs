@@ -2067,7 +2067,8 @@ impl Monos {
                             queued.error = Some(report_error(&status));
                             requeued = Some(queued.id.clone());
                         } else {
-                            sent.id = mono::new_id();
+                            // A new id, still told apart when a reset drops such answers.
+                            sent.id = profile_access::retry_id(&sent.id, mono::new_id());
                             sent.error = Some(report_error(&status));
                             requeued = Some(sent.id.clone());
                             mono.outbox.insert(0, sent);

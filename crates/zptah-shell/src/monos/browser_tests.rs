@@ -2406,3 +2406,117 @@ fn a_habit_run_may_not_change_or_ask_for_a_profile(cx: &mut TestAppContext) {
     }
     assert_eq!(allowed(&s, cx), ["default"]);
 }
+
+fn work() -> monocode_core::mono::browser::ProfileRef {
+    monocode_core::mono::browser::ProfileRef {
+        id: "p-work-1".into(),
+        name: "Work".into(),
+    }
+}
+
+/// Keeps the chat in a turn, so a queued message stays queued and no provider is started.
+fn busy(s: &Setup, cx: &mut TestAppContext) {
+    let chat = s.manager.read_with(cx, |m, _| m.chats[&s.id].clone());
+    chat.update(cx, |view, _| view.busy = true);
+}
+
+fn queued(s: &Setup, cx: &mut TestAppContext) -> Vec<monocode_core::mono::Message> {
+    s.manager.read_with(cx, |m, _| {
+        m.roster
+            .get(&s.id)
+            .map(|m| m.outbox.clone())
+            .unwrap_or_default()
+    })
+}
+
+fn answered(
+    s: &Setup,
+    conversation: i64,
+    card: &str,
+    outcome: monocode_core::mono::browser::trust::approval::Outcome,
+    cx: &mut TestAppContext,
+) {
+    s.manager.update(cx, |m, cx| {
+        m.browser_access_answered(&s.id, conversation, card, &work(), outcome, cx)
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_answer_of_an_access_card_wakes_the_conversation_after_its_turn(cx: &mut TestAppContext) {
+    use monocode_core::mono::browser::trust::approval::{self, Outcome, UserAnswer};
+    for (answer, says, allows) in [
+        (UserAnswer::AllowOnce, "approved your request", true),
+        (UserAnswer::Deny, "Do not ask for it again", false),
+    ] {
+        let (s, _ops) = with_one_profile(cx);
+        cx.executor().allow_parking();
+        busy(&s, cx);
+        let queue = approval::queue_for(&s.id);
+        app(&s, "p-1", "browser.requestProfile", "Work", cx).unwrap();
+        wait_until(cx, |_| queue.has_pending());
+        let card = queue.pending().remove(0);
+        assert!(queue.answer(&card.id, answer));
+        wait_until(cx, |cx| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(250));
+            !queued(&s, cx).is_empty()
+        });
+        let messages = queued(&s, cx);
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        let message = &messages[0];
+        assert!(message.internal, "not the words of the user");
+        assert!(message.text.contains(says), "{}", message.text);
+        assert!(message.text.contains("\"Work\""), "{}", message.text);
+        assert_eq!(allowed(&s, cx).contains(&"p-work-1".to_owned()), allows);
+        // Held while the turn runs, and next once it ends.
+        s.manager.read_with(cx, |m, _| {
+            assert!(m.next_message(&s.id, true).is_none());
+            assert_eq!(
+                m.next_message(&s.id, false).map(|q| q.id),
+                Some(message.id.clone())
+            );
+        });
+        // The same card again adds nothing.
+        answered(&s, s.session, &card.id, Outcome::Answered(answer), cx);
+        assert_eq!(queued(&s, cx).len(), 1);
+    }
+}
+
+#[gpui::test]
+fn an_access_card_nobody_answered_says_so_and_a_withdrawn_one_says_nothing(
+    cx: &mut TestAppContext,
+) {
+    use monocode_core::mono::browser::trust::approval::Outcome;
+    let (s, _ops) = with_one_profile(cx);
+    busy(&s, cx);
+    answered(&s, s.session, "c1", Outcome::Withdrawn, cx);
+    assert!(queued(&s, cx).is_empty());
+    answered(&s, s.session, "c2", Outcome::TimedOut, cx);
+    let messages = queued(&s, cx);
+    assert!(messages[0].text.contains("Nobody answered"), "{messages:?}");
+    assert_eq!(allowed(&s, cx), ["default"]);
+}
+
+#[gpui::test]
+fn a_conversation_that_is_gone_is_not_told_the_answer(cx: &mut TestAppContext) {
+    use monocode_core::mono::browser::trust::approval::{Outcome, UserAnswer};
+    let (s, _ops) = with_one_profile(cx);
+    busy(&s, cx);
+    let approved = Outcome::Answered(UserAnswer::AllowOnce);
+    // Asked by a conversation the Mono no longer has.
+    answered(&s, s.session + 1000, "c1", approved, cx);
+    assert!(queued(&s, cx).is_empty());
+    // The owner approved all the same.
+    assert!(allowed(&s, cx).contains(&"p-work-1".to_owned()));
+    // A deleted Mono.
+    s.manager.update(cx, |m, cx| {
+        m.remove_mono(&s.id, cx);
+    });
+    cx.run_until_parked();
+    answered(&s, s.session, "c2", approved, cx);
+    assert!(
+        s.manager
+            .read_with(cx, |m, _| m.roster.get(&s.id).is_none())
+    );
+}
