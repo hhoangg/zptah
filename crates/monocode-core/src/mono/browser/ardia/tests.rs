@@ -63,6 +63,9 @@ pub(super) struct State {
     pub url: String,
     /// `open <url>` lands on the mapped address (a redirect).
     pub redirects: HashMap<String, String>,
+    /// How many elements `get count` finds, and whether it fails.
+    pub matches: usize,
+    pub count_fails: bool,
     /// How many binds answer `tab_asleep` before one works.
     pub asleep: usize,
     /// How many binds name another tab than the one asked for, or time out.
@@ -655,6 +658,18 @@ impl Runner for FakeRunner {
                                 data.remove("targetId");
                             }
                         }
+                        ok(reply.to_string())
+                    }
+                    ["get", "count"] => {
+                        let reply = if st.count_fails {
+                            return Ok(Output {
+                                code: 1,
+                                stdout: json!({"success": false, "data": null, "error": "failed", "code": "command_failed"}).to_string(),
+                                stderr: String::new(),
+                            });
+                        } else {
+                            json!({"success": true, "data": {"count": st.matches, "selector": values[0]}, "error": null})
+                        };
                         ok(reply.to_string())
                     }
                     ["get", "url"] => {
