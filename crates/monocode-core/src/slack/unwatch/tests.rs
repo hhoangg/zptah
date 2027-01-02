@@ -337,7 +337,8 @@ fn the_list_says_whose_a_thread_is_and_who_should_answer() {
     assert_eq!(row("4.1")["owner"], "Writer Mono");
     assert_eq!(row("6.1")["owner"], "a removed Mono");
     let person = row("5.1");
-    assert_eq!(person["expects"], "a person");
+    assert_eq!(person["expects"], "unknown: an earlier Dot or a person");
+    assert_eq!(list["note"], UNKNOWN_NOTE);
     assert_eq!(person["channelName"], "#team");
     assert_eq!(person["dot"], Value::Null);
     assert!(row("7.1")["expects"]
@@ -523,9 +524,55 @@ fn an_earlier_dot_with_the_name_of_one_of_now_is_not_that_one() {
     let _turn = begin(chat, Some("bỏ theo dõi thread của Dot An cũ"));
     let why = unwatch(&ctx, "C0DOT", "2.1", true).unwrap_err();
     assert!(why.contains("is with Dot An, a Dot they have now"), "{why}");
-    let why = unwatch(&ctx, "C0TEAM", "5.1", true).unwrap_err();
-    assert!(why.contains("may be with a person"), "{why}");
     unwatch(&ctx, "C0OLD", "3.1", false).unwrap();
+}
+
+#[test]
+fn an_old_thread_without_a_noted_dot_is_unknown_and_asked_about() {
+    let chat = 9_200_801;
+    let (_dir, ctx) = ctx(Some(chat));
+    let class = |change: fn(&mut Watch)| {
+        let state = ctx.shared.snapshot();
+        let mut watch = state.watch_in(Some("C0TEAM"), "5.1").unwrap().clone();
+        change(&mut watch);
+        partner(&state.dots, &watch)
+    };
+    assert_eq!(class(|_| ()), Partner::Unknown);
+    assert_eq!(class(|w| w.person = true), Partner::Person);
+    assert_eq!(class(|w| w.dm_user = Some("U0X".into())), Partner::Person);
+    assert_eq!(class(|w| w.channel = "D0X".into()), Partner::Person);
+    assert_eq!(class(|w| w.channel = "C0DOT".into()), Partner::Unclear);
+    assert_eq!(
+        class(|w| w.dot = Some("dot-gone".into())),
+        Partner::EarlierDot
+    );
+    {
+        let text = "bỏ theo dõi giúp mình mấy thread của Dot cũ nhé";
+        let _turn = begin(chat, Some(text));
+        for flag in [false, true] {
+            let why = unwatch(&ctx, "C0TEAM", "5.1", flag).unwrap_err();
+            assert!(
+                why.contains("zptah did not note which")
+                    && why.contains("Do not say that it is with a person")
+                    && why.contains("only after their \"yes\""),
+                "{why}"
+            );
+            assert!(watched(&ctx, "5.1"));
+        }
+    }
+    let _yes = begin(chat, Some("yes"));
+    unwatch(&ctx, "C0TEAM", "5.1", true).unwrap();
+}
+
+#[test]
+fn a_list_without_unknown_threads_has_no_note() {
+    let (_dir, ctx) = ctx(None);
+    ctx.shared
+        .update(|s| s.forget_thread("C0TEAM", "5.1"))
+        .unwrap();
+    let me = Owner::Mono("me".into());
+    let list = super::super::actions::call(&ctx, me, "slack.watches", &json!({})).unwrap();
+    assert!(list.get("note").is_none());
 }
 
 #[test]
@@ -620,7 +667,7 @@ fn other_threads_need_the_owners_words_of_this_turn() {
     refused("taken back");
     turn.say(Some("ok remove the old threads"));
     let why = unwatch(&ctx, "C0TEAM", "5.1", false).unwrap_err();
-    assert!(why.contains("a person may still answer"), "{why}");
+    assert!(why.contains("an earlier Dot or a person"), "{why}");
     for (channel, thread) in others {
         unwatch(&ctx, channel, thread, true).unwrap();
         assert!(!watched(&ctx, thread));

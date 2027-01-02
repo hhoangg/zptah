@@ -44,6 +44,9 @@ enum Partner {
     Person,
     /// A thread in the channel of a Dot that no Dot is noted for.
     Unclear,
+    /// A thread in any other channel that no Dot is noted for: old, and either may be meant. Only
+    /// what the owner says of it tells, so a request for an earlier Dot's threads does not cover it.
+    Unknown,
 }
 
 fn current<'a>(dots: &'a [Dot], watch: &Watch) -> Option<&'a Dot> {
@@ -58,10 +61,12 @@ fn partner(dots: &[Dot], watch: &Watch) -> Partner {
         Partner::Dot
     } else if watch.dot.is_some() || watch.asked.is_some() {
         Partner::EarlierDot
-    } else if watch.dm_user.is_none() && dots.iter().any(|d| d.channel == watch.channel) {
+    } else if watch.dm_user.is_some() || watch.channel.starts_with('D') {
+        Partner::Person
+    } else if dots.iter().any(|d| d.channel == watch.channel) {
         Partner::Unclear
     } else {
-        Partner::Person
+        Partner::Unknown
     }
 }
 
@@ -79,7 +84,7 @@ pub fn place(dots: &[Dot], channels: &HashMap<String, String>, watch: &Watch) ->
         Partner::Person if watch.dm_user.is_some() || watch.channel.starts_with('D') => {
             "direct message".into()
         }
-        Partner::Person => "unknown channel".into(),
+        Partner::Person | Partner::Unknown => "unknown channel".into(),
     }
 }
 
@@ -121,6 +126,9 @@ fn awaits(state: &State, watch: &Watch) -> Option<&'static str> {
     if watch.person {
         return Some(PERSON);
     }
+    if partner(&state.dots, watch) == Partner::Unknown {
+        return Some("zptah did not note whether an earlier Dot or a person should answer there");
+    }
     match &watch.asked {
         Some(asked) if asked.answer_by.is_some() => Some("its Dot has not answered yet"),
         Some(_) if watch.answered() => None,
@@ -161,6 +169,7 @@ fn row(ctx: &Context, state: &State, caller: &Owner, names: &Names, watch: &Watc
             Partner::EarlierDot => "an earlier Dot",
             Partner::Person => "a person",
             Partner::Unclear => "unclear: an earlier Dot or a person",
+            Partner::Unknown => "unknown: an earlier Dot or a person",
         },
         "age": crate::time::relative(watch.created_at.max(0) as u64 * 1000, crate::time::now_ms()),
         "state": match of {
@@ -191,6 +200,8 @@ fn names(ctx: &Context) -> Names {
     }
 }
 
+const UNKNOWN_NOTE: &str = "Threads that expect \"unknown\" are old ones: zptah did not note whether they were with an earlier Dot or a person. Never say they are with a person. When the user asks about or wants to remove an earlier Dot's threads, name these too (channel, whose, how old) and ask whether they belong to it. They are removed only after the user confirms.";
+
 const MONO_ONLY: &str = "Only a Mono can list or remove watched threads.";
 
 /// `slack.watches`: every watched thread, the newest first.
@@ -211,6 +222,10 @@ pub(super) fn list(ctx: &Context, caller: &Owner) -> Result<Value, String> {
         .map(|watch| row(ctx, &state, caller, &names, watch))
         .collect();
     let mut out = json!({ "threads": threads });
+    let unknown = |w: &Watch| partner(&state.dots, w) == Partner::Unknown;
+    if state.watches.iter().any(unknown) {
+        out["note"] = json!(UNKNOWN_NOTE);
+    }
     if let Some(why) = names.failed {
         out["channelNamesError"] = json!(why);
     }
@@ -340,10 +355,12 @@ pub(super) fn remove(
         let word = word_on(ctx, &state.dots, &said, &watch);
         if word == Word::OtherDot && (!own || waits.is_some()) {
             note_told(ctx.conversation, &said, key.clone());
+            if partner(&state.dots, &watch) == Partner::Unknown {
+                return Err("They asked for the threads of an earlier Dot. This one may be one of them or may be with a person: zptah did not note which. Nothing was changed. Do not say that it is with a person: name it (channel, whose, how old), ask whether it goes too, and remove it only after their \"yes\".".into());
+            }
             let with = match current(&state.dots, &watch) {
                 Some(dot) if !watch.person => format!("is with {}, a Dot they have now", dot.name),
-                _ if watch.person || watch.dm_user.is_some() => "is with a person".to_owned(),
-                _ => "may be with a person: zptah did not note whether it was a Dot's".to_owned(),
+                _ => "is with a person".to_owned(),
             };
             return Err(format!(
                 "They asked for the threads of an earlier Dot, and this one {with}. Nothing was changed. Leave it, and remove the earlier Dot's threads. Only if you think they mean this one too, say what it is and ask once: a \"yes\" is enough."

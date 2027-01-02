@@ -140,6 +140,8 @@ These are the results of testing against a real Dot in a real workspace:
   - "Bỏ theo dõi mấy thread của Dot cũ" or "remove the earlier Dot's threads" means only threads of
     a Dot you removed or replaced. That Dot never answers, so nothing more is asked. Only a reply
     that has arrived and not reached its Mono yet is mentioned first.
+  - An old thread with no Dot noted, in a channel no Dot uses now, is listed as *unknown: an earlier
+    Dot or a person*. The Mono names it with its channel and asks; it goes only after you confirm.
   - The answer lists what was removed, and the Mono's action log keeps it.
 - The listener is a Socket Mode WebSocket that runs while the app runs, so no public URL is needed.
   It reconnects with backoff, acknowledges every envelope and deduplicates messages by
